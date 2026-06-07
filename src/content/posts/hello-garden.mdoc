@@ -2,7 +2,9 @@
 title: 为什么我把博客做成一座花园
 description: 不是按时间排列的文章流，而是一座会生长、彼此链接的花园。
 category: 随笔
-tags: [数字花园, 写作]
+tags:
+  - 数字花园
+  - 写作
 date: 2026-06-05
 ---
 
@@ -30,6 +32,4 @@ const garden = notes.filter((n) => n.links.length > 0);
 
 ## 视频也能嵌
 
-<div class="embed"><iframe src="https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ" title="示例视频" loading="lazy" allowfullscreen></iframe></div>
-
-（B 站同理，用 `player.bilibili.com/player.html` 的嵌入地址即可——正式版我会做成更顺手的简写组件。）
+视频嵌入会用 Markdoc 简写标签实现，例如 `{% youtube id="…" %}` 或 `{% bilibili id="…" %}`（Phase 2 接入），届时在正文里写一行就能嵌入 B 站 / YouTube。
