@@ -28,5 +28,7 @@ export default defineConfig({
     // React 19 的 react-dom/server 依赖 MessageChannel，Cloudflare workerd 没有它 →
     // 构建时改用 edge 版（基于 Web Streams，无 MessageChannel）。
     resolve: isBuild ? { alias: { 'react-dom/server': 'react-dom/server.edge' } } : {},
+    // GitHub App slug 不是机密，直接编译进客户端（省去在面板配构建期变量）。
+    define: { 'import.meta.env.PUBLIC_KEYSTATIC_GITHUB_APP_SLUG': JSON.stringify('ruansilver') },
   },
 });
