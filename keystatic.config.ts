@@ -1,10 +1,10 @@
 import { config, fields, collection, singleton } from '@keystatic/core';
 
 export default config({
-  // 本地模式：dev 下在 /keystatic 可视化编辑，直接写仓库文件。
-  // 部署后改为 GitHub 模式即可「GitHub 账号登录、从任何设备发布」（见下方注释）。
-  storage: { kind: 'local' },
-  // storage: { kind: 'github', repo: 'your-name/ruansilver' },
+  // 本地开发用 local（直接写文件，无需登录）；线上用 GitHub 模式（GitHub 账号登录、提交到仓库）。
+  storage: process.env.NODE_ENV === 'production'
+    ? { kind: 'github', repo: 'ruansilver/ruansilver' }
+    : { kind: 'local' },
 
   ui: {
     brand: { name: 'ruansilver 后台' },

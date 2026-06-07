@@ -4,15 +4,18 @@ import markdoc from '@astrojs/markdoc';
 import sitemap from '@astrojs/sitemap';
 import react from '@astrojs/react';
 import keystatic from '@keystatic/astro';
+import cloudflare from '@astrojs/cloudflare';
 
-// Keystatic 后台只在本地开发启用（dev 下 /keystatic 可视化编辑）；
-// 生产静态构建保持纯静态。部署时切到 GitHub 模式 + 适配器即可上线后台。
+// 适配器只在构建时启用：本地 dev 保持纯 Node + Keystatic 本地模式（文件系统可用，/keystatic 可直接改文件）；
+// 构建 / 线上用 Cloudflare 适配器，让 /keystatic 后台以函数运行（GitHub 登录模式）。
 const isBuild = process.argv.includes('build');
 
 // https://astro.build/config
 export default defineConfig({
   site: 'https://ruansilver.com',
-  integrations: [markdoc(), mdx(), sitemap(), ...(isBuild ? [] : [react(), keystatic()])],
+  output: 'static',
+  ...(isBuild ? { adapter: cloudflare({ imageService: 'compile' }) } : {}),
+  integrations: [markdoc(), mdx(), sitemap(), react(), keystatic()],
   prefetch: { prefetchAll: true, defaultStrategy: 'viewport' },
   markdown: {
     shikiConfig: {
@@ -21,8 +24,6 @@ export default defineConfig({
     },
   },
   vite: {
-    // 仅排除 @keystatic/astro（它含 virtual:keystatic-config 导入，会卡住 esbuild 扫描）；
-    // @keystatic/core 仍正常预打包，保证后台 UI 客户端正确加载。
     optimizeDeps: { exclude: ['@keystatic/astro'] },
   },
 });
