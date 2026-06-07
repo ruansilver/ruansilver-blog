@@ -1,0 +1,27 @@
+---
+import Base from '../../layouts/Base.astro';
+import { getCollection, render } from 'astro:content';
+
+export async function getStaticPaths() {
+  const posts = await getCollection('posts', ({ data }) => !data.draft);
+  return posts.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+}
+const { entry } = Astro.props;
+const { Content } = await render(entry);
+const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
+---
+<Base title={entry.data.title} path="/blog/" description={entry.data.description ?? entry.data.title}>
+  <div class="progress" id="progress"></div>
+  <article class="article">
+    <header class="article-head">
+      <span class="ptag mono">{entry.data.category}{entry.data.tags.length ? ` · ${entry.data.tags.join(' / ')}` : ''}</span>
+      <h1>{entry.data.title}</h1>
+      <span class="pmeta">{fmt(entry.data.date)}{entry.data.updated ? ` · 更新 ${fmt(entry.data.updated)}` : ''}</span>
+    </header>
+    <div class="prose" id="prose"><Content /></div>
+    <aside class="toc" id="toc" hidden>
+      <div class="toc-title" id="tocToggle">目录 / TOC <span aria-hidden="true">▾</span></div>
+      <ul id="tocList"></ul>
+    </aside>
+  </article>
+</Base>

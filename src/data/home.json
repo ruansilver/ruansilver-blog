@@ -1,0 +1,30 @@
+{
+  "kicker": "个人数字花园 · EST. 2026",
+  "avatar": "/img/avatar.png",
+  "username": "ruansilver",
+  "usernameSplit": 4,
+  "signature": "设计 · 思考 · 记录 —— ces a a a ",
+  "socials": [
+    {
+      "label": "GitHub",
+      "url": "https://github.com/"
+    },
+    {
+      "label": "邮件",
+      "url": "mailto:hello@ruansilver.com"
+    },
+    {
+      "label": "X",
+      "url": "https://x.com/"
+    },
+    {
+      "label": "RSS",
+      "url": "/rss.xml"
+    }
+  ],
+  "meta": {
+    "vol": "01",
+    "year": "2026",
+    "coords": "N31°14′ · E121°28′"
+  }
+}

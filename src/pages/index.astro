@@ -1,0 +1,98 @@
+---
+import Base from '../layouts/Base.astro';
+import { getCollection } from 'astro:content';
+import home from '../data/home.json';
+
+const posts = (await getCollection('posts', ({ data }) => !data.draft))
+  .sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
+const notes = (await getCollection('notes', ({ data }) => !data.draft))
+  .sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
+const topPosts = posts.slice(0, 3);
+const topNotes = notes.slice(0, 3);
+
+const letters = [...home.username];
+const tealFrom = (home as any).usernameSplit ?? Math.ceil(letters.length / 2);
+const fmt = (d: Date) => `${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
+const kk = home.kicker.split('·');
+const sign = home.signature.split(home.signatureHighlight);
+const snippet = (s: string) => s.replace(/[#>*`_\-\[\]!()]/g, '').trim().slice(0, 36);
+---
+<Base path="/">
+  <!-- 加载层（仅首页首次） -->
+  <div id="loader" aria-hidden="true">
+    <div class="loader-inner">
+      <span class="loader-mark">RUANSILVER</span>
+      <span class="loader-lines"><span class="ll teal"></span><span class="ll yellow"></span></span>
+      <span class="loader-meta">VOL.<span id="cnt">00</span> — {home.meta.year} · 个人数字花园</span>
+    </div>
+  </div>
+
+  <!-- 身份门面 -->
+  <section class="hero">
+    <div class="identity" id="idt">
+      <p class="kicker enter">{kk[0]}· <b>{kk[1]?.trim()}</b></p>
+      <figure class="avatar enter">
+        <span class="ring1"></span>
+        {home.avatar ? <img src={home.avatar} alt={home.username} /> : <span class="ph"></span>}
+        <span class="tick"></span>
+      </figure>
+      <h1 class="name" aria-label={home.username}>
+        {letters.map((ch, i) => (
+          <span class="ch-wrap"><span class={i >= tealFrom ? 'ch tl' : 'ch'}>{ch}</span></span>
+        ))}
+      </h1>
+      <p class="sign enter">{sign[0]}<span class="hl">{home.signatureHighlight}</span>{sign[1]}</p>
+      <nav class="social" aria-label="社交链接">
+        {home.socials.map((s) => <a class="enter" href={s.url}>{s.label}</a>)}
+      </nav>
+    </div>
+    <div class="scrollcue mono">下滑看内容 ↓</div>
+  </section>
+
+  <!-- 内容预览区：顶部导航进完整栏目页，这里展示最新/精选 -->
+  <section class="section">
+    <div class="section-head reveal"><span class="idx mono">✦</span><h2>Latest / 最新精选</h2><span class="line"></span></div>
+    <div class="cols">
+      <section class="col reveal">
+        <div class="col-head"><span class="ix mono">01</span><h3>精选长文</h3></div>
+        {topPosts.map((p, i) => (
+          <a class="entry" href={`/blog/${p.id}/`}>
+            <span class="num">№ {String(i + 1).padStart(2, '0')}</span>
+            <h4>{p.data.title}</h4>
+            <span class="meta">{p.data.category} <span class="dot">·</span> {fmt(p.data.date)}</span>
+          </a>
+        ))}
+        {topPosts.length === 0 && <p class="meta">还没有文章——在后台发一篇吧。</p>}
+        <a class="more" href="/blog/">查看全部博客</a>
+      </section>
+
+      <section class="col reveal">
+        <div class="col-head"><span class="ix mono">02</span><h3>最新随心</h3></div>
+        {topNotes.map((n) => (
+          <div class="note">
+            <span class="when">{fmt(n.data.date)}</span>
+            <p>{n.data.title ?? snippet(n.body ?? '')}</p>
+            {n.data.images.length > 0 && (
+              <div class={n.data.images.length === 1 ? 'shots one' : 'shots'}>
+                {n.data.images.slice(0, 3).map((src) => (
+                  <span class="ph" style={`background-image:url(${src})`}></span>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+        {topNotes.length === 0 && <p class="meta">还没有随心记录。</p>}
+        <a class="more" href="/notes/">进入随心时间线</a>
+      </section>
+
+      <section class="col reveal">
+        <div class="col-head"><span class="ix mono">03</span><h3>关于 / 小工具</h3></div>
+        <p class="bio">设计师 · 写字的人。在 <b>{home.username}</b> 记录想法、作品与值得留下的东西。</p>
+        <div class="links">
+          {home.socials.map((s) => <a href={s.url}>{s.label} <span class="ar">↗</span></a>)}
+        </div>
+        <span class="tool-tag">配色生成器</span><span class="tool-tag">中文排版检查</span><span class="tool-tag">花园图谱 ◷</span>
+      </section>
+    </div>
+  </section>
+</Base>

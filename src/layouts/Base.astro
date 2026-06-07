@@ -1,0 +1,234 @@
+---
+import '../styles/global.css';
+import { ClientRouter } from 'astro:transitions';
+import { SITE } from '../config/site';
+import Bg from '../components/Bg.astro';
+import Cursor from '../components/Cursor.astro';
+import Nav from '../components/Nav.astro';
+
+interface Props {
+  title?: string;
+  description?: string;
+  path?: string;
+}
+const { title, description = SITE.description, path = Astro.url.pathname } = Astro.props;
+const fullTitle = title ? `${title} · ${SITE.title}` : `${SITE.title} — 个人数字花园`;
+const canonical = new URL(Astro.url.pathname, Astro.site ?? 'https://ruansilver.com');
+---
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <title>{fullTitle}</title>
+  <meta name="description" content={description} />
+  <link rel="canonical" href={canonical} />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content={fullTitle} />
+  <meta property="og:description" content={description} />
+  <meta name="generator" content={Astro.generator} />
+  <link rel="alternate" type="application/rss+xml" title={SITE.title} href="/rss.xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@500;700;800;900&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet" />
+  <ClientRouter />
+  <script is:inline>
+    (function () {
+      var d = document.documentElement;
+      d.classList.add('js');
+      try { d.setAttribute('data-theme', localStorage.getItem('rs-theme') || 'dark'); }
+      catch (e) { d.setAttribute('data-theme', 'dark'); }
+      // 失效兜底：主脚本 3s 内未就绪则强制显示内容
+      setTimeout(function () {
+        if (window.__rsReady) return;
+        document.querySelectorAll('.enter,.reveal,.name .ch').forEach(function (el) { el.classList.add('show', 'in'); });
+        var l = document.getElementById('loader'); if (l) l.style.display = 'none';
+      }, 3000);
+    })();
+  </script>
+</head>
+<body>
+  <Bg />
+  <Cursor />
+  <span class="crop tl"></span><span class="crop tr"></span><span class="crop bl"></span><span class="crop br"></span>
+  <span class="corner br mono">VOL.01 / 2026</span>
+  <Nav path={path} />
+  <slot />
+  <footer class="foot">
+    <span>hello@ruansilver.com</span>
+    <span>GitHub · RSS · 花园图谱</span>
+    <span>© 2026 ruansilver</span>
+  </footer>
+
+  <script>
+    const root = document.documentElement;
+    const prefersReduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const fine = matchMedia('(pointer:fine)').matches;
+
+    let bgOn = true;
+    try { if (localStorage.getItem('rs-fx') === 'off') bgOn = false; } catch (e) {}
+    if (prefersReduce) bgOn = false;
+
+    function updIcons() {
+      const t = document.getElementById('themeBtn');
+      if (t) t.textContent = root.getAttribute('data-theme') === 'dark' ? '☀' : '☾';
+      const f = document.getElementById('fxBtn');
+      if (f) f.style.color = bgOn ? 'var(--teal)' : '';
+    }
+    function setTheme(v: string) {
+      root.setAttribute('data-theme', v);
+      try { localStorage.setItem('rs-theme', v); } catch (e) {}
+      updIcons();
+    }
+    function applyFx() {
+      const bg = document.getElementById('bg');
+      if (bg) bg.classList.toggle('off', !bgOn);
+      updIcons();
+    }
+
+    // 委托点击：主题 / 动效开关（兼容导航重渲染）
+    document.addEventListener('click', (e) => {
+      const el = e.target as Element;
+      if (el.closest && el.closest('#themeBtn')) {
+        setTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+      } else if (el.closest && el.closest('#fxBtn')) {
+        bgOn = !bgOn;
+        try { localStorage.setItem('rs-fx', bgOn ? 'on' : 'off'); } catch (e2) {}
+        applyFx();
+      } else if (el.closest && el.closest('#tocToggle')) {
+        const t = document.getElementById('toc');
+        if (t) t.classList.toggle('collapsed');
+      }
+    });
+
+    // 文章阅读进度 + 目录滚动高亮
+    let progEl: HTMLElement | null = null;
+    let headingEls: HTMLElement[] = [];
+    let tocLinks: HTMLElement[] = [];
+    function onScroll() {
+      const n = document.querySelector('.nav');
+      if (n) n.classList.toggle('scrolled', scrollY > 40);
+      if (progEl) {
+        const h = document.documentElement.scrollHeight - innerHeight;
+        progEl.style.transform = `scaleX(${h > 0 ? Math.min(scrollY / h, 1) : 0})`;
+      }
+      if (headingEls.length) {
+        let cur = headingEls[0];
+        for (const hd of headingEls) { if (hd.getBoundingClientRect().top < 120) cur = hd; }
+        tocLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + cur.id));
+      }
+    }
+    addEventListener('scroll', onScroll, { passive: true });
+
+    // 鼠标视差 + 光标（单一 rAF，GPU transform）
+    let tx = 0, ty = 0, px = 0, py = 0, cx = 0, cy = 0, mx = 0, my = 0, gx = 0, gy = 0;
+    let raf: number | null = null, shown = false;
+    function loop() {
+      raf = requestAnimationFrame(loop);
+      px += (tx - px) * 0.06; py += (ty - py) * 0.06;
+      if (bgOn) {
+        const ls = document.querySelectorAll<HTMLElement>('.layer');
+        for (let i = 0; i < ls.length; i++) {
+          const d = +(ls[i].getAttribute('data-depth') || 0);
+          ls[i].style.transform = `translate3d(${px * d}px,${py * d}px,0)`;
+        }
+      }
+      const idt = document.getElementById('idt');
+      if (idt) idt.style.transform = `translate3d(${px * -10}px,${py * -6}px,0)`;
+      if (fine) {
+        cx += (mx - cx) * 0.2; cy += (my - cy) * 0.2;
+        const c = document.getElementById('cursor');
+        if (c) c.style.transform = `translate(${cx}px,${cy}px)`;
+        gx += (mx - gx) * 0.13; gy += (my - gy) * 0.13;
+        const g = document.getElementById('glow');
+        if (g) g.style.transform = `translate(${gx}px,${gy}px)`;
+      }
+    }
+    if (!prefersReduce) {
+      addEventListener('mousemove', (e) => {
+        tx = (e.clientX / innerWidth - 0.5) * 2;
+        ty = (e.clientY / innerHeight - 0.5) * 2;
+        mx = e.clientX; my = e.clientY;
+        if (fine && !shown) {
+          const c = document.getElementById('cursor'); if (c) c.style.opacity = '1';
+          const g = document.getElementById('glow'); if (g) g.style.opacity = '1';
+          shown = true;
+        }
+      }, { passive: true });
+      loop();
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) { if (raf) { cancelAnimationFrame(raf); raf = null; } }
+        else if (!raf) loop();
+      });
+    }
+
+    // 滚动揭示
+    let io: IntersectionObserver | undefined;
+    function scanReveals() {
+      const els = document.querySelectorAll<HTMLElement>('.reveal:not(.in)');
+      if (prefersReduce || !('IntersectionObserver' in window)) {
+        els.forEach((el) => el.classList.add('in')); return;
+      }
+      if (!io) io = new IntersectionObserver((es) => {
+        es.forEach((en) => { if (en.isIntersecting) { en.target.classList.add('in'); io!.unobserve(en.target); } });
+      }, { threshold: 0.12 });
+      els.forEach((el, i) => { el.style.transitionDelay = `${(i % 3) * 0.08}s`; io!.observe(el); });
+    }
+
+    function enterHero() {
+      document.querySelectorAll<HTMLElement>('.name .ch').forEach((c, i) => {
+        c.style.transitionDelay = `${i * 0.045}s`;
+        requestAnimationFrame(() => c.classList.add('show'));
+      });
+      document.querySelectorAll<HTMLElement>('.enter').forEach((el, i) => {
+        el.style.transitionDelay = `${0.1 + i * 0.08}s`;
+        requestAnimationFrame(() => el.classList.add('show'));
+      });
+    }
+
+    function runLoader() {
+      const loader = document.getElementById('loader');
+      if (!loader) { enterHero(); return; }
+      let introed = false;
+      try { introed = sessionStorage.getItem('rs-introed') === '1'; } catch (e) {}
+      if (introed || prefersReduce) { loader.style.display = 'none'; enterHero(); return; }
+      const cntEl = document.getElementById('cnt');
+      if (cntEl) { let v = 0; const iv = setInterval(() => { v++; cntEl.textContent = ('0' + Math.min(v, 1)).slice(-2); if (v >= 1) clearInterval(iv); }, 350); }
+      setTimeout(() => {
+        loader.classList.add('up');
+        try { sessionStorage.setItem('rs-introed', '1'); } catch (e) {}
+        enterHero();
+        setTimeout(() => { loader.style.display = 'none'; }, 950);
+      }, 1700);
+    }
+
+    function esc(s: string) { return s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' } as Record<string, string>)[c]); }
+    function buildToc() {
+      const aside = document.getElementById('toc');
+      const list = document.getElementById('tocList');
+      const art = document.querySelector('.article');
+      if (!aside) return;
+      if (!headingEls.length) { (aside as HTMLElement).hidden = true; if (art) art.classList.add('no-toc'); return; }
+      (aside as HTMLElement).hidden = false; if (art) art.classList.remove('no-toc');
+      if (list) list.innerHTML = headingEls.map((h) =>
+        `<li class="lvl-${h.tagName === 'H3' ? 3 : 2}"><a href="#${h.id}">${esc(h.textContent || '')}</a></li>`
+      ).join('');
+    }
+
+    function onPageLoad() {
+      updIcons(); applyFx();
+      progEl = document.getElementById('progress');
+      const prose = document.getElementById('prose');
+      headingEls = prose ? Array.from(prose.querySelectorAll<HTMLElement>('h2[id],h3[id]')) : [];
+      buildToc();
+      tocLinks = Array.from(document.querySelectorAll<HTMLElement>('.toc a'));
+      onScroll();
+      scanReveals();
+      runLoader();
+    }
+    document.addEventListener('astro:page-load', onPageLoad);
+    (window as any).__rsReady = true;
+  </script>
+</body>
+</html>

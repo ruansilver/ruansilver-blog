@@ -1,0 +1,27 @@
+---
+import Base from '../../layouts/Base.astro';
+import { getCollection, render } from 'astro:content';
+
+const notes = (await getCollection('notes', ({ data }) => !data.draft))
+  .sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
+const items = await Promise.all(notes.map(async (n) => ({ n, Content: (await render(n)).Content })));
+const fmt = (d: Date) => `${d.getFullYear()} / ${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
+---
+<Base title="随心" path="/notes/" description="随心记录 —— 朋友圈 / 微博式图文动态">
+  <main class="section" style="max-width:740px">
+    <div class="section-head reveal"><span class="idx mono">02</span><h1>随心 / 时间线</h1><span class="line"></span></div>
+    {items.map(({ n, Content }) => (
+      <article class="note reveal" style="padding:1.6rem 0">
+        <span class="when">{fmt(n.data.date)}</span>
+        {n.data.title && <p style="font-size:1.2rem;font-weight:700">{n.data.title}</p>}
+        <div class="prose" style="font-size:1rem"><Content /></div>
+        {n.data.images.length > 0 && (
+          <div class={n.data.images.length === 1 ? 'shots one' : 'shots'} style="margin-top:.8rem;max-width:420px">
+            {n.data.images.map((src) => <span class="ph" style={`background-image:url(${src})`}></span>)}
+          </div>
+        )}
+      </article>
+    ))}
+    {items.length === 0 && <p class="bio">还没有随心记录。</p>}
+  </main>
+</Base>

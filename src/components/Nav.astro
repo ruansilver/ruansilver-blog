@@ -1,0 +1,23 @@
+---
+import { SITE } from '../config/site';
+import home from '../data/home.json';
+const { path = '' } = Astro.props;
+const isActive = (href: string) => path === href || (href !== '/' && path.startsWith(href));
+---
+<header class="nav" id="nav">
+  <a class="mark" href="/" aria-label={`${SITE.title} 首页`}>
+    <span class="mark-av">
+      {home.avatar ? <img src={home.avatar} alt="" /> : <span class="ph"></span>}
+    </span>
+  </a>
+  <nav class="navlinks" aria-label="主导航">
+    {SITE.nav.map((i) => (
+      <a href={i.href} aria-current={isActive(i.href) ? 'page' : undefined}>{i.label}</a>
+    ))}
+  </nav>
+  <div class="tools">
+    <button class="icon-btn" id="fxBtn" type="button" title="背景动效开关" aria-label="背景动效开关">✦</button>
+    <button class="icon-btn" id="themeBtn" type="button" title="明暗切换" aria-label="明暗切换">☀</button>
+    <a class="icon-btn" href="/rss.xml" title="RSS 订阅" aria-label="RSS 订阅">⤵</a>
+  </div>
+</header>
