@@ -21,7 +21,7 @@ export async function GET(context) {
 
   return rss({
     title: 'ruansilver',
-    description: '个人数字花园 —— 设计 · 思考 · 记录',
+    description: '个人数字星球 —— 设计 · 思考 · 记录',
     site: context.site,
     items,
   });

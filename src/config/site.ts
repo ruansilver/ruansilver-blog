@@ -1,6 +1,6 @@
 export const SITE = {
   title: 'ruansilver',
-  description: '个人数字花园 —— 设计 · 思考 · 记录',
+  description: '个人数字星球 —— 设计 · 思考 · 记录',
   author: 'ruansilver',
   nav: [
     { label: '博客', href: '/blog/' },

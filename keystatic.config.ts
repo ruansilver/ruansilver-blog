@@ -70,7 +70,7 @@ export default config({
       path: 'src/data/home',
       format: { data: 'json' },
       schema: {
-        kicker: fields.text({ label: '门楣小字', defaultValue: '个人数字花园 · EST. 2026' }),
+        kicker: fields.text({ label: '门楣小字', defaultValue: '个人数字星球 · EST. 2026' }),
         avatar: fields.image({ label: '头像（顶栏与首页同步）', directory: 'public/img', publicPath: '/img/' }),
         username: fields.text({ label: '用户名（首页大字）', defaultValue: 'ruansilver' }),
         usernameSplit: fields.integer({ label: '强调色起始位（4 = 把 silver 染电光色）', defaultValue: 4 }),

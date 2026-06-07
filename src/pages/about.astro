@@ -7,13 +7,13 @@ import home from '../data/home.json';
     <div class="section-head reveal"><span class="idx mono">03</span><h1>关于 / About</h1><span class="line"></span></div>
     <div class="prose reveal">
       <p>你好，我是 <strong>{home.username}</strong>。{home.signature}</p>
-      <p>这里是我的个人数字花园：写长一点的 <a href="/blog/">展示分析</a>，也随手记 <a href="/notes/">随心</a>。这一页之后会放更完整的个人资料、外链与一些小工具。</p>
+      <p>这里是我的个人数字星球：写长一点的 <a href="/blog/">展示分析</a>，也随手记 <a href="/notes/">随心</a>。这一页之后会放更完整的个人资料、外链与一些小工具。</p>
       <h2>联系 / 链接</h2>
       <ul>
         {home.socials.map((s) => <li><a href={s.url}>{s.label}</a></li>)}
       </ul>
       <h2>小工具（占位）</h2>
-      <p>配色生成器、中文排版检查、花园关系图谱…… 陆续上线。</p>
+      <p>配色生成器、中文排版检查、星图（站内双链关系图）…… 陆续上线。</p>
     </div>
   </main>
 </Base>
