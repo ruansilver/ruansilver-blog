@@ -2,6 +2,7 @@
 dist/
 .astro/
 .wrangler/
+.playwright-cli/
 
 # deps
 node_modules/

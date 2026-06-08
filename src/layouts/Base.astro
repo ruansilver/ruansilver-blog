@@ -103,6 +103,22 @@ const canonical = new URL(Astro.url.pathname, Astro.site ?? 'https://ruansilver.
       updIcons();
     }
 
+    // 视频 facade：点击封面注入真实 iframe（YouTube / Bilibili 通用；委托点击天然兼容 View Transitions）
+    function playEmbed(wrap: Element | null) {
+      if (!wrap || wrap.querySelector('iframe')) return;
+      const src = wrap.getAttribute('data-src');
+      if (!src) return;
+      const ifr = document.createElement('iframe');
+      ifr.src = src;
+      ifr.title = '视频播放器';
+      ifr.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      ifr.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share');
+      ifr.setAttribute('allowfullscreen', '');
+      wrap.innerHTML = '';
+      wrap.appendChild(ifr);
+      wrap.classList.add('embed-loaded');
+    }
+
     // 委托点击：主题 / 动效开关（兼容导航重渲染）
     document.addEventListener('click', (e) => {
       const el = e.target as Element;
@@ -119,6 +135,8 @@ const canonical = new URL(Astro.url.pathname, Astro.site ?? 'https://ruansilver.
         openSearch();
       } else if (el.closest && el.closest('[data-close]')) {
         closeSearch();
+      } else if (el.closest && el.closest('.embed-facade .embed-play')) {
+        playEmbed(el.closest('.embed-facade'));
       }
     });
 

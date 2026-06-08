@@ -189,10 +189,27 @@ body::after{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;opac
 .prose th{background:color-mix(in srgb,var(--ink) 8%,transparent);font-weight:700}
 .prose .embed{position:relative;aspect-ratio:16/9;border-radius:8px;overflow:hidden;border:1px solid var(--rule)}
 .prose .embed iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+/* 视频 facade（点击封面再加载）：默认占位卡 + 播放钮，点击注入真实 iframe（见 Base.astro playEmbed） */
+.prose .embed-facade{cursor:pointer;background:linear-gradient(135deg,#0c5a52,#04201d)}
+.prose .embed-bili{background:linear-gradient(135deg,#0a3a52,#04161d)}
+.prose .embed-facade .embed-play{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;background:transparent;cursor:pointer;display:grid;place-items:center}
+.prose .embed-poster{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.8) saturate(1.05)}
+.prose .embed-btn{position:relative;z-index:1;width:clamp(54px,9%,72px);aspect-ratio:1;border-radius:50%;background:color-mix(in srgb,var(--bg) 52%,transparent);border:2px solid var(--teal);display:grid;place-items:center;transition:transform .25s,background .25s,box-shadow .25s}
+.prose .embed-btn::after{content:"";width:0;height:0;border-style:solid;border-width:10px 0 10px 17px;border-color:transparent transparent transparent var(--teal);margin-left:5px;transition:border-color .25s}
+.prose .embed-facade:hover .embed-btn,.prose .embed-play:focus-visible .embed-btn{transform:scale(1.09);background:var(--teal);box-shadow:0 0 0 8px rgba(26,227,201,.16)}
+.prose .embed-facade:hover .embed-btn::after,.prose .embed-play:focus-visible .embed-btn::after{border-left-color:var(--bg)}
+.prose .embed-tag{position:absolute;left:12px;bottom:11px;z-index:1;font-size:.66rem;letter-spacing:.12em;color:var(--ink);background:color-mix(in srgb,var(--bg) 58%,transparent);padding:.22rem .5rem;border-radius:5px}
 /* Mermaid 图（客户端渲染；渲染前展示源码作降级） */
 .prose pre.mermaid{background:transparent;border:none;padding:.4rem 0;margin-inline:auto;text-align:center;font-family:var(--mono);font-size:.82rem;color:var(--soft);overflow:visible;white-space:pre-wrap}
 .prose pre.mermaid[data-rendered]{white-space:normal}
 .prose pre.mermaid svg{max-width:100%;height:auto;margin:0 auto}
+/* Shiki 代码高亮（markdoc.config 委托 @astrojs/markdoc/shiki，defaultColor:false 双主题）。
+   注意产物 pre 类名是 Astro 的 .astro-code（非 .shiki）；pre 上只有 --shiki-* 变量、无直接 color/bg，故由此供色。
+   默认深色用 --shiki-dark*，data-theme="light" 切到 --shiki-light*。框线/圆角/字体沿用上面的 .prose pre。 */
+.prose pre.astro-code{background-color:var(--shiki-dark-bg);color:var(--shiki-dark)}
+.prose pre.astro-code span{color:var(--shiki-dark)}
+:root[data-theme="light"] .prose pre.astro-code{background-color:var(--shiki-light-bg);color:var(--shiki-light)}
+:root[data-theme="light"] .prose pre.astro-code span{color:var(--shiki-light)}
 .toc{position:sticky;top:6rem;align-self:start;font-size:.85rem;max-height:80vh;overflow:auto}
 .toc-title{font-family:var(--mono);font-size:.72rem;letter-spacing:.16em;text-transform:uppercase;color:var(--soft);margin-bottom:.8rem;cursor:pointer;display:flex;justify-content:space-between}
 .toc ul{list-style:none;border-left:1px solid var(--rule)}

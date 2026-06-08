@@ -1,6 +1,7 @@
 ---
 // 由 Markdoc 标签 {% youtube id="..." start="90" /%} 渲染。
-// 隐私友好（youtube-nocookie）+ 懒加载；套用 global.css 既有的 .embed 16:9 容器。
+// Facade（点击封面再加载）：默认只放缩略图 + 播放钮，点击才注入 youtube-nocookie iframe（见 Base.astro 委托）。
+// 隐私友好：点击前只向 i.ytimg.com 取一张缩略图，不加载任何 YouTube 脚本；无 JS 时 <noscript> 直接给 iframe。
 interface Props {
   id: string;
   start?: string;
@@ -11,15 +12,25 @@ const raw = String(id ?? '').trim();
 const m = raw.match(/(?:youtu\.be\/|[?&]v=|embed\/|shorts\/)([\w-]{11})/);
 const vid = m ? m[1] : raw;
 const s = start ? String(start).replace(/\D/g, '') : '';
-const src = `https://www.youtube-nocookie.com/embed/${vid}${s ? `?start=${s}` : ''}`;
+// 点击后注入的 src（autoplay）；hqdefault 必定存在（比 maxres 稳），16:9 容器裁切。
+const playSrc = `https://www.youtube-nocookie.com/embed/${vid}?autoplay=1${s ? `&start=${s}` : ''}`;
+const noscriptSrc = `https://www.youtube-nocookie.com/embed/${vid}${s ? `?start=${s}` : ''}`;
+const poster = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
 ---
-<div class="embed" data-embed="youtube">
-  <iframe
-    src={src}
-    title="YouTube 视频播放器"
-    loading="lazy"
-    referrerpolicy="strict-origin-when-cross-origin"
-    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-    allowfullscreen
-  ></iframe>
+<div class="embed embed-facade" data-embed="youtube" data-src={playSrc}>
+  <button class="embed-play" type="button" aria-label="播放 YouTube 视频">
+    <img class="embed-poster" src={poster} alt="" loading="lazy" decoding="async" />
+    <span class="embed-btn" aria-hidden="true"></span>
+    <span class="embed-tag mono" aria-hidden="true">YouTube</span>
+  </button>
+  <noscript>
+    <iframe
+      src={noscriptSrc}
+      title="YouTube 视频播放器"
+      loading="lazy"
+      referrerpolicy="strict-origin-when-cross-origin"
+      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+      allowfullscreen
+    ></iframe>
+  </noscript>
 </div>

@@ -1,9 +1,11 @@
 import { Markdoc, defineMarkdocConfig, component, nodes } from '@astrojs/markdoc/config';
+import shiki from '@astrojs/markdoc/shiki';
 import { isInternalMd, resolveFromMap, WIKI_PATTERN } from './src/lib/wikilinks-util';
 
 // 正文增强。@astrojs/markdoc 会自动加载本文件（esbuild 打包，故可 import 上面的纯工具）。
 //  · 视频简写： {% youtube id="..." start="90" /%}  /  {% bilibili id="BV..." page="1" /%}
 //  · Mermaid：language=mermaid 的围栏 → <pre class="mermaid">，客户端脚本渲染（见 Base.astro）。
+//  · 代码高亮：其余围栏委托 @astrojs/markdoc/shiki（双主题，跟随 data-theme；见 getShikiFence）。
 //  · 双链（招牌簇）：[[目标]] / [[目标|显示]]（nodes.text）、内部 ./X.md（nodes.link）、
 //    后台「插入站内链接」写出的 {% wikilink %}（tags.wikilink）—— 三路都在 transform 里直接吐 <a>/<span>。
 //
@@ -20,6 +22,24 @@ function renderWiki(to, display, variables) {
     return new Markdoc.Tag('a', { class: 'wikilink', 'data-type': hit.type, href: hit.url }, display);
   }
   return new Markdoc.Tag('span', { class: 'wikilink broken', title: `未找到站内链接：${to}` }, display);
+}
+
+// 代码高亮：@astrojs/markdoc/shiki 是公开扩展（exports map 有 ./shiki），其 fence transform 为「异步」。
+// 我们不走 extends（避免与下面对 fence 的覆盖争合并优先级），而是懒加载它的 fence transform，
+// 在自己的 fence 里：mermaid 分支照旧 → 其余语言委托给 shiki。defaultColor:false 出双主题 CSS 变量，
+// 由 global.css 的 .astro-code 规则（默认深色，data-theme=light 切浅色）跟随站点明暗。未知语言等异常 → 兜底纯 <pre><code>。
+let _shikiFencePromise = null;
+function getShikiFence() {
+  // memo「promise」而非结果值：fence transform 可并发，若 memo 结果值会有竞态
+  // （多个并发调用都在首个 await 完成前看到 null → 各自 new 一个 highlighter）。memo promise 则只创建一次。
+  if (!_shikiFencePromise) {
+    _shikiFencePromise = shiki({
+      themes: { light: 'github-light', dark: 'github-dark-default' },
+      wrap: true,
+      defaultColor: false,
+    }).then((cfg) => cfg.nodes.fence);
+  }
+  return _shikiFencePromise;
 }
 
 export default defineMarkdocConfig({
@@ -57,10 +77,10 @@ export default defineMarkdocConfig({
     },
   },
   nodes: {
-    // 仅特殊处理 mermaid 围栏；其余代码块委托默认渲染，保持现有行为不变。
+    // mermaid 围栏 → 客户端渲染占位；其余代码块 → 委托 Shiki 高亮（异步）。
     fence: {
       attributes: nodes.fence.attributes,
-      transform(node, config) {
+      async transform(node, config) {
         const language =
           typeof node.attributes?.language === 'string' ? node.attributes.language.trim() : '';
         const content = String(node.attributes?.content ?? '');
@@ -69,11 +89,15 @@ export default defineMarkdocConfig({
           return new Markdoc.Tag('pre', { class: 'mermaid', 'data-pagefind-ignore': 'true' }, [content]);
         }
 
-        if (typeof nodes.fence.transform === 'function') {
-          return nodes.fence.transform(node, config);
+        // 委托官方 Shiki 扩展的 fence transform（只读 node.attributes）。
+        // 未知语言 / 高亮异常 → 退回纯 <pre><code>，不致命。
+        try {
+          const shikiFence = await getShikiFence();
+          return await shikiFence.transform(node, config);
+        } catch (e) {
+          const codeAttrs = language ? { class: `language-${language}`, 'data-language': language } : {};
+          return new Markdoc.Tag('pre', {}, [new Markdoc.Tag('code', codeAttrs, [content])]);
         }
-        const codeAttrs = language ? { class: `language-${language}`, 'data-language': language } : {};
-        return new Markdoc.Tag('pre', {}, [new Markdoc.Tag('code', codeAttrs, [content])]);
       },
     },
 

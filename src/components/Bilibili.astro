@@ -1,6 +1,7 @@
 ---
 // 由 Markdoc 标签 {% bilibili id="BV..." page="1" /%} 渲染。
-// 懒加载；套用 global.css 既有的 .embed 16:9 容器。
+// Facade（点击封面再加载）：默认只放品牌占位卡 + 播放钮，点击才注入 player.bilibili.com iframe（见 Base.astro 委托）。
+// 说明：B 站封面图有防盗链 + 跨域，静态站点拿不到可靠缩略图，故用电光风占位卡，不硬拉会 403 的图。
 interface Props {
   id: string;
   page?: string;
@@ -11,16 +12,23 @@ const raw = String(id ?? '').trim();
 const m = raw.match(/(BV[0-9A-Za-z]+)/);
 const bv = m ? m[1] : raw;
 const p = page && /^\d+$/.test(String(page).trim()) ? String(page).trim() : '1';
-const src = `https://player.bilibili.com/player.html?bvid=${bv}&page=${p}&high_quality=1&autoplay=0&danmaku=0`;
+const playSrc = `https://player.bilibili.com/player.html?bvid=${bv}&page=${p}&high_quality=1&autoplay=1&danmaku=0`;
+const noscriptSrc = `https://player.bilibili.com/player.html?bvid=${bv}&page=${p}&high_quality=1&autoplay=0&danmaku=0`;
 ---
-<div class="embed" data-embed="bilibili">
-  <iframe
-    src={src}
-    title="Bilibili 视频播放器"
-    loading="lazy"
-    referrerpolicy="strict-origin-when-cross-origin"
-    scrolling="no"
-    allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
-    allowfullscreen
-  ></iframe>
+<div class="embed embed-facade embed-bili" data-embed="bilibili" data-src={playSrc}>
+  <button class="embed-play" type="button" aria-label="播放 Bilibili 视频">
+    <span class="embed-btn" aria-hidden="true"></span>
+    <span class="embed-tag mono" aria-hidden="true">Bilibili</span>
+  </button>
+  <noscript>
+    <iframe
+      src={noscriptSrc}
+      title="Bilibili 视频播放器"
+      loading="lazy"
+      scrolling="no"
+      referrerpolicy="strict-origin-when-cross-origin"
+      allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+      allowfullscreen
+    ></iframe>
+  </noscript>
 </div>
