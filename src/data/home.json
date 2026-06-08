@@ -7,11 +7,11 @@
   "socials": [
     {
       "label": "GitHub",
-      "url": "https://github.com/"
+      "url": "https://github.com/ruansilver"
     },
     {
       "label": "邮件",
-      "url": "mailto:hello@ruansilver.com"
+      "url": "mailto:rxb@ruansilver.com"
     },
     {
       "label": "X",
@@ -20,6 +20,10 @@
     {
       "label": "RSS",
       "url": "/rss.xml"
+    },
+    {
+      "label": "Linuxdo",
+      "url": "https://linux.do/u/ruansilver/summary"
     }
   ],
   "meta": {
