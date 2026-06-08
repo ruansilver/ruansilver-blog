@@ -12,14 +12,14 @@ const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart
 ---
 <Base title={entry.data.title} path="/blog/" description={entry.data.description ?? entry.data.title}>
   <div class="progress" id="progress"></div>
-  <article class="article">
+  <article class="article" data-pagefind-body data-pagefind-meta="type:展示分析">
     <header class="article-head">
       <span class="ptag mono">{entry.data.category}{entry.data.tags.length ? ` · ${entry.data.tags.join(' / ')}` : ''}</span>
       <h1>{entry.data.title}</h1>
       <span class="pmeta">{fmt(entry.data.date)}{entry.data.updated ? ` · 更新 ${fmt(entry.data.updated)}` : ''}</span>
     </header>
     <div class="prose" id="prose"><Content /></div>
-    <aside class="toc" id="toc" hidden>
+    <aside class="toc" id="toc" hidden data-pagefind-ignore>
       <div class="toc-title" id="tocToggle">目录 / TOC <span aria-hidden="true">▾</span></div>
       <ul id="tocList"></ul>
     </aside>

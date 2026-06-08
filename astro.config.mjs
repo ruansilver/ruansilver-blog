@@ -14,7 +14,16 @@ const isBuild = process.argv.includes('build');
 export default defineConfig({
   site: 'https://ruansilver.com',
   output: 'static',
-  ...(isBuild ? { adapter: cloudflare({ imageService: 'compile' }) } : {}),
+  ...(isBuild
+    ? {
+        adapter: cloudflare({
+          imageService: 'compile',
+          // Pagefind 在 `astro build` 之后才写入 dist/pagefind/*，适配器生成 _routes.json 时看不到它们；
+          // 默认 include:["/*"] 会把这些路径路由到 SSR 函数 → 线上 404。显式排除，让 /pagefind/* 走静态 CDN。
+          routes: { extend: { exclude: [{ pattern: '/pagefind/*' }] } },
+        }),
+      }
+    : {}),
   integrations: [markdoc(), mdx(), sitemap(), react(), keystatic()],
   prefetch: { prefetchAll: true, defaultStrategy: 'viewport' },
   markdown: {

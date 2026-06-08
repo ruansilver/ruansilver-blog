@@ -61,10 +61,25 @@ const canonical = new URL(Astro.url.pathname, Astro.site ?? 'https://ruansilver.
     <span>© 2026 ruansilver</span>
   </footer>
 
+  <!-- 站内搜索弹层（Pagefind） -->
+  <div id="rs-search" class="rs-search" hidden>
+    <div class="rs-search-backdrop" data-close></div>
+    <div class="rs-search-panel" role="dialog" aria-modal="true" aria-label="站内搜索">
+      <div class="rs-search-bar">
+        <span class="rs-search-icon mono" aria-hidden="true">⌕</span>
+        <input id="rs-search-input" type="search" placeholder="搜索文章 / 随心…" autocomplete="off" spellcheck="false" aria-label="搜索关键词" />
+        <button class="rs-search-x icon-btn" data-close type="button" aria-label="关闭搜索">esc</button>
+      </div>
+      <div id="rs-search-results" class="rs-search-results" aria-live="polite"></div>
+      <div class="rs-search-foot mono" aria-hidden="true">Pagefind · 中文全文搜索</div>
+    </div>
+  </div>
+
   <script>
     const root = document.documentElement;
     const prefersReduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const fine = matchMedia('(pointer:fine)').matches;
+    let mermaidMod: any = null; // Mermaid 模块：仅首个含图页面懒加载
 
     let bgOn = true;
     try { if (localStorage.getItem('rs-fx') === 'off') bgOn = false; } catch (e) {}
@@ -80,6 +95,7 @@ const canonical = new URL(Astro.url.pathname, Astro.site ?? 'https://ruansilver.
       root.setAttribute('data-theme', v);
       try { localStorage.setItem('rs-theme', v); } catch (e) {}
       updIcons();
+      renderMermaid(); // 主题变了，重渲染图表配色
     }
     function applyFx() {
       const bg = document.getElementById('bg');
@@ -99,6 +115,74 @@ const canonical = new URL(Astro.url.pathname, Astro.site ?? 'https://ruansilver.
       } else if (el.closest && el.closest('#tocToggle')) {
         const t = document.getElementById('toc');
         if (t) t.classList.toggle('collapsed');
+      } else if (el.closest && el.closest('#searchBtn')) {
+        openSearch();
+      } else if (el.closest && el.closest('[data-close]')) {
+        closeSearch();
+      }
+    });
+
+    // ====== 站内搜索（Pagefind）：/ 打开，Esc 关闭；索引在构建后生成 ======
+    let pagefindLib: any = null, pfTimer: any = null, pfLoaded = false;
+    function openSearch() {
+      const m = document.getElementById('rs-search');
+      if (!m) return;
+      (m as HTMLElement).hidden = false;
+      const input = document.getElementById('rs-search-input') as HTMLInputElement | null;
+      if (input) { input.focus(); input.select(); }
+    }
+    function closeSearch() {
+      const m = document.getElementById('rs-search');
+      if (m) (m as HTMLElement).hidden = true;
+    }
+    async function ensurePagefind() {
+      if (pfLoaded) return pagefindLib;
+      pfLoaded = true;
+      try {
+        const p = '/pagefind/pagefind.js';
+        pagefindLib = await import(/* @vite-ignore */ p);
+        if (pagefindLib.init) await pagefindLib.init();
+      } catch (e) { pagefindLib = null; }
+      return pagefindLib;
+    }
+    async function runSearch(q: string) {
+      const box = document.getElementById('rs-search-results');
+      if (!box) return;
+      const query = q.trim();
+      if (!query) { box.innerHTML = ''; return; }
+      const pf = await ensurePagefind();
+      if (!pf) {
+        box.innerHTML = '<div class="rs-search-empty">搜索索引在网站构建后生成。<br/>本地预览请先 <code>npm run build</code>，再 <code>npx wrangler pages dev dist</code>。</div>';
+        return;
+      }
+      let search: any;
+      try { search = await pf.search(query); } catch (e) { box.innerHTML = ''; return; }
+      if (!search || !search.results.length) {
+        box.innerHTML = '<div class="rs-search-empty">没有找到「' + esc(query) + '」相关内容。</div>';
+        return;
+      }
+      const items = await Promise.all(search.results.slice(0, 8).map((r: any) => r.data()));
+      box.innerHTML = items.map((it: any) => {
+        const url = String(it.url || '#').replace(/index\.html$/, '');
+        const type = it.meta && it.meta.type ? `<span class="rs-type">${esc(it.meta.type)}</span>` : '';
+        const title = it.meta && it.meta.title ? esc(it.meta.title) : '(无标题)';
+        return `<a class="rs-result" href="${url}">${type}<h4>${title}</h4><p>${it.excerpt || ''}</p></a>`;
+      }).join('');
+    }
+    document.addEventListener('keydown', (e) => {
+      const m = document.getElementById('rs-search');
+      const open = !!m && !(m as HTMLElement).hidden;
+      const t = e.target as HTMLElement;
+      const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || (t as any).isContentEditable);
+      if (e.key === '/' && !open && !typing) { e.preventDefault(); openSearch(); }
+      else if (e.key === 'Escape' && open) { closeSearch(); }
+    });
+    document.addEventListener('input', (e) => {
+      const t = e.target as HTMLElement;
+      if (t && t.id === 'rs-search-input') {
+        clearTimeout(pfTimer);
+        const v = (t as HTMLInputElement).value;
+        pfTimer = setTimeout(() => runSearch(v), 180);
       }
     });
 
@@ -216,6 +300,34 @@ const canonical = new URL(Astro.url.pathname, Astro.site ?? 'https://ruansilver.
       ).join('');
     }
 
+    // Mermaid：markdoc.config 把 ```mermaid 围栏输出成 <pre class="mermaid">；
+    // 这里仅在含图页面从 CDN 懒加载 mermaid，主题跟随 data-theme，切主题会重渲染。
+    async function renderMermaid() {
+      const blocks = Array.from(document.querySelectorAll<HTMLElement>('pre.mermaid'));
+      if (!blocks.length) return;
+      try {
+        if (!mermaidMod) {
+          mermaidMod = (await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs')).default;
+        }
+        const dark = root.getAttribute('data-theme') === 'dark';
+        mermaidMod.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: dark ? 'dark' : 'neutral',
+          fontFamily: '"Noto Sans SC", system-ui, sans-serif',
+        });
+        for (const el of blocks) {
+          if (el.dataset.src == null) el.dataset.src = el.textContent || ''; // 首次记下源码，供重渲染
+          el.removeAttribute('data-processed');
+          el.textContent = el.dataset.src;
+        }
+        await mermaidMod.run({ nodes: blocks, suppressErrors: true });
+        blocks.forEach((el) => el.setAttribute('data-rendered', ''));
+      } catch (e) {
+        /* CDN 不可用 / 语法错误：保留源码文本，不致命 */
+      }
+    }
+
     function onPageLoad() {
       updIcons(); applyFx();
       progEl = document.getElementById('progress');
@@ -226,6 +338,7 @@ const canonical = new URL(Astro.url.pathname, Astro.site ?? 'https://ruansilver.
       onScroll();
       scanReveals();
       runLoader();
+      renderMermaid();
     }
     document.addEventListener('astro:page-load', onPageLoad);
     (window as any).__rsReady = true;

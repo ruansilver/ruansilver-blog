@@ -1,0 +1,26 @@
+---
+// 由 Markdoc 标签 {% bilibili id="BV..." page="1" /%} 渲染。
+// 懒加载；套用 global.css 既有的 .embed 16:9 容器。
+interface Props {
+  id: string;
+  page?: string;
+}
+const { id, page } = Astro.props;
+const raw = String(id ?? '').trim();
+// 容错：用户在后台填了完整链接也能提取 BV 号
+const m = raw.match(/(BV[0-9A-Za-z]+)/);
+const bv = m ? m[1] : raw;
+const p = page && /^\d+$/.test(String(page).trim()) ? String(page).trim() : '1';
+const src = `https://player.bilibili.com/player.html?bvid=${bv}&page=${p}&high_quality=1&autoplay=0&danmaku=0`;
+---
+<div class="embed" data-embed="bilibili">
+  <iframe
+    src={src}
+    title="Bilibili 视频播放器"
+    loading="lazy"
+    referrerpolicy="strict-origin-when-cross-origin"
+    scrolling="no"
+    allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+    allowfullscreen
+  ></iframe>
+</div>

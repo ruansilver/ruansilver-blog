@@ -1,4 +1,26 @@
 import { config, fields, collection, singleton } from '@keystatic/core';
+import { block } from '@keystatic/core/content-components';
+
+// 正文里可「插入」的视频内容块。components 的 key 即 Markdoc 标签名：
+// 后台编辑器点「插入 → YouTube / Bilibili」填 ID，存成 {% youtube id="..." /%} / {% bilibili id="..." /%}。
+// 渲染端在 markdoc.config.mjs 注册了同名标签 → src/components/{YouTube,Bilibili}.astro。
+// （key 必须与 markdoc.config 的标签名一致，否则正文里的标签会被编辑器当作未知标签。）
+const embedComponents = {
+  youtube: block({
+    label: 'YouTube 视频',
+    schema: {
+      id: fields.text({ label: '视频 ID 或链接', description: '粘贴 YouTube 链接或 11 位视频 ID' }),
+      start: fields.text({ label: '起始秒数（可选）' }),
+    },
+  }),
+  bilibili: block({
+    label: 'Bilibili 视频',
+    schema: {
+      id: fields.text({ label: 'BV 号或链接', description: '粘贴 B 站链接或 BV 号' }),
+      page: fields.text({ label: '分 P（可选，默认 1）' }),
+    },
+  }),
+};
 
 export default config({
   // 本地开发用 local（直接写文件，无需登录）；线上用 GitHub 模式（GitHub 账号登录、提交到仓库）。
@@ -37,7 +59,7 @@ export default config({
         updated: fields.date({ label: '更新日期（可选）' }),
         series: fields.text({ label: '系列（可选）' }),
         draft: fields.checkbox({ label: '草稿（不发布）', defaultValue: false }),
-        content: fields.markdoc({ label: '正文' }),
+        content: fields.markdoc({ label: '正文', components: embedComponents }),
       },
     }),
 
@@ -59,7 +81,7 @@ export default config({
           label: '标签', itemLabel: (p) => p.value || '标签',
         }),
         draft: fields.checkbox({ label: '草稿', defaultValue: false }),
-        content: fields.markdoc({ label: '正文' }),
+        content: fields.markdoc({ label: '正文', components: embedComponents }),
       },
     }),
   },

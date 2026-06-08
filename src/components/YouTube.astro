@@ -1,0 +1,25 @@
+---
+// 由 Markdoc 标签 {% youtube id="..." start="90" /%} 渲染。
+// 隐私友好（youtube-nocookie）+ 懒加载；套用 global.css 既有的 .embed 16:9 容器。
+interface Props {
+  id: string;
+  start?: string;
+}
+const { id, start } = Astro.props;
+const raw = String(id ?? '').trim();
+// 容错：用户在后台填了完整链接也能提取 11 位视频 ID
+const m = raw.match(/(?:youtu\.be\/|[?&]v=|embed\/|shorts\/)([\w-]{11})/);
+const vid = m ? m[1] : raw;
+const s = start ? String(start).replace(/\D/g, '') : '';
+const src = `https://www.youtube-nocookie.com/embed/${vid}${s ? `?start=${s}` : ''}`;
+---
+<div class="embed" data-embed="youtube">
+  <iframe
+    src={src}
+    title="YouTube 视频播放器"
+    loading="lazy"
+    referrerpolicy="strict-origin-when-cross-origin"
+    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+    allowfullscreen
+  ></iframe>
+</div>
