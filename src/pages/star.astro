@@ -1,0 +1,158 @@
+---
+import Base from '../layouts/Base.astro';
+import { getIndex } from '../lib/wikilinks';
+
+const idx = await getIndex();
+const { nodes, edges } = idx.graph();
+const posts = nodes.filter((n) => n.type === 'post');
+const notes = nodes.filter((n) => n.type === 'note');
+const graphData = JSON.stringify({ nodes, edges });
+
+// 列表兜底用：每个节点的出链/入链（去重的相关条目）
+const related = (id: string) => {
+  const seen = new Set<string>();
+  return [...idx.outlinks(id), ...idx.backlinks(id)].filter((e) => (seen.has(e.id) ? false : seen.add(e.id)));
+};
+const deg = (id: string) => ({ out: idx.outlinks(id).length, back: idx.backlinks(id).length });
+---
+<Base title="星图" path="/star/" description="星图 —— 站内文章与随心的关系网络（双链生长成的知识星图）">
+  <main class="section star-page">
+    <div class="section-head reveal"><span class="idx mono">✦</span><h1>星图 / STAR MAP</h1><span class="line"></span></div>
+    <p class="star-meta mono">
+      节点 {nodes.length} · 链接 {edges.length}
+      {edges.length === 0 && <span> · 网络刚开始生长——在正文写下 [[双链]]，星图会自己连起来</span>}
+    </p>
+
+    <!-- 力导向关系图：增强层，无障碍由下方列表承担 -->
+    <figure class="starmap-wrap" aria-hidden="true">
+      <div id="starmap"></div>
+      <figcaption class="mono">点击节点进入 · 悬停看标题</figcaption>
+    </figure>
+    <script type="application/json" id="star-data" set:html={graphData} is:inline></script>
+
+    <!-- 列表兜底：始终存在，无 JS / 低端机 / 冷启动 / SEO / 无障碍均可用 -->
+    <section class="star-list">
+      <div class="star-group reveal">
+        <div class="col-head"><span class="ix mono">01</span><h2>展示分析</h2></div>
+        <ul>
+          {posts.map((n) => {
+            const d = deg(n.id); const rel = related(n.id);
+            return (
+              <li>
+                <a class="star-item" href={n.url}><span class="dot post"></span>{n.title}</a>
+                <span class="star-deg mono">链出 {d.out} · 链入 {d.back}</span>
+                {rel.length > 0 && (
+                  <span class="star-conn">{rel.map((e) => <a href={e.url}>{e.title}</a>)}</span>
+                )}
+              </li>
+            );
+          })}
+          {posts.length === 0 && <li class="bio">还没有展示分析。</li>}
+        </ul>
+      </div>
+      <div class="star-group reveal">
+        <div class="col-head"><span class="ix mono">02</span><h2>随心</h2></div>
+        <ul>
+          {notes.map((n) => {
+            const d = deg(n.id); const rel = related(n.id);
+            return (
+              <li>
+                <a class="star-item" href={n.url}><span class="dot note"></span>{n.title}</a>
+                <span class="star-deg mono">链出 {d.out} · 链入 {d.back}</span>
+                {rel.length > 0 && (
+                  <span class="star-conn">{rel.map((e) => <a href={e.url}>{e.title}</a>)}</span>
+                )}
+              </li>
+            );
+          })}
+          {notes.length === 0 && <li class="bio">还没有随心记录。</li>}
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // 星图力导向渲染：页面内脚本，不进 Base.astro（避免与搜索/Mermaid/视差抢 astro:page-load）。
+    // 仿 Base 的 mermaid 懒加载：仅本页、按需从 CDN 拉 d3-force。配色交给 CSS 变量 → 自动跟随明暗主题。
+    function initStarmap() {
+      const host = document.getElementById('starmap');
+      if (!host || host.dataset.ready) return;
+      const dataEl = document.getElementById('star-data');
+      if (!dataEl) return;
+      let data: any;
+      try { data = JSON.parse(dataEl.textContent || '{}'); } catch (e) { return; }
+      const nodes = (data.nodes || []).map((n: any) => ({ ...n }));
+      const links = (data.edges || []).map((e: any) => ({ ...e }));
+      if (!nodes.length) return;
+      host.dataset.ready = '1';
+
+      const W = 820, H = 560;
+      const NS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      svg.setAttribute('class', 'starmap-svg');
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', `关系图：${nodes.length} 个节点，${links.length} 条链接`);
+      const gEdges = document.createElementNS(NS, 'g');
+      const gNodes = document.createElementNS(NS, 'g');
+      svg.appendChild(gEdges); svg.appendChild(gNodes); host.appendChild(svg);
+
+      const lineEls = links.map(() => {
+        const ln = document.createElementNS(NS, 'line');
+        ln.setAttribute('class', 'star-edge'); gEdges.appendChild(ln); return ln;
+      });
+      const radius = (n: any) => 7 + Math.min(n.degree || 0, 6) * 2.5;
+      const nodeEls = nodes.map((n: any) => {
+        const g = document.createElementNS(NS, 'g');
+        g.setAttribute('class', `star-node ${n.type}`);
+        g.setAttribute('tabindex', '0'); g.setAttribute('role', 'link'); g.setAttribute('aria-label', n.title);
+        const c = document.createElementNS(NS, 'circle'); c.setAttribute('r', String(radius(n)));
+        const t = document.createElementNS(NS, 'text'); t.setAttribute('class', 'star-label');
+        t.setAttribute('x', String(radius(n) + 5)); t.setAttribute('y', '4');
+        t.textContent = n.title && n.title.length > 14 ? n.title.slice(0, 13) + '…' : n.title;
+        g.appendChild(c); g.appendChild(t);
+        const go = () => { window.location.href = n.url; };
+        g.addEventListener('click', go);
+        g.addEventListener('keydown', (e: any) => { if (e.key === 'Enter') go(); });
+        g.addEventListener('pointerenter', () => g.classList.add('hover'));
+        g.addEventListener('pointerleave', () => g.classList.remove('hover'));
+        gNodes.appendChild(g); return { g, n };
+      });
+
+      const paint = () => {
+        links.forEach((l: any, i: number) => {
+          const s = l.source, t = l.target;
+          if (s == null || t == null || typeof s !== 'object' || typeof t !== 'object') return;
+          lineEls[i].setAttribute('x1', s.x); lineEls[i].setAttribute('y1', s.y);
+          lineEls[i].setAttribute('x2', t.x); lineEls[i].setAttribute('y2', t.y);
+        });
+        nodeEls.forEach(({ g, n }: any) => g.setAttribute('transform', `translate(${n.x},${n.y})`));
+      };
+      const ringLayout = () => {
+        const R = Math.min(W, H) * 0.32, cx = W / 2, cy = H / 2;
+        nodes.forEach((n: any, i: number) => {
+          const a = (i / Math.max(nodes.length, 1)) * Math.PI * 2;
+          n.x = cx + R * Math.cos(a); n.y = cy + R * Math.sin(a);
+        });
+      };
+      // 初始撒在中心附近，避免首帧乱跳
+      nodes.forEach((n: any) => { n.x = W / 2 + (Math.random() - 0.5) * 60; n.y = H / 2 + (Math.random() - 0.5) * 60; });
+
+      const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      (async () => {
+        let d3: any;
+        try { d3 = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/d3-force@3/+esm'); }
+        catch (e) { ringLayout(); paint(); return; }
+        const sim = d3.forceSimulation(nodes)
+          .force('charge', d3.forceManyBody().strength(-260))
+          .force('link', d3.forceLink(links).id((d: any) => d.id).distance(90))
+          .force('center', d3.forceCenter(W / 2, H / 2))
+          .force('collide', d3.forceCollide().radius((d: any) => radius(d) + 8));
+        if (reduce) { sim.stop(); for (let i = 0; i < 240; i++) sim.tick(); paint(); }
+        else { sim.alphaDecay(0.045); sim.on('tick', paint); }
+      })();
+    }
+    initStarmap();
+    document.addEventListener('astro:page-load', initStarmap);
+  </script>
+</Base>

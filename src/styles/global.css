@@ -217,6 +217,36 @@ body::after{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;opac
 .backlink .bl-type{font-size:.64rem;letter-spacing:.1em;color:var(--yellow);flex:none}
 .backlink .bl-title{font-family:var(--serif);font-size:1.02rem}
 
+/* ====== 星图（关系页） ====== */
+.star-page .star-meta{color:var(--soft);margin:-1.2rem 0 1.8rem;font-size:.82rem;line-height:1.6}
+.starmap-wrap{position:relative;border:1px solid var(--rule);border-radius:12px;overflow:hidden;margin-bottom:2.8rem;
+  background:radial-gradient(120% 90% at 50% 30%,color-mix(in srgb,var(--teal) 6%,transparent),transparent 70%)}
+#starmap{width:100%;aspect-ratio:820/560}
+.starmap-svg{width:100%;height:100%;display:block}
+.star-edge{stroke:var(--rule);stroke-width:1.2}
+.star-node{cursor:pointer}
+.star-node circle{stroke:var(--bg);stroke-width:2;transition:filter .2s}
+.star-node.post circle{fill:var(--teal)}
+.star-node.note circle{fill:var(--yellow)}
+.star-node .star-label{fill:var(--soft);font-family:var(--mono);font-size:11px;opacity:0;transition:opacity .2s;pointer-events:none}
+.star-node.hover .star-label,.star-node:focus-visible .star-label{opacity:1;fill:var(--ink)}
+.star-node.hover circle,.star-node:focus-visible circle{filter:drop-shadow(0 0 7px var(--teal))}
+.starmap-wrap figcaption{position:absolute;right:.9rem;bottom:.6rem;font-size:.62rem;letter-spacing:.1em;color:var(--soft);pointer-events:none}
+.star-list{display:grid;grid-template-columns:1fr 1fr;gap:clamp(1.6rem,4vw,3.2rem)}
+.star-group h2{font-family:var(--disp);font-weight:800;font-size:1.2rem}
+.star-group ul{list-style:none;margin-top:1rem}
+.star-group li{padding:.75rem 0;border-top:1px solid var(--rule)}
+.star-group li:first-child{border-top:none}
+.star-item{font-family:var(--serif);font-size:1.06rem;display:inline-flex;align-items:center;gap:.5rem;transition:color .2s}
+.star-item:hover{color:var(--teal)}
+.star-item .dot{width:8px;height:8px;border-radius:50%;flex:none}
+.star-item .dot.post{background:var(--teal)}.star-item .dot.note{background:var(--yellow)}
+.star-deg{font-size:.7rem;color:var(--soft);margin-left:.9rem}
+.star-conn{display:flex;flex-wrap:wrap;gap:.2rem .9rem;margin-top:.35rem;font-size:.82rem}
+.star-conn a{color:var(--soft);border-bottom:1px dashed var(--rule);transition:color .2s}
+.star-conn a:hover{color:var(--teal)}
+@media(max-width:680px){.star-list{grid-template-columns:1fr}}
+
 /* ====== 页脚 ====== */
 .foot{position:relative;z-index:3;max-width:var(--maxw);margin:0 auto;padding:2.4rem var(--pad) 4rem;border-top:2px solid var(--rule);
   display:flex;justify-content:space-between;flex-wrap:wrap;gap:1rem;font-size:.8rem;color:var(--soft);font-family:var(--mono)}
