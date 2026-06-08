@@ -1,10 +1,12 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
+import { getIndex } from '../../lib/wikilinks';
 
 const notes = (await getCollection('notes', ({ data }) => !data.draft))
   .sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
 const items = await Promise.all(notes.map(async (n) => ({ n, Content: (await render(n)).Content })));
+const idx = await getIndex();
 const fmt = (d: Date) => `${d.getFullYear()} / ${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
 ---
 <Base title="随心" path="/notes/" description="随心记录 —— 朋友圈 / 微博式图文动态">
@@ -14,7 +16,7 @@ const fmt = (d: Date) => `${d.getFullYear()} / ${String(d.getMonth() + 1).padSta
       <article class="note reveal" style="padding:1.6rem 0">
         <span class="when">{fmt(n.data.date)}</span>
         {n.data.title && <p style="font-size:1.2rem;font-weight:700">{n.data.title}</p>}
-        <div class="prose" style="font-size:1rem"><Content /></div>
+        <div class="prose" style="font-size:1rem"><Content wikiResolve={idx.map} /></div>
         {n.data.images.length > 0 && (
           <div class={n.data.images.length === 1 ? 'shots one' : 'shots'} style="margin-top:.8rem;max-width:420px">
             {n.data.images.map((src) => <span class="ph" style={`background-image:url(${src})`}></span>)}

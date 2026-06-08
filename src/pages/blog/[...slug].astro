@@ -1,6 +1,7 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
+import { getIndex } from '../../lib/wikilinks';
 
 export async function getStaticPaths() {
   const posts = await getCollection('posts', ({ data }) => !data.draft);
@@ -8,6 +9,8 @@ export async function getStaticPaths() {
 }
 const { entry } = Astro.props;
 const { Content } = await render(entry);
+const idx = await getIndex();
+const backlinks = idx.backlinks(entry.id);
 const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 ---
 <Base title={entry.data.title} path="/blog/" description={entry.data.description ?? entry.data.title}>
@@ -18,10 +21,25 @@ const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart
       <h1>{entry.data.title}</h1>
       <span class="pmeta">{fmt(entry.data.date)}{entry.data.updated ? ` · 更新 ${fmt(entry.data.updated)}` : ''}</span>
     </header>
-    <div class="prose" id="prose"><Content /></div>
+    <div class="prose" id="prose"><Content wikiResolve={idx.map} /></div>
     <aside class="toc" id="toc" hidden data-pagefind-ignore>
       <div class="toc-title" id="tocToggle">目录 / TOC <span aria-hidden="true">▾</span></div>
       <ul id="tocList"></ul>
     </aside>
+    {backlinks.length > 0 && (
+      <section class="backlinks" data-pagefind-ignore>
+        <h2 class="backlinks-title mono">链入 · BACKLINKS</h2>
+        <ul class="backlinks-list">
+          {backlinks.map((b) => (
+            <li>
+              <a class="backlink" href={b.url}>
+                <span class="bl-type mono">{b.type === 'post' ? '展示分析' : '随心'}</span>
+                <span class="bl-title">{b.title}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
   </article>
 </Base>

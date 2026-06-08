@@ -1,5 +1,5 @@
 import { config, fields, collection, singleton } from '@keystatic/core';
-import { block } from '@keystatic/core/content-components';
+import { block, inline } from '@keystatic/core/content-components';
 
 // 正文里可「插入」的视频内容块。components 的 key 即 Markdoc 标签名：
 // 后台编辑器点「插入 → YouTube / Bilibili」填 ID，存成 {% youtube id="..." /%} / {% bilibili id="..." /%}。
@@ -18,6 +18,17 @@ const embedComponents = {
     schema: {
       id: fields.text({ label: 'BV 号或链接', description: '粘贴 B 站链接或 BV 号' }),
       page: fields.text({ label: '分 P（可选，默认 1）' }),
+    },
+  }),
+  // 站内链接（招牌簇）：从现有博客文章里选，写出 {% wikilink to="slug" label="..." /%}。
+  // 链随心、或想随手链可在正文直接打 [[标题]]——渲染端（markdoc.config）两路统一解析。
+  // key 必须 = markdoc.config 里的标签名 wikilink。
+  wikilink: inline({
+    label: '站内链接',
+    description: '链接到本站一篇博客文章；链随心或想直接打，可在正文用 [[标题]]',
+    schema: {
+      to: fields.relationship({ label: '链接到（博客文章）', collection: 'posts' }),
+      label: fields.text({ label: '显示文字（可选）' }),
     },
   }),
 };
