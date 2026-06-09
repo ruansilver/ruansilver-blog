@@ -13,14 +13,14 @@ draft: false
 
 查资料才知道，原来claude code 在使用webfetch 抓取目标网站之前，会调用自己的安全认证，我的网络环境被 `claude.ai` 墙掉了，这个预检查就会 失败，即时目标网站是可访问的！
 
-![](QQ20260609-091103.png)
+![](./claudecode-webfetch/content/QQ20260609-091103.png)
 
 ## 解决方案：
 
 在.claude/settings.json当中配置  `"skipWebFetchPreFlight": true`  即可跳过预检查！
 
-![](QQ20260609-091606.png)
+![](./claudecode-webfetch/content/QQ20260609-091606.png)
 
 添加之后记得重启！重试就成功了！
 
-![](QQ20260609-093629.png)
+![](./claudecode-webfetch/content/QQ20260609-093629.png)
