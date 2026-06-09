@@ -12,8 +12,26 @@ const { Content } = await render(entry);
 const idx = await getIndex();
 const backlinks = idx.backlinks(entry.id);
 const fmt = (d: Date) => `${d.getFullYear()} / ${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
+const noteSnippet = (entry.body ?? '').replace(/[#>*`_\-\[\]!()]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+const noteTitle = entry.data.title ?? '随心';
+const noteDesc = entry.data.title ?? (noteSnippet || '随心记录');
 ---
-<Base title={entry.data.title ?? '随心'} path="/notes/" description={entry.data.title ?? '随心记录'}>
+<Base
+  title={noteTitle}
+  path="/notes/"
+  description={noteDesc}
+  ogType="article"
+  articleType="SocialMediaPosting"
+  publishedTime={entry.data.date}
+  modifiedTime={entry.data.date}
+  tags={entry.data.tags}
+  section="随心"
+  breadcrumbs={[
+    { name: '首页', url: '/' },
+    { name: '随心', url: '/notes/' },
+    { name: noteTitle, url: `/notes/${entry.id}/` },
+  ]}
+>
   <main class="section" style="max-width:680px" data-pagefind-body data-pagefind-meta="type:随心">
     <a class="more" href="/notes/" style="display:inline-block;margin-bottom:1.4rem" data-pagefind-ignore>← 随心时间线</a>
     <div><span class="when mono">{fmt(entry.data.date)}</span></div>

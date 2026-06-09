@@ -9,7 +9,7 @@ const items = await Promise.all(notes.map(async (n) => ({ n, Content: (await ren
 const idx = await getIndex();
 const fmt = (d: Date) => `${d.getFullYear()} / ${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
 ---
-<Base title="随心" path="/notes/" description="随心记录 —— 朋友圈 / 微博式图文动态">
+<Base title="随心" path="/notes/" description="随心记录 —— 朋友圈 / 微博式图文动态" breadcrumbs={[{ name: '首页', url: '/' }, { name: '随心', url: '/notes/' }]}>
   <main class="section" style="max-width:740px">
     <div class="section-head reveal"><span class="idx mono">02</span><h1>随心 / 时间线</h1><span class="line"></span></div>
     {items.map(({ n, Content }) => (

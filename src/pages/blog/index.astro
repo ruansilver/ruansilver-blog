@@ -6,7 +6,7 @@ const posts = (await getCollection('posts', ({ data }) => !data.draft))
   .sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
 const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 ---
-<Base title="博客" path="/blog/" description="展示分析 —— 深度长文与系统记录">
+<Base title="博客" path="/blog/" description="展示分析 —— 深度长文与系统记录" breadcrumbs={[{ name: '首页', url: '/' }, { name: '博客', url: '/blog/' }]}>
   <main class="section">
     <div class="section-head reveal"><span class="idx mono">01</span><h1>博客 / 展示分析</h1><span class="line"></span></div>
     <div class="cardgrid">

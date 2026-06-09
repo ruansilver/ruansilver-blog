@@ -2,7 +2,7 @@
 import Base from '../layouts/Base.astro';
 import home from '../data/home.json';
 ---
-<Base title="关于" path="/about/" description="关于 ruansilver">
+<Base title="关于" path="/about/" description="关于 ruansilver" breadcrumbs={[{ name: '首页', url: '/' }, { name: '关于', url: '/about/' }]}>
   <main class="section" style="max-width:760px">
     <div class="section-head reveal"><span class="idx mono">03</span><h1>关于 / About</h1><span class="line"></span></div>
     <div class="prose reveal">
