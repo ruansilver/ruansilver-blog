@@ -1,0 +1,86 @@
+---
+title: opencode接入cc的记录
+category: 技术问题
+tags:
+  - AI
+  - Claude code
+cover: /img/covers/opencode-cc/cover.jpg
+date: 2026-06-09
+draft: false
+---
+# Opencode 接入cc的记录
+
+最近opencode把go套餐提升三倍额度了，换算就是12倍用量，kimi的199套餐差不多是13倍，但是go是35起售，价格非常低啊，kimi想要高倍率只能买199以上的套餐，30元的go和199的kimi性价比差不多而且起售价更低而且能用其他模型！而且甚至最近搞活动邀请送50刀
+
+![](/img/content/opencode-cc/QQ20260609-190852.png)
+
+我主要是用ds，这里给各位算算啊：
+
+> v4pro新的价格2.5折大概是原价的4倍额度，5刀当20刀用。
+> 
+> go的计费是12倍额度，60刀。
+> 
+> 如果go用的是pro原价计费的话go大概是v4pro官方额度的3倍量。
+
+这个起售价对于小用量的国产模型很舒服了，最近刚好也不怎么写代码了，写文档方面国产模型以及足够了，于是下单了一个opencode go 订阅来试试。习惯于使用claude code，所以想都没想直接就导入cc了，但是没想到不是那么顺利！
+
+直接导入cc会报错
+
+```txt
+
+There's an issue with the selected model (deepseek-v4-pro). It may not exist or you may not have access to it. Run /model to pick a different model.
+```
+
+查了下gpt说是，opencode go 的ds不支持anthropic message，似乎minimax是支持的。
+
+而且不支持openai 的 response。
+
+然后我说好吧，那就chat completion 格式，配置好了之后，报错：
+
+```txt
+There's an issue with the selected model (deepseek-v4-pro[1M][1m]). It may not exist or you may not have access to it.
+```
+
+我看似乎是cc switch这边给它覆盖了1m上下文标签导致的问题
+
+![](/img/content/opencode-cc/ScreenShot_2026-06-09_190644_837.png)
+
+于是干脆取消了所有的1m声明，但是，依旧报错：
+
+```txt
+There's an issue with the selected model (deepseek-v4-pro[1m]). It may not exist or you may not have access to it.
+```
+
+似乎问题没有这么简单。于是索性上去查资料看了看！
+
+有说是：是因为ClaudeCode的版本太新了，DeepSeek不兼容导致的！
+
+## 第一种解决方案：
+
+按照文档提供的url和模型id，可以接入到自己的newapi或者CPA，因为api没有提供/model拉取，**所以得自己手动添加模型id**。以newapi为例,按下面的这个复制粘贴到对应的框就行：
+
+```txt
+url: https://opencode.ai/zen/go
+```
+
+这里填一下，然后路由请求这个模型就行：
+
+![](/img/content/opencode-cc/QQ20260609-191317.png)\
+\
+然后我是继续把newapi套娃到ccswitch，可以自己快速切换常用的配置啥的。
+
+## 第二种解决方案
+
+在cc当中开启路由：
+
+![](/img/content/opencode-cc/QQ20260609-191508.png)
+
+然后勾选开启即可
+
+![](/img/content/opencode-cc/ScreenShot_2026-06-09_191539_718.png)
+
+\***
+
+这两种方式，最后都能调用成功！这是在vscode的插件当中的效果！
+
+![](/img/content/opencode-cc/ScreenShot_2026-06-09_191738_721.png)\
