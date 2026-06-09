@@ -257,7 +257,7 @@ body::after{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;opac
 .star-item{font-family:var(--serif);font-size:1.06rem;display:inline-flex;align-items:center;gap:.5rem;transition:color .2s}
 .star-item:hover{color:var(--teal)}
 .star-item .dot{width:8px;height:8px;border-radius:50%;flex:none}
-.star-item .dot.post{background:var(--teal)}.star-item .dot.note{background:var(--yellow)}
+.star-item .dot.kind-post{background:var(--teal)}.star-item .dot.kind-note{background:var(--yellow)}
 .star-deg{font-size:.7rem;color:var(--soft);margin-left:.9rem}
 .star-conn{display:flex;flex-wrap:wrap;gap:.2rem .9rem;margin-top:.35rem;font-size:.82rem}
 .star-conn a{color:var(--soft);border-bottom:1px dashed var(--rule);transition:color .2s}

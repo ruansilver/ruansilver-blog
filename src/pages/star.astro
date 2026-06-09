@@ -39,7 +39,7 @@ const deg = (id: string) => ({ out: idx.outlinks(id).length, back: idx.backlinks
             const d = deg(n.id); const rel = related(n.id);
             return (
               <li>
-                <a class="star-item" href={n.url}><span class="dot post"></span>{n.title}</a>
+                <a class="star-item" href={n.url}><span class="dot kind-post"></span>{n.title}</a>
                 <span class="star-deg mono">链出 {d.out} · 链入 {d.back}</span>
                 {rel.length > 0 && (
                   <span class="star-conn">{rel.map((e) => <a href={e.url}>{e.title}</a>)}</span>
@@ -57,7 +57,7 @@ const deg = (id: string) => ({ out: idx.outlinks(id).length, back: idx.backlinks
             const d = deg(n.id); const rel = related(n.id);
             return (
               <li>
-                <a class="star-item" href={n.url}><span class="dot note"></span>{n.title}</a>
+                <a class="star-item" href={n.url}><span class="dot kind-note"></span>{n.title}</a>
                 <span class="star-deg mono">链出 {d.out} · 链入 {d.back}</span>
                 {rel.length > 0 && (
                   <span class="star-conn">{rel.map((e) => <a href={e.url}>{e.title}</a>)}</span>
