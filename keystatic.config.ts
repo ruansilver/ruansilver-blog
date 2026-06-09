@@ -70,7 +70,13 @@ export default config({
         updated: fields.date({ label: '更新日期（可选）' }),
         series: fields.text({ label: '系列（可选）' }),
         draft: fields.checkbox({ label: '草稿（不发布）', defaultValue: false }),
-        content: fields.markdoc({ label: '正文', components: embedComponents }),
+        content: fields.markdoc({
+          label: '正文',
+          components: embedComponents,
+          // 正文内嵌图：存到 public 下、用 /img 绝对路径引用（与封面一致）。
+          // 绝对路径不经 Astro 的 emitOptimizedImages，构建不会因断图而崩（断了只 404，不中止）。
+          options: { image: { directory: 'public/img/content', publicPath: '/img/content/' } },
+        }),
       },
     }),
 
@@ -92,7 +98,13 @@ export default config({
           label: '标签', itemLabel: (p) => p.value || '标签',
         }),
         draft: fields.checkbox({ label: '草稿', defaultValue: false }),
-        content: fields.markdoc({ label: '正文', components: embedComponents }),
+        content: fields.markdoc({
+          label: '正文',
+          components: embedComponents,
+          // 正文内嵌图：存到 public 下、用 /img 绝对路径引用（与封面一致）。
+          // 绝对路径不经 Astro 的 emitOptimizedImages，构建不会因断图而崩（断了只 404，不中止）。
+          options: { image: { directory: 'public/img/content', publicPath: '/img/content/' } },
+        }),
       },
     }),
   },
