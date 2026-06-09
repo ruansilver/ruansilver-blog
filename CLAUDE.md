@@ -1,0 +1,101 @@
+# ruansilver · 数字星球 — 开发指南
+
+> Claude（或任何接手者）进入本目录请**先读这一份**。这里是「快速上手 + 红线清单 + 工作流」。
+> 完整需求/架构/演进历史见 **`docs/需求文档.md`**（活文档）；后台（发文/改首页）使用见 **`docs/后台上手指南.md`**。
+
+---
+
+## 1. 项目快照
+
+- **是什么**：阮银的个人「**数字星球**」——以创意主页为门面的个人数字花园（博客 + 随心 + 关于 + 星图）。**已上线**。
+- **线上**：https://ruansilver.com ｜ 后台 https://ruansilver.com/keystatic ｜ 星图 https://ruansilver.com/star
+- **仓库**：github.com/ruansilver/ruansilver（SSH，push `main`）
+- **托管**：Cloudflare Pages（项目名 `ruansilver`）；**push `main` → 自动构建部署**（约 1–2 分钟）。自定义域 ruansilver.com。
+- **品牌语言**：杂志/编辑设计感 × 电光质感；默认深色；电光蓝绿 `#1AE3C9` × 亮黄 `#FFE14D`。
+
+## 2. 技术栈
+
+Astro 5（`output:'static'`）· **Keystatic** CMS（GitHub 登录后台）· **Markdoc** 正文引擎 · Pagefind 中文搜索 · CSS 合成层动效 · 构建期 **satori + sharp** 生成 OG 分享图 · Cloudflare Pages（站点）+ 适配器（仅 `/keystatic` 函数）。
+
+## 3. 仓库地图
+
+```
+src/
+  pages/        路由：index, about, star, blog/[...slug], notes/[...slug], blog|notes/index,
+                rss.xml.js, og/default.png.ts, og/post/[...slug].png.ts
+  layouts/Base.astro   全站 <head>（SEO/OG/JSON-LD 单一来源）+ 全局脚本（主题/搜索/视频facade/TOC/动效）
+  components/   Nav, Bg, Cursor, YouTube, Bilibili
+  lib/          wikilinks.ts（双链/反链/星图，建表 memo）, wikilinks-util.ts（纯工具，可进 markdoc bundle）,
+                og/render.ts（OG 卡渲染：satori→sharp）
+  content/      posts/（展示分析·长文 .mdoc）, notes/（随心·图文 .mdoc）
+  content.config.ts   两个集合的 frontmatter schema
+  data/home.json      首页设置（singleton；头像/用户名/签名/社交/元信息）
+  styles/global.css   设计令牌 + 全部样式（含 .astro-code 双主题供色、.embed、.wikilink、OG 无关）
+  config/site.ts      站点标题/描述/作者/导航
+  assets/og-fonts/    OG 卡字体（Noto Sans SC 700 子集 2.2MB + IBM Plex Mono；仅构建期 fs 读、不发浏览器）
+public/img/     covers/<slug>/、notes/<slug>/、content/<slug>/（正文内嵌图）、avatar.jpg
+scripts/check-content.mjs   内容守卫（build 第一步）
+docs/           需求文档.md（活文档）、后台上手指南.md、需求整理.md（原始草稿·存档）、home-prototype.html（设计原型）
+根配置          astro.config.mjs / keystatic.config.ts / markdoc.config.mjs / wrangler.jsonc / tsconfig / package.json / .nvmrc
+```
+
+## 4. ⚠️ 关键红线（没有充分理由别推翻——每条都踩过坑）
+
+- **正文用 Markdoc 不是 MDX**：MDX 把粘贴的富文本/AI 长文当 JSX 解析会崩。`@astrojs/markdoc` 锁 `<1`（1.x 需 Astro 6）。
+- **Cloudflare 适配器仅构建期启用**（`astro.config` 里 `process.argv.includes('build')`）：dev 保持纯 Node，否则 Keystatic 本地模式 fs 失效。
+- **React19 → `server.edge`**：构建时 vite alias `react-dom/server`→`react-dom/server.edge`（workerd 无 MessageChannel）。
+- **`_routes.json` 必须排除 `/pagefind/*`**（适配器 `routes.extend.exclude`）：Pagefind 在 astro build 之后才写入，否则线上 404。`/og/*`、`/star` 等**预渲染**路由适配器会自动排除。
+- **双链不靠组件路由**：解析表经 `<Content wikiResolve={idx.map}>` 作 Markdoc 变量传入；`markdoc.config` 的 `nodes.text/link` + `tags.wikilink` 三处查表直接吐 `<a>/<span>`。
+- **Shiki 高亮**：`markdoc.config` 的 `fence` 委托 `@astrojs/markdoc/shiki`；懒加载 **memo「promise」**防竞态；产物类名是 **`.astro-code`**（不是 .shiki）；`defaultColor:false` 由 global.css 供色。
+- **Mermaid = 客户端渲染**（别改构建期）：`fence` language=mermaid → `<pre class="mermaid">`，Base.astro 懒加载 mermaid。
+- **Bilibili 封面**有防盗链 → 用电光品牌占位卡，别硬拉会 403 的图。
+- **内容守卫 `scripts/check-content.mjs` 是 build 第一步，别摘掉**。3 条规则：`fence-as-heading`、`trailing-backslash`、`missing-image`（断图）。围栏内不查。
+- **随心 URL = frontmatter `slug` 覆盖文件名**：一律用 `getCollection` 的真实 `entry.id` 拼 URL，别按文件名臆测。
+- **OG 分享图构建期生成、预渲染静态、绝不进 workerd**：`src/pages/og/*.png.ts` + `src/lib/og/render.ts`（satori→sharp）。别加 `prerender=false`。
+- **正文内嵌图必须走 `/img/...` 绝对路径**：`keystatic.config` 的 markdoc 字段已配 `options.image`（`public/img/content` + `/img/content/`）。**相对路径会让 astro build 在图片优化阶段崩**（封面/正文图都用 public 绝对路径就安全）。
+- **头像不要加 grayscale/luminosity 滤镜**（会把照片变黑白）。
+- **主页动效用 CSS transform 合成层，不用 canvas 每帧重绘**（canvas 在用户机只有 9–20fps）。
+- **TOC 客户端生成**（Markdoc 的 render 不返回 headings）。
+
+## 5. SEO / OG（最近一轮，v1.14）
+
+- `Base.astro` = 全站 SEO 单一来源：Props `image/ogType/articleType/publishedTime/modifiedTime/tags/section/breadcrumbs/noindex` → 输出 OG + Twitter card + JSON-LD `@graph`（Person+WebSite 恒定；文章 BlogPosting、随心 SocialMediaPosting；深页 BreadcrumbList）。各页只传数据。
+- OG 卡 = 编辑刊头版式（四角裁切角标 + 青门楣 + 巨号标题 + 黄扫线 + 头像 + VOL）。文章用专属标题卡 `/og/post/<id>.png`，其余用 `/og/default.png`。
+
+## 6. 开发工作流
+
+```bash
+npm install
+npm run dev        # http://localhost:4321（含本地 /keystatic，local 模式直接写文件）
+npm run build      # check-content → astro build → pagefind，产物 dist/
+npm run check:content   # 单独跑内容守卫
+npx wrangler pages dev dist   # 真实 workerd 验证静态路由（/pagefind /og /star 等）
+```
+
+- **发版**：改完 → `git pull --rebase origin main`（后台可能已发文，落在远程 main）→ `git push origin main` → CF 自动部署 → 线上验证。
+- **本地验证踩坑**：本机系统 HTTP 代理会把 `127.0.0.1`/线上各路径都回成首页 → curl 加 `--noproxy '*'`；Git-Bash 会把含 `/` 的 URL 污染成 `D:/env/PortableGit/...`，**验证线上优先用 PowerShell `Invoke-WebRequest`**。
+- **CF Pages 运行时机密**（生产必须有，否则 `/api/keystatic` 500）：`KEYSTATIC_GITHUB_CLIENT_ID`、`KEYSTATIC_GITHUB_CLIENT_SECRET`、`KEYSTATIC_SECRET`。GitHub App 名=slug=`ruansilver`。
+- **提交署名**：`Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>`
+
+## 7. 内容与图片约定
+
+- **两个集合**：`posts`（展示分析，必填 title/cover/date；TOC）、`notes`（随心，可无标题，多图 `images[]`，frontmatter `slug` 定 URL）。schema 见 `src/content.config.ts`。
+- **图片落点**：封面 `public/img/covers/<slug>/`；随心图 `public/img/notes/<slug>/`；正文内嵌图 `public/img/content/<slug>/`。**全部用 `/img/...` 绝对路径引用**（Keystatic 已按此配置）。
+- **后台插入块**：视频 `{% youtube %}`/`{% bilibili %}`、站内链接 `{% wikilink %}`——Keystatic `content-components` 的 key 必须 = `markdoc.config` 的标签名。
+
+## 8. 文档分工
+
+| 文档 | 角色 |
+|---|---|
+| **CLAUDE.md**（本文件） | 开发者快速上手 + 红线 + 工作流（进目录先读） |
+| **docs/需求文档.md** | 活文档：完整需求/架构/分阶段进度/每轮实现记录（§10–13）。重大改动后更新 |
+| **docs/后台上手指南.md** | 给阮银的后台使用说明（发文/换头像/插视频/双链/分享卡）。随 keystatic 字段变化更新 |
+| **README.md** | 仓库门面（简介 + 本地开发） |
+| **docs/需求整理.md** | 最初的原始想法草稿（存档，已被需求文档取代） |
+| **docs/home-prototype.html** | 主页高保真设计原型（设计参照） |
+
+## 9. 工作习惯（用户偏好）
+
+- 用**中文**沟通。**自顶向下**：先定目的/方向，低层实现你给推荐、别让用户纠结。
+- **分阶段交付、每步多层验证**；**对外（push 上线）前先过目确认**。
+- 设计先行（杂志/编辑感 × 电光）。

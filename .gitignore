@@ -15,6 +15,7 @@ npm-debug.log*
 .env
 .env.*
 !.env.example
+.dev.vars
 
 # os / editor
 .DS_Store

@@ -19,4 +19,4 @@ npm run build    # 生成 dist/（纯静态产物）
 - 首页设置（头像/用户名/签名/社交）：`src/data/home.json`
 - 设计系统：`src/styles/global.css`
 
-需求与设计记录见 `需求文档.md`。
+需求与设计记录见 `docs/需求文档.md`；**开发上手、目录地图与「别推翻」红线见 `CLAUDE.md`**；后台使用见 `docs/后台上手指南.md`。
