@@ -25,14 +25,6 @@ const RULES = [
     test: (line) => /^#{1,6}[ \t]*```/.test(line),
   },
   {
-    id: 'trailing-backslash',
-    desc: '行尾有反斜杠 \\ → 粘贴/转换工具常拿它当换行，但 Markdoc 会渲染成字面 \\。删掉行尾的 \\ 即可。',
-    test: (line) => {
-      const m = line.match(/\\+$/);
-      return !!m && m[0].length % 2 === 1; // 奇数个尾随反斜杠才算（\\ 转义的字面反斜杠不算）
-    },
-  },
-  {
     id: 'missing-image',
     desc: '正文/封面引用的图片找不到 → 相对路径会让 astro build 直接崩、整站无法部署；/ 开头的绝对路径则会 404 显示破图。请确认图片已上传、路径正确（相对路径相对 .mdoc 解析；/ 开头相对 public/）。本站约定：封面与内嵌图都放 public/img 下、用 / 开头的绝对路径。',
     test: null, // 非行正则：见下方 missingImages()

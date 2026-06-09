@@ -49,7 +49,7 @@ docs/           需求文档.md（活文档）、后台上手指南.md、需求�
 - **Shiki 高亮**：`markdoc.config` 的 `fence` 委托 `@astrojs/markdoc/shiki`；懒加载 **memo「promise」**防竞态；产物类名是 **`.astro-code`**（不是 .shiki）；`defaultColor:false` 由 global.css 供色。
 - **Mermaid = 客户端渲染**（别改构建期）：`fence` language=mermaid → `<pre class="mermaid">`，Base.astro 懒加载 mermaid。
 - **Bilibili 封面**有防盗链 → 用电光品牌占位卡，别硬拉会 403 的图。
-- **内容守卫 `scripts/check-content.mjs` 是 build 第一步，别摘掉**。3 条规则：`fence-as-heading`、`trailing-backslash`、`missing-image`（断图）。围栏内不查。
+- **内容守卫 `scripts/check-content.mjs` 是 build 第一步，别摘掉**。2 条规则：`fence-as-heading`、`missing-image`（断图）。围栏内不查。⚠️ 原第 3 条 `trailing-backslash` 已删——**实测 Markdoc 把行尾 `\` 正确渲染成 `<br>`（硬换行，等价行尾两空格），那条规则在误杀 Keystatic 编辑器合法的换行序列化、让正常发文构建失败**。别加回来。
 - **随心 URL = frontmatter `slug` 覆盖文件名**：一律用 `getCollection` 的真实 `entry.id` 拼 URL，别按文件名臆测。
 - **OG 分享图构建期生成、预渲染静态、绝不进 workerd**：`src/pages/og/*.png.ts` + `src/lib/og/render.ts`（satori→sharp）。别加 `prerender=false`。
 - **正文内嵌图必须走 `/img/...` 绝对路径**：`keystatic.config` 的 markdoc 字段已配 `options.image`（`public/img/content` + `/img/content/`）。**相对路径会让 astro build 在图片优化阶段崩**（封面/正文图都用 public 绝对路径就安全）。
