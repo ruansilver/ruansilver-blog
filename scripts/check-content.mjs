@@ -91,8 +91,15 @@ function missingImages(line, file) {
     if (/^(https?:)?\/\//.test(raw) || raw.startsWith('data:') || raw.startsWith('#')) continue; // 外链 / 协议相对 / 内联
     const src = raw.split('?')[0].split('#')[0];
     if (!src) continue;
-    const candidate = src.startsWith('/') ? join('public', src.slice(1)) : join(dirname(file), src);
-    if (!existsSync(candidate)) out.push({ src: raw, candidate });
+    // Keystatic 对非 ASCII 文件名（中文图名）做百分号编码写进正文，磁盘上却是原始字符；
+    // 浏览器请求时会自动解码命中。检查存在性前先解码，否则会误把合法中文名图当断图、拦死构建。
+    let decoded = src;
+    try { decoded = decodeURIComponent(src); } catch { /* 保留原值（malformed 编码）*/ }
+    const toCandidate = (s) => (s.startsWith('/') ? join('public', s.slice(1)) : join(dirname(file), s));
+    // 解码后与原样任一命中即视为存在（ASCII 名不受影响，中文编码名现在能正确解析）
+    if (!existsSync(toCandidate(decoded)) && !existsSync(toCandidate(src))) {
+      out.push({ src: raw, candidate: toCandidate(decoded) });
+    }
   }
   return out;
 }
