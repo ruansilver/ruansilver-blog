@@ -20,6 +20,8 @@ draft: false
 
 博客正文页打开之后，标题上方除了分类标签什么都没有。想看其他文章？只能点浏览器后退按钮。「随心」板块反而有返回链接（`← 随心时间线`），它俩体验不一致。
 
+![](/img/content/nav-fixes/%E6%B2%A1%E6%9C%89%E8%BF%94%E5%9B%9E.png)
+
 修起来不复杂——在标题上方加一行 `← 返回博客 · 展示分析`，然后让随心页的返回链接也用同一套样式。关键是做对了细节：
 
 - 静止时用低存在感的灰色（`--soft`），悬停时才变成电光青。返回链接不该抢占注意力，正文才是主角。
@@ -85,11 +87,15 @@ draft: false
 
 顺手修的一个美观问题。`/rss.xml` 在浏览器里直接打开是裸 XML——Firefox 会友好地提示"此 XML 文件未包含关联样式信息"，Chrome 直接糊一墙标签。
 
+![](/img/content/nav-fixes/rss%E6%98%BE%E7%A4%BAxml.png)
+
 给 RSS 加了一个 XSL 样式表。125 行，完全按站点的杂志/电光风格来——裁切角标、Big Shoulders Display 大标题、青门楣入场动画、黄扫线、mono 编号列表。浏览器打开时不再是 XML 源码，而是一页"这里是 RSS 订阅源"的说明 + 如何订阅的指引 + 最新文章列表。
 
 附带一个 `public/_headers` 文件，强制 Cloudflare Pages 把 `.xsl` 以 `text/xsl` 的 Content-Type 提供——CF 的默认 MIME 映射对 `.xsl` 不可靠，Firefox 拿不到正确的类型就不会套用样式，会退回到裸 XML。
 
 ## 四、移动端的导航缺失
+
+![](/img/content/nav-fixes/9643A5E6411900FFEC892A45E6063E20.jpg)
 
 就是开头说的那个问题。看代码找到了罪魁祸首：`global.css` 里一行 `@media(max-width:860px){.navlinks{display:none}}`——桌面端的「博客/随心/星图/关于」四个导航链接，在 860px 断点以下直接整组隐藏，且没有任何替代入口。
 
