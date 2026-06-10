@@ -1,26 +1,39 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection } from 'astro:content';
+import { getSeriesIndex } from '../../lib/series';
 
-const posts = (await getCollection('posts', ({ data }) => !data.draft))
-  .sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
+// 列表只展示「顶层条目」：系列根 + 独立文章；系列的子文章折叠进根卡，不再散落。
+const posts = await getCollection('posts', ({ data }) => !data.draft);
+const dataById = new Map(posts.map((p) => [p.id, p.data]));
+const sx = await getSeriesIndex();
+const tops = sx.topLevelEntries(); // 已按日期倒序
 const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 ---
 <Base title="博客" path="/blog/" description="展示分析 —— 深度长文与系统记录" breadcrumbs={[{ name: '首页', url: '/' }, { name: '博客', url: '/blog/' }]}>
   <main class="section">
     <div class="section-head reveal"><span class="idx mono">01</span><h1>博客 / 展示分析</h1><span class="line"></span></div>
     <div class="cardgrid">
-      {posts.map((p) => (
-        <a class="card reveal" href={`/blog/${p.id}/`}>
-          <div class="cardcover" style={p.data.cover ? `background-image:url(${p.data.cover});background-size:cover;background-position:center` : ''}></div>
-          <div class="cardbody">
-            <span class="ctag">{p.data.category}</span>
-            <h3>{p.data.title}</h3>
-            <span class="cmeta">{fmt(p.data.date)}{p.data.tags.length ? ` · ${p.data.tags.join(' / ')}` : ''}</span>
-          </div>
-        </a>
-      ))}
+      {tops.map((p) => {
+        const d = dataById.get(p.id);
+        const isSeries = sx.isSeriesRoot(p.id);
+        const chapters = sx.children(p.id).length;
+        const pieces = sx.descendantCount(p.id) + 1; // 含根的篇数
+        return (
+          <a class={`card reveal${isSeries ? ' is-series' : ''}`} href={p.url}>
+            {isSeries && <span class="series-badge mono">系列 · {pieces} 篇</span>}
+            <div class="cardcover" style={p.cover ? `background-image:url(${p.cover});background-size:cover;background-position:center` : ''}>
+              {isSeries && <div class="cover-mini"><span></span><span></span><span></span></div>}
+            </div>
+            <div class="cardbody">
+              <span class="ctag">{isSeries ? '系列 · SERIES' : (d?.category ?? '展示分析')}</span>
+              <h3>{p.title}</h3>
+              <span class="cmeta">{fmt(p.date)}{isSeries ? ` · ${chapters} 章 ${pieces} 篇` : (d?.tags?.length ? ` · ${d.tags.join(' / ')}` : '')}</span>
+            </div>
+          </a>
+        );
+      })}
     </div>
-    {posts.length === 0 && <p class="bio">还没有文章——在后台发一篇吧。</p>}
+    {tops.length === 0 && <p class="bio">还没有文章——在后台发一篇吧。</p>}
   </main>
 </Base>

@@ -56,6 +56,7 @@ docs/           需求文档.md（活文档）、后台上手指南.md、需求�
 - **头像不要加 grayscale/luminosity 滤镜**（会把照片变黑白）。
 - **主页动效用 CSS transform 合成层，不用 canvas 每帧重绘**（canvas 在用户机只有 9–20fps）。
 - **TOC 客户端生成**（Markdoc 的 render 不返回 headings）。
+- **层级系列「数字书架」= 构建期重建树，不靠嵌套目录**：`src/lib/series.ts`（取数薄层）+ `series-util.ts`（纯逻辑建树，可单测）由 posts 的 `parent`/`order` 指针重建，同 wikilinks 范式（构建期、零运行时、含环检测自愈）。`getSeriesIndex` **仅生产 memo、dev 每次重建**（后台增删章节即时可见）。URL **保持扁平 `/blog/<id>/` 不迁移**（改 URL 会断现有链接/SEO 且牵动多处硬编码）。模型＝分支包：**任一节点「既可有正文、又可有子节点」**，`body` 空＝纯文件夹。`[...slug].astro` 一套布局通吃根/章/节。
 
 ## 5. SEO / OG（最近一轮，v1.14）
 
@@ -80,6 +81,7 @@ npx wrangler pages dev dist   # 真实 workerd 验证静态路由（/pagefind /o
 ## 7. 内容与图片约定
 
 - **两个集合**：`posts`（展示分析，必填 title/cover/date；TOC）、`notes`（随心，可无标题，多图 `images[]`，frontmatter `slug` 定 URL）。schema 见 `src/content.config.ts`。
+- **层级系列**：`posts` 的 `parent`（上级 slug＝其 id，空=顶层）+ `order`（同级排序）把多篇组成「书/章/节」树；详情页对任意节点渲染「正文 + 子封面墙」、列表页折叠成单卡、星图加父子结构边、RSS 排除纯文件夹节点。守卫 `series-cycle` 拦父子环。后台用法见 `docs/后台上手指南.md` §2.1。
 - **图片落点**：封面 `public/img/covers/<slug>/`；随心图 `public/img/notes/<slug>/`；正文内嵌图 `public/img/content/<slug>/`。**全部用 `/img/...` 绝对路径引用**（Keystatic 已按此配置）。
 - **后台插入块**：视频 `{% youtube %}`/`{% bilibili %}`、站内链接 `{% wikilink %}`——Keystatic `content-components` 的 key 必须 = `markdoc.config` 的标签名。
 

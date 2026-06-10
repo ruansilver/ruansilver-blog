@@ -29,7 +29,53 @@ const RULES = [
     desc: '正文/封面引用的图片找不到 → 相对路径会让 astro build 直接崩、整站无法部署；/ 开头的绝对路径则会 404 显示破图。请确认图片已上传、路径正确（相对路径相对 .mdoc 解析；/ 开头相对 public/）。本站约定：封面与内嵌图都放 public/img 下、用 / 开头的绝对路径。',
     test: null, // 非行正则：见下方 missingImages()
   },
+  {
+    id: 'series-cycle',
+    desc: '系列层级出现父子环（某篇的「上级」链最终又绕回它自己）→ 目录结构自我循环、无法确定根。请修正其中一篇的「上级」。',
+    test: null, // 非行正则：见下方 seriesCycles()
+  },
 ];
+
+// 系列父子环检测：posts 的 parent 指针（后台「上级」字段，存目标 slug=文件名）不能成环。
+// 构建期 src/lib/series.ts 虽会自愈打断、不致命，但环本身是作者错误，这里提前拦下、报清楚。
+function seriesParentMap(files) {
+  const map = new Map(); // slug -> { parent, file, line }
+  for (const file of files) {
+    if (!file.replace(/\\/g, '/').includes('src/content/posts/')) continue;
+    const txt = readFileSync(file, 'utf8');
+    if (!txt.startsWith('---')) continue;
+    const end = txt.indexOf('\n---', 3);
+    const fm = end > 0 ? txt.slice(3, end) : '';
+    let parent = null, line = 0;
+    fm.split(/\r?\n/).forEach((l, i) => {
+      const m = l.match(/^parent:\s*(.*)$/);
+      if (m) {
+        const v = m[1].trim().replace(/^["']|["']$/g, '').trim();
+        if (v && v !== 'null' && v !== '~') { parent = v.toLowerCase(); line = i + 2; } // +2：跳过开头 ---
+      }
+    });
+    const slug = file.split(/[\\/]/).pop().replace(/\.(md|mdoc)$/i, '').toLowerCase();
+    map.set(slug, { parent, file, line });
+  }
+  return map;
+}
+function seriesCycles(files) {
+  const map = seriesParentMap(files);
+  const out = [];
+  for (const [slug, info] of map) {
+    if (!info.parent) continue;
+    const seen = new Set([slug]);
+    const chain = [slug];
+    let cur = info.parent;
+    while (cur) {
+      chain.push(cur);
+      if (seen.has(cur)) { out.push({ file: info.file, line: info.line || 1, chain }); break; }
+      seen.add(cur);
+      cur = map.get(cur)?.parent ?? null;
+    }
+  }
+  return out;
+}
 
 // 从一行抽出图片引用（markdown ![](src) 与 frontmatter cover:），返回解析不到的 { src, candidate }
 function missingImages(line, file) {
@@ -65,6 +111,11 @@ for (const file of files) {
       hits.push({ file, line: i + 1, rule: 'missing-image', text: `${mi.src} → 找不到 ${mi.candidate}` });
     }
   });
+}
+
+// 跨文件检测：系列父子环
+for (const c of seriesCycles(files)) {
+  hits.push({ file: c.file, line: c.line, rule: 'series-cycle', text: `父子环：${c.chain.join(' → ')}` });
 }
 
 if (hits.length) {

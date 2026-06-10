@@ -246,6 +246,7 @@ body::after{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;opac
 #starmap{width:100%;aspect-ratio:820/560}
 .starmap-svg{width:100%;height:100%;display:block}
 .star-edge{stroke:var(--rule);stroke-width:1.2}
+.star-edge-series{stroke:color-mix(in srgb,var(--teal) 50%,transparent);stroke-width:1.6}
 .star-node{cursor:pointer}
 .star-node circle{stroke:var(--bg);stroke-width:2;transition:filter .2s}
 .star-node.post circle{fill:var(--teal)}
@@ -312,4 +313,68 @@ body::after{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;opac
   .orb,.avatar .ring1,.scrollcue,.ll{animation:none}
   .js .reveal,.js .enter,.js .name .ch{opacity:1;transform:none;transition:none}
   .rs-search-panel{animation:none}
+}
+
+/* ====== 层级系列「数字书架」 ======
+   任一节点都可「既有正文、又有子节点」：[...slug].astro 永远渲染正文，有子节点则补子封面墙。
+   左列 .prose-col（正文+封面墙+上下篇），右列 .rail-col（系列导航树+页内TOC）。复用 .section-head/.cardgrid/.card。 */
+.prose-col{min-width:0}
+
+/* 面包屑（逐级回跳） */
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;font-size:.74rem;letter-spacing:.06em;color:var(--soft);margin-bottom:1.1rem}
+.crumbs a{color:var(--soft);transition:color .2s}
+.crumbs a:hover{color:var(--teal)}
+.crumbs i{color:var(--rule);font-style:normal}
+.crumbs b{color:var(--ink);font-weight:500}
+
+/* 系列根门楣 */
+.series-kicker{display:flex;align-items:center;gap:.8rem;margin:.2rem 0 .7rem;font-size:.72rem;letter-spacing:.26em;text-transform:uppercase;color:var(--teal)}
+.series-kicker .sk-line{width:40px;height:2px;background:var(--teal);flex:none}
+.series-kicker .sk-count{letter-spacing:.14em;color:var(--soft);text-transform:none}
+
+/* 子封面墙：复用 .section-head + .cardgrid + .card，封面左下压大号编号 */
+.subwall{margin-top:2.8rem}
+.subwall .section-head{display:flex;align-items:center;gap:1rem;margin-bottom:1.5rem}
+.card .cnum{position:absolute;left:.75rem;bottom:.5rem;font-family:var(--disp);font-weight:900;font-size:2.4rem;line-height:1;color:color-mix(in srgb,var(--ink) 86%,transparent);text-shadow:0 2px 14px rgba(0,0,0,.5);pointer-events:none}
+
+/* 上一篇 / 下一篇（顺读序，深度优先） */
+.seriesnav{display:grid;grid-template-columns:1fr 1fr;margin-top:3rem;border-top:2px solid var(--rule)}
+.seriesnav .sn{padding:1.2rem .2rem;display:flex;flex-direction:column;gap:.4rem;transition:padding .25s}
+.seriesnav .sn-label{font-size:.7rem;letter-spacing:.1em;color:var(--soft)}
+.seriesnav .sn-title{font-family:var(--serif);font-size:1.05rem;color:var(--ink);transition:color .2s}
+.seriesnav .sn:hover .sn-title{color:var(--teal)}
+.seriesnav .sn-prev:hover{padding-left:.5rem}
+.seriesnav .sn-next{text-align:right;align-items:flex-end;border-left:1px solid var(--rule);padding-left:1.4rem}
+.seriesnav .sn-next .sn-label{color:var(--yellow)}
+.seriesnav .sn-next:hover{padding-right:.5rem}
+.seriesnav .sn-empty{display:block}
+
+/* 系列导航树（右列；复用 TOC 视觉语言：左边线 + active 青色） */
+.rail-col{position:sticky;top:6rem;align-self:start;font-size:.85rem;max-height:84vh;overflow:auto}
+.series-rail .rail-title{font-family:var(--mono);font-size:.7rem;letter-spacing:.14em;text-transform:uppercase;color:var(--soft);margin-bottom:.9rem;line-height:1.5}
+.rail-tree{list-style:none;border-left:1px solid var(--rule)}
+.rail-tree li a{display:block;padding:.34rem 0 .34rem .9rem;color:var(--soft);border-left:2px solid transparent;margin-left:-1px;transition:color .2s,border-color .2s}
+.rail-tree li a:hover{color:var(--ink)}
+.rail-tree li.lvl-0>a{color:var(--ink);font-family:var(--serif);font-weight:700}
+.rail-tree li.lvl-2>a{padding-left:1.8rem;font-size:.95em}
+.rail-tree li.lvl-3>a{padding-left:2.7rem;font-size:.92em}
+.rail-tree li.active>a{color:var(--teal);border-left-color:var(--teal)}
+.rail-col .toc.rail-onpage{position:static;top:auto;max-height:none;margin-top:1.8rem}
+
+/* 列表页：整套系列折叠成「叠纸」卡 + 黄色角标 */
+.card.is-series{position:relative}
+.card.is-series::before,.card.is-series::after{content:"";position:absolute;inset:0;border:1px solid var(--rule);border-radius:8px;z-index:-1;transition:transform .3s,border-color .3s}
+.card.is-series::before{transform:translate(5px,5px)}
+.card.is-series::after{transform:translate(10px,10px);border-color:color-mix(in srgb,var(--rule) 60%,transparent)}
+.card.is-series:hover::before{transform:translate(7px,7px);border-color:color-mix(in srgb,var(--teal) 50%,transparent)}
+.card.is-series:hover::after{transform:translate(14px,14px)}
+.series-badge{position:absolute;top:.7rem;right:.7rem;z-index:2;font-family:var(--mono);font-size:.64rem;letter-spacing:.1em;background:var(--yellow);color:#070A0B;padding:.26rem .55rem;border-radius:4px}
+.card.is-series .cover-mini{position:absolute;left:.8rem;bottom:.8rem;display:flex;gap:.35rem}
+.card.is-series .cover-mini span{width:26px;height:18px;border:1px solid color-mix(in srgb,var(--ink) 45%,transparent);border-radius:2px;background:color-mix(in srgb,var(--ink) 8%,transparent)}
+
+@media(max-width:980px){
+  .rail-col{display:none}
+  .seriesnav{grid-template-columns:1fr}
+  .seriesnav .sn-next{border-left:none;border-top:1px solid var(--rule);text-align:left;align-items:flex-start;padding-left:.2rem}
+  .seriesnav .sn-empty{display:none}
 }

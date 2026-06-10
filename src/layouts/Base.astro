@@ -416,7 +416,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
       const list = document.getElementById('tocList');
       const art = document.querySelector('.article');
       if (!aside) return;
-      if (!headingEls.length) { (aside as HTMLElement).hidden = true; if (art) art.classList.add('no-toc'); return; }
+      if (!headingEls.length) { (aside as HTMLElement).hidden = true; if (art && !art.classList.contains('has-rail')) art.classList.add('no-toc'); return; }
       (aside as HTMLElement).hidden = false; if (art) art.classList.remove('no-toc');
       if (list) list.innerHTML = headingEls.map((h) =>
         `<li class="lvl-${h.tagName === 'H3' ? 3 : 2}"><a href="#${h.id}">${esc(h.textContent || '')}</a></li>`

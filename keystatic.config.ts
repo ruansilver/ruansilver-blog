@@ -69,6 +69,14 @@ export default config({
         date: fields.date({ label: '发布日期', defaultValue: { kind: 'today' } }),
         updated: fields.date({ label: '更新日期（可选）' }),
         series: fields.text({ label: '系列（可选）' }),
+        // 层级系列：选一篇作为本篇的「上级」即可把文章挂进系列树；留空=顶层系列根或独立文章。
+        // 顶层根那篇本身就是「系列身份」（其标题=系列名、封面=系列封面、正文=总序）。
+        parent: fields.relationship({
+          label: '上级（留空=顶层系列 / 独立文章）',
+          description: '选一篇作为本篇的上级；留空表示这是一个顶层系列根或普通独立文章',
+          collection: 'posts',
+        }),
+        order: fields.integer({ label: '同级排序', description: '同一层级内从小到大排列（封面墙顺序）', defaultValue: 0 }),
         draft: fields.checkbox({ label: '草稿（不发布）', defaultValue: false }),
         content: fields.markdoc({
           label: '正文',
