@@ -33,6 +33,7 @@ const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart
   <div class="progress" id="progress"></div>
   <article class="article" data-pagefind-body data-pagefind-meta="type:展示分析">
     <header class="article-head">
+      <a class="backto" href="/blog/" data-pagefind-ignore><span class="ar" aria-hidden="true">←</span> 返回博客 · 展示分析</a>
       <span class="ptag mono">{entry.data.category}{entry.data.tags.length ? ` · ${entry.data.tags.join(' / ')}` : ''}</span>
       <h1>{entry.data.title}</h1>
       <span class="pmeta">{fmt(entry.data.date)}{entry.data.updated ? ` · 更新 ${fmt(entry.data.updated)}` : ''}</span>
