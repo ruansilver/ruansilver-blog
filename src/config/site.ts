@@ -3,9 +3,9 @@ export const SITE = {
   description: '个人数字星球 —— 设计 · 思考 · 记录',
   author: 'ruansilver',
   nav: [
-    { label: '博客', href: '/blog/' },
-    { label: '随心', href: '/notes/' },
-    { label: '星图', href: '/star/' },
-    { label: '关于', href: '/about/' },
+    { label: '博客', en: 'BLOG', href: '/blog/' },
+    { label: '随心', en: 'NOTES', href: '/notes/' },
+    { label: '星图', en: 'STAR MAP', href: '/star/' },
+    { label: '关于', en: 'ABOUT', href: '/about/' },
   ],
 };

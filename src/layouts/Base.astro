@@ -162,7 +162,10 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
   <slot />
   <footer class="foot">
     <span>hello@ruansilver.com</span>
-    <span>GitHub · RSS · <a href="/star/">星图</a></span>
+    <nav class="foot-nav" aria-label="页脚导航">
+      {SITE.nav.map((i) => <a href={i.href}>{i.label}</a>)}
+      <a href="/rss.xml">RSS</a>
+    </nav>
     <span>© 2026 ruansilver</span>
   </footer>
 
@@ -233,6 +236,10 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
         bgOn = !bgOn;
         try { localStorage.setItem('rs-fx', bgOn ? 'on' : 'off'); } catch (e2) {}
         applyFx();
+      } else if (el.closest && el.closest('#menuBtn')) {
+        toggleMenu();
+      } else if (el.closest && el.closest('#rs-menu a')) {
+        setMenu(false); // 让导航继续，仅收起目录层
       } else if (el.closest && el.closest('#tocToggle')) {
         const t = document.getElementById('toc');
         if (t) t.classList.toggle('collapsed');
@@ -244,6 +251,23 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
         playEmbed(el.closest('.embed-facade'));
       }
     });
+
+    // ====== 移动端目录层：按钮开合、Esc / 选中 / 转宽视口自动收起 ======
+    function setMenu(open: boolean) {
+      const m = document.getElementById('rs-menu');
+      if (!m) return;
+      (m as HTMLElement).hidden = !open;
+      const n = document.getElementById('nav');
+      if (n) n.classList.toggle('menu-open', open);
+      const b = document.getElementById('menuBtn');
+      if (b) b.setAttribute('aria-expanded', String(open));
+      root.classList.toggle('rs-lock', open); // 锁背景滚动
+    }
+    function toggleMenu() {
+      const m = document.getElementById('rs-menu');
+      if (m) setMenu((m as HTMLElement).hidden);
+    }
+    matchMedia('(min-width: 861px)').addEventListener('change', (e) => { if (e.matches) setMenu(false); });
 
     // ====== 站内搜索（Pagefind）：/ 打开，Esc 关闭；索引在构建后生成 ======
     let pagefindLib: any = null, pfTimer: any = null, pfLoaded = false;
@@ -299,6 +323,10 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
       const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || (t as any).isContentEditable);
       if (e.key === '/' && !open && !typing) { e.preventDefault(); openSearch(); }
       else if (e.key === 'Escape' && open) { closeSearch(); }
+      else if (e.key === 'Escape') {
+        const mm = document.getElementById('rs-menu');
+        if (mm && !(mm as HTMLElement).hidden) setMenu(false);
+      }
     });
     document.addEventListener('input', (e) => {
       const t = e.target as HTMLElement;
@@ -452,6 +480,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
     }
 
     function onPageLoad() {
+      setMenu(false); // 路由切换后兜底收起（rs-lock 挂在 <html> 上会跨页残留）
       updIcons(); applyFx();
       progEl = document.getElementById('progress');
       const prose = document.getElementById('prose');

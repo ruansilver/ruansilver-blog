@@ -19,6 +19,33 @@ const isActive = (href: string) => path === href || (href !== '/' && path.starts
     <button class="icon-btn" id="searchBtn" type="button" title="搜索（按 / 键）" aria-label="搜索">⌕</button>
     <button class="icon-btn" id="fxBtn" type="button" title="背景动效开关" aria-label="背景动效开关">✦</button>
     <button class="icon-btn" id="themeBtn" type="button" title="明暗切换" aria-label="明暗切换">☀</button>
-    <a class="icon-btn" href="/rss.xml" title="RSS 订阅" aria-label="RSS 订阅">⤵</a>
+    <a class="icon-btn rss-btn" href="/rss.xml" title="RSS 订阅" aria-label="RSS 订阅">⤵</a>
+    <button class="icon-btn menu-btn" id="menuBtn" type="button" title="站内目录" aria-label="站内目录" aria-expanded="false" aria-controls="rs-menu">
+      <span class="mb-i" aria-hidden="true"></span><span class="mb-i" aria-hidden="true"></span>
+    </button>
   </div>
 </header>
+
+<!-- 移动端目录层（杂志目录页）：z 在顶栏之下，打开后主题/搜索仍可用 -->
+<div class="mnav" id="rs-menu" hidden>
+  <nav class="mnav-panel" aria-label="站内目录">
+    <div class="mnav-head mono"><span>目录 / CONTENTS</span><span>VOL.01 / 2026</span></div>
+    <div class="mnav-sweeps" aria-hidden="true"><span class="ms teal"></span><span class="ms yellow"></span></div>
+    <ol class="mnav-list">
+      {SITE.nav.map((i, n) => (
+        <li class="mnav-item" style={`--i:${n}`}>
+          <a href={i.href} aria-current={isActive(i.href) ? 'page' : undefined}>
+            <span class="mnav-idx mono">{String(n + 1).padStart(2, '0')}</span>
+            <span class="mnav-label">{i.label}</span>
+            <span class="mnav-lead" aria-hidden="true"></span>
+            <span class="mnav-en mono">{i.en}</span>
+          </a>
+        </li>
+      ))}
+    </ol>
+    <div class="mnav-foot mono">
+      <a href="/rss.xml">RSS 订阅 ⤵</a>
+      <span>ruansilver.com</span>
+    </div>
+  </nav>
+</div>

@@ -97,6 +97,44 @@ body::after{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;opac
   cursor:pointer;font-size:.9rem;display:grid;place-items:center;transition:border-color .25s,color .25s,transform .25s;text-decoration:none}
 .icon-btn:hover{border-color:var(--teal);color:var(--teal);transform:translateY(-1px)}
 
+/* ====== 移动端目录（杂志目录页）====== */
+html.rs-lock{overflow:hidden}
+.menu-btn{display:none;position:relative}
+.mb-i{position:absolute;left:50%;top:50%;width:15px;height:2px;margin-left:-7.5px;margin-top:-1px;border-radius:1px;
+  transition:transform .34s cubic-bezier(.2,.8,.2,1)}
+.mb-i:nth-child(1){background:var(--teal);transform:translateY(-3.5px)}
+.mb-i:nth-child(2){background:var(--yellow);transform:translateY(2.5px)}
+.nav.menu-open .mb-i:nth-child(1){transform:rotate(45deg)}
+.nav.menu-open .mb-i:nth-child(2){transform:rotate(-45deg)}
+.mnav{position:fixed;inset:0;z-index:55;background:color-mix(in srgb,var(--bg) 86%,transparent);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+.mnav[hidden]{display:none}
+.mnav-panel{height:100%;overflow-y:auto;display:flex;flex-direction:column;
+  padding:5.6rem var(--pad) calc(2rem + env(safe-area-inset-bottom))}
+.mnav-head{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;
+  font-size:.68rem;letter-spacing:.22em;color:var(--soft)}
+.mnav-sweeps{position:relative;height:2px;margin:.85rem 0 1.1rem}
+.ms{position:absolute;inset:0;transform:scaleX(0);transform-origin:left;animation:sweep .8s cubic-bezier(.7,0,.2,1) forwards}
+.ms.teal{background:var(--teal);animation-delay:.08s}
+.ms.yellow{background:var(--yellow);right:62%;animation-delay:.26s}
+.mnav-list{list-style:none}
+.mnav-item{animation:mrise .6s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(.14s + var(--i)*.07s)}
+.mnav-item a{display:flex;align-items:baseline;gap:.95rem;padding:1.15rem .1rem;border-bottom:1px solid var(--rule)}
+.mnav-idx{font-size:.72rem;color:var(--teal);letter-spacing:.18em}
+.mnav-label{font-family:var(--serif);font-weight:700;font-size:clamp(1.75rem,7.5vw,2.4rem);line-height:1.15;letter-spacing:.06em}
+.mnav-lead{flex:1;height:0;border-bottom:1px dotted var(--rule)}
+.mnav-en{font-size:.6rem;letter-spacing:.3em;color:var(--soft);white-space:nowrap}
+.mnav-item a[aria-current="page"] .mnav-label{color:var(--teal)}
+.mnav-item a[aria-current="page"] .mnav-idx{color:var(--yellow)}
+.mnav-item a[aria-current="page"] .mnav-en::after{content:"●";margin-left:.55em;color:var(--yellow);font-size:.85em}
+.mnav-item a:active .mnav-label{color:var(--teal)}
+.mnav-foot{margin-top:auto;padding-top:1.6rem;display:flex;justify-content:space-between;gap:1rem;
+  font-size:.68rem;letter-spacing:.18em;color:var(--soft);
+  animation:mrise .6s cubic-bezier(.2,.8,.2,1) both;animation-delay:.46s}
+.mnav-foot a:hover,.mnav-foot a:active{color:var(--teal)}
+@keyframes mrise{from{opacity:0;transform:translateY(26px)}to{opacity:1;transform:none}}
+@media(min-width:861px){.mnav{display:none !important}}
+
 /* ====== 身份门面 ====== */
 .hero{position:relative;z-index:3;min-height:100svh;display:grid;place-items:center;padding:5rem var(--pad)}
 .identity{display:flex;flex-direction:column;align-items:center;text-align:center;gap:1.15rem;max-width:760px;will-change:transform}
@@ -274,6 +312,8 @@ body::after{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;opac
 .foot{position:relative;z-index:3;max-width:var(--maxw);margin:0 auto;padding:2.4rem var(--pad) 4rem;border-top:2px solid var(--rule);
   display:flex;justify-content:space-between;flex-wrap:wrap;gap:1rem;font-size:.8rem;color:var(--soft);font-family:var(--mono)}
 .foot a:hover{color:var(--teal)}
+.foot-nav{display:flex;flex-wrap:wrap;gap:.45rem .55rem}
+.foot-nav a+a::before{content:"·";margin-right:.55rem;color:var(--soft)}
 
 /* ====== 站内搜索（Pagefind 自定义弹层） ====== */
 .rs-search{position:fixed;inset:0;z-index:200;display:flex;align-items:flex-start;justify-content:center;padding:12vh 1rem 1rem}
@@ -307,12 +347,15 @@ body::after{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;opac
 .js .name .ch{opacity:0;transform:translateY(118%);transition:opacity .8s ease,transform .85s cubic-bezier(.2,.9,.2,1)}
 .js .name .ch.show{opacity:1;transform:translateY(0)}
 
-@media(max-width:860px){.cols{grid-template-columns:1fr;gap:2.6rem}.navlinks{display:none}}
+@media(max-width:860px){.cols{grid-template-columns:1fr;gap:2.6rem}.navlinks{display:none}.menu-btn{display:grid}.tools .rss-btn{display:none}}
 @media(prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   .orb,.avatar .ring1,.scrollcue,.ll{animation:none}
   .js .reveal,.js .enter,.js .name .ch{opacity:1;transform:none;transition:none}
   .rs-search-panel{animation:none}
+  .ms{animation:none;transform:none}
+  .mnav-item,.mnav-foot{animation:none}
+  .mb-i{transition:none}
 }
 
 /* ====== 层级系列「数字书架」 ======
