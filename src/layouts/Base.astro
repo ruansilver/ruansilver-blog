@@ -186,7 +186,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
   <!-- 图片大图查看（lightbox · 编辑刊版「拉页大图」）：点击正文图 / 随心图放大，逻辑见下方脚本委托 -->
   <div id="rs-zoom" class="rs-zoom" hidden role="dialog" aria-modal="true" aria-label="图片查看">
     <div class="rs-zoom-backdrop" data-zoom-close></div>
-    <div class="rs-zoom-stage" data-zoom-close>
+    <div class="rs-zoom-stage">
       <figure class="rs-zoom-figure">
         <div class="rs-zoom-frame">
           <span class="zc tl"></span><span class="zc tr"></span><span class="zc bl"></span><span class="zc br"></span>
@@ -252,7 +252,15 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
     let zoomGroup: { src: string; alt: string }[] = [];
     let zoomIndex = 0;
     let zoomLastFocus: HTMLElement | null = null;
-    let zTouchX = 0, zTouchY = 0;
+    // 单图缩放/平移：transform 合成层（GPU），所有手势走 Pointer Events（见 zoomBind）
+    const ZMAX = 4;
+    let zScale = 1, zPanX = 0, zPanY = 0, zBaseW = 0, zBaseH = 0;
+    const zPointers = new Map<number, { x: number; y: number }>();
+    let zDrag: { x: number; y: number; tx: number; ty: number; moved: boolean } | null = null;
+    let zPinch: { dist: number; mx: number; my: number } | null = null;
+    let zTapT = 0, zTapX = 0, zTapY = 0;
+    let zChromeTimer: any = null;
+    let zUnbind: (() => void) | null = null;
 
     function zoomEls() {
       return {
@@ -292,11 +300,12 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
       zoomIndex = (i % zoomGroup.length + zoomGroup.length) % zoomGroup.length;
       const cur = zoomGroup[zoomIndex];
       const multi = zoomGroup.length > 1;
+      zoomResetTransform();          // 切图复位缩放/平移
       img.classList.add('loading');
-      img.onload = () => img.classList.remove('loading');
+      img.onload = () => { img.classList.remove('loading'); zoomMeasure(); };
       img.onerror = () => img.classList.remove('loading');
       img.src = cur.src;
-      if (img.complete && img.naturalWidth) img.classList.remove('loading'); // 命中缓存：load 可能不再触发
+      if (img.complete && img.naturalWidth) { img.classList.remove('loading'); zoomMeasure(); } // 命中缓存：load 可能不再触发
       img.alt = cur.alt;
       const pad = (n: number) => ('0' + n).slice(-2);
       if (cnt) { cnt.textContent = `${pad(zoomIndex + 1)} / ${pad(zoomGroup.length)}`; cnt.hidden = !multi; }
@@ -304,6 +313,133 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
       if (cap) cap.hidden = !(cur.alt || multi);
       if (prev) prev.hidden = !multi;
       if (next) next.hidden = !multi;
+    }
+    // —— 单图缩放/平移：transform 合成层；手势统一 Pointer Events（移动端靠 touch-action:none 接管） ——
+    function zoomMeasure() {
+      const img = document.getElementById('rs-zoom-img') as HTMLImageElement | null;
+      if (img) { zBaseW = img.clientWidth; zBaseH = img.clientHeight; } // 适配后的 1× 渲染尺寸（transform 不改 layout）
+    }
+    function zoomApply(animate: boolean) {
+      const img = document.getElementById('rs-zoom-img') as HTMLImageElement | null;
+      const box = document.getElementById('rs-zoom');
+      if (!img) return;
+      if (zScale <= 1.001) { zScale = 1; zPanX = 0; zPanY = 0; }
+      img.classList.toggle('no-anim', !animate);
+      img.style.transform = `translate(${zPanX}px,${zPanY}px) scale(${zScale})`;
+      if (box) box.classList.toggle('is-zoomed', zScale > 1.001);
+    }
+    function zoomResetTransform() {
+      zScale = 1; zPanX = 0; zPanY = 0; zPinch = null; zDrag = null; zPointers.clear();
+      const img = document.getElementById('rs-zoom-img') as HTMLImageElement | null;
+      const box = document.getElementById('rs-zoom');
+      if (img) { img.classList.remove('no-anim'); img.style.transform = ''; }
+      if (box) box.classList.remove('is-zoomed', 'rs-zoom-grabbing');
+    }
+    function zoomClampPan() {
+      const mx = Math.max(0, (zBaseW * zScale - innerWidth) / 2);
+      const my = Math.max(0, (zBaseH * zScale - innerHeight) / 2);
+      zPanX = Math.min(mx, Math.max(-mx, zPanX));
+      zPanY = Math.min(my, Math.max(-my, zPanY));
+    }
+    function zoomClampScale(s: number) { return Math.min(ZMAX, Math.max(1, s)); }
+    // 以视口坐标 (cx,cy) 为焦点缩放到 target —— 该点缩放前后停在屏幕同一位置
+    function zoomFocal(target: number, cx: number, cy: number, animate: boolean) {
+      const img = document.getElementById('rs-zoom-img') as HTMLImageElement | null;
+      if (!img) return;
+      const r = img.getBoundingClientRect();
+      const ccx = r.left + r.width / 2, ccy = r.top + r.height / 2;
+      const pfx = (cx - ccx) / zScale, pfy = (cy - ccy) / zScale;
+      zPanX -= (target - zScale) * pfx; zPanY -= (target - zScale) * pfy;
+      zScale = target;
+      zoomClampPan();
+      zoomApply(animate);
+    }
+    // 桌面：鼠标静止后淡出箭头；任意指针活动唤醒（背景已冻结，零额外开销）
+    function zoomWake() {
+      const box = document.getElementById('rs-zoom');
+      if (!box) return;
+      box.classList.remove('rs-zoom-idle');
+      clearTimeout(zChromeTimer);
+      if (fine) zChromeTimer = setTimeout(() => {
+        const b = document.getElementById('rs-zoom');
+        if (b && !(b as HTMLElement).hidden && b.classList.contains('open')) b.classList.add('rs-zoom-idle');
+      }, 2200);
+    }
+    function zoomBind() {
+      const box = document.getElementById('rs-zoom');
+      const frame = (box && box.querySelector('.rs-zoom-frame')) as HTMLElement | null;
+      if (!box || !frame) return;
+      const onDown = (e: PointerEvent) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        zPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (zPointers.size === 1) { zDrag = { x: e.clientX, y: e.clientY, tx: zPanX, ty: zPanY, moved: false }; zPinch = null; }
+        else { zDrag = null; zPinch = null; }
+        try { frame.setPointerCapture(e.pointerId); } catch (err) {} // 指针离窗也能收到 up/move
+        box.classList.add('rs-zoom-grabbing');
+        zoomWake();
+        e.preventDefault();
+      };
+      const onMove = (e: PointerEvent) => {
+        if (!zPointers.has(e.pointerId)) return;
+        zPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (zPointers.size >= 2) {                       // 双指捏合：以中点为焦点缩放
+          const p = Array.from(zPointers.values());
+          const dist = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+          const mx = (p[0].x + p[1].x) / 2, my = (p[0].y + p[1].y) / 2;
+          if (zPinch && zPinch.dist > 0) zoomFocal(zoomClampScale(zScale * dist / zPinch.dist), mx, my, false);
+          zPinch = { dist, mx, my };
+          e.preventDefault();
+          return;
+        }
+        if (zPointers.size === 1 && zDrag) {
+          const dx = e.clientX - zDrag.x, dy = e.clientY - zDrag.y;
+          if (!zDrag.moved && Math.hypot(dx, dy) > 8) zDrag.moved = true;
+          if (zScale > 1.001) { zPanX = zDrag.tx + dx; zPanY = zDrag.ty + dy; zoomApply(false); e.preventDefault(); } // 放大态拖拽平移
+        }
+      };
+      const onUp = (e: PointerEvent) => {
+        if (!zPointers.has(e.pointerId)) return;
+        const start = zDrag;
+        zPointers.delete(e.pointerId);
+        if (zPointers.size >= 1) { zPinch = null; zDrag = null; return; } // 仍有指停留（捏合中松一指）
+        box.classList.remove('rs-zoom-grabbing');
+        if (zScale > 1.001) {
+          if (start && !start.moved) zoomFocal(1, e.clientX, e.clientY, true); // 放大态轻点 → 复位
+          else { zoomClampPan(); zoomApply(true); }                            // 平移收尾归位
+        } else if (start && !start.moved) {                                    // 轻点：判双击放大（单击不关闭，避免与双击冲突）
+          const dt = e.timeStamp - zTapT;
+          if (dt < 300 && Math.abs(e.clientX - zTapX) < 30 && Math.abs(e.clientY - zTapY) < 30) { zoomFocal(2.5, e.clientX, e.clientY, true); zTapT = 0; }
+          else { zTapT = e.timeStamp; zTapX = e.clientX; zTapY = e.clientY; }
+        } else if (start) {                                                    // 1× 拖动：横滑翻页 / 移动端下滑关闭
+          const dx = e.clientX - start.x, dy = e.clientY - start.y;
+          if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) { if (zoomGroup.length > 1) zoomShow(zoomIndex + (dx < 0 ? 1 : -1)); }
+          else if (!fine && dy > 80 && Math.abs(dy) > Math.abs(dx) * 1.4) closeZoom();
+        }
+        zDrag = null; zPinch = null;
+      };
+      const onWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        zoomFocal(zoomClampScale(zScale * Math.exp(-e.deltaY * 0.0016)), e.clientX, e.clientY, false);
+        zoomWake();
+      };
+      const onChrome = () => zoomWake();
+      const onResize = () => { zoomMeasure(); zoomClampPan(); zoomApply(false); };
+      frame.addEventListener('pointerdown', onDown);
+      addEventListener('pointermove', onMove, { passive: false });
+      addEventListener('pointerup', onUp);
+      addEventListener('pointercancel', onUp);
+      frame.addEventListener('wheel', onWheel, { passive: false });
+      box.addEventListener('pointermove', onChrome, { passive: true });
+      addEventListener('resize', onResize);
+      zUnbind = () => {
+        frame.removeEventListener('pointerdown', onDown);
+        removeEventListener('pointermove', onMove);
+        removeEventListener('pointerup', onUp);
+        removeEventListener('pointercancel', onUp);
+        frame.removeEventListener('wheel', onWheel);
+        box.removeEventListener('pointermove', onChrome);
+        removeEventListener('resize', onResize);
+      };
     }
     function openZoom(el: HTMLElement) {
       const { box } = zoomEls();
@@ -320,11 +456,16 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
       box.classList.add('open');
       const x = box.querySelector('.rs-zoom-x') as HTMLElement | null;
       if (x) x.focus();
+      zoomMeasure(); zoomBind(); zoomWake();
     }
     function closeZoom(instant?: boolean) {
       const { box } = zoomEls();
       if (!box || box.hidden) return;
       box.classList.remove('open');
+      if (zUnbind) { zUnbind(); zUnbind = null; } // 解绑手势 + 复位缩放
+      clearTimeout(zChromeTimer);
+      box.classList.remove('rs-zoom-idle');
+      zoomResetTransform();
       // rs-lock 与移动端目录层共用：仅当目录层未开时解除
       const menu = document.getElementById('rs-menu') as HTMLElement | null;
       if (!menu || menu.hidden) root.classList.remove('rs-lock');
@@ -485,19 +626,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
       }
     });
 
-    // 大图查看：触屏左右滑动翻页（多图相册）
-    document.addEventListener('touchstart', (e) => {
-      const zb = document.getElementById('rs-zoom');
-      if (!zb || (zb as HTMLElement).hidden) return;
-      const t = e.touches[0]; zTouchX = t.clientX; zTouchY = t.clientY;
-    }, { passive: true });
-    document.addEventListener('touchend', (e) => {
-      const zb = document.getElementById('rs-zoom');
-      if (!zb || (zb as HTMLElement).hidden || zoomGroup.length < 2) return;
-      const t = e.changedTouches[0];
-      const dx = t.clientX - zTouchX, dy = t.clientY - zTouchY;
-      if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4) zoomShow(zoomIndex + (dx < 0 ? 1 : -1));
-    }, { passive: true });
+    // 大图查看的触屏翻页/平移/捏合已统一到 zoomBind() 的 Pointer Events（见上）
 
     // 文章阅读进度 + 目录滚动高亮
     let progEl: HTMLElement | null = null;
@@ -523,6 +652,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
     let raf: number | null = null, shown = false;
     function loop() {
       raf = requestAnimationFrame(loop);
+      if (root.classList.contains('rs-lock')) return; // 弹层（大图/目录）开启时冻结背景：身后不再动，全屏毛玻璃只算一次（修卡顿）
       px += (tx - px) * 0.06; py += (ty - py) * 0.06;
       if (bgOn) {
         const ls = document.querySelectorAll<HTMLElement>('.layer');

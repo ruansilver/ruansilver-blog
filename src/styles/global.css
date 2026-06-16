@@ -99,6 +99,8 @@ body::after{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;opac
 
 /* ====== 移动端目录（杂志目录页）====== */
 html.rs-lock{overflow:hidden}
+/* 弹层（大图/目录）开启时暂停背景动画——配合 rAF 冻结，省去全屏毛玻璃逐帧重算的卡顿 */
+html.rs-lock .orb,html.rs-lock .avatar .ring1,html.rs-lock .scrollcue,html.rs-lock .ll{animation-play-state:paused}
 .menu-btn{display:none;position:relative}
 .mb-i{position:absolute;left:50%;top:50%;width:15px;height:2px;margin-left:-7.5px;margin-top:-1px;border-radius:1px;
   transition:transform .34s cubic-bezier(.2,.8,.2,1)}
@@ -350,29 +352,36 @@ html.rs-lock{overflow:hidden}
 
 /* ====== 图片大图查看（lightbox · 编辑刊版「拉页大图」） ====== */
 .rs-zoom{position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;
-  padding:clamp(1.4rem,5vw,3.4rem);opacity:0;transition:opacity .3s ease}
+  padding:clamp(1.4rem,5vw,3.4rem);opacity:0;transition:opacity .3s ease;touch-action:none}
 .rs-zoom[hidden]{display:none}
 .rs-zoom.open{opacity:1}
 .rs-zoom-backdrop{position:absolute;inset:0;cursor:zoom-out;
   background:radial-gradient(125% 95% at 50% 38%,color-mix(in srgb,var(--bg) 78%,#000),color-mix(in srgb,var(--bg) 95%,#000));
   backdrop-filter:blur(12px) saturate(.85);-webkit-backdrop-filter:blur(12px) saturate(.85)}
-.rs-zoom-stage{position:relative;display:flex;align-items:center;justify-content:center;max-width:100%;max-height:100%;cursor:zoom-out}
+.rs-zoom-stage{position:relative;display:flex;align-items:center;justify-content:center;max-width:100%;max-height:100%;cursor:default}
 .rs-zoom-figure{position:relative;display:flex;flex-direction:column;align-items:center;gap:.85rem;margin:0;
   transform:translateY(18px) scale(.965);transition:transform .38s cubic-bezier(.2,.8,.2,1)}
 .rs-zoom.open .rs-zoom-figure{transform:none}
-.rs-zoom-frame{position:relative;display:inline-block;line-height:0;max-width:100%}
+.rs-zoom-frame{position:relative;display:inline-block;line-height:0;max-width:100%;touch-action:none;cursor:zoom-in}
 .rs-zoom-img{display:block;max-width:min(94vw,1500px);max-height:82vh;width:auto;height:auto;object-fit:contain;
-  border-radius:3px;background:color-mix(in srgb,var(--bg) 55%,#000);
-  box-shadow:0 30px 90px rgba(0,0,0,.6),0 0 0 1px var(--rule);transition:opacity .25s}
+  border-radius:3px;background:color-mix(in srgb,var(--bg) 55%,#000);transform-origin:center center;will-change:transform;
+  -webkit-user-select:none;user-select:none;-webkit-user-drag:none;
+  box-shadow:0 30px 90px rgba(0,0,0,.6),0 0 0 1px var(--rule);transition:opacity .25s,transform .3s cubic-bezier(.2,.8,.2,1)}
+.rs-zoom-img.no-anim{transition:opacity .25s}
 .rs-zoom-img.loading{opacity:.25}
+/* 放大态：抓手光标 + 隐藏角标/图说，纯净看图 */
+.rs-zoom.is-zoomed .rs-zoom-frame{cursor:grab}
+.rs-zoom.rs-zoom-grabbing .rs-zoom-frame{cursor:grabbing}
+.rs-zoom.is-zoomed .rs-zoom-cap{opacity:0;pointer-events:none}
+.rs-zoom.is-zoomed .rs-zoom-frame .zc{opacity:0}
 /* 四角裁切角标：呼应站点刊头（3 青 1 黄） */
-.rs-zoom-frame .zc{position:absolute;width:17px;height:17px;pointer-events:none;z-index:2}
+.rs-zoom-frame .zc{position:absolute;width:17px;height:17px;pointer-events:none;z-index:2;transition:opacity .2s}
 .rs-zoom-frame .zc.tl{left:-8px;top:-8px;border-left:2px solid var(--teal);border-top:2px solid var(--teal)}
 .rs-zoom-frame .zc.tr{right:-8px;top:-8px;border-right:2px solid var(--teal);border-top:2px solid var(--teal)}
 .rs-zoom-frame .zc.bl{left:-8px;bottom:-8px;border-left:2px solid var(--teal);border-bottom:2px solid var(--teal)}
 .rs-zoom-frame .zc.br{right:-8px;bottom:-8px;border-right:2px solid var(--yellow);border-bottom:2px solid var(--yellow)}
 /* 刊注：图说（alt）+ 卷号（01 / 03） */
-.rs-zoom-cap{display:flex;align-items:baseline;justify-content:center;gap:1rem;flex-wrap:wrap;max-width:min(94vw,1500px);text-align:center}
+.rs-zoom-cap{display:flex;align-items:baseline;justify-content:center;gap:1rem;flex-wrap:wrap;max-width:min(94vw,1500px);text-align:center;transition:opacity .25s}
 .rs-zoom-cap[hidden]{display:none}
 .rs-zoom-alt{font-family:var(--serif);font-size:.95rem;color:var(--soft);line-height:1.5}
 .rs-zoom-count{font-size:.72rem;letter-spacing:.18em;color:var(--yellow);flex:none}
@@ -384,10 +393,14 @@ html.rs-lock{overflow:hidden}
 .rs-zoom-btn[hidden]{display:none}
 .rs-zoom-btn:hover{border-color:var(--teal);color:var(--teal)}
 .rs-zoom-x{top:clamp(1rem,3vw,1.7rem);right:clamp(1rem,3vw,1.7rem);width:38px;height:38px;border-radius:50%;font-size:1rem;line-height:1}
-.rs-zoom-prev,.rs-zoom-next{top:50%;transform:translateY(-50%);width:52px;height:52px;border-radius:50%;font-family:var(--serif);font-size:1.8rem;line-height:1;padding-bottom:.18rem}
+.rs-zoom-prev,.rs-zoom-next{top:50%;transform:translateY(-50%);width:52px;height:52px;border-radius:50%;font-family:var(--serif);font-size:1.8rem;line-height:1;padding-bottom:.18rem;transition:opacity .35s ease,transform .2s,border-color .2s,color .2s,background .2s}
 .rs-zoom-prev{left:clamp(.5rem,2.5vw,1.8rem)}
 .rs-zoom-next{right:clamp(.5rem,2.5vw,1.8rem)}
 .rs-zoom-prev:hover,.rs-zoom-next:hover{transform:translateY(-50%) scale(1.07)}
+/* 桌面：鼠标静止后自动隐藏左右箭头（不挡图，一动即回；× 始终在） */
+.rs-zoom.rs-zoom-idle .rs-zoom-prev,.rs-zoom.rs-zoom-idle .rs-zoom-next{opacity:0;pointer-events:none}
+/* 触屏：干脆不显示左右箭头，靠左右滑屏翻页（卷号仍提示位置） */
+@media (pointer:coarse){.rs-zoom-prev,.rs-zoom-next{display:none}}
 
 /* ====== 滚动揭示 + 进场 ====== */
 .js .reveal{opacity:0;transform:translateY(26px);transition:opacity .7s ease,transform .7s ease}
@@ -403,7 +416,7 @@ html.rs-lock{overflow:hidden}
   .orb,.avatar .ring1,.scrollcue,.ll{animation:none}
   .js .reveal,.js .enter,.js .name .ch{opacity:1;transform:none;transition:none}
   .rs-search-panel{animation:none}
-  .rs-zoom,.rs-zoom-figure{transition:none}
+  .rs-zoom,.rs-zoom-figure,.rs-zoom-img{transition:none}
   .ms{animation:none;transform:none}
   .mnav-item,.mnav-foot{animation:none}
   .mb-i{transition:none}

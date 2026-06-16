@@ -53,7 +53,8 @@ docs/           需求文档.md（活文档）、后台上手指南.md、需求�
 - **随心 URL = frontmatter `slug` 覆盖文件名**：一律用 `getCollection` 的真实 `entry.id` 拼 URL，别按文件名臆测。
 - **OG 分享图构建期生成、预渲染静态、绝不进 workerd**：`src/pages/og/*.png.ts` + `src/lib/og/render.ts`（satori→sharp）。别加 `prerender=false`。
 - **正文内嵌图必须走 `/img/...` 绝对路径**：`keystatic.config` 的 markdoc 字段已配 `options.image`（`public/img/content` + `/img/content/`）。**相对路径会让 astro build 在图片优化阶段崩**（封面/正文图都用 public 绝对路径就安全）。
-- **大图查看器（lightbox）= 委托点击 + `Base.astro` 单一弹层**：可缩放图＝`.prose img`（按整篇 `.prose` 分组翻页）+ `.shots .ph[data-zoom]`（按相册分组）；装饰性 `.ph`（头像 / about 渐变块）**别加 `data-zoom`**，视频封面 `.embed`、带链接的图自动排除。逻辑全在 `Base.astro` 委托脚本 + `global.css` 的 `.rs-zoom*`，同搜索弹层范式（`rs-lock` 锁滚动、跨 View Transitions 存活、键盘 Esc/←→/Tab 陷阱、触屏滑动）。别改成「每图组件路由」。
+- **大图查看器（lightbox）= 委托点击 + `Base.astro` 单一弹层**：可缩放图＝`.prose img`（按整篇 `.prose` 分组翻页）+ `.shots .ph[data-zoom]`（按相册分组）；装饰性 `.ph`（头像 / about 渐变块）**别加 `data-zoom`**，视频封面 `.embed`、带链接的图自动排除。逻辑全在 `Base.astro` 委托脚本 + `global.css` 的 `.rs-zoom*`，同搜索弹层范式（`rs-lock` 锁滚动、跨 View Transitions 存活、键盘 Esc/←→/Tab 陷阱）。别改成「每图组件路由」。
+  - **v2（缩放/平移 + 性能 + 极简控件）**：① **打开即冻结背景**——`loop()` 见 `html.rs-lock` 直接 `return`、CSS 暂停 `.orb/.ring1` 等动画，**否则全屏 `backdrop-filter` 毛玻璃会对身后常驻动画逐帧重算 = 卡顿（踩过）**；改背景动画/视差时别破坏这条。② **缩放/平移走统一 Pointer Events**（`zoomBind`，`transform` 合成层）：桌面滚轮/双击/拖拽，移动端双指捏合/双击/单指平移、1× 横滑翻页、下滑关闭；图与 `.rs-zoom-frame` 必须 `touch-action:none`。③ **左右箭头**：移动端 `@media(pointer:coarse)` 直接 `display:none`（滑屏翻页），桌面鼠标静止 2.2s 加 `.rs-zoom-idle` 淡出（`fine` 才启用），× 始终在。④ **点图不再关闭**（让位手势）——关闭靠 ×/Esc/点背景(`.rs-zoom-backdrop[data-zoom-close]`)/移动端下滑；故 `.rs-zoom-stage` **已去掉 `data-zoom-close`**，别加回。验证脚本：`output/playwright/verify-zoom.mjs`。
 - **头像不要加 grayscale/luminosity 滤镜**（会把照片变黑白）。
 - **主页动效用 CSS transform 合成层，不用 canvas 每帧重绘**（canvas 在用户机只有 9–20fps）。
 - **TOC 客户端生成**（Markdoc 的 render 不返回 headings）。
