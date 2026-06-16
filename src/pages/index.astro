@@ -74,8 +74,8 @@ const snippet = (s: string) => s.replace(/[#>*`_\-\[\]!()]/g, '').trim().slice(0
             <p>{n.data.title ?? snippet(n.body ?? '')}</p>
             {n.data.images.length > 0 && (
               <div class={n.data.images.length === 1 ? 'shots one' : 'shots'}>
-                {n.data.images.slice(0, 3).map((src) => (
-                  <span class="ph" style={`background-image:url(${src})`}></span>
+                {n.data.images.slice(0, 3).map((src, i) => (
+                  <span class="ph" data-zoom data-full={src} role="button" tabindex="0" aria-label={`查看大图 ${i + 1}`} style={`background-image:url(${src})`}></span>
                 ))}
               </div>
             )}

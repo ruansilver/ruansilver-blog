@@ -53,6 +53,7 @@ docs/           需求文档.md（活文档）、后台上手指南.md、需求�
 - **随心 URL = frontmatter `slug` 覆盖文件名**：一律用 `getCollection` 的真实 `entry.id` 拼 URL，别按文件名臆测。
 - **OG 分享图构建期生成、预渲染静态、绝不进 workerd**：`src/pages/og/*.png.ts` + `src/lib/og/render.ts`（satori→sharp）。别加 `prerender=false`。
 - **正文内嵌图必须走 `/img/...` 绝对路径**：`keystatic.config` 的 markdoc 字段已配 `options.image`（`public/img/content` + `/img/content/`）。**相对路径会让 astro build 在图片优化阶段崩**（封面/正文图都用 public 绝对路径就安全）。
+- **大图查看器（lightbox）= 委托点击 + `Base.astro` 单一弹层**：可缩放图＝`.prose img`（按整篇 `.prose` 分组翻页）+ `.shots .ph[data-zoom]`（按相册分组）；装饰性 `.ph`（头像 / about 渐变块）**别加 `data-zoom`**，视频封面 `.embed`、带链接的图自动排除。逻辑全在 `Base.astro` 委托脚本 + `global.css` 的 `.rs-zoom*`，同搜索弹层范式（`rs-lock` 锁滚动、跨 View Transitions 存活、键盘 Esc/←→/Tab 陷阱、触屏滑动）。别改成「每图组件路由」。
 - **头像不要加 grayscale/luminosity 滤镜**（会把照片变黑白）。
 - **主页动效用 CSS transform 合成层，不用 canvas 每帧重绘**（canvas 在用户机只有 9–20fps）。
 - **TOC 客户端生成**（Markdoc 的 render 不返回 headings）。
