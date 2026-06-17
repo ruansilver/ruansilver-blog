@@ -105,6 +105,10 @@ claude 推荐 改采集app输出，改为使用 mediapipe 默认输出格式land
 
 我们优化采集设备，
 
+然后我们用新采集的landmark 做可视化测试：
+
+![](/img/content/emgdataplatform-q01/%E6%88%AA%E5%9B%BE%202026-06-17%2013-29-24.png)
+
 目前原始 `landmark` 数据已经可用，真实手的骨架和 mesh 可视化也已经达标；但从这些 `landmark` 反解出来的 `IK joint_angles` 作为训练标签时，质量一般，所以不能无脑当“全帧高质量标签”用，必须带 `ik_residual_mm` 和 `joint_angles_valid`，训练时按质量过滤。
 
 我发现当前真机 landmark 约 16fps，需检查是否由相机配置、MediaPipe 推理、线程阻塞、写盘/zip、UI 渲染导致。如果能低风险提高到 30fps，可以考虑下一轮迭代修复。帧率从 15fps 提到 30fps 的好处是：
