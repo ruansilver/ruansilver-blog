@@ -83,4 +83,22 @@ claude 推荐 改采集app输出，改为使用 mediapipe 默认输出格式land
 
 我们在浏览器上模拟跑了一遍集成，效果不错！
 
+这是针对emg2pose的训练数据的效果：
+
 ![](/img/content/emgdataplatform-q01/%E6%88%AA%E5%9B%BE%202026-06-17%2010-55-59.png)
+
+针对自己采集的数据、Mediapipe算出的21个关节点:
+
+![](/img/content/emgdataplatform-q01/%E6%88%AA%E5%9B%BE%202026-06-17%2011-02-05.png)
+
+针对emg2pose 和 mediapipe 的数据的区别是，mediapipe在大鱼际多一个坐标点，所以为了兼容，我们在传emg2pose的关节坐标的时候，不计算但是保留。
+
+对比图：
+
+这是emg2pose的顶视图：
+
+![](/img/content/emgdataplatform-q01/%E6%88%AA%E5%9B%BE%202026-06-17%2011-05-50.png)
+
+这是mediapipe的顶视图(大拇指多一个端点)：
+
+![](/img/content/emgdataplatform-q01/%E6%88%AA%E5%9B%BE%202026-06-17%2011-06-04.png)
