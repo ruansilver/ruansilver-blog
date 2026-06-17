@@ -102,3 +102,29 @@ claude 推荐 改采集app输出，改为使用 mediapipe 默认输出格式land
 这是mediapipe的顶视图(大拇指多一个端点)：
 
 ![](/img/content/emgdataplatform-q01/%E6%88%AA%E5%9B%BE%202026-06-17%2011-06-04.png)
+
+我们优化采集设备，
+
+目前原始 `landmark` 数据已经可用，真实手的骨架和 mesh 可视化也已经达标；但从这些 `landmark` 反解出来的 `IK joint_angles` 作为训练标签时，质量一般，所以不能无脑当“全帧高质量标签”用，必须带 `ik_residual_mm` 和 `joint_angles_valid`，训练时按质量过滤。
+
+我发现当前真机 landmark 约 16fps，需检查是否由相机配置、MediaPipe 推理、线程阻塞、写盘/zip、UI 渲染导致。如果能低风险提高到 30fps，可以考虑下一轮迭代修复。帧率从 15fps 提到 30fps 的好处是：
+
+- 动作更连续，训练时序更密；
+- 快速动作时更少丢帧；
+- 可做更稳定的时间对齐；
+- 若低 fps 是因为推理卡顿/运动模糊导致，确实可能降低一部分 IK 残差。
+
+但它不一定能显著降低 **单帧 IK residual**。因为这次 13mm median 的主要来源大概率是：
+
+- MediaPipe `worldLandmarks` 的深度估计噪声；
+- 单目相机对手掌深度/拇指位置不稳定；
+- UmeTrack 手模型和 MediaPipe 21 点定义并非完全同源；
+- 拇指本来就是 IK 最弱点。
+
+所以提高 fps 是值得做的工程优化，但不是“解决 IK 标签质量”的唯一钥匙。
+
+总结而言：对比旧的“安卓端计算关节角度”相比：**总体是明显提升。**
+
+旧方式它算出来的角度看起来每帧都有，但语义不对。它是 MediaPipe 几何夹角，FE/AA/拇指定义都和 emg2pose 的 UmeTrack 轴角不是一回事。尤其拇指和 MCP_AA 偏差很大，混进训练会污染标签。
+
+新方式至少**保留了原始真源**：landmarks 落盘后，以后 IK 算法改进可以重新转换，不需要重采。
