@@ -8,6 +8,8 @@
     "check:content": "node scripts/check-content.mjs",
     "build": "node scripts/check-content.mjs && astro build && pagefind --site dist",
     "preview": "astro preview",
+    "verify:zoom": "node scripts/verify/verify-zoom.mjs",
+    "verify:mnav": "node scripts/verify/verify-mnav.mjs",
     "astro": "astro"
   },
   "dependencies": {

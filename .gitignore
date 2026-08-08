@@ -6,6 +6,10 @@ dist/
 
 # deps
 node_modules/
+.npm-cache-pw/
+
+# 验证产物（截图等）。验证脚本本身在 scripts/verify/ 里，是跟踪的
+output/
 
 # logs
 *.log

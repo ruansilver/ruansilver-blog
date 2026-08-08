@@ -34,9 +34,9 @@ src/
   config/site.ts      站点标题/描述/作者/导航
   assets/og-fonts/    OG 卡字体（Noto Sans SC 700 子集 2.2MB + IBM Plex Mono；仅构建期 fs 读、不发浏览器）
 public/img/     covers/<slug>/、notes/<slug>/、content/<slug>/（正文内嵌图）、avatar.jpg
-scripts/check-content.mjs   内容守卫（build 第一步）
-docs/           需求文档.md（活文档）、后台上手指南.md、需求整理.md（原始草稿·存档）、home-prototype.html（设计原型）
-根配置          astro.config.mjs / keystatic.config.ts / markdoc.config.mjs / wrangler.jsonc / tsconfig / package.json / .nvmrc
+scripts/       check-content.mjs（内容守卫，build 第一步）、verify/（Playwright 验证脚本，产物落 output/ 已 gitignore）
+docs/           需求文档.md（活文档）、后台上手指南.md、home-prototype.html（设计原型）、archive/（已被取代的旧稿）
+根配置          astro.config.mjs / keystatic.config.ts / markdoc.config.mjs / wrangler.jsonc / tsconfig / package.json / .nvmrc / .gitattributes（锁 LF）
 ```
 
 ## 4. ⚠️ 关键红线（没有充分理由别推翻——每条都踩过坑）
@@ -54,7 +54,7 @@ docs/           需求文档.md（活文档）、后台上手指南.md、需求�
 - **OG 分享图构建期生成、预渲染静态、绝不进 workerd**：`src/pages/og/*.png.ts` + `src/lib/og/render.ts`（satori→sharp）。别加 `prerender=false`。
 - **正文内嵌图必须走 `/img/...` 绝对路径**：`keystatic.config` 的 markdoc 字段已配 `options.image`（`public/img/content` + `/img/content/`）。**相对路径会让 astro build 在图片优化阶段崩**（封面/正文图都用 public 绝对路径就安全）。
 - **大图查看器（lightbox）= 委托点击 + `Base.astro` 单一弹层**：可缩放图＝`.prose img`（按整篇 `.prose` 分组翻页）+ `.shots .ph[data-zoom]`（按相册分组）；装饰性 `.ph`（头像 / about 渐变块）**别加 `data-zoom`**，视频封面 `.embed`、带链接的图自动排除。逻辑全在 `Base.astro` 委托脚本 + `global.css` 的 `.rs-zoom*`，同搜索弹层范式（`rs-lock` 锁滚动、跨 View Transitions 存活、键盘 Esc/←→/Tab 陷阱）。别改成「每图组件路由」。
-  - **v2（缩放/平移 + 性能 + 极简控件）**：① **打开即冻结背景**——`loop()` 见 `html.rs-lock` 直接 `return`、CSS 暂停 `.orb/.ring1` 等动画，**否则全屏 `backdrop-filter` 毛玻璃会对身后常驻动画逐帧重算 = 卡顿（踩过）**；改背景动画/视差时别破坏这条。② **缩放/平移走统一 Pointer Events**（`zoomBind`，`transform` 合成层）：桌面滚轮/双击/拖拽，移动端双指捏合/双击/单指平移、1× 横滑翻页、下滑关闭；图与 `.rs-zoom-frame` 必须 `touch-action:none`。③ **左右箭头**：移动端 `@media(pointer:coarse)` 直接 `display:none`（滑屏翻页），桌面鼠标静止 2.2s 加 `.rs-zoom-idle` 淡出（`fine` 才启用），× 始终在。④ **点图不再关闭**（让位手势）——关闭靠 ×/Esc/点背景(`.rs-zoom-backdrop[data-zoom-close]`)/移动端下滑；故 `.rs-zoom-stage` **已去掉 `data-zoom-close`**，别加回。验证脚本：`output/playwright/verify-zoom.mjs`。
+  - **v2（缩放/平移 + 性能 + 极简控件）**：① **打开即冻结背景**——`loop()` 见 `html.rs-lock` 直接 `return`、CSS 暂停 `.orb/.ring1` 等动画，**否则全屏 `backdrop-filter` 毛玻璃会对身后常驻动画逐帧重算 = 卡顿（踩过）**；改背景动画/视差时别破坏这条。② **缩放/平移走统一 Pointer Events**（`zoomBind`，`transform` 合成层）：桌面滚轮/双击/拖拽，移动端双指捏合/双击/单指平移、1× 横滑翻页、下滑关闭；图与 `.rs-zoom-frame` 必须 `touch-action:none`。③ **左右箭头**：移动端 `@media(pointer:coarse)` 直接 `display:none`（滑屏翻页），桌面鼠标静止 2.2s 加 `.rs-zoom-idle` 淡出（`fine` 才启用），× 始终在。④ **点图不再关闭**（让位手势）——关闭靠 ×/Esc/点背景(`.rs-zoom-backdrop[data-zoom-close]`)/移动端下滑；故 `.rs-zoom-stage` **已去掉 `data-zoom-close`**，别加回。验证脚本：`npm run verify:zoom`（`scripts/verify/verify-zoom.mjs`，需先 `npm run build`）。
 - **头像不要加 grayscale/luminosity 滤镜**（会把照片变黑白）。
 - **主页动效用 CSS transform 合成层，不用 canvas 每帧重绘**（canvas 在用户机只有 9–20fps）。
 - **TOC 客户端生成**（Markdoc 的 render 不返回 headings）。
@@ -95,7 +95,7 @@ npx wrangler pages dev dist   # 真实 workerd 验证静态路由（/pagefind /o
 | **docs/需求文档.md** | 活文档：完整需求/架构/分阶段进度/每轮实现记录（§10–13）。重大改动后更新 |
 | **docs/后台上手指南.md** | 给阮银的后台使用说明（发文/换头像/插视频/双链/分享卡）。随 keystatic 字段变化更新 |
 | **README.md** | 仓库门面（简介 + 本地开发） |
-| **docs/需求整理.md** | 最初的原始想法草稿（存档，已被需求文档取代） |
+| **docs/archive/需求整理.md** | 最初的原始想法草稿（已被需求文档取代，仅留档） |
 | **docs/home-prototype.html** | 主页高保真设计原型（设计参照） |
 
 ## 9. 工作习惯（用户偏好）

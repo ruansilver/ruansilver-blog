@@ -1,0 +1,20 @@
+# 换行统一：仓库内一律 LF。
+# 缘由：早期在 Windows 开发时 core.autocrlf 会把检出变成 CRLF，换到 Linux 后
+# 全树 39 个文件显示 modified（实为纯 CR 差异），极易被 `git add -A` 误提交成噪音提交。
+# 固定 eol=lf 后，无论在哪个平台检出都保持 LF，与线上 Cloudflare Pages 构建环境一致。
+* text=auto eol=lf
+
+# 二进制资源不做任何换行转换（text=auto 通常能自动识别，这里显式兜底）
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.webp  binary
+*.ico   binary
+*.ttf   binary
+*.woff  binary
+*.woff2 binary
+*.pdf   binary
+
+# 锁文件按文本处理但不参与 diff 展示，减少 review 噪音
+package-lock.json -diff
