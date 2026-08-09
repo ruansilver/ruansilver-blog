@@ -1,0 +1,214 @@
+app_title: ruansilver 后台
+site_url: https://ruansilver.com
+display_url: https://ruansilver.com
+
+backend:
+  name: github
+  repo: ruansilver/ruansilver
+  branch: main
+  base_url: https://ruansilver-sveltia-cms-auth.ruan1714415727.workers.dev
+  auth_methods:
+    - oauth
+    - token
+  # OAuth Worker 已部署；本地仓库模式用于字段与写入验证，远程登录回归走 HTTPS Worker。
+
+media_folder: /public/img
+public_folder: /img
+
+collections:
+  - name: posts
+    label: 展示分析（博客长文）
+    label_singular: 博客长文
+    folder: src/content/posts
+    extension: mdoc
+    body_field:
+      key: content
+    identifier_field: title
+    slug: '{{fields._slug}}'
+    create: true
+    fields:
+      - label: 标题
+        name: title
+        widget: string
+      - label: 摘要
+        name: description
+        widget: text
+        required: false
+      - label: 分类
+        name: category
+        widget: string
+        default: 展示分析
+      - label: 标签
+        name: tags
+        widget: list
+        required: false
+        field:
+          label: 标签
+          name: tag
+          widget: string
+      - label: 封面图
+        name: cover
+        widget: image
+        media_folder: /public/img/covers/{{filename}}
+        public_folder: /img/covers/{{filename}}
+      - label: 发布日期
+        name: date
+        widget: datetime
+        type: date
+        format: YYYY-MM-DD
+        default: '{{now}}'
+      - label: 更新日期（可选）
+        name: updated
+        widget: datetime
+        type: date
+        format: YYYY-MM-DD
+        required: false
+      - label: 系列（可选）
+        name: series
+        widget: string
+        required: false
+      - label: 上级（留空=顶层系列 / 独立文章）
+        name: parent
+        widget: relation
+        collection: posts
+        value_field: '{{slug}}'
+        display_fields:
+          - title
+        search_fields:
+          - title
+        hint: 选一篇作为本篇的上级；留空表示这是一个顶层系列根或普通独立文章
+        required: false
+      - label: 同级排序
+        name: order
+        widget: number
+        value_type: int
+        default: 0
+        hint: 同一层级内从小到大排列（封面墙顺序）
+        required: false
+      - label: 草稿（不发布）
+        name: draft
+        widget: boolean
+        default: false
+      - label: 正文
+        name: content
+        widget: markdown
+        modes:
+          - raw
+          - rich_text
+        media_folder: /public/img/content/{{filename}}
+        public_folder: /img/content/{{filename}}
+        required: false
+
+  - name: notes
+    label: 随心记录（图文动态）
+    label_singular: 随心记录
+    folder: src/content/notes
+    extension: mdoc
+    body_field:
+      key: content
+    identifier_field: slug
+    create: true
+    fields:
+      - label: 标识（如 2026-06-06-light）
+        name: slug
+        widget: string
+      - label: 标题（可选）
+        name: title
+        widget: string
+        required: false
+      - label: 日期
+        name: date
+        widget: datetime
+        type: date
+        format: YYYY-MM-DD
+        default: '{{now}}'
+      - label: 图片（可多张）
+        name: images
+        widget: list
+        required: false
+        field:
+          label: 图片
+          name: image
+          widget: image
+          media_folder: /public/img/notes/{{filename}}/images
+          public_folder: /img/notes/{{filename}}/images
+      - label: 标签
+        name: tags
+        widget: list
+        required: false
+        field:
+          label: 标签
+          name: tag
+          widget: string
+      - label: 草稿
+        name: draft
+        widget: boolean
+        default: false
+      - label: 正文
+        name: content
+        widget: markdown
+        modes:
+          - raw
+          - rich_text
+        media_folder: /public/img/content/{{filename}}
+        public_folder: /img/content/{{filename}}
+        required: false
+
+singletons:
+  - name: home
+    label: 首页设置
+    file: src/data/home.json
+    format: json
+    fields:
+      - label: 门楣小字
+        name: kicker
+        widget: string
+        default: 个人数字星球 · EST. 2026
+      - label: 头像（顶栏与首页同步）
+        name: avatar
+        widget: image
+        media_folder: /public/img
+        public_folder: /img
+      - label: 用户名（首页大字）
+        name: username
+        widget: string
+        default: ruansilver
+      - label: 强调色起始位（4 = 把 silver 染电光色）
+        name: usernameSplit
+        widget: number
+        value_type: int
+        default: 4
+      - label: 签名
+        name: signature
+        widget: text
+      - label: 签名高亮词
+        name: signatureHighlight
+        widget: string
+        required: false
+      - label: 社交链接
+        name: socials
+        widget: list
+        summary: '{{fields.label}}'
+        fields:
+          - label: 名称
+            name: label
+            widget: string
+          - label: 链接
+            name: url
+            widget: string
+            pattern:
+              - '^(https?://|mailto:|/).+'
+              - 请输入以 http://、https://、mailto: 或 / 开头的链接
+      - label: 角落元信息
+        name: meta
+        widget: object
+        fields:
+          - label: VOL
+            name: vol
+            widget: string
+          - label: 年份
+            name: year
+            widget: string
+          - label: 坐标
+            name: coords
+            widget: string
