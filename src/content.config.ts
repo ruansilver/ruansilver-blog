@@ -6,6 +6,18 @@ const optDate = z.preprocess((v) => (v ? v : undefined), z.coerce.date().optiona
 // 数字字段容错：空串/null → undefined，再 coerce（Keystatic 清空 integer 会写 null）
 const optNum = z.preprocess((v) => (v === '' || v == null ? undefined : v), z.coerce.number().optional());
 
+function noteEntryId({ entry, data }: { entry: string; data: { slug?: unknown } }) {
+  const slug = data.slug;
+  if (slug instanceof Date) {
+    if (!Number.isFinite(slug.getTime())) throw new TypeError(`随心记录 ${entry} 的 slug 日期无效`);
+    return slug.toISOString().slice(0, 10);
+  }
+  if (typeof slug === 'string' && slug) return slug;
+  if (typeof slug === 'number' && Number.isFinite(slug)) return String(slug);
+  if (slug != null && slug !== '') throw new TypeError(`随心记录 ${entry} 的 slug 必须是字符串`);
+  return entry.replace(/\.(md|mdoc)$/i, '').replace(/\/index$/, '');
+}
+
 // 展示分析：深度长文（封面 + 配图 + 目录）
 const posts = defineCollection({
   loader: glob({ pattern: '**/*.{md,mdoc}', base: './src/content/posts' }),
@@ -28,7 +40,8 @@ const posts = defineCollection({
 
 // 随心记录：朋友圈 / 微博式图文动态（可无标题、可多图）
 const notes = defineCollection({
-  loader: glob({ pattern: '**/*.{md,mdoc}', base: './src/content/notes' }),
+  // Sveltia 会把纯 ISO 日期 slug 写成无引号 YAML，解析后是 Date；Astro loader 的 entry id 必须是字符串。
+  loader: glob({ pattern: '**/*.{md,mdoc}', base: './src/content/notes', generateId: noteEntryId }),
   schema: z.object({
     title: z.string().optional().nullable(),
     images: z.array(z.string()).default([]),
