@@ -1,0 +1,107 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base
+  title="页面未找到"
+  path="/404/"
+  description="请求的页面不存在"
+  noindex
+>
+  <main class="not-found">
+    <p class="not-found-kicker mono">LOST SIGNAL / 404</p>
+    <h1 aria-label="404">404</h1>
+    <p class="not-found-copy">这条路径不在星图中。</p>
+    <a class="not-found-home" href="/">← 返回首页</a>
+  </main>
+</Base>
+
+<style>
+  .not-found {
+    position: relative;
+    z-index: 3;
+    width: min(100% - 2 * var(--pad), 760px);
+    min-height: calc(100svh - 10rem);
+    margin: 0 auto;
+    padding: 8rem 0 4rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+  }
+
+  .not-found::before {
+    content: '';
+    width: min(100%, 24rem);
+    height: 2px;
+    margin-bottom: 1.25rem;
+    border-right: 6rem solid var(--yellow);
+    background: var(--teal);
+    box-sizing: border-box;
+  }
+
+  .not-found-kicker {
+    margin: 0;
+    color: var(--soft);
+    font-size: 0.72rem;
+    letter-spacing: 0;
+  }
+
+  h1 {
+    margin: 0.1rem 0 0;
+    color: var(--ink);
+    font-family: var(--disp);
+    font-size: 8rem;
+    font-weight: 900;
+    line-height: 0.9;
+    letter-spacing: 0;
+  }
+
+  .not-found-copy {
+    margin: 1.5rem 0 2rem;
+    color: var(--soft);
+    font-family: var(--serif);
+    font-size: 1.12rem;
+  }
+
+  .not-found-home {
+    display: inline-flex;
+    min-height: 48px;
+    align-items: center;
+    padding: 0.65rem 1rem;
+    border: 1px solid var(--teal);
+    border-radius: 4px;
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    text-decoration: none;
+    transition: background-color 0.2s, color 0.2s;
+  }
+
+  .not-found-home:hover,
+  .not-found-home:focus-visible {
+    background: var(--teal);
+    color: var(--bg);
+  }
+
+  @media (max-width: 520px) {
+    .not-found {
+      min-height: 100svh;
+      padding-block: 6.5rem 3rem;
+    }
+
+    h1 {
+      font-size: 5.5rem;
+    }
+
+    :global(.foot) {
+      padding-bottom: 6rem;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .not-found-home {
+      transition: none;
+    }
+  }
+</style>

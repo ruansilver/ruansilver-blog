@@ -1,0 +1,10 @@
+{
+  "durationMinutes": 25,
+  "presetMinutes": [15, 25, 45, 60],
+  "sound": "soft-gong",
+  "soundEnabled": true,
+  "volume": 0.35,
+  "showSeconds": false,
+  "autoHideControls": true,
+  "breathingEnabled": false
+}

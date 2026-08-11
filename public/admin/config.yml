@@ -212,3 +212,133 @@ singletons:
           - label: 坐标
             name: coords
             widget: string
+
+  - name: immersive_pages
+    label: 沉浸页设置
+    file: src/data/immersive-pages.json
+    format: json
+    fields:
+      - label: Clock 默认背景
+        name: clockDefaultBackground
+        widget: image
+        required: false
+        default: ''
+        media_folder: /src/assets/bg
+        public_folder: /src/assets/bg
+        media_library:
+          config:
+            max_file_size: 819200
+            transformations:
+              raster_image:
+                format: webp
+                quality: 85
+                width: 2560
+      - label: Focus 默认背景
+        name: focusDefaultBackground
+        widget: image
+        required: false
+        default: ''
+        media_folder: /src/assets/bg
+        public_folder: /src/assets/bg
+        media_library:
+          config:
+            max_file_size: 819200
+            transformations:
+              raster_image:
+                format: webp
+                quality: 85
+                width: 2560
+
+  - name: focus_defaults
+    label: Focus 默认设置
+    file: src/data/focus-defaults.json
+    format: json
+    fields:
+      - label: 当前专注时长（分钟）
+        name: durationMinutes
+        widget: number
+        value_type: int
+        min: 1
+        max: 720
+      - label: 常用时长预设（分钟）
+        name: presetMinutes
+        widget: list
+        min: 1
+        max: 8
+        field:
+          label: 时长
+          name: minutes
+          widget: number
+          value_type: int
+          min: 1
+          max: 720
+      - label: 提示音音色
+        name: sound
+        widget: select
+        options:
+          - label: 玻璃轻响
+            value: glass
+          - label: 水滴双音
+            value: droplet
+          - label: 柔和余韵
+            value: soft-gong
+      - label: 开启结束提示音
+        name: soundEnabled
+        widget: boolean
+      - label: 提示音音量（0–1）
+        name: volume
+        widget: number
+        value_type: float
+        min: 0
+        max: 1
+        step: 0.05
+      - label: 显示数字秒
+        name: showSeconds
+        widget: boolean
+        default: false
+      - label: 专注中自动隐藏界面元素
+        name: autoHideControls
+        widget: boolean
+      - label: 开启呼吸节律
+        name: breathingEnabled
+        widget: boolean
+        default: false
+
+  - name: clock_defaults
+    label: Clock 默认设置
+    file: src/data/clock-defaults.json
+    format: json
+    fields:
+      - label: 显示数字秒
+        name: showSeconds
+        widget: boolean
+        default: false
+      - label: 文字明暗
+        name: textTone
+        widget: select
+        options:
+          - label: 自动
+            value: auto
+          - label: 浅色
+            value: light
+          - label: 深色
+            value: dark
+      - label: 蒙层模式
+        name: overlayMode
+        widget: select
+        options:
+          - label: 自动
+            value: auto
+          - label: 手动
+            value: manual
+      - label: 蒙层强度（0–60）
+        name: overlayPercent
+        widget: number
+        value_type: int
+        min: 0
+        max: 60
+        default: 0
+      - label: 纯色背景
+        name: solidBackground
+        widget: boolean
+        default: false

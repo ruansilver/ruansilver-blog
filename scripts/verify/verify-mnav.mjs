@@ -45,7 +45,7 @@ const shot = (name) => page.screenshot({ path: join(OUT, name) });
 const URLBASE = `http://127.0.0.1:${PORT}`;
 
 // 1) 文章页 · 菜单关：顶栏应有 ☰ 圆钮、无 RSS 钮
-await page.goto(`${URLBASE}/blog/claude-md/`, { waitUntil: 'networkidle' }).catch(() => {});
+await page.goto(`${URLBASE}/blog/claude-md-main/`, { waitUntil: 'networkidle' }).catch(() => {});
 await page.waitForTimeout(1200);
 await shot('mnav-1-article-closed.png');
 
@@ -76,7 +76,7 @@ await shot('mnav-5-home-open.png');
 
 // 6) 桌面端回归：navlinks 原样、无 ☰、页脚新导航
 const dpage = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
-await dpage.goto(`${URLBASE}/blog/claude-md/`, { waitUntil: 'networkidle' }).catch(() => {});
+await dpage.goto(`${URLBASE}/blog/claude-md-main/`, { waitUntil: 'networkidle' }).catch(() => {});
 await dpage.waitForTimeout(1200);
 await dpage.screenshot({ path: join(OUT, 'mnav-6-desktop.png') });
 const desktopMenuBtnVisible = await dpage.locator('#menuBtn').isVisible();

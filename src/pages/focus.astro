@@ -1,0 +1,299 @@
+---
+import Base from '../layouts/Base.astro';
+import ImmersiveSettings from '../components/immersive/ImmersiveSettings.astro';
+import ImmersiveBackgroundGallery from '../components/immersive/ImmersiveBackgroundGallery.astro';
+import focusDefaults from '../data/focus-defaults.json';
+import immersiveDefaults from '../data/immersive-pages.json';
+import { getAstroBackgroundManifest } from '../lib/immersive-backgrounds/astro-manifest';
+import { FOCUS_SOUND_OPTIONS } from '../lib/immersive-pages/focus-audio';
+import { formatFocusRemaining } from '../lib/immersive-pages/focus-timer';
+import { decideImmersiveReadability } from '../lib/immersive-pages/readability';
+import '../styles/immersive.css';
+import '../styles/focus.css';
+import '../styles/immersive-gallery.css';
+
+const manifest = await getAstroBackgroundManifest();
+const defaultBackground = manifest.backgrounds.find(
+  ({ id }) => id === immersiveDefaults.focusDefaultBackground,
+);
+const readability = decideImmersiveReadability(
+  defaultBackground?.readability.center,
+  defaultBackground?.readability.lowerThird,
+);
+const automaticOverlayPercent = Math.round(Math.max(
+  readability.time.overlayOpacity,
+  readability.microcopy.overlayOpacity,
+) * 100);
+const responsiveVariants = defaultBackground
+  ? [defaultBackground.variants.display, defaultBackground.variants.highDensity]
+    .filter((variant, index, variants) => (
+      variants.findIndex(({ src, width }) => src === variant.src && width === variant.width) === index
+    ))
+    .sort((first, second) => first.width - second.width)
+  : [];
+const responsiveSrcset = responsiveVariants
+  .map(({ src, width }) => `${src} ${width}w`)
+  .join(', ');
+const defaultDisplay = defaultBackground?.variants.display;
+const initialRemaining = formatFocusRemaining(focusDefaults.durationMinutes * 60_000);
+const initialStyle = [
+  '--focus-progress: 1',
+  `--focus-time-color: ${readability.time.textColor}`,
+  `--focus-time-overlay-rgb: ${readability.time.overlayColor}`,
+  `--focus-time-overlay: ${readability.time.overlayOpacity}`,
+  `--focus-micro-color: ${readability.microcopy.textColor}`,
+  `--focus-micro-overlay-rgb: ${readability.microcopy.overlayColor}`,
+  `--focus-micro-overlay: ${readability.microcopy.overlayOpacity}`,
+].join('; ');
+---
+
+<Base
+  title="Focus"
+  description="沉浸式纯专注倒计时"
+  path="/focus/"
+  noindex
+  immersive
+>
+  {defaultDisplay && (
+    <Fragment slot="head">
+      <link
+        rel="preload"
+        as="image"
+        href={defaultDisplay.src}
+        imagesrcset={responsiveSrcset}
+        imagesizes="100vw"
+        fetchpriority="high"
+      />
+    </Fragment>
+  )}
+
+  <main
+    id="focus-app"
+    class:list={['focus-app', { 'has-background-image': Boolean(defaultBackground) }]}
+    style={initialStyle}
+    data-duration-minutes={focusDefaults.durationMinutes}
+    data-preset-minutes={JSON.stringify(focusDefaults.presetMinutes)}
+    data-sound={focusDefaults.sound}
+    data-sound-enabled={String(focusDefaults.soundEnabled)}
+    data-volume={focusDefaults.volume}
+    data-show-seconds={String(focusDefaults.showSeconds)}
+    data-auto-hide-controls={String(focusDefaults.autoHideControls)}
+    data-breathing-enabled={String(focusDefaults.breathingEnabled)}
+    data-default-background-src={defaultDisplay?.src}
+    data-auto-time-tone={readability.time.tone}
+    data-auto-time-overlay={readability.time.overlayOpacity}
+    data-auto-time-shadow={String(readability.time.shadow)}
+    data-auto-micro-tone={readability.microcopy.tone}
+    data-auto-micro-overlay={readability.microcopy.overlayOpacity}
+    data-auto-micro-shadow={String(readability.microcopy.shadow)}
+    data-time-tone={readability.time.tone}
+    data-micro-tone={readability.microcopy.tone}
+    data-time-shadow={String(readability.time.shadow)}
+    data-micro-shadow={String(readability.microcopy.shadow)}
+  >
+    {defaultBackground && defaultDisplay && (
+      <picture class="focus-background" data-background-layer-container aria-hidden="true">
+        <img
+          data-background-layer="front"
+          src={defaultDisplay.src}
+          srcset={responsiveSrcset}
+          sizes="100vw"
+          width={defaultDisplay.width}
+          height={defaultDisplay.height}
+          alt=""
+          decoding="async"
+          fetchpriority="high"
+        />
+      </picture>
+    )}
+
+    <section class="focus-stage" aria-labelledby="focus-title">
+      <h1 id="focus-title" class="focus-visually-hidden">Focus 专注倒计时</h1>
+      <div class="focus-timer-shell" data-focus-gesture-zone>
+        <p class="focus-status" data-focus-status>准备专注</p>
+        <time
+          class="focus-time"
+          data-focus-time
+          datetime={`PT${focusDefaults.durationMinutes}M`}
+          aria-label={`剩余 ${focusDefaults.durationMinutes} 分钟`}
+        >
+          <span data-focus-minutes>{initialRemaining.minutes}</span><span
+            class="focus-seconds"
+            data-focus-seconds
+            aria-hidden="true"
+          >:{initialRemaining.seconds}</span>
+        </time>
+        <div class="focus-progress" aria-hidden="true">
+          <span class="focus-progress__fill" data-focus-progress></span>
+        </div>
+        <span class="focus-completion-light" data-focus-completion-light aria-hidden="true"></span>
+      </div>
+
+      <div class="focus-config" data-focus-config>
+        <div class="focus-presets" data-focus-presets aria-label="常用专注时长">
+          {focusDefaults.presetMinutes.map((minutes) => (
+            <button
+              class:list={['focus-preset', { 'is-selected': minutes === focusDefaults.durationMinutes }]}
+              type="button"
+              data-focus-preset={minutes}
+              aria-pressed={String(minutes === focusDefaults.durationMinutes)}
+            >{minutes} 分钟</button>
+          ))}
+        </div>
+
+        <div class="focus-duration-controls">
+          <label class="focus-duration-slider" for="focus-duration-range">
+            <span>专注时长</span>
+            <input
+              id="focus-duration-range"
+              type="range"
+              min="1"
+              max="720"
+              step="1"
+              value={focusDefaults.durationMinutes}
+              data-focus-duration-range
+            />
+          </label>
+          <label class="focus-duration-input" for="focus-duration-input">
+            <span class="focus-visually-hidden">专注时长（分钟）</span>
+            <input
+              id="focus-duration-input"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              max="720"
+              step="1"
+              value={focusDefaults.durationMinutes}
+              aria-describedby="focus-duration-message"
+              data-focus-duration-input
+            />
+            <span aria-hidden="true">分钟</span>
+          </label>
+        </div>
+        <output id="focus-duration-message" class="focus-inline-message" data-focus-duration-message aria-live="polite"></output>
+      </div>
+
+      <div class="focus-actions" data-focus-actions>
+        <button class="focus-action focus-action--primary" type="button" data-focus-toggle>开始</button>
+        <button class="focus-action" type="button" data-focus-reset disabled>重置</button>
+      </div>
+    </section>
+
+    <p class="focus-today">
+      <span>今日专注</span>
+      <output data-focus-today aria-live="polite">0 秒</output>
+    </p>
+
+    <nav class="immersive-controls" aria-label="Focus 工具">
+      <a id="focus-back" class="immersive-icon-button" href="/" aria-label="返回首页" data-astro-prefetch="false">←</a>
+      <div class="immersive-controls__actions">
+        <button class="immersive-icon-button" type="button" data-focus-theme aria-label="切换明暗主题">◐</button>
+        <button
+          id="focus-background-button"
+          class="immersive-icon-button"
+          type="button"
+          data-open-immersive-gallery
+          aria-label="切换 Focus 背景"
+        >▧</button>
+        <button
+          id="focus-settings-button"
+          class="immersive-icon-button"
+          type="button"
+          data-open-immersive-settings
+          aria-label="打开 Focus 设置"
+        >⚙</button>
+        <button
+          class="immersive-icon-button"
+          type="button"
+          data-focus-fullscreen
+          aria-label="进入全屏"
+          aria-pressed="false"
+        >⛶</button>
+      </div>
+    </nav>
+
+    <ImmersiveSettings mode="focus" automaticOverlayPercent={automaticOverlayPercent}>
+      <Fragment slot="focus">
+        <fieldset class="immersive-settings__group">
+          <legend>专注</legend>
+          <label class="immersive-setting-stack" for="focus-preset-editor">
+            <span>常用时长预设</span>
+            <input
+              id="focus-preset-editor"
+              type="text"
+              value={focusDefaults.presetMinutes.join(', ')}
+              inputmode="numeric"
+              aria-describedby="focus-preset-help focus-preset-error"
+              data-focus-preset-editor
+            />
+          </label>
+          <p id="focus-preset-help" class="immersive-setting-help">用逗号分隔 1–720 分钟，最多 8 个。</p>
+          <output id="focus-preset-error" class="immersive-setting-status" data-focus-preset-error aria-live="polite"></output>
+          <label class="immersive-setting-row" for="focus-show-seconds">
+            <span>显示数字秒</span>
+            <input id="focus-show-seconds" type="checkbox" checked={focusDefaults.showSeconds} data-focus-show-seconds />
+          </label>
+          <label class="immersive-setting-row" for="focus-auto-hide">
+            <span>专注中自动隐藏</span>
+            <input id="focus-auto-hide" type="checkbox" checked={focusDefaults.autoHideControls} data-focus-auto-hide />
+          </label>
+          <label class="immersive-setting-row" for="focus-breathing">
+            <span>呼吸节律</span>
+            <input id="focus-breathing" type="checkbox" checked={focusDefaults.breathingEnabled} data-focus-breathing />
+          </label>
+        </fieldset>
+
+        <fieldset class="immersive-settings__group">
+          <legend>结束提醒</legend>
+          <label class="immersive-setting-row" for="focus-sound-enabled">
+            <span>提示音</span>
+            <input id="focus-sound-enabled" type="checkbox" checked={focusDefaults.soundEnabled} data-focus-sound-enabled />
+          </label>
+          <label class="immersive-setting-stack" for="focus-sound">
+            <span>轻音色</span>
+            <select id="focus-sound" data-focus-sound>
+              {FOCUS_SOUND_OPTIONS.map(({ value, label }) => (
+                <option value={value} selected={value === focusDefaults.sound}>{label}</option>
+              ))}
+            </select>
+          </label>
+          <label class="immersive-setting-stack" for="focus-volume">
+            <span>
+              音量
+              <output data-focus-volume-output>{Math.round(focusDefaults.volume * 100)}%</output>
+            </span>
+            <input
+              id="focus-volume"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              value={Math.round(focusDefaults.volume * 100)}
+              data-focus-volume
+            />
+          </label>
+          <button class="immersive-text-button" type="button" data-focus-preview-sound>试听当前音色</button>
+          <output class="immersive-setting-status" data-focus-audio-status aria-live="polite"></output>
+        </fieldset>
+      </Fragment>
+    </ImmersiveSettings>
+    <ImmersiveBackgroundGallery mode="focus" />
+  </main>
+
+  <script>
+    import { mountFocusPage } from '../lib/immersive-pages/focus-controller';
+
+    let cleanupFocus: (() => void) | null = null;
+
+    function mountFocus(): void {
+      const app = document.getElementById('focus-app');
+      if (app?.dataset.controllerReady === 'true') return;
+      cleanupFocus?.();
+      cleanupFocus = mountFocusPage();
+    }
+
+    document.addEventListener('astro:page-load', mountFocus);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountFocus, { once: true });
+    else mountFocus();
+  </script>
+</Base>

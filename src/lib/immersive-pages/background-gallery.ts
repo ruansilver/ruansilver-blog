@@ -1,0 +1,281 @@
+import type { BackgroundManifest, BackgroundManifestEntry } from '../immersive-backgrounds/manifest.ts';
+import {
+  clearBackgroundPreference,
+  CLOCK_BACKGROUND_KEY,
+  FOCUS_BACKGROUND_KEY,
+  saveBackgroundPreference,
+  type PreferenceStorage,
+} from './immersive-preferences.ts';
+import {
+  closeImmersiveDialog,
+  handleImmersiveDialogKeydown,
+  openImmersiveDialog,
+} from './immersive-dialog.ts';
+import {
+  preloadResponsiveBackground,
+  type BackgroundPreloadImage,
+} from './background-layer-transition.ts';
+
+export const BACKGROUND_GALLERY_PAGE_SIZE = 16;
+
+export interface GalleryImageLike extends BackgroundPreloadImage {}
+
+export interface BackgroundGalleryOptions {
+  mode: 'clock' | 'focus';
+  defaultId?: string;
+  defaultSrc?: string;
+  currentId?: string;
+  storage?: PreferenceStorage | null;
+  fetchImpl?: typeof fetch;
+  imageFactory?: () => GalleryImageLike;
+  intersectionObserver?: typeof IntersectionObserver;
+}
+
+let manifestPromise: Promise<BackgroundManifest> | null = null;
+
+function isManifest(value: unknown): value is BackgroundManifest {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<BackgroundManifest>;
+  return candidate.version === 1 && Array.isArray(candidate.backgrounds);
+}
+
+export function resetBackgroundManifestMemo(): void {
+  manifestPromise = null;
+}
+
+export async function fetchBackgroundManifest(fetchImpl: typeof fetch = fetch): Promise<BackgroundManifest> {
+  if (!manifestPromise) {
+    manifestPromise = fetchImpl('/bg-manifest.json', { credentials: 'same-origin' })
+      .then((response) => {
+        if (!response.ok) throw new Error(`manifest HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((value) => {
+        if (!isManifest(value)) throw new Error('背景清单格式无效');
+        return value;
+      })
+      .catch((error) => {
+        manifestPromise = null;
+        throw error;
+      });
+  }
+  return manifestPromise;
+}
+
+function filenameFromId(id: string): string {
+  return decodeURIComponent(id.split('/').pop() ?? id).replace(/\.webp$/i, '');
+}
+
+export function backgroundDisplaySource(
+  entry: BackgroundManifestEntry,
+  devicePixelRatio = typeof window === 'undefined' ? 1 : window.devicePixelRatio,
+): string {
+  return devicePixelRatio > 1.5
+    ? (entry.variants.highDensity.src || entry.variants.display.src)
+    : (entry.variants.display.src || entry.variants.highDensity.src);
+}
+
+export class BackgroundGalleryController {
+  private readonly options: BackgroundGalleryOptions;
+  private readonly dialog: HTMLElement | null;
+  private readonly grid: HTMLElement | null;
+  private readonly status: HTMLElement | null;
+  private readonly count: HTMLElement | null;
+  private readonly sentinel: HTMLElement | null;
+  private readonly defaultButton: HTMLButtonElement | null;
+  private readonly abortController = new AbortController();
+  private readonly entries = new Map<string, BackgroundManifestEntry>();
+  private orderedEntries: BackgroundManifestEntry[] = [];
+  private rendered = 0;
+  private currentId: string;
+  private defaultEntry: BackgroundManifestEntry | null = null;
+  private observer: IntersectionObserver | null = null;
+  private loading = false;
+  private destroyed = false;
+
+  constructor(options: BackgroundGalleryOptions) {
+    this.options = { ...options };
+    this.dialog = document.getElementById('immersive-background-gallery');
+    this.grid = this.dialog?.querySelector<HTMLElement>('[data-gallery-grid]') ?? null;
+    this.status = this.dialog?.querySelector<HTMLElement>('[data-gallery-status]') ?? null;
+    this.count = this.dialog?.querySelector<HTMLElement>('[data-gallery-count]') ?? null;
+    this.sentinel = this.dialog?.querySelector<HTMLElement>('[data-gallery-sentinel]') ?? null;
+    this.defaultButton = this.dialog?.querySelector<HTMLButtonElement>('[data-gallery-default]') ?? null;
+    this.currentId = options.currentId ?? options.defaultId ?? '';
+  }
+
+  mount(): () => void {
+    if (!this.dialog || !this.grid) return () => {};
+    const signal = this.abortController.signal;
+    document.addEventListener('click', this.onDocumentClick, { signal });
+    document.addEventListener('keydown', this.onDocumentKeydown, { signal });
+    this.defaultButton?.addEventListener('click', this.restoreDefault, { signal });
+    const Observer = this.options.intersectionObserver ?? window.IntersectionObserver;
+    if (Observer && this.sentinel) {
+      this.observer = new Observer((records) => {
+        if (records.some((record) => record.isIntersecting)) void this.appendNextPage();
+      }, { root: this.dialog.querySelector<HTMLElement>('.immersive-gallery__panel'), rootMargin: '240px' });
+      this.observer.observe(this.sentinel);
+    }
+    void this.loadManifest();
+    return () => this.destroy();
+  }
+
+  private readonly onDocumentClick = (event: Event): void => {
+    const target = event.target as Element | null;
+    const opener = target?.closest<HTMLElement>('[data-open-immersive-gallery]');
+    if (opener && this.dialog?.dataset.mode === this.options.mode) {
+      event.preventDefault();
+      if (this.dialog) openImmersiveDialog(this.dialog, opener, {
+        openEvent: 'immersive-gallery:open',
+        closeEvent: 'immersive-gallery:close',
+      });
+      return;
+    }
+    if (target?.closest('[data-close-immersive-gallery]') && this.dialog) {
+      event.preventDefault();
+      closeImmersiveDialog(this.dialog, {
+        openEvent: 'immersive-gallery:open',
+        closeEvent: 'immersive-gallery:close',
+      });
+      return;
+    }
+    const card = target?.closest<HTMLButtonElement>('[data-gallery-id]');
+    if (card && this.grid?.contains(card)) {
+      event.preventDefault();
+      void this.select(card.dataset.galleryId ?? '');
+    }
+  };
+
+  private readonly onDocumentKeydown = (event: KeyboardEvent): void => {
+    if (!this.dialog || this.dialog.hidden) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeImmersiveDialog(this.dialog, { openEvent: 'immersive-gallery:open', closeEvent: 'immersive-gallery:close' });
+      return;
+    }
+    handleImmersiveDialogKeydown(event);
+  };
+
+  private readonly restoreDefault = (): void => {
+    const key = this.options.mode === 'clock' ? CLOCK_BACKGROUND_KEY : FOCUS_BACKGROUND_KEY;
+    clearBackgroundPreference(key, this.options.storage);
+    this.currentId = this.defaultEntry?.id ?? this.options.defaultId ?? '';
+    this.markSelected();
+    const entry = this.defaultEntry;
+    this.dispatchBackground(entry, true);
+    this.setStatus(entry ? '已恢复管理员默认背景' : '管理员默认背景当前不可用');
+  };
+
+  private async loadManifest(): Promise<void> {
+    this.setStatus('正在加载背景…');
+    try {
+      const manifest = await fetchBackgroundManifest(this.options.fetchImpl ?? fetch);
+      if (this.destroyed) return;
+      const sortedEntries = manifest.backgrounds
+        .filter((entry) => entry?.id && entry.variants?.thumbnail?.src?.startsWith('/_astro/'))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      sortedEntries.forEach((entry) => this.entries.set(entry.id, entry));
+      this.defaultEntry = this.options.defaultId
+        ? this.entries.get(this.options.defaultId) ?? null
+        : sortedEntries.find((entry) => entry.variants.display.src === this.options.defaultSrc) ?? null;
+      if (!this.currentId && this.defaultEntry) this.currentId = this.defaultEntry.id;
+      const pinnedEntries = [this.entries.get(this.currentId), this.defaultEntry]
+        .filter((entry): entry is BackgroundManifestEntry => Boolean(entry));
+      const pinnedIds = new Set(pinnedEntries.map(({ id }) => id));
+      this.orderedEntries = [
+        ...pinnedEntries.filter((entry, index, entries) => entries.findIndex(({ id }) => id === entry.id) === index),
+        ...sortedEntries.filter(({ id }) => !pinnedIds.has(id)),
+      ];
+      this.count && (this.count.textContent = `${this.orderedEntries.length} 张背景`);
+      if (!this.orderedEntries.length) {
+        this.setStatus('当前图库为空，请稍后再试。');
+        return;
+      }
+      this.setStatus('');
+      await this.appendNextPage();
+    } catch {
+      this.setStatus('暂时无法加载背景，请稍后重试。');
+    }
+  }
+
+  private async appendNextPage(): Promise<void> {
+    if (this.loading || this.destroyed || !this.grid || this.rendered >= this.orderedEntries.length) return;
+    this.loading = true;
+    const entries = this.orderedEntries.slice(this.rendered, this.rendered + BACKGROUND_GALLERY_PAGE_SIZE);
+    this.rendered += entries.length;
+    this.grid.append(...entries.map((entry) => this.createCard(entry)));
+    this.markSelected();
+    this.loading = false;
+  }
+
+  private createCard(entry: BackgroundManifestEntry): HTMLButtonElement {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'immersive-gallery__card';
+    card.dataset.galleryId = entry.id;
+    card.setAttribute('aria-pressed', String(entry.id === this.currentId));
+    const image = document.createElement('img');
+    image.src = entry.variants.thumbnail.src;
+    image.width = entry.variants.thumbnail.width;
+    image.height = entry.variants.thumbnail.height;
+    image.alt = `${filenameFromId(entry.id)} 背景预览`;
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    const label = document.createElement('span');
+    label.className = 'immersive-gallery__label';
+    label.textContent = filenameFromId(entry.id);
+    card.append(image, label);
+    return card;
+  }
+
+  private async select(id: string): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry || id === this.currentId) return;
+    this.setStatus('正在预加载背景…');
+    try {
+      await preloadResponsiveBackground(
+        entry,
+        this.options.imageFactory ?? (() => new Image() as unknown as GalleryImageLike),
+      );
+      if (this.destroyed) return;
+      this.currentId = id;
+      saveBackgroundPreference(this.options.mode === 'clock' ? CLOCK_BACKGROUND_KEY : FOCUS_BACKGROUND_KEY, id, Date.now(), this.options.storage);
+      this.markSelected();
+      this.dispatchBackground(entry, false);
+      this.setStatus(`已切换至 ${filenameFromId(id)}`);
+    } catch {
+      this.setStatus('背景预加载失败，当前背景未改变，可重试。');
+    }
+  }
+
+  private dispatchBackground(entry: BackgroundManifestEntry | null, immediate: boolean): void {
+    document.dispatchEvent(new CustomEvent('immersive-background:change', {
+      detail: { mode: this.options.mode, entry, immediate },
+    }));
+  }
+
+  private markSelected(): void {
+    this.grid?.querySelectorAll<HTMLButtonElement>('[data-gallery-id]').forEach((card) => {
+      const selected = card.dataset.galleryId === this.currentId;
+      card.setAttribute('aria-pressed', String(selected));
+      card.classList.toggle('is-selected', selected);
+    });
+  }
+
+  private setStatus(message: string): void {
+    if (this.status) this.status.textContent = message;
+  }
+
+  private destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.abortController.abort();
+    this.observer?.disconnect();
+    this.observer = null;
+  }
+}
+
+export function mountBackgroundGallery(options: BackgroundGalleryOptions): () => void {
+  return new BackgroundGalleryController(options).mount();
+}

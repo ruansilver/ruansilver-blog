@@ -8,24 +8,26 @@
     "check:content": "node scripts/check-content.mjs",
     "build": "node scripts/check-content.mjs && astro build && pagefind --site dist",
     "preview": "astro preview",
+    "verify:clock": "npm run build && node scripts/verify/verify-clock.mjs",
+    "verify:focus": "npm run build && node scripts/verify/verify-focus.mjs",
+    "verify:background-manifest": "node scripts/verify/verify-background-manifest.mjs",
+    "verify:immersive-backgrounds": "node scripts/verify/verify-immersive-backgrounds.mjs",
+    "verify:immersive-preferences": "node scripts/verify/verify-immersive-preferences.mjs",
+    "verify:immersive-entry-seo-performance": "node scripts/verify/verify-immersive-entry-seo-performance.mjs",
     "verify:zoom": "node scripts/verify/verify-zoom.mjs",
     "verify:mnav": "node scripts/verify/verify-mnav.mjs",
     "astro": "astro"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "^12.6.13",
     "@astrojs/markdoc": "^0.15.11",
-    "@astrojs/mdx": "^4.2.0",
-    "@astrojs/react": "^5.0.7",
     "@astrojs/rss": "^4.0.11",
     "@astrojs/sitemap": "^3.2.1",
-    "@keystatic/astro": "^5.1.0",
-    "@keystatic/core": "^0.5.50",
     "astro": "^5.5.0",
     "pagefind": "^1.5.2",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7",
     "satori": "^0.26.0",
     "sharp": "^0.33.5"
+  },
+  "devDependencies": {
+    "playwright": "^1.62.1"
   }
 }

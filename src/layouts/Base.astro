@@ -21,6 +21,7 @@ interface Props {
   section?: string;          // 文章栏目（展示分析 / 随心）
   breadcrumbs?: Crumb[];
   noindex?: boolean;
+  immersive?: boolean;
 }
 const {
   title,
@@ -35,6 +36,7 @@ const {
   section,
   breadcrumbs,
   noindex = false,
+  immersive = false,
 } = Astro.props;
 
 const SITE_URL = Astro.site ?? new URL('https://ruansilver.com');
@@ -45,6 +47,9 @@ const canonical = new URL(Astro.url.pathname, SITE_URL).href;
 const ogImage = new URL(image ?? '/og/default.png', SITE_URL).href;
 const avatarAbs = new URL(home.avatar, SITE_URL).href;
 const iso = (d?: Date) => (d ? new Date(d).toISOString() : undefined);
+// Google Fonts 样式表（含 display=swap）。普通页保持渲染阻塞原样；
+// 沉浸页改用 preload+onload 异步，首帧不再等第三方 CSS（步骤 09 LCP 硬门槛）。
+const GOOGLE_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@500;700;800;900&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;700&family=Noto+Serif+SC:wght@600;700&display=swap';
 
 // ——— JSON-LD（schema.org @graph）———
 const person = {
@@ -97,7 +102,7 @@ if (breadcrumbs?.length) {
 const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c');
 ---
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="dark" data-immersive={immersive ? 'true' : undefined}>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -136,7 +141,15 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
   <link rel="alternate" type="application/rss+xml" title={SITE.title} href="/rss.xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@500;700;800;900&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet" />
+  {immersive ? (
+    <>
+      <link rel="preload" as="style" href={GOOGLE_FONTS_HREF} onload="this.onload=null;this.rel='stylesheet'" />
+      <noscript><link href={GOOGLE_FONTS_HREF} rel="stylesheet" /></noscript>
+    </>
+  ) : (
+    <link href={GOOGLE_FONTS_HREF} rel="stylesheet" />
+  )}
+  <slot name="head" />
   <ClientRouter />
   <script is:inline>
     (function () {
@@ -144,6 +157,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
       d.classList.add('js');
       try { d.setAttribute('data-theme', localStorage.getItem('rs-theme') || 'dark'); }
       catch (e) { d.setAttribute('data-theme', 'dark'); }
+      if (d.hasAttribute('data-immersive')) return;
       // 失效兜底：主脚本 3s 内未就绪则强制显示内容
       setTimeout(function () {
         if (window.__rsReady) return;
@@ -153,55 +167,63 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
     })();
   </script>
 </head>
-<body>
-  <Bg />
-  <Cursor />
-  <span class="crop tl"></span><span class="crop tr"></span><span class="crop bl"></span><span class="crop br"></span>
-  <span class="corner br mono">VOL.01 / 2026</span>
-  <Nav path={path} />
+<body class:list={{ 'immersive-layout': immersive }}>
+  {!immersive && (
+    <>
+      <Bg />
+      <Cursor />
+      <span class="crop tl"></span><span class="crop tr"></span><span class="crop bl"></span><span class="crop br"></span>
+      <span class="corner br mono">VOL.01 / 2026</span>
+      <Nav path={path} />
+    </>
+  )}
   <slot />
-  <footer class="foot">
-    <span>hello@ruansilver.com</span>
-    <nav class="foot-nav" aria-label="页脚导航">
-      {SITE.nav.map((i) => <a href={i.href}>{i.label}</a>)}
-      <a href="/rss.xml">RSS</a>
-    </nav>
-    <span>© 2026 ruansilver</span>
-  </footer>
+  {!immersive && (
+    <>
+      <footer class="foot">
+        <span>hello@ruansilver.com</span>
+        <nav class="foot-nav" aria-label="页脚导航">
+          {SITE.nav.map((i) => <a href={i.href}>{i.label}</a>)}
+          <a href="/rss.xml">RSS</a>
+        </nav>
+        <span>© 2026 ruansilver</span>
+      </footer>
 
-  <!-- 站内搜索弹层（Pagefind） -->
-  <div id="rs-search" class="rs-search" hidden>
-    <div class="rs-search-backdrop" data-close></div>
-    <div class="rs-search-panel" role="dialog" aria-modal="true" aria-label="站内搜索">
-      <div class="rs-search-bar">
-        <span class="rs-search-icon mono" aria-hidden="true">⌕</span>
-        <input id="rs-search-input" type="search" placeholder="搜索文章 / 随心…" autocomplete="off" spellcheck="false" aria-label="搜索关键词" />
-        <button class="rs-search-x icon-btn" data-close type="button" aria-label="关闭搜索">esc</button>
-      </div>
-      <div id="rs-search-results" class="rs-search-results" aria-live="polite"></div>
-      <div class="rs-search-foot mono" aria-hidden="true">Pagefind · 中文全文搜索</div>
-    </div>
-  </div>
-
-  <!-- 图片大图查看（lightbox · 编辑刊版「拉页大图」）：点击正文图 / 随心图放大，逻辑见下方脚本委托 -->
-  <div id="rs-zoom" class="rs-zoom" hidden role="dialog" aria-modal="true" aria-label="图片查看">
-    <div class="rs-zoom-backdrop" data-zoom-close></div>
-    <div class="rs-zoom-stage">
-      <figure class="rs-zoom-figure">
-        <div class="rs-zoom-frame">
-          <span class="zc tl"></span><span class="zc tr"></span><span class="zc bl"></span><span class="zc br"></span>
-          <img id="rs-zoom-img" class="rs-zoom-img" alt="" decoding="async" />
+      <!-- 站内搜索弹层（Pagefind） -->
+      <div id="rs-search" class="rs-search" hidden>
+        <div class="rs-search-backdrop" data-close></div>
+        <div class="rs-search-panel" role="dialog" aria-modal="true" aria-label="站内搜索">
+          <div class="rs-search-bar">
+            <span class="rs-search-icon mono" aria-hidden="true">⌕</span>
+            <input id="rs-search-input" type="search" placeholder="搜索文章 / 随心…" autocomplete="off" spellcheck="false" aria-label="搜索关键词" />
+            <button class="rs-search-x icon-btn" data-close type="button" aria-label="关闭搜索">esc</button>
+          </div>
+          <div id="rs-search-results" class="rs-search-results" aria-live="polite"></div>
+          <div class="rs-search-foot mono" aria-hidden="true">Pagefind · 中文全文搜索</div>
         </div>
-        <figcaption class="rs-zoom-cap" hidden>
-          <span class="rs-zoom-alt"></span>
-          <span class="rs-zoom-count mono" hidden></span>
-        </figcaption>
-      </figure>
-    </div>
-    <button class="rs-zoom-btn rs-zoom-x" data-zoom-close type="button" aria-label="关闭大图">✕</button>
-    <button class="rs-zoom-btn rs-zoom-prev" data-zoom-prev type="button" aria-label="上一张" hidden>‹</button>
-    <button class="rs-zoom-btn rs-zoom-next" data-zoom-next type="button" aria-label="下一张" hidden>›</button>
-  </div>
+      </div>
+
+      <!-- 图片大图查看（lightbox · 编辑刊版「拉页大图」）：点击正文图 / 随心图放大，逻辑见下方脚本委托 -->
+      <div id="rs-zoom" class="rs-zoom" hidden role="dialog" aria-modal="true" aria-label="图片查看">
+        <div class="rs-zoom-backdrop" data-zoom-close></div>
+        <div class="rs-zoom-stage">
+          <figure class="rs-zoom-figure">
+            <div class="rs-zoom-frame">
+              <span class="zc tl"></span><span class="zc tr"></span><span class="zc bl"></span><span class="zc br"></span>
+              <img id="rs-zoom-img" class="rs-zoom-img" alt="" decoding="async" />
+            </div>
+            <figcaption class="rs-zoom-cap" hidden>
+              <span class="rs-zoom-alt"></span>
+              <span class="rs-zoom-count mono" hidden></span>
+            </figcaption>
+          </figure>
+        </div>
+        <button class="rs-zoom-btn rs-zoom-x" data-zoom-close type="button" aria-label="关闭大图">✕</button>
+        <button class="rs-zoom-btn rs-zoom-prev" data-zoom-prev type="button" aria-label="上一张" hidden>‹</button>
+        <button class="rs-zoom-btn rs-zoom-next" data-zoom-next type="button" aria-label="下一张" hidden>›</button>
+      </div>
+    </>
+  )}
 
   <script>
     const root = document.documentElement;
@@ -651,6 +673,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
     let tx = 0, ty = 0, px = 0, py = 0, cx = 0, cy = 0, mx = 0, my = 0, gx = 0, gy = 0;
     let raf: number | null = null, shown = false;
     function loop() {
+      if (root.hasAttribute('data-immersive')) { raf = null; return; }
       raf = requestAnimationFrame(loop);
       if (root.classList.contains('rs-lock')) return; // 弹层（大图/目录）开启时冻结背景：身后不再动，全屏毛玻璃只算一次（修卡顿）
       px += (tx - px) * 0.06; py += (ty - py) * 0.06;
@@ -683,10 +706,10 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
           shown = true;
         }
       }, { passive: true });
-      loop();
+      if (!root.hasAttribute('data-immersive')) loop();
       document.addEventListener('visibilitychange', () => {
         if (document.hidden) { if (raf) { cancelAnimationFrame(raf); raf = null; } }
-        else if (!raf) loop();
+        else if (!raf && !root.hasAttribute('data-immersive')) loop();
       });
     }
 
@@ -772,6 +795,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
     }
 
     function onPageLoad() {
+      if (!prefersReduce && !root.hasAttribute('data-immersive') && !raf) loop();
       setMenu(false); // 路由切换后兜底收起（rs-lock 挂在 <html> 上会跨页残留）
       updIcons(); applyFx();
       progEl = document.getElementById('progress');

@@ -1,11 +1,21 @@
 import { readdirSync, statSync, readFileSync, existsSync } from 'node:fs';
 import { join, extname, dirname } from 'node:path';
+import {
+  IMMERSIVE_BACKGROUND_SOURCE_PREFIX,
+  validateImmersiveBackgrounds,
+} from './lib/validate-immersive-backgrounds.mjs';
+import { validateFocusDefaults } from './lib/validate-focus-defaults.mjs';
+import { validateClockDefaults } from './lib/validate-clock-defaults.mjs';
 
 // 内容守卫：拦截「粘贴/转换残留」与「断图引用」流入正文渲染。接进 npm run build（见 package.json），
 // 发现问题即 exit 1 → 本地构建与 Cloudflare 部署都会失败，坏内容上不了线。
 // 只扫 src/content（真正会被 Markdoc 渲染的内容）；代码围栏 ``` ``` 内的行不查（那里反斜杠/示例图等可能是有意的）。
 const ROOT = 'src/content';
 const EXTS = new Set(['.md', '.mdoc']);
+const IMMERSIVE_BACKGROUND_CONFIG = 'src/data/immersive-pages.json';
+const IMMERSIVE_BACKGROUND_DIRECTORY = 'src/assets/bg';
+const FOCUS_DEFAULT_CONFIG = 'src/data/focus-defaults.json';
+const CLOCK_DEFAULT_CONFIG = 'src/data/clock-defaults.json';
 
 function walk(dir) {
   const out = [];
@@ -34,7 +44,72 @@ const RULES = [
     desc: '系列层级出现父子环（某篇的「上级」链最终又绕回它自己）→ 目录结构自我循环、无法确定根。请修正其中一篇的「上级」。',
     test: null, // 非行正则：见下方 seriesCycles()
   },
+  {
+    id: 'immersive-background',
+    desc: 'Clock / Focus 默认背景必须为空，或指向 src/assets/bg/ 中真实存在的 .webp 源文件；该源路径只作构建期稳定 ID，不可直接用于浏览器请求。',
+    test: null, // 跨配置与图库目录检测：见下方 immersiveBackgroundIssues()
+  },
+  {
+    id: 'focus-defaults',
+    desc: 'Focus 默认设置字段必须完整，时长 / 预设 / 音色 / 音量须落在前台支持范围内。',
+    test: null, // 独立配置检测：见下方 focusDefaultIssues()
+  },
+  {
+    id: 'clock-defaults',
+    desc: 'Clock 默认设置字段必须完整，明暗与蒙层值须落在前台支持范围内。',
+    test: null,
+  },
 ];
+
+function immersiveBackgroundIssues() {
+  let config;
+  try {
+    config = JSON.parse(readFileSync(IMMERSIVE_BACKGROUND_CONFIG, 'utf8'));
+  } catch (error) {
+    return [{
+      code: 'invalid-json',
+      message: `无法读取或解析 ${IMMERSIVE_BACKGROUND_CONFIG}：${error.message}`,
+    }];
+  }
+
+  if (!existsSync(IMMERSIVE_BACKGROUND_DIRECTORY)
+      || !statSync(IMMERSIVE_BACKGROUND_DIRECTORY).isDirectory()) {
+    return [{
+      code: 'missing-library',
+      message: `背景图库目录不存在：${IMMERSIVE_BACKGROUND_DIRECTORY}`,
+    }];
+  }
+
+  const availableBackgroundPaths = new Set(
+    readdirSync(IMMERSIVE_BACKGROUND_DIRECTORY, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => `${IMMERSIVE_BACKGROUND_SOURCE_PREFIX}${entry.name}`),
+  );
+  return validateImmersiveBackgrounds(config, availableBackgroundPaths);
+}
+
+function focusDefaultIssues() {
+  let config;
+  try {
+    config = JSON.parse(readFileSync(FOCUS_DEFAULT_CONFIG, 'utf8'));
+  } catch (error) {
+    return [{
+      code: 'invalid-json',
+      message: `无法读取或解析 ${FOCUS_DEFAULT_CONFIG}：${error.message}`,
+    }];
+  }
+  return validateFocusDefaults(config);
+}
+
+function clockDefaultIssues() {
+  let config;
+  try {
+    config = JSON.parse(readFileSync(CLOCK_DEFAULT_CONFIG, 'utf8'));
+  } catch (error) {
+    return [{ code: 'invalid-json', message: `无法读取或解析 ${CLOCK_DEFAULT_CONFIG}：${error.message}` }];
+  }
+  return validateClockDefaults(config);
+}
 
 // 系列父子环检测：posts 的 parent 指针（后台「上级」字段，存目标 slug=文件名）不能成环。
 // 构建期 src/lib/series.ts 虽会自愈打断、不致命，但环本身是作者错误，这里提前拦下、报清楚。
@@ -125,8 +200,36 @@ for (const c of seriesCycles(files)) {
   hits.push({ file: c.file, line: c.line, rule: 'series-cycle', text: `父子环：${c.chain.join(' → ')}` });
 }
 
+// 默认背景配置与图库源文件必须保持一致；空值合法，非空失效引用会阻断构建。
+for (const backgroundIssue of immersiveBackgroundIssues()) {
+  hits.push({
+    file: IMMERSIVE_BACKGROUND_CONFIG,
+    line: 1,
+    rule: 'immersive-background',
+    text: backgroundIssue.message,
+  });
+}
+
+for (const focusIssue of focusDefaultIssues()) {
+  hits.push({
+    file: FOCUS_DEFAULT_CONFIG,
+    line: 1,
+    rule: 'focus-defaults',
+    text: focusIssue.message,
+  });
+}
+
+for (const clockIssue of clockDefaultIssues()) {
+  hits.push({
+    file: CLOCK_DEFAULT_CONFIG,
+    line: 1,
+    rule: 'clock-defaults',
+    text: clockIssue.message,
+  });
+}
+
 if (hits.length) {
-  console.error(`\n✗ 内容守卫：发现 ${hits.length} 处粘贴残留 / 格式 / 断图问题，已拦截构建。\n`);
+  console.error(`\n✗ 内容守卫：发现 ${hits.length} 处内容 / 配置问题，已拦截构建。\n`);
   const byFile = {};
   for (const h of hits) (byFile[h.file] = byFile[h.file] || []).push(h);
   for (const file of Object.keys(byFile)) {
@@ -139,4 +242,4 @@ if (hits.length) {
   process.exit(1);
 }
 
-console.log(`✓ 内容守卫：已扫描 ${files.length} 个内容文件，无粘贴残留 / 格式 / 断图问题。`);
+console.log(`✓ 内容守卫：已扫描 ${files.length} 个内容文件，无粘贴残留 / 格式 / 断图问题，沉浸页与 Focus 默认配置有效。`);

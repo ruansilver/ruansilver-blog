@@ -1,0 +1,155 @@
+---
+interface Props {
+  mode: 'clock' | 'focus';
+  automaticOverlayPercent: number;
+}
+
+const { mode, automaticOverlayPercent } = Astro.props;
+const title = mode === 'clock' ? 'Clock 设置' : 'Focus 设置';
+---
+
+<div id="immersive-settings" class="immersive-settings" data-mode={mode} data-immersive-dialog hidden>
+  <button
+    class="immersive-settings__backdrop"
+    type="button"
+    data-close-immersive-settings
+    aria-label="关闭设置"
+    tabindex="-1"
+  ></button>
+  <section
+    class="immersive-settings__panel"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="immersive-settings-title"
+  >
+    <header class="immersive-settings__header">
+      <h2 id="immersive-settings-title">{title}</h2>
+      <button class="immersive-icon-button" type="button" data-close-immersive-settings aria-label="关闭设置">✕</button>
+    </header>
+
+    <div class="immersive-settings__body">
+      {mode === 'clock' && (
+        <fieldset class="immersive-settings__group">
+          <legend>显示</legend>
+          <label class="immersive-setting-row" for="clock-show-seconds">
+            <span>数字秒</span>
+            <input id="clock-show-seconds" type="checkbox" data-clock-seconds />
+          </label>
+          <label class="immersive-setting-row" for="clock-solid-background">
+            <span>纯色背景</span>
+            <input id="clock-solid-background" type="checkbox" data-clock-solid-background />
+          </label>
+        </fieldset>
+      )}
+
+      <fieldset class="immersive-settings__group">
+        <legend>可读性</legend>
+        <label class="immersive-setting-stack" for="immersive-text-tone">
+          <span>文字明暗</span>
+          <select id="immersive-text-tone" data-immersive-text-tone>
+            <option value="auto">自动</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </label>
+        <label class="immersive-setting-stack" for="immersive-overlay-strength">
+          <span>
+            局部蒙层
+            <output data-immersive-overlay-output>{automaticOverlayPercent}%</output>
+          </span>
+          <input
+            id="immersive-overlay-strength"
+            type="range"
+            min="0"
+            max="60"
+            step="1"
+            value={automaticOverlayPercent}
+            data-immersive-overlay
+          />
+        </label>
+        <button class="immersive-text-button" type="button" data-immersive-overlay-auto>恢复自动蒙层</button>
+      </fieldset>
+
+      <fieldset class="immersive-settings__group">
+        <legend>屏幕</legend>
+        <label class="immersive-setting-row" for="immersive-wake-lock">
+          <span>防息屏</span>
+          <input id="immersive-wake-lock" type="checkbox" data-immersive-wake-lock />
+        </label>
+        <output class="immersive-setting-status" data-immersive-wake-status aria-live="polite">关闭</output>
+      </fieldset>
+
+      <slot name="focus" />
+    </div>
+
+    <footer class="immersive-settings__footer">
+      <button class="immersive-text-button immersive-text-button--primary" type="button" data-close-immersive-settings>完成</button>
+    </footer>
+  </section>
+</div>
+
+<script>
+  import {
+    cleanupImmersiveDialogs,
+    closeImmersiveDialog,
+    handleImmersiveDialogKeydown,
+    openImmersiveDialog,
+  } from '../../lib/immersive-pages/immersive-dialog';
+
+  type SettingsWindow = Window & { __rsImmersiveSettingsBound?: boolean };
+
+  const settingsWindow = window as SettingsWindow;
+
+  function currentSettings(): HTMLElement | null {
+    return document.getElementById('immersive-settings');
+  }
+
+  function openSettings(trigger: HTMLElement | null): void {
+    const settings = currentSettings();
+    if (settings && settings.hidden) openImmersiveDialog(settings, trigger, {
+      openEvent: 'immersive-settings:open',
+      closeEvent: 'immersive-settings:close',
+    });
+  }
+
+  function closeSettings(): void {
+    const settings = currentSettings();
+    if (settings) closeImmersiveDialog(settings, {
+      openEvent: 'immersive-settings:open',
+      closeEvent: 'immersive-settings:close',
+    });
+  }
+
+  if (!settingsWindow.__rsImmersiveSettingsBound) {
+    settingsWindow.__rsImmersiveSettingsBound = true;
+
+    document.addEventListener('click', (event) => {
+      const target = event.target as Element | null;
+      const opener = target?.closest<HTMLElement>('[data-open-immersive-settings]');
+      if (opener) {
+        event.preventDefault();
+        openSettings(opener);
+        return;
+      }
+      if (target?.closest('[data-close-immersive-settings]')) {
+        event.preventDefault();
+        closeSettings();
+      }
+    });
+
+    document.addEventListener('keydown', (event) => {
+      const settings = currentSettings();
+      if (!settings || settings.hidden) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeSettings();
+        return;
+      }
+      handleImmersiveDialogKeydown(event);
+    });
+
+    document.addEventListener('astro:before-swap', () => {
+      cleanupImmersiveDialogs();
+    });
+  }
+</script>
