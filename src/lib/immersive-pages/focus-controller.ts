@@ -31,6 +31,7 @@ import {
   type ReadabilityTone,
 } from './readability';
 import { ScreenWakeLockController } from './screen-wake-lock';
+import { mountImmersiveCursor } from './immersive-cursor';
 import { fetchBackgroundManifest, mountBackgroundGallery } from './background-gallery';
 import { transitionBackgroundLayers } from './background-layer-transition';
 import {
@@ -126,6 +127,9 @@ export function mountFocusPage(): Cleanup | null {
   const showSecondsToggle = query<HTMLInputElement>('[data-focus-show-seconds]');
   const autoHideToggle = query<HTMLInputElement>('[data-focus-auto-hide]');
   const breathingToggle = query<HTMLInputElement>('[data-focus-breathing]');
+  const solidBackgroundToggle = query<HTMLInputElement>('[data-immersive-solid-background]');
+  const customCursorToggle = query<HTMLInputElement>('[data-immersive-custom-cursor]');
+  const cursor = query<HTMLElement>('[data-immersive-cursor]');
   const soundEnabledToggle = query<HTMLInputElement>('[data-focus-sound-enabled]');
   const soundSelect = query<HTMLSelectElement>('[data-focus-sound]');
   const volumeRange = query<HTMLInputElement>('[data-focus-volume]');
@@ -156,6 +160,7 @@ export function mountFocusPage(): Cleanup | null {
     clock: {
       showSeconds: false,
       solidBackground: false,
+      customCursor: true,
       textTone: 'auto',
       overlayPercent: null,
       wakeLock: false,
@@ -169,8 +174,14 @@ export function mountFocusPage(): Cleanup | null {
       showSeconds: parseBoolean(app.dataset.showSeconds, false),
       autoHideControls: parseBoolean(app.dataset.autoHideControls, true),
       breathingEnabled: parseBoolean(app.dataset.breathingEnabled, false),
-      textTone: 'auto',
-      overlayPercent: null,
+      solidBackground: parseBoolean(app.dataset.defaultSolidBackground, false),
+      customCursor: true,
+      textTone: app.dataset.defaultTextTone === 'light' || app.dataset.defaultTextTone === 'dark'
+        ? app.dataset.defaultTextTone
+        : 'auto',
+      overlayPercent: app.dataset.defaultOverlayMode === 'manual'
+        ? Math.min(60, Math.max(0, Number(app.dataset.defaultOverlayPercent)))
+        : null,
       wakeLock: false,
     },
   };
@@ -181,6 +192,8 @@ export function mountFocusPage(): Cleanup | null {
   let showSeconds = preferences.focus.showSeconds;
   let autoHideControls = preferences.focus.autoHideControls;
   let breathingEnabled = preferences.focus.breathingEnabled;
+  let solidBackground = preferences.focus.solidBackground;
+  let customCursor = preferences.focus.customCursor;
   let soundEnabled = preferences.focus.soundEnabled;
   let sound: FocusSoundName = preferences.focus.sound;
   let volume = preferences.focus.volume;
@@ -196,6 +209,7 @@ export function mountFocusPage(): Cleanup | null {
 
   const audio = new FocusAudioController();
   const wakeLock = new ScreenWakeLockController(wakeToggle, wakeStatus);
+  const immersiveCursor = mountImmersiveCursor(app, cursor, customCursor, abortController.signal);
 
   const persistFocus = (patch: Partial<FocusPreferences>): void => {
     updateImmersivePreferences(defaults, { focus: patch }, storage);
@@ -221,7 +235,7 @@ export function mountFocusPage(): Cleanup | null {
   }
 
   function applyReadability(): void {
-    const imageBackground = app.classList.contains('has-background-image');
+    const imageBackground = app.classList.contains('has-background-image') && !solidBackground;
     const themeTone: ReadabilityTone = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
     for (const prefix of ['time', 'micro'] as const) {
       const automatic = automaticDecision(prefix);
@@ -469,6 +483,7 @@ export function mountFocusPage(): Cleanup | null {
 
   function refresh(): void {
     refreshTimer = null;
+    if (settingsOpen || document.hidden) return;
     const now = Date.now();
     const result = transitionFocusTimer(timerState, { type: 'advance', now });
     timerState = result.state;
@@ -670,6 +685,7 @@ export function mountFocusPage(): Cleanup | null {
   }) as EventListener);
   listen(document, 'immersive-settings:close', (() => {
     settingsOpen = false;
+    immersiveCursor.hide();
     refresh();
     revealControls();
   }) as EventListener);
@@ -683,6 +699,7 @@ export function mountFocusPage(): Cleanup | null {
   }) as EventListener);
   listen(document, 'immersive-gallery:close', (() => {
     settingsOpen = false;
+    immersiveCursor.hide();
     refresh();
     revealControls();
   }) as EventListener);
@@ -757,6 +774,17 @@ export function mountFocusPage(): Cleanup | null {
     persistFocus({ breathingEnabled });
     updateBreathingState();
   }, { signal: abortController.signal });
+  solidBackgroundToggle?.addEventListener('change', () => {
+    solidBackground = solidBackgroundToggle.checked;
+    app.classList.toggle('is-solid', solidBackground);
+    persistFocus({ solidBackground });
+    applyReadability();
+  }, { signal: abortController.signal });
+  customCursorToggle?.addEventListener('change', () => {
+    customCursor = customCursorToggle.checked;
+    immersiveCursor.setEnabled(customCursor);
+    persistFocus({ customCursor });
+  }, { signal: abortController.signal });
   soundEnabledToggle?.addEventListener('change', () => {
     soundEnabled = soundEnabledToggle.checked;
     persistFocus({ soundEnabled });
@@ -824,6 +852,8 @@ export function mountFocusPage(): Cleanup | null {
   if (showSecondsToggle) showSecondsToggle.checked = showSeconds;
   if (autoHideToggle) autoHideToggle.checked = autoHideControls;
   if (breathingToggle) breathingToggle.checked = breathingEnabled;
+  if (solidBackgroundToggle) solidBackgroundToggle.checked = solidBackground;
+  if (customCursorToggle) customCursorToggle.checked = customCursor;
   if (soundEnabledToggle) soundEnabledToggle.checked = soundEnabled;
   if (soundSelect) soundSelect.value = sound;
   if (presetEditor) presetEditor.value = presetMinutes.join(', ');
@@ -831,6 +861,7 @@ export function mountFocusPage(): Cleanup | null {
   if (volumeRange) volumeRange.value = String(Math.round(volume * 100));
   updateVolume(false);
   updateThemeButton();
+  app.classList.toggle('is-solid', solidBackground);
   syncOverlayControl();
   applyReadability();
   syncFullscreen();

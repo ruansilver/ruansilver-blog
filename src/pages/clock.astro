@@ -1,6 +1,7 @@
 ---
 import Base from '../layouts/Base.astro';
 import ImmersiveSettings from '../components/immersive/ImmersiveSettings.astro';
+import ImmersiveCursor from '../components/immersive/ImmersiveCursor.astro';
 import ImmersiveBackgroundGallery from '../components/immersive/ImmersiveBackgroundGallery.astro';
 import immersiveDefaults from '../data/immersive-pages.json';
 import clockDefaults from '../data/clock-defaults.json';
@@ -16,6 +17,17 @@ const initialTime = clockTimeSnapshot();
 const readability = decideImmersiveReadability(defaultBackground?.readability.center, defaultBackground?.readability.lowerThird);
 const automaticOverlayPercent = Math.round(Math.max(readability.time.overlayOpacity, readability.microcopy.overlayOpacity) * 100);
 const initialOverlayPercent = clockDefaults.overlayMode === 'manual' ? clockDefaults.overlayPercent : automaticOverlayPercent;
+const initialTextColor = clockDefaults.textTone === 'light'
+  ? '#f4f7f5'
+  : clockDefaults.textTone === 'dark'
+    ? '#0b1114'
+    : null;
+const initialOverlayColor = clockDefaults.textTone === 'light'
+  ? '0 0 0'
+  : clockDefaults.textTone === 'dark'
+    ? '255 255 255'
+    : null;
+const initialOverlayOpacity = clockDefaults.solidBackground ? 0 : initialOverlayPercent / 100;
 const responsiveVariants = defaultBackground
   ? [defaultBackground.variants.display, defaultBackground.variants.highDensity]
     .filter((variant, index, variants) => variants.findIndex(({ src, width }) => src === variant.src && width === variant.width) === index)
@@ -26,12 +38,12 @@ const defaultDisplay = defaultBackground?.variants.display;
 const initialStyle = [
   `--clock-progress-delay: -${initialTime.millisecondsIntoMinute}ms`,
   `--clock-minute-progress: ${initialTime.minuteProgress}`,
-  `--clock-time-color: ${readability.time.textColor}`,
-  `--clock-time-overlay-rgb: ${readability.time.overlayColor}`,
-  `--clock-time-overlay: ${initialOverlayPercent / 100}`,
-  `--clock-micro-color: ${readability.microcopy.textColor}`,
-  `--clock-micro-overlay-rgb: ${readability.microcopy.overlayColor}`,
-  `--clock-micro-overlay: ${initialOverlayPercent / 100}`,
+  `--clock-time-color: ${initialTextColor ?? readability.time.textColor}`,
+  `--clock-time-overlay-rgb: ${initialOverlayColor ?? readability.time.overlayColor}`,
+  `--clock-time-overlay: ${initialOverlayOpacity}`,
+  `--clock-micro-color: ${initialTextColor ?? readability.microcopy.textColor}`,
+  `--clock-micro-overlay-rgb: ${initialOverlayColor ?? readability.microcopy.overlayColor}`,
+  `--clock-micro-overlay: ${initialOverlayOpacity}`,
 ].join('; ');
 ---
 
@@ -44,7 +56,10 @@ const initialStyle = [
 
   <main
     id="clock-app"
-    class:list={['clock-app', { 'has-background-image': Boolean(defaultBackground) }]}
+    class:list={['clock-app', {
+      'has-background-image': Boolean(defaultBackground),
+      'is-solid': clockDefaults.solidBackground,
+    }]}
     style={initialStyle}
     data-auto-time-tone={readability.time.tone}
     data-auto-time-overlay={readability.time.overlayOpacity}
@@ -64,6 +79,7 @@ const initialStyle = [
         <img data-background-layer="front" src={defaultDisplay.src} srcset={responsiveSrcset} sizes="100vw" width={defaultDisplay.width} height={defaultDisplay.height} alt="" decoding="async" fetchpriority="high" />
       </picture>
     )}
+    <ImmersiveCursor />
 
     <div class="clock-time-shell">
       <div class="clock-face">

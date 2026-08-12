@@ -25,7 +25,20 @@ body.immersive-layout {
   background:
     radial-gradient(circle at 72% 18%, rgb(19 80 77 / 34%), transparent 38%),
     linear-gradient(145deg, #10191d 0%, #070b0e 58%, #030506 100%);
-  cursor: crosshair;
+  cursor: none;
+}
+
+.clock-app.immersive-cursor-disabled {
+  cursor: default;
+}
+
+html:not(.rs-lock) .clock-app:not(.immersive-cursor-disabled) *,
+html:not(.rs-lock) .focus-app:not(.immersive-cursor-disabled) * {
+  cursor: none;
+}
+
+html.rs-lock .immersive-cursor {
+  opacity: 0 !important;
 }
 
 html[data-theme='light'] .clock-app {
@@ -499,6 +512,10 @@ html.rs-lock .focus-background {
 }
 
 @media (pointer: coarse) {
+  .immersive-settings__cursor-group {
+    display: none;
+  }
+
   .clock-app {
     cursor: default;
   }

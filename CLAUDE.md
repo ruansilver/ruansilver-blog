@@ -76,7 +76,7 @@
 
 - **产品**：阮银的个人「数字星球」，包含博客、随心、层级系列、关于、知识星图，以及 Clock / Focus 两个沉浸式工具。
 - **线上**：`https://ruansilver.com`；生产后台 `https://ruansilver.com/admin/`；星图 `/star/`；工具页 `/clock/`、`/focus/`。
-- **内容规模**：18 篇 posts + 4 篇 notes（以工作区实时内容为准，不把这个数字写进守卫）。
+- **内容规模**：19 篇 posts + 5 篇 notes（以工作区实时内容为准，不把这个数字写进守卫）。
 - **仓库**：`github.com/ruansilver/ruansilver`；生产分支 `main`。
 - **托管**：Cloudflare Pages 纯静态站点；push `main` 后自动构建。GitHub OAuth 由独立的 Sveltia OAuth Worker 中转，不进入站点运行时。
 - **当前迁移事实**：Keystatic、React、MDX、Cloudflare Astro adapter 已从站点代码与依赖中移除；旧 GitHub App 与 Pages `KEYSTATIC_*` 机密只作为未引用的历史资源保留，未经用户确认不得清理。

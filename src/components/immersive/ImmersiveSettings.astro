@@ -35,12 +35,24 @@ const title = mode === 'clock' ? 'Clock 设置' : 'Focus 设置';
             <span>数字秒</span>
             <input id="clock-show-seconds" type="checkbox" data-clock-seconds />
           </label>
-          <label class="immersive-setting-row" for="clock-solid-background">
-            <span>纯色背景</span>
-            <input id="clock-solid-background" type="checkbox" data-clock-solid-background />
-          </label>
         </fieldset>
       )}
+
+      <fieldset class="immersive-settings__group">
+        <legend>背景</legend>
+        <label class="immersive-setting-row" for={`${mode}-solid-background`}>
+          <span>纯色背景</span>
+          <input id={`${mode}-solid-background`} type="checkbox" data-immersive-solid-background />
+        </label>
+      </fieldset>
+
+      <fieldset class="immersive-settings__group immersive-settings__cursor-group">
+        <legend>界面</legend>
+        <label class="immersive-setting-row" for={`${mode}-custom-cursor`}>
+          <span>十字光标</span>
+          <input id={`${mode}-custom-cursor`} type="checkbox" data-immersive-custom-cursor />
+        </label>
+      </fieldset>
 
       <fieldset class="immersive-settings__group">
         <legend>可读性</legend>

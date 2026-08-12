@@ -19,6 +19,7 @@ import {
   type ReadabilityTone,
 } from './readability';
 import { ScreenWakeLockController } from './screen-wake-lock';
+import { mountImmersiveCursor } from './immersive-cursor';
 import type { BackgroundManifestEntry } from '../immersive-backgrounds/manifest';
 
 type Cleanup = () => void;
@@ -52,7 +53,9 @@ export function mountClockPage(): Cleanup | null {
   const themeButton = query<HTMLButtonElement>('[data-clock-theme]');
   const backgroundButton = query<HTMLButtonElement>('[data-open-immersive-gallery]');
   const secondsToggle = query<HTMLInputElement>('[data-clock-seconds]');
-  const solidBackgroundToggle = query<HTMLInputElement>('[data-clock-solid-background]');
+  const solidBackgroundToggle = query<HTMLInputElement>('[data-immersive-solid-background]');
+  const customCursorToggle = query<HTMLInputElement>('[data-immersive-custom-cursor]');
+  const cursor = query<HTMLElement>('[data-immersive-cursor]');
   const toneSelect = query<HTMLSelectElement>('[data-immersive-text-tone]');
   const overlayRange = query<HTMLInputElement>('[data-immersive-overlay]');
   const overlayOutput = query<HTMLOutputElement>('[data-immersive-overlay-output]');
@@ -66,6 +69,7 @@ export function mountClockPage(): Cleanup | null {
   const initialClock: ClockPreferences = {
     showSeconds: bool(app.dataset.defaultShowSeconds, false),
     solidBackground: bool(app.dataset.defaultSolidBackground, false),
+    customCursor: true,
     textTone: app.dataset.defaultTextTone === 'light' || app.dataset.defaultTextTone === 'dark' ? app.dataset.defaultTextTone : 'auto',
     overlayPercent: app.dataset.defaultOverlayMode === 'manual' ? safeOverlay(Number(app.dataset.defaultOverlayPercent)) : null,
     wakeLock: false,
@@ -81,6 +85,8 @@ export function mountClockPage(): Cleanup | null {
       showSeconds: false,
       autoHideControls: true,
       breathingEnabled: false,
+      solidBackground: false,
+      customCursor: true,
       textTone: 'auto',
       overlayPercent: null,
       wakeLock: false,
@@ -89,6 +95,7 @@ export function mountClockPage(): Cleanup | null {
   const preferences = readImmersivePreferences(defaults, storage);
   let showSeconds = preferences.clock.showSeconds;
   let solidBackground = preferences.clock.solidBackground;
+  let customCursor = preferences.clock.customCursor;
   let selectedTone: 'auto' | ReadabilityTone = preferences.clock.textTone;
   let manualOverlay: number | null = preferences.clock.overlayPercent;
   let settingsOpen = false;
@@ -96,6 +103,7 @@ export function mountClockPage(): Cleanup | null {
   let secondTimer: ReturnType<typeof setTimeout> | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let galleryCleanup: Cleanup | null = null;
+  const immersiveCursor = mountImmersiveCursor(app, cursor, customCursor, abortController.signal);
 
   const clearTimer = (timer: ReturnType<typeof setTimeout> | null): void => { if (timer !== null) clearTimeout(timer); };
   const persist = (patch: Partial<ClockPreferences>): void => {
@@ -268,9 +276,9 @@ export function mountClockPage(): Cleanup | null {
     if (event.detail.mode === 'clock') void applyBackground(event.detail.entry, event.detail.immediate);
   }) as EventListener);
   listen(document, 'immersive-settings:open', (() => { settingsOpen = true; clearTimer(minuteTimer); clearTimer(secondTimer); clearTimer(idleTimer); minuteTimer = secondTimer = idleTimer = null; app.classList.remove('clock-idle'); }) as EventListener);
-  listen(document, 'immersive-settings:close', (() => { settingsOpen = false; synchronizeClock(); revealControls(); }) as EventListener);
+  listen(document, 'immersive-settings:close', (() => { settingsOpen = false; immersiveCursor.hide(); synchronizeClock(); revealControls(); }) as EventListener);
   listen(document, 'immersive-gallery:open', (() => { settingsOpen = true; clearTimer(minuteTimer); clearTimer(secondTimer); clearTimer(idleTimer); minuteTimer = secondTimer = idleTimer = null; app.classList.remove('clock-idle'); }) as EventListener);
-  listen(document, 'immersive-gallery:close', (() => { settingsOpen = false; synchronizeClock(); revealControls(); }) as EventListener);
+  listen(document, 'immersive-gallery:close', (() => { settingsOpen = false; immersiveCursor.hide(); synchronizeClock(); revealControls(); }) as EventListener);
   listen(document, 'visibilitychange', (() => {
     document.documentElement.classList.toggle('rs-page-hidden', document.hidden);
     if (document.hidden) {
@@ -296,6 +304,7 @@ export function mountClockPage(): Cleanup | null {
   themeButton?.addEventListener('click', toggleTheme, { signal: abortController.signal });
   secondsToggle?.addEventListener('change', () => { showSeconds = secondsToggle.checked; app.classList.toggle('show-seconds', showSeconds); secondsValue?.setAttribute('aria-hidden', String(!showSeconds)); persist({ showSeconds }); scheduleSeconds(); }, { signal: abortController.signal });
   solidBackgroundToggle?.addEventListener('change', () => { solidBackground = solidBackgroundToggle.checked; app.classList.toggle('is-solid', solidBackground); persist({ solidBackground }); applyReadability(); }, { signal: abortController.signal });
+  customCursorToggle?.addEventListener('change', () => { customCursor = customCursorToggle.checked; immersiveCursor.setEnabled(customCursor); persist({ customCursor }); }, { signal: abortController.signal });
   toneSelect?.addEventListener('change', () => { selectedTone = toneSelect.value === 'light' || toneSelect.value === 'dark' ? toneSelect.value : 'auto'; persist({ textTone: selectedTone }); applyReadability(); }, { signal: abortController.signal });
   overlayRange?.addEventListener('input', () => { manualOverlay = Math.min(MAX_LOCAL_OVERLAY, Math.max(0, Number(overlayRange.value) / 100)); persist({ overlayPercent: Math.round(manualOverlay * 100) }); syncOverlayControl(); applyReadability(); }, { signal: abortController.signal });
   overlayAutoButton?.addEventListener('click', () => { manualOverlay = null; persist({ overlayPercent: null }); syncOverlayControl(); applyReadability(); }, { signal: abortController.signal });
@@ -319,6 +328,7 @@ export function mountClockPage(): Cleanup | null {
   secondsValue?.setAttribute('aria-hidden', String(!showSeconds));
   if (secondsToggle) secondsToggle.checked = showSeconds;
   solidBackgroundToggle && (solidBackgroundToggle.checked = solidBackground);
+  customCursorToggle && (customCursorToggle.checked = customCursor);
   toneSelect && (toneSelect.value = selectedTone);
   syncOverlayControl();
   applyReadability();

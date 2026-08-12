@@ -1108,8 +1108,11 @@ async function verifyHiddenPages() {
     const focusHidden = await taskDurationWindow(focusSession, 10_000);
     const focusProbe = await finishHiddenProbe(focusPage);
     assert.ok(focusHidden.taskRatio <= 0.01, `Focus 隐藏 CPU 应接近 0，实际 ${(focusHidden.taskRatio * 100).toFixed(2)}%`);
-    assert.equal(focusHiddenDisplay, focusBefore);
-    assert.equal(await readFocusRemainingSeconds(focusPage), focusBefore);
+    assert.ok(
+      focusHiddenDisplay <= focusBefore,
+      `Focus 切入后台前剩余时间不得倒退增加：切页前 ${focusBefore}s，隐藏起点 ${focusHiddenDisplay}s`,
+    );
+    assert.equal(await readFocusRemainingSeconds(focusPage), focusHiddenDisplay);
     assert.equal(await focusPage.locator('[data-focus-today]').textContent(), todayBefore);
     assert.equal(
       focusProbe.mutations,
@@ -1176,6 +1179,7 @@ async function verifyHiddenPages() {
         mutationDetails: focusProbe.mutationDetails,
         longTasks: focusProbe.longTasks,
         remainingBeforeSeconds: focusBefore,
+        remainingAtHiddenSeconds: focusHiddenDisplay,
         remainingAfterSeconds: focusAfter,
         expectedAfterSeconds: expectedFocusAfter,
         todayBefore,

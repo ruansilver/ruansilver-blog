@@ -25,6 +25,7 @@ export type PreferenceTone = 'auto' | 'light' | 'dark';
 export interface ClockPreferences {
   showSeconds: boolean;
   solidBackground: boolean;
+  customCursor: boolean;
   textTone: PreferenceTone;
   overlayPercent: number | null;
   wakeLock: boolean;
@@ -39,6 +40,8 @@ export interface FocusPreferences {
   showSeconds: boolean;
   autoHideControls: boolean;
   breathingEnabled: boolean;
+  solidBackground: boolean;
+  customCursor: boolean;
   textTone: PreferenceTone;
   overlayPercent: number | null;
   wakeLock: boolean;
@@ -104,6 +107,7 @@ export function normalizeClockPreferences(
   return {
     showSeconds: normalizeBoolean(value.showSeconds, fallback.showSeconds),
     solidBackground: normalizeBoolean(value.solidBackground, fallback.solidBackground),
+    customCursor: normalizeBoolean(value.customCursor, fallback.customCursor),
     textTone: safeTone(value.textTone, fallback.textTone),
     overlayPercent: normalizeOverlayPercent(value.overlayPercent, fallback.overlayPercent),
     wakeLock: normalizeBoolean(value.wakeLock, fallback.wakeLock),
@@ -127,6 +131,8 @@ export function normalizeFocusPreferences(
     showSeconds: normalizeBoolean(value.showSeconds, fallback.showSeconds),
     autoHideControls: normalizeBoolean(value.autoHideControls, fallback.autoHideControls),
     breathingEnabled: normalizeBoolean(value.breathingEnabled, fallback.breathingEnabled),
+    solidBackground: normalizeBoolean(value.solidBackground, fallback.solidBackground),
+    customCursor: normalizeBoolean(value.customCursor, fallback.customCursor),
     textTone: safeTone(value.textTone, fallback.textTone),
     overlayPercent: normalizeOverlayPercent(value.overlayPercent, fallback.overlayPercent),
     wakeLock: normalizeBoolean(value.wakeLock, fallback.wakeLock),

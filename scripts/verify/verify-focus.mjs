@@ -61,6 +61,10 @@ function verifyDefaultGuard() {
     showSeconds: false,
     autoHideControls: true,
     breathingEnabled: false,
+    textTone: 'auto',
+    overlayMode: 'auto',
+    overlayPercent: 0,
+    solidBackground: false,
   };
   assert.deepEqual(validateFocusDefaults(valid), []);
   assert.ok(validateFocusDefaults({ ...valid, extra: true }).some(({ code }) => code === 'unknown-field'));
@@ -70,6 +74,10 @@ function verifyDefaultGuard() {
   assert.ok(validateFocusDefaults({ ...valid, sound: 'alarm' }).some(({ code }) => code === 'invalid-sound'));
   assert.ok(validateFocusDefaults({ ...valid, volume: Number.NaN }).some(({ code }) => code === 'invalid-volume'));
   assert.ok(validateFocusDefaults({ ...valid, showSeconds: 'false' }).some(({ code }) => code === 'invalid-boolean'));
+  assert.ok(validateFocusDefaults({ ...valid, solidBackground: 'false' }).some(({ code }) => code === 'invalid-boolean'));
+  assert.ok(validateFocusDefaults({ ...valid, textTone: 'sepia' }).some(({ code }) => code === 'invalid-tone'));
+  assert.ok(validateFocusDefaults({ ...valid, overlayMode: 'fixed' }).some(({ code }) => code === 'invalid-overlay-mode'));
+  assert.ok(validateFocusDefaults({ ...valid, overlayPercent: 61 }).some(({ code }) => code === 'invalid-overlay-percent'));
   const missing = { ...valid };
   delete missing.soundEnabled;
   assert.ok(validateFocusDefaults(missing).some(({ code }) => code === 'missing-field'));
@@ -284,14 +292,21 @@ async function verifySourceContracts() {
     'focusDefaultBackground',
   ]);
   assert.match(configSource, /label: Focus 默认设置/);
+  for (const field of ['textTone', 'overlayMode', 'overlayPercent', 'solidBackground']) {
+    assert.match(configSource, new RegExp(`name: ${field}`), `Sveltia Focus 默认设置必须暴露 ${field}`);
+  }
   assert.ok(JSON.parse(packageSource).scripts.build.startsWith('node scripts/check-content.mjs &&'));
   assert.doesNotMatch(`${focusSource}\n${controllerSource}\n${audioSource}\n${focusCss}`, /backdrop-filter|Notification/);
   assert.doesNotMatch(`${focusSource}\n${controllerSource}`, /\bsetInterval\s*\(/);
   assert.doesNotMatch(`${focusSource}\n${controllerSource}`, /(?:localStorage|sessionStorage)\.(?:getItem|setItem)\(['"]rs-(?:focus|bg-focus)/);
   assert.match(focusSource, /<ImmersiveSettings mode="focus"/);
+  assert.match(settingsSource, /data-immersive-solid-background/);
+  assert.match(settingsSource, /data-immersive-custom-cursor/);
   assert.match(settingsSource, /<slot name="focus"/);
+  assert.match(focusCss, /\.focus-app\.is-solid \.focus-background/);
   assert.match(focusHtml, /data-immersive="true"/);
-  assert.doesNotMatch(focusHtml, /id="(?:nav|bg|cursor|rs-search|rs-zoom)"/);
+  assert.match(focusHtml, /data-immersive-cursor/);
+  assert.doesNotMatch(focusHtml, /id="(?:nav|bg|rs-search|rs-zoom)"/);
   assert.doesNotMatch(focusHtml, /\/src\/assets\/bg\//);
   assert.match(homeHtml, /id="nav"/);
   pass('独立默认配置、中文 Sveltia 单例、共享弹层与纯静态页面契约');
@@ -530,6 +545,20 @@ async function verifyDesktopBrowser(browser) {
   assert.equal(await page.locator('#nav, #bg, #rs-search, #rs-zoom, body > footer').count(), 0);
   assert.equal(sourceRequests.length, 0);
 
+  await page.mouse.move(420, 180);
+  await page.waitForFunction(() => {
+    const cursor = document.querySelector('[data-immersive-cursor]');
+    return cursor && Number(getComputedStyle(cursor).opacity) > 0.9;
+  });
+  const cursorState = await page.locator('[data-immersive-cursor]').evaluate((element) => ({
+    opacity: getComputedStyle(element).opacity,
+    transform: element.style.transform,
+  }));
+  assert.ok(Number(cursorState.opacity) > 0.9);
+  assert.match(cursorState.transform, /420px.*180px/);
+  assert.equal(await page.locator('#focus-app').evaluate((element) => getComputedStyle(element).cursor), 'none');
+  assert.equal(await page.getByRole('button', { name: '打开 Focus 设置' }).evaluate((element) => getComputedStyle(element).cursor), 'none');
+
   await page.getByRole('button', { name: '45 分钟' }).click();
   assert.equal((await focusState(page)).duration, '45');
   await page.locator('#focus-duration-range').fill('30');
@@ -547,6 +576,7 @@ async function verifyDesktopBrowser(browser) {
   assert.equal(state.locked, true);
   assert.equal(state.progressTransition, '0s');
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '关闭设置');
+  assert.equal(await page.getByRole('dialog', { name: 'Focus 设置' }).getByRole('button', { name: '关闭设置' }).evaluate((element) => getComputedStyle(element).cursor), 'pointer');
   const doneButton = page.getByRole('button', { name: '完成' });
   await doneButton.focus();
   await page.keyboard.press('Tab');
@@ -566,6 +596,21 @@ async function verifyDesktopBrowser(browser) {
 
   await page.getByRole('checkbox', { name: '显示数字秒' }).check();
   await page.getByRole('checkbox', { name: '呼吸节律' }).check();
+  const cursorToggle = page.getByRole('checkbox', { name: '十字光标' });
+  assert.equal(await cursorToggle.isChecked(), true);
+  await cursorToggle.uncheck();
+  assert.equal(await page.locator('#focus-app').evaluate((element) => getComputedStyle(element).cursor), 'default');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}').focus?.customCursor), false);
+  await cursorToggle.check();
+  await page.getByRole('checkbox', { name: '纯色背景' }).check();
+  assert.equal(await page.locator('#focus-app').evaluate((element) => element.classList.contains('is-solid')), true);
+  assert.equal(await page.locator('.focus-background').evaluate((element) => getComputedStyle(element).display), 'none');
+  await page.getByRole('combobox', { name: '文字明暗' }).selectOption('dark');
+  await page.getByRole('slider', { name: '局部蒙层' }).fill('30');
+  const storedReadability = await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}').focus);
+  assert.equal(storedReadability.solidBackground, true);
+  assert.equal(storedReadability.textTone, 'dark');
+  assert.equal(storedReadability.overlayPercent, 30);
   await page.getByRole('combobox', { name: '轻音色' }).selectOption('droplet');
   await page.getByRole('slider', { name: '音量' }).fill('40');
   await page.getByRole('button', { name: '试听当前音色' }).click();
@@ -578,6 +623,7 @@ async function verifyDesktopBrowser(browser) {
   assert.equal(await page.locator('[data-immersive-wake-status]').textContent(), '已开启');
   await doneButton.click();
   assert.equal((await focusState(page)).locked, false);
+  assert.equal(await page.locator('[data-immersive-cursor]').evaluate((element) => getComputedStyle(element).opacity), '0');
 
   await page.locator('#focus-duration-input').fill('25');
   await page.getByRole('button', { name: '开始专注倒计时' }).click();
@@ -791,6 +837,7 @@ async function verifyMobileBrowser(browser) {
   assert.equal((await focusState(page)).duration, '25');
   await page.getByRole('button', { name: '重置' }).tap();
   await page.getByRole('button', { name: '打开 Focus 设置' }).tap();
+  assert.equal(await page.locator('.immersive-settings__cursor-group').isHidden(), true);
   const panelBox = await page.locator('.immersive-settings__panel').boundingBox();
   assert.ok(panelBox && panelBox.x >= 0 && panelBox.x + panelBox.width <= 390);
   await assertMinimumTouchTargets(

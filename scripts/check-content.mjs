@@ -51,7 +51,7 @@ const RULES = [
   },
   {
     id: 'focus-defaults',
-    desc: 'Focus 默认设置字段必须完整，时长 / 预设 / 音色 / 音量须落在前台支持范围内。',
+    desc: 'Focus 默认设置字段必须完整，时长 / 预设 / 音色 / 音量 / 可读性须落在前台支持范围内。',
     test: null, // 独立配置检测：见下方 focusDefaultIssues()
   },
   {

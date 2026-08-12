@@ -12,7 +12,14 @@ export const FOCUS_DEFAULT_FIELDS = Object.freeze([
   'showSeconds',
   'autoHideControls',
   'breathingEnabled',
+  'textTone',
+  'overlayMode',
+  'overlayPercent',
+  'solidBackground',
 ]);
+
+const TONES = new Set(['auto', 'light', 'dark']);
+const OVERLAY_MODES = new Set(['auto', 'manual']);
 
 const issue = (code, message, field) => ({ code, message, ...(field ? { field } : {}) });
 
@@ -98,10 +105,21 @@ export function validateFocusDefaults(config) {
     issues.push(issue('invalid-volume', '“提示音音量”必须是 0–1 的有限数字。', 'volume'));
   }
 
-  for (const field of ['soundEnabled', 'showSeconds', 'autoHideControls', 'breathingEnabled']) {
+  for (const field of ['soundEnabled', 'showSeconds', 'autoHideControls', 'breathingEnabled', 'solidBackground']) {
     if (Object.hasOwn(config, field) && typeof config[field] !== 'boolean') {
       issues.push(issue('invalid-boolean', `“${field}”必须是布尔值。`, field));
     }
+  }
+
+  if (Object.hasOwn(config, 'textTone') && !TONES.has(config.textTone)) {
+    issues.push(issue('invalid-tone', '“文字明暗”必须是 auto、light、dark 之一。', 'textTone'));
+  }
+  if (Object.hasOwn(config, 'overlayMode') && !OVERLAY_MODES.has(config.overlayMode)) {
+    issues.push(issue('invalid-overlay-mode', '“蒙层模式”必须是 auto 或 manual。', 'overlayMode'));
+  }
+  if (Object.hasOwn(config, 'overlayPercent')
+      && (!Number.isInteger(config.overlayPercent) || config.overlayPercent < 0 || config.overlayPercent > 60)) {
+    issues.push(issue('invalid-overlay-percent', '“蒙层强度”必须是 0–60 的整数百分比。', 'overlayPercent'));
   }
 
   return issues;

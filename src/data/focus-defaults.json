@@ -6,5 +6,9 @@
   "volume": 0.35,
   "showSeconds": false,
   "autoHideControls": true,
-  "breathingEnabled": false
+  "breathingEnabled": false,
+  "textTone": "auto",
+  "overlayMode": "auto",
+  "overlayPercent": 0,
+  "solidBackground": false
 }

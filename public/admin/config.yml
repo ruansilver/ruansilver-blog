@@ -303,6 +303,35 @@ singletons:
         name: breathingEnabled
         widget: boolean
         default: false
+      - label: 文字明暗
+        name: textTone
+        widget: select
+        options:
+          - label: 自动
+            value: auto
+          - label: 浅色
+            value: light
+          - label: 深色
+            value: dark
+      - label: 蒙层模式
+        name: overlayMode
+        widget: select
+        options:
+          - label: 自动
+            value: auto
+          - label: 手动
+            value: manual
+      - label: 蒙层强度（0–60）
+        name: overlayPercent
+        widget: number
+        value_type: int
+        min: 0
+        max: 60
+        default: 0
+      - label: 纯色背景
+        name: solidBackground
+        widget: boolean
+        default: false
 
   - name: clock_defaults
     label: Clock 默认设置

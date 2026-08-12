@@ -1,6 +1,7 @@
 ---
 import Base from '../layouts/Base.astro';
 import ImmersiveSettings from '../components/immersive/ImmersiveSettings.astro';
+import ImmersiveCursor from '../components/immersive/ImmersiveCursor.astro';
 import ImmersiveBackgroundGallery from '../components/immersive/ImmersiveBackgroundGallery.astro';
 import focusDefaults from '../data/focus-defaults.json';
 import immersiveDefaults from '../data/immersive-pages.json';
@@ -24,6 +25,20 @@ const automaticOverlayPercent = Math.round(Math.max(
   readability.time.overlayOpacity,
   readability.microcopy.overlayOpacity,
 ) * 100);
+const initialOverlayPercent = focusDefaults.overlayMode === 'manual'
+  ? focusDefaults.overlayPercent
+  : automaticOverlayPercent;
+const initialTextColor = focusDefaults.textTone === 'light'
+  ? '#f4f7f5'
+  : focusDefaults.textTone === 'dark'
+    ? '#0b1114'
+    : null;
+const initialOverlayColor = focusDefaults.textTone === 'light'
+  ? '0 0 0'
+  : focusDefaults.textTone === 'dark'
+    ? '255 255 255'
+    : null;
+const initialOverlayOpacity = focusDefaults.solidBackground ? 0 : initialOverlayPercent / 100;
 const responsiveVariants = defaultBackground
   ? [defaultBackground.variants.display, defaultBackground.variants.highDensity]
     .filter((variant, index, variants) => (
@@ -38,12 +53,12 @@ const defaultDisplay = defaultBackground?.variants.display;
 const initialRemaining = formatFocusRemaining(focusDefaults.durationMinutes * 60_000);
 const initialStyle = [
   '--focus-progress: 1',
-  `--focus-time-color: ${readability.time.textColor}`,
-  `--focus-time-overlay-rgb: ${readability.time.overlayColor}`,
-  `--focus-time-overlay: ${readability.time.overlayOpacity}`,
-  `--focus-micro-color: ${readability.microcopy.textColor}`,
-  `--focus-micro-overlay-rgb: ${readability.microcopy.overlayColor}`,
-  `--focus-micro-overlay: ${readability.microcopy.overlayOpacity}`,
+  `--focus-time-color: ${initialTextColor ?? readability.time.textColor}`,
+  `--focus-time-overlay-rgb: ${initialOverlayColor ?? readability.time.overlayColor}`,
+  `--focus-time-overlay: ${initialOverlayOpacity}`,
+  `--focus-micro-color: ${initialTextColor ?? readability.microcopy.textColor}`,
+  `--focus-micro-overlay-rgb: ${initialOverlayColor ?? readability.microcopy.overlayColor}`,
+  `--focus-micro-overlay: ${initialOverlayOpacity}`,
 ].join('; ');
 ---
 
@@ -69,7 +84,10 @@ const initialStyle = [
 
   <main
     id="focus-app"
-    class:list={['focus-app', { 'has-background-image': Boolean(defaultBackground) }]}
+    class:list={['focus-app', {
+      'has-background-image': Boolean(defaultBackground),
+      'is-solid': focusDefaults.solidBackground,
+    }]}
     style={initialStyle}
     data-duration-minutes={focusDefaults.durationMinutes}
     data-preset-minutes={JSON.stringify(focusDefaults.presetMinutes)}
@@ -79,6 +97,10 @@ const initialStyle = [
     data-show-seconds={String(focusDefaults.showSeconds)}
     data-auto-hide-controls={String(focusDefaults.autoHideControls)}
     data-breathing-enabled={String(focusDefaults.breathingEnabled)}
+    data-default-solid-background={String(focusDefaults.solidBackground)}
+    data-default-text-tone={focusDefaults.textTone}
+    data-default-overlay-mode={focusDefaults.overlayMode}
+    data-default-overlay-percent={focusDefaults.overlayPercent}
     data-default-background-src={defaultDisplay?.src}
     data-auto-time-tone={readability.time.tone}
     data-auto-time-overlay={readability.time.overlayOpacity}
@@ -106,6 +128,7 @@ const initialStyle = [
         />
       </picture>
     )}
+    <ImmersiveCursor />
 
     <section class="focus-stage" aria-labelledby="focus-title">
       <h1 id="focus-title" class="focus-visually-hidden">Focus 专注倒计时</h1>

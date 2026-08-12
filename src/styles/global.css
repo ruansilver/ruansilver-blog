@@ -159,6 +159,12 @@ html.rs-lock .orb,html.rs-lock .avatar .ring1,html.rs-lock .scrollcue,html.rs-lo
 .social a::before{content:"●";color:var(--teal);margin-right:.45rem;font-size:.6em;vertical-align:middle}
 .social a:nth-child(even)::before{color:var(--yellow)}
 .social a:hover{color:var(--ink)}
+.hero-tools{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:.55rem .8rem;margin-top:.25rem}
+.hero-tools-label{font-size:.66rem;letter-spacing:.18em;color:var(--soft)}
+.hero-tool{display:inline-flex;align-items:center;gap:.45rem;min-height:44px;padding:.45rem .8rem;border:1px solid var(--rule);color:var(--ink);font-family:var(--mono);font-size:.76rem;letter-spacing:.06em;transition:border-color .25s,color .25s,transform .25s}
+.hero-tool span{color:var(--teal);transition:transform .25s}
+.hero-tool:hover,.hero-tool:focus-visible{border-color:var(--teal);color:var(--teal)}
+.hero-tool:hover span,.hero-tool:focus-visible span{transform:translateX(3px)}
 .scrollcue{position:absolute;left:50%;bottom:1.5rem;transform:translateX(-50%);font-family:var(--mono);font-size:.68rem;letter-spacing:.3em;color:var(--soft);animation:bob 2.4s ease-in-out infinite}
 @keyframes bob{0%,100%{transform:translate(-50%,0)}50%{transform:translate(-50%,8px)}}
 

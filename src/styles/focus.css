@@ -28,7 +28,11 @@
   background:
     radial-gradient(circle at 28% 22%, rgb(19 80 77 / 30%), transparent 40%),
     linear-gradient(145deg, #10191d 0%, #070b0e 58%, #030506 100%);
-  cursor: crosshair;
+  cursor: none;
+}
+
+.focus-app.immersive-cursor-disabled {
+  cursor: default;
 }
 
 html[data-theme='light'] .focus-app {
@@ -53,6 +57,10 @@ html[data-theme='light'] .focus-app {
 .focus-background img {
   display: block;
   object-fit: cover;
+}
+
+.focus-app.is-solid .focus-background {
+  display: none;
 }
 
 .focus-stage {

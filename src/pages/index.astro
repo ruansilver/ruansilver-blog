@@ -53,6 +53,11 @@ const snippet = (s: string) => s.replace(/[#>*`_\-\[\]!()]/g, '').trim().slice(0
       <nav class="social" aria-label="社交链接">
         {home.socials.map((s) => <a class="enter" href={s.url}>{s.label}</a>)}
       </nav>
+      <nav class="hero-tools enter" aria-label="小工具">
+        <span class="hero-tools-label mono">TOOLS / 小工具</span>
+        <a class="hero-tool" href="/clock/">Clock <span aria-hidden="true">→</span></a>
+        <a class="hero-tool" href="/focus/">Focus <span aria-hidden="true">→</span></a>
+      </nav>
     </div>
     <div class="scrollcue mono">下滑看内容 ↓</div>
   </section>

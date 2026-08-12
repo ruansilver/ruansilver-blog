@@ -186,7 +186,9 @@ async function verifySourceContracts() {
   assert.doesNotMatch(clockSource, /localStorage\.(?:getItem|setItem)\(['"]rs-(?:bg-clock|clock|focus)/);
 
   assert.match(clockHtml, /data-immersive="true"/);
-  assert.doesNotMatch(clockHtml, /id="(?:nav|bg|cursor|rs-search|rs-zoom)"/);
+  assert.match(clockHtml, /data-immersive-cursor/);
+  assert.match(settingsSource, /data-immersive-custom-cursor/);
+  assert.doesNotMatch(clockHtml, /id="(?:nav|bg|rs-search|rs-zoom)"/);
   assert.doesNotMatch(clockHtml, /class="(?:crop|foot)/);
   assert.doesNotMatch(clockHtml, /\/src\/assets\/bg\//);
   assert.match(homeHtml, /id="nav"/);
@@ -301,6 +303,20 @@ async function verifyDesktop(browser) {
   }
   assert.equal(sourceRequests.length, 0);
 
+  await page.mouse.move(420, 180);
+  await page.waitForFunction(() => {
+    const cursor = document.querySelector('[data-immersive-cursor]');
+    return cursor && Number(getComputedStyle(cursor).opacity) > 0.9;
+  });
+  const cursorState = await page.locator('[data-immersive-cursor]').evaluate((element) => ({
+    opacity: getComputedStyle(element).opacity,
+    transform: element.style.transform,
+  }));
+  assert.ok(Number(cursorState.opacity) > 0.9);
+  assert.match(cursorState.transform, /420px.*180px/);
+  assert.equal(await page.locator('#clock-app').evaluate((element) => getComputedStyle(element).cursor), 'none');
+  assert.equal(await page.getByRole('button', { name: '打开 Clock 设置' }).evaluate((element) => getComputedStyle(element).cursor), 'none');
+
   const firstProgress = transformScale(state.progressTransform);
   await page.waitForTimeout(240);
   state = await clockState(page);
@@ -332,6 +348,7 @@ async function verifyDesktop(browser) {
   assert.equal(state.progressPlayState, 'paused');
   assert.equal(state.shellPlayState, 'paused');
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '关闭设置');
+  assert.equal(await page.getByRole('dialog', { name: 'Clock 设置' }).getByRole('button', { name: '关闭设置' }).evaluate((element) => getComputedStyle(element).cursor), 'pointer');
 
   const doneButton = page.getByRole('button', { name: '完成' });
   await doneButton.focus();
@@ -341,6 +358,12 @@ async function verifyDesktop(browser) {
   assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), '完成');
 
   await page.getByRole('checkbox', { name: '数字秒' }).check();
+  const cursorToggle = page.getByRole('checkbox', { name: '十字光标' });
+  assert.equal(await cursorToggle.isChecked(), true);
+  await cursorToggle.uncheck();
+  assert.equal(await page.locator('#clock-app').evaluate((element) => getComputedStyle(element).cursor), 'default');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}').clock?.customCursor), false);
+  await cursorToggle.check();
   await page.getByRole('combobox', { name: '文字明暗' }).selectOption('dark');
   await page.getByRole('slider', { name: '局部蒙层' }).fill('60');
   assert.equal(await page.locator('[data-immersive-overlay-output]').textContent(), '60%');
@@ -352,6 +375,7 @@ async function verifyDesktop(browser) {
   assert.ok(state.secondsOpacity > 0.8);
   assert.equal(state.progressPlayState, 'running');
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'clock-settings-button');
+  assert.equal(await page.locator('[data-immersive-cursor]').evaluate((element) => getComputedStyle(element).opacity), '0');
   const secondsBefore = state.seconds;
   await page.waitForTimeout(1100);
   state = await clockState(page);
@@ -374,6 +398,7 @@ async function verifyReducedMotion(browser) {
   await page.waitForTimeout(2600);
   const state = await clockState(page);
   assert.equal(state.shellAnimation, 'none');
+  assert.equal(await page.locator('#clock-app').evaluate((element) => getComputedStyle(element).cursor), 'default');
   assert.equal(state.controlsOpacity, 1);
   assert.match(state.time, /^\d{2}:\d{2}$/);
   await page.keyboard.press('Tab');
@@ -401,6 +426,7 @@ async function verifyMobile(browser) {
   await page.touchscreen.tap(195, 422);
   await page.getByRole('button', { name: '打开 Clock 设置' }).tap();
   assert.equal((await clockState(page)).modalHidden, false);
+  assert.equal(await page.locator('.immersive-settings__cursor-group').isHidden(), true);
   const panelBox = await page.locator('.immersive-settings__panel').boundingBox();
   assert.ok(panelBox && panelBox.x >= 0 && panelBox.x + panelBox.width <= 390);
   await page.getByRole('button', { name: '完成' }).tap();

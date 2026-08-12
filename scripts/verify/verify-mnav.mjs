@@ -80,6 +80,13 @@ if (homeConfig.signatureHighlight && homeConfig.signature.includes(homeConfig.si
 } else {
   assert.equal(await signatureHighlight.count(), 0, '空值或未命中的签名高亮词不应生成空标签');
 }
+const heroTools = page.locator('.hero-tools');
+assert.equal(await heroTools.getAttribute('aria-label'), '小工具', '首页首屏工具入口必须有可识别的导航标签');
+for (const [label, href] of [['Clock', '/clock/'], ['Focus', '/focus/']]) {
+  const link = heroTools.getByRole('link', { name: label, exact: true });
+  assert.equal(await link.getAttribute('href'), href, `首页首屏 ${label} 入口路径必须正确`);
+  assert.equal(await link.isVisible(), true, `首页首屏 ${label} 入口必须可见`);
+}
 await page.click('#menuBtn');
 await page.waitForTimeout(1000);
 await shot('mnav-5-home-open.png');

@@ -38,11 +38,11 @@ class MemoryStorage {
 }
 
 const defaults = {
-  clock: { showSeconds: false, solidBackground: false, textTone: 'auto', overlayPercent: null, wakeLock: false },
+  clock: { showSeconds: false, solidBackground: false, customCursor: true, textTone: 'auto', overlayPercent: null, wakeLock: false },
   focus: {
     durationMinutes: 25, presetMinutes: [15, 25, 45, 60], sound: 'soft-gong', soundEnabled: true,
     volume: 0.35, showSeconds: false, autoHideControls: true, breathingEnabled: false,
-    textTone: 'auto', overlayPercent: null, wakeLock: false,
+    solidBackground: false, customCursor: true, textTone: 'auto', overlayPercent: null, wakeLock: false,
   },
 };
 
@@ -78,7 +78,16 @@ function verifyPreferenceMerge() {
   const raw = JSON.stringify({
     version: 1,
     clock: { showSeconds: true, overlayPercent: 22, unknown: 'ignored' },
-    focus: { durationMinutes: 0, presetMinutes: [25, 25], sound: 'alarm', showSeconds: true },
+    focus: {
+      durationMinutes: 0,
+      presetMinutes: [25, 25],
+      sound: 'alarm',
+      showSeconds: true,
+      solidBackground: true,
+      customCursor: false,
+      textTone: 'sepia',
+      overlayPercent: 61,
+    },
   });
   const parsed = parseImmersivePreferences(raw, defaults);
   assert.deepEqual(parsed.clock, { ...defaults.clock, showSeconds: true, overlayPercent: 22 });
@@ -86,6 +95,10 @@ function verifyPreferenceMerge() {
   assert.deepEqual(parsed.focus.presetMinutes, defaults.focus.presetMinutes);
   assert.equal(parsed.focus.sound, 'soft-gong');
   assert.equal(parsed.focus.showSeconds, true);
+  assert.equal(parsed.focus.solidBackground, true);
+  assert.equal(parsed.focus.customCursor, false);
+  assert.equal(parsed.focus.textTone, 'auto');
+  assert.equal(parsed.focus.overlayPercent, null);
   assert.deepEqual(normalizeClockPreferences({ overlayPercent: 61 }, defaults.clock), defaults.clock);
   assert.equal(normalizeFocusPreferences({ volume: Number.NaN }, defaults.focus).volume, 0.35);
   assert.deepEqual(parseImmersivePreferences(JSON.stringify({ version: 2 }), defaults), {
@@ -205,11 +218,14 @@ async function verifyBrowser() {
     await page.getByRole('button', { name: '完成' }).click();
     await page.getByRole('button', { name: '打开 Clock 设置' }).click();
     await page.getByRole('checkbox', { name: '数字秒' }).check();
+    await page.getByRole('checkbox', { name: '十字光标' }).uncheck();
     await page.getByRole('button', { name: '完成' }).click();
     assert.match(await page.evaluate(() => localStorage.getItem('rs-focus-prefs') ?? ''), /\"showSeconds\":true/);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => document.getElementById('clock-app')?.dataset.controllerReady === 'true');
     assert.equal(await page.locator('#clock-app').evaluate((element) => element.classList.contains('show-seconds')), true);
+    assert.equal(await page.locator('#clock-app').evaluate((element) => element.classList.contains('immersive-cursor-disabled')), true);
+
     await page.getByRole('button', { name: '切换 Clock 背景' }).click();
     await page.waitForFunction(() => document.querySelectorAll('[data-gallery-id]').length === 16);
     await page.locator('[data-gallery-id="/src/assets/bg/gallery-02.webp"]').click();
@@ -222,6 +238,39 @@ async function verifyBrowser() {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#immersive-background-gallery').isHidden(), true);
+
+    await page.goto(`${BASE_URL}/focus/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.getElementById('focus-app')?.dataset.controllerReady === 'true');
+    await page.getByRole('button', { name: '打开 Focus 设置' }).click();
+    assert.equal(await page.getByRole('checkbox', { name: '十字光标' }).isChecked(), true, 'Clock 光标偏好不得覆盖 Focus 子域');
+    await page.getByRole('checkbox', { name: '十字光标' }).uncheck();
+    await page.getByRole('checkbox', { name: '纯色背景' }).check();
+    await page.getByRole('combobox', { name: '文字明暗' }).selectOption('dark');
+    await page.getByRole('slider', { name: '局部蒙层' }).fill('28');
+    await page.getByRole('button', { name: '完成' }).click();
+    const storedPreferences = await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}'));
+    assert.equal(storedPreferences.clock.showSeconds, true, 'Focus 修改不得覆盖 Clock 子域');
+    assert.equal(storedPreferences.clock.customCursor, false);
+    assert.equal(storedPreferences.focus.solidBackground, true);
+    assert.equal(storedPreferences.focus.customCursor, false);
+    assert.equal(storedPreferences.focus.textTone, 'dark');
+    assert.equal(storedPreferences.focus.overlayPercent, 28);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.getElementById('focus-app')?.dataset.controllerReady === 'true');
+    assert.equal(await page.locator('#focus-app').evaluate((element) => element.classList.contains('is-solid')), true);
+    assert.equal(await page.locator('#focus-app').evaluate((element) => element.classList.contains('immersive-cursor-disabled')), true);
+    assert.equal(await page.locator('.focus-background').evaluate((element) => getComputedStyle(element).display), 'none');
+    await page.getByRole('button', { name: '打开 Focus 设置' }).click();
+    assert.equal(await page.getByRole('combobox', { name: '文字明暗' }).inputValue(), 'dark');
+    assert.equal(await page.getByRole('slider', { name: '局部蒙层' }).inputValue(), '28');
+    await page.getByRole('button', { name: '完成' }).click();
+    await page.getByRole('button', { name: '切换 Focus 背景' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-gallery-id]').length === 16);
+    await page.locator('[data-gallery-id="/src/assets/bg/gallery-01.webp"]').click();
+    await page.waitForFunction(() => !document.querySelector('[data-gallery-status]')?.textContent?.includes('正在预加载'));
+    assert.equal(await page.locator('#focus-app').evaluate((element) => element.classList.contains('is-solid')), true);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}').focus?.solidBackground), true);
+    await page.getByRole('button', { name: '完成' }).click();
     assert.deepEqual(errors, []);
     assert.deepEqual(sourceRequests, []);
 
