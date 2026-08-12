@@ -91,7 +91,38 @@ await page.click('#menuBtn');
 await page.waitForTimeout(1000);
 await shot('mnav-5-home-open.png');
 
-// 6) 桌面端回归：navlinks 原样、无 ☰、页脚新导航
+// 6) 关于页工具：语义、路径、整块触控和移动端单列均不得退回占位文字。
+const aboutPage = await ctx.newPage();
+await aboutPage.goto(`${URLBASE}/about/`, { waitUntil: 'networkidle' });
+const aboutTools = aboutPage.locator('.about-tools');
+assert.equal(await aboutTools.getAttribute('aria-label'), '小工具', '关于页工具区必须是可识别的导航');
+assert.equal(await aboutTools.getByRole('link').count(), 2, '关于页应精确提供两个工具入口');
+for (const [label, href] of [['Clock', '/clock/'], ['Focus', '/focus/']]) {
+  const link = aboutTools.locator(`a[href="${href}"]`);
+  assert.equal(await link.count(), 1, `关于页 ${label} 入口必须唯一`);
+  assert.match((await link.textContent()) ?? '', new RegExp(label), `关于页 ${label} 入口必须有明确名称`);
+  const box = await link.boundingBox();
+  assert.ok(box && box.height >= 44 && box.width >= 44, `关于页 ${label} 入口必须满足 44px 触控区`);
+  await link.focus();
+  const focusStyle = await link.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth };
+  });
+  assert.notEqual(focusStyle.outlineStyle, 'none', `关于页 ${label} 入口必须有可见键盘焦点`);
+  assert.ok(Number.parseFloat(focusStyle.outlineWidth) >= 2, `关于页 ${label} 焦点轮廓不得弱于 2px`);
+}
+await aboutPage.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+const mobileToolBoxes = await aboutTools.locator('.about-tool').evaluateAll((links) => links.map((link) => link.getBoundingClientRect().toJSON()));
+assert.ok(Math.abs(mobileToolBoxes[0].x - mobileToolBoxes[1].x) < 1, '关于页移动端工具入口必须单列对齐');
+assert.ok(mobileToolBoxes[1].y > mobileToolBoxes[0].y + mobileToolBoxes[0].height, '关于页移动端工具入口不得重叠');
+assert.equal(await aboutPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, '关于页移动端不得横向溢出');
+await aboutTools.scrollIntoViewIfNeeded();
+await aboutPage.screenshot({ path: join(OUT, 'mnav-6-about-tools-mobile-dark.png') });
+await aboutPage.click('#themeBtn');
+await aboutPage.waitForTimeout(300);
+await aboutPage.screenshot({ path: join(OUT, 'mnav-7-about-tools-mobile-light.png') });
+
+// 7) 桌面端回归：navlinks 原样、无 ☰、页脚新导航
 const dpage = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
 const requestedPaths = new Set();
 const successfulResponsePaths = new Set();
@@ -99,13 +130,19 @@ dpage.on('request', (request) => requestedPaths.add(decodeURIComponent(new URL(r
 dpage.on('response', (response) => {
   if (response.ok()) successfulResponsePaths.add(decodeURIComponent(new URL(response.url()).pathname));
 });
+await dpage.goto(`${URLBASE}/about/`, { waitUntil: 'networkidle' });
+const desktopToolBoxes = await dpage.locator('.about-tool').evaluateAll((links) => links.map((link) => link.getBoundingClientRect().toJSON()));
+assert.ok(Math.abs(desktopToolBoxes[0].y - desktopToolBoxes[1].y) < 1, '关于页桌面端工具入口必须双列对齐');
+assert.ok(desktopToolBoxes[1].x > desktopToolBoxes[0].x + desktopToolBoxes[0].width, '关于页桌面端工具入口不得重叠');
+await dpage.locator('.about-tools').scrollIntoViewIfNeeded();
+await dpage.screenshot({ path: join(OUT, 'mnav-8-about-tools-desktop-dark.png') });
 await dpage.goto(`${URLBASE}/blog/claude-md-main/`, { waitUntil: 'networkidle' }).catch(() => {});
 await dpage.waitForTimeout(1200);
 await dpage.screenshot({ path: join(OUT, 'mnav-6-desktop.png') });
 const desktopMenuBtnVisible = await dpage.locator('#menuBtn').isVisible();
 console.log('desktop #menuBtn visible (应为 false):', desktopMenuBtnVisible);
 
-// 7) 含空格封面：内联 CSS 必须可解析，并以完整路径成功请求资源。
+// 8) 含空格封面：内联 CSS 必须可解析，并以完整路径成功请求资源。
 await dpage.goto(`${URLBASE}/blog/`, { waitUntil: 'networkidle' });
 const spacedCover = dpage.locator('a.card[href="/blog/test-0811/"] .cardcover');
 assert.equal(await spacedCover.count(), 1, '博客列表必须包含 test-0811 回归卡片');

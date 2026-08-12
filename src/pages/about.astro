@@ -3,17 +3,36 @@ import Base from '../layouts/Base.astro';
 import home from '../data/home.json';
 ---
 <Base title="关于" path="/about/" description="关于 ruansilver" breadcrumbs={[{ name: '首页', url: '/' }, { name: '关于', url: '/about/' }]}>
-  <main class="section" style="max-width:760px">
+  <main class="section about-page" style="max-width:760px">
     <div class="section-head reveal"><span class="idx mono">03</span><h1>关于 / About</h1><span class="line"></span></div>
     <div class="prose reveal">
       <p>你好，我是 <strong>{home.username}</strong>。{home.signature}</p>
-      <p>这里是我的个人数字星球：写长一点的 <a href="/blog/">展示分析</a>，也随手记 <a href="/notes/">随心</a>。这一页之后会放更完整的个人资料、外链与一些小工具。</p>
+      <p>这里是我的个人数字星球：写长一点的 <a href="/blog/">展示分析</a>，也随手记 <a href="/notes/">随心</a>；这一页收录常用链接与站内小工具。</p>
       <h2>联系 / 链接</h2>
       <ul>
         {home.socials.map((s) => <li><a href={s.url}>{s.label}</a></li>)}
       </ul>
-      <h2>小工具（占位）</h2>
-      <p>配色生成器、中文排版检查、星图（站内双链关系图）…… 陆续上线。</p>
+      <h2>小工具 / Tools</h2>
+      <nav class="about-tools" aria-label="小工具">
+        <a class="about-tool" href="/clock/">
+          <span class="about-tool-meta mono"><span>01 / CLOCK</span><span class="about-tool-arrow" aria-hidden="true">↗</span></span>
+          <span class="about-tool-display mono" aria-hidden="true">24H</span>
+          <span class="about-tool-copy">
+            <strong>Clock</strong>
+            <span>24 小时沉浸时钟</span>
+          </span>
+          <span class="about-tool-action mono">进入 Clock <span aria-hidden="true">→</span></span>
+        </a>
+        <a class="about-tool" href="/focus/">
+          <span class="about-tool-meta mono"><span>02 / FOCUS</span><span class="about-tool-arrow" aria-hidden="true">↗</span></span>
+          <span class="about-tool-display mono" aria-hidden="true">25′</span>
+          <span class="about-tool-copy">
+            <strong>Focus</strong>
+            <span>沉浸专注倒计时</span>
+          </span>
+          <span class="about-tool-action mono">进入 Focus <span aria-hidden="true">→</span></span>
+        </a>
+      </nav>
     </div>
   </main>
 </Base>
