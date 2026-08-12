@@ -1,6 +1,7 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
+import { cssUrl } from '../../lib/css-url';
 import { getIndex } from '../../lib/wikilinks';
 
 export async function getStaticPaths() {
@@ -39,7 +40,7 @@ const noteDesc = entry.data.title ?? (noteSnippet || '随心记录');
     <div class="prose"><Content wikiResolve={idx.map} /></div>
     {entry.data.images.length > 0 && (
       <div class={entry.data.images.length === 1 ? 'shots one' : 'shots'} style="margin-top:1.2rem;max-width:520px">
-        {entry.data.images.map((src, i) => <span class="ph" data-zoom data-full={src} role="button" tabindex="0" aria-label={`查看大图 ${i + 1}`} style={`background-image:url(${src})`}></span>)}
+        {entry.data.images.map((src, i) => <span class="ph" data-zoom data-full={src} role="button" tabindex="0" aria-label={`查看大图 ${i + 1}`} style={`background-image:${cssUrl(src)}`}></span>)}
       </div>
     )}
     {backlinks.length > 0 && (

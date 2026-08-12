@@ -1,6 +1,7 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection } from 'astro:content';
+import { cssUrl } from '../../lib/css-url';
 import { getSeriesIndex } from '../../lib/series';
 
 // 列表只展示「顶层条目」：系列根 + 独立文章；系列的子文章折叠进根卡，不再散落。
@@ -22,7 +23,7 @@ const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart
         return (
           <a class={`card reveal${isSeries ? ' is-series' : ''}`} href={p.url}>
             {isSeries && <span class="series-badge mono">系列 · {pieces} 篇</span>}
-            <div class="cardcover" style={p.cover ? `background-image:url(${p.cover});background-size:cover;background-position:center` : ''}>
+            <div class="cardcover" style={p.cover ? `background-image:${cssUrl(p.cover)};background-size:cover;background-position:center` : ''}>
               {isSeries && <div class="cover-mini"><span></span><span></span><span></span></div>}
             </div>
             <div class="cardbody">

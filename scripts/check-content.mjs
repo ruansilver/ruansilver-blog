@@ -155,18 +155,21 @@ function seriesCycles(files) {
 // 从一行抽出图片引用（markdown ![](src) 与 frontmatter cover:），返回解析不到的 { src, candidate }
 function missingImages(line, file) {
   const refs = [];
-  const imgRe = /!\[[^\]]*\]\(\s*([^)\s]+)/g;
+  const imgRe = /!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^)\s]+))/g;
   let m;
-  while ((m = imgRe.exec(line))) refs.push(m[1]);
-  const cov = line.match(/^\s*cover:\s*["']?([^"'\s]+)/);
-  if (cov) refs.push(cov[1]);
+  while ((m = imgRe.exec(line))) refs.push(m[1] ?? m[2]);
+  const cover = line.match(/^\s*cover:\s*(.*)$/)?.[1].trim();
+  if (cover) {
+    const quote = cover[0];
+    refs.push((quote === '"' || quote === "'") && cover.endsWith(quote) ? cover.slice(1, -1) : cover);
+  }
 
   const out = [];
   for (const raw of refs) {
     if (/^(https?:)?\/\//.test(raw) || raw.startsWith('data:') || raw.startsWith('#')) continue; // 外链 / 协议相对 / 内联
     const src = raw.split('?')[0].split('#')[0];
     if (!src) continue;
-    // Keystatic 对非 ASCII 文件名（中文图名）做百分号编码写进正文，磁盘上却是原始字符；
+    // CMS 可能对非 ASCII 文件名做百分号编码写进正文，磁盘上却是原始字符；
     // 浏览器请求时会自动解码命中。检查存在性前先解码，否则会误把合法中文名图当断图、拦死构建。
     let decoded = src;
     try { decoded = decodeURIComponent(src); } catch { /* 保留原值（malformed 编码）*/ }

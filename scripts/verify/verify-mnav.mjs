@@ -1,4 +1,5 @@
 // 移动端目录层视觉验证：自带 dist 静态服务器 + 多状态截图
+import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, extname } from 'node:path';
@@ -43,6 +44,8 @@ const ctx = await browser.newContext({
 const page = await ctx.newPage();
 const shot = (name) => page.screenshot({ path: join(OUT, name) });
 const URLBASE = `http://127.0.0.1:${PORT}`;
+const homeConfig = JSON.parse(await readFile(join(process.cwd(), 'src/data/home.json'), 'utf8'));
+const spacedCoverPath = '/img/covers/test-0811/Bookmarks _ X.jpeg';
 
 // 1) 文章页 · 菜单关：顶栏应有 ☰ 圆钮、无 RSS 钮
 await page.goto(`${URLBASE}/blog/claude-md-main/`, { waitUntil: 'networkidle' }).catch(() => {});
@@ -70,17 +73,44 @@ console.log('notes url:', page.url());
 // 5) 首页移动端 · 菜单开（对照用户反馈的首页场景）
 await page.goto(`${URLBASE}/`, { waitUntil: 'networkidle' }).catch(() => {});
 await page.waitForTimeout(2600); // 等 loader 扫过
+assert.equal(await page.locator('.sign').textContent(), homeConfig.signature, '首页签名必须完整渲染');
+const signatureHighlight = page.locator('.sign .hl');
+if (homeConfig.signatureHighlight && homeConfig.signature.includes(homeConfig.signatureHighlight)) {
+  assert.equal(await signatureHighlight.textContent(), homeConfig.signatureHighlight, '签名高亮词必须匹配配置');
+} else {
+  assert.equal(await signatureHighlight.count(), 0, '空值或未命中的签名高亮词不应生成空标签');
+}
 await page.click('#menuBtn');
 await page.waitForTimeout(1000);
 await shot('mnav-5-home-open.png');
 
 // 6) 桌面端回归：navlinks 原样、无 ☰、页脚新导航
 const dpage = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+const requestedPaths = new Set();
+const successfulResponsePaths = new Set();
+dpage.on('request', (request) => requestedPaths.add(decodeURIComponent(new URL(request.url()).pathname)));
+dpage.on('response', (response) => {
+  if (response.ok()) successfulResponsePaths.add(decodeURIComponent(new URL(response.url()).pathname));
+});
 await dpage.goto(`${URLBASE}/blog/claude-md-main/`, { waitUntil: 'networkidle' }).catch(() => {});
 await dpage.waitForTimeout(1200);
 await dpage.screenshot({ path: join(OUT, 'mnav-6-desktop.png') });
 const desktopMenuBtnVisible = await dpage.locator('#menuBtn').isVisible();
 console.log('desktop #menuBtn visible (应为 false):', desktopMenuBtnVisible);
+
+// 7) 含空格封面：内联 CSS 必须可解析，并以完整路径成功请求资源。
+await dpage.goto(`${URLBASE}/blog/`, { waitUntil: 'networkidle' });
+const spacedCover = dpage.locator('a.card[href="/blog/test-0811/"] .cardcover');
+assert.equal(await spacedCover.count(), 1, '博客列表必须包含 test-0811 回归卡片');
+const background = await spacedCover.evaluate((element) => ({
+  inline: element.style.backgroundImage,
+  computed: getComputedStyle(element).backgroundImage,
+}));
+assert.match(background.inline, /Bookmarks _ X\.jpeg/, 'CSSOM 不应丢弃含空格的封面 URL');
+assert.match(background.computed, /Bookmarks(?: |%20)_(?: |%20)X\.jpeg/, 'computed style 必须保留完整封面 URL');
+assert.ok(requestedPaths.has(spacedCoverPath), '浏览器必须请求含空格封面的完整路径');
+assert.ok(successfulResponsePaths.has(spacedCoverPath), '含空格封面请求必须返回成功响应');
+console.log('spaced cover background:', background);
 
 await browser.close();
 server.close();

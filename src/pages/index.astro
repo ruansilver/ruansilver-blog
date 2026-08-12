@@ -1,6 +1,7 @@
 ---
 import Base from '../layouts/Base.astro';
 import { getCollection } from 'astro:content';
+import { cssUrl } from '../lib/css-url';
 import home from '../data/home.json';
 
 const posts = (await getCollection('posts', ({ data }) => !data.draft))
@@ -14,7 +15,14 @@ const letters = [...home.username];
 const tealFrom = (home as any).usernameSplit ?? Math.ceil(letters.length / 2);
 const fmt = (d: Date) => `${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
 const kk = home.kicker.split('·');
-const sign = home.signature.split(home.signatureHighlight);
+const signatureHighlight = home.signatureHighlight || '';
+const signatureHighlightAt = signatureHighlight ? home.signature.indexOf(signatureHighlight) : -1;
+const signatureBefore = signatureHighlightAt >= 0
+  ? home.signature.slice(0, signatureHighlightAt)
+  : home.signature;
+const signatureAfter = signatureHighlightAt >= 0
+  ? home.signature.slice(signatureHighlightAt + signatureHighlight.length)
+  : '';
 const snippet = (s: string) => s.replace(/[#>*`_\-\[\]!()]/g, '').trim().slice(0, 36);
 ---
 <Base path="/">
@@ -41,7 +49,7 @@ const snippet = (s: string) => s.replace(/[#>*`_\-\[\]!()]/g, '').trim().slice(0
           <span class="ch-wrap"><span class={i >= tealFrom ? 'ch tl' : 'ch'}>{ch}</span></span>
         ))}
       </h1>
-      <p class="sign enter">{sign[0]}<span class="hl">{home.signatureHighlight}</span>{sign[1]}</p>
+      <p class="sign enter">{signatureBefore}{signatureHighlightAt >= 0 && <span class="hl">{signatureHighlight}</span>}{signatureAfter}</p>
       <nav class="social" aria-label="社交链接">
         {home.socials.map((s) => <a class="enter" href={s.url}>{s.label}</a>)}
       </nav>
@@ -75,7 +83,7 @@ const snippet = (s: string) => s.replace(/[#>*`_\-\[\]!()]/g, '').trim().slice(0
             {n.data.images.length > 0 && (
               <div class={n.data.images.length === 1 ? 'shots one' : 'shots'}>
                 {n.data.images.slice(0, 3).map((src, i) => (
-                  <span class="ph" data-zoom data-full={src} role="button" tabindex="0" aria-label={`查看大图 ${i + 1}`} style={`background-image:url(${src})`}></span>
+                  <span class="ph" data-zoom data-full={src} role="button" tabindex="0" aria-label={`查看大图 ${i + 1}`} style={`background-image:${cssUrl(src)}`}></span>
                 ))}
               </div>
             )}

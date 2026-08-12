@@ -1,6 +1,7 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
+import { cssUrl } from '../../lib/css-url';
 import { getIndex } from '../../lib/wikilinks';
 import { getSeriesIndex } from '../../lib/series';
 
@@ -92,7 +93,7 @@ const childCards = children.map((c) => {
           <div class="cardgrid">
             {childCards.map(({ node: c, sub, isFolder, num }) => (
               <a class="card" href={c.url}>
-                <div class="cardcover" style={c.cover ? `background-image:url(${c.cover});background-size:cover;background-position:center` : ''}>
+                <div class="cardcover" style={c.cover ? `background-image:${cssUrl(c.cover)};background-size:cover;background-position:center` : ''}>
                   {num && <span class="cnum">{num}</span>}
                 </div>
                 <div class="cardbody">
