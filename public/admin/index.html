@@ -5,16 +5,58 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
     <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="/admin/content-tree.css" />
     <title>ruansilver 后台</title>
   </head>
-  <body>
+  <body class="rs-admin-workspace">
     <header class="rs-admin-nav">
       <a class="rs-admin-brand" href="/admin/index.html">RUANSILVER <span>后台</span></a>
       <nav aria-label="后台工具">
-        <a class="is-active" href="/admin/tree.html">内容树</a>
+        <a class="is-active" href="/admin/index.html#/collections/posts">内容树</a>
         <a href="/">返回前台</a>
       </nav>
+      <button class="rs-tree-mobile-open" id="tree-mobile-open" type="button" aria-controls="rs-admin-tree" aria-expanded="false">内容树</button>
     </header>
+    <aside class="rs-admin-tree tree-card tree-browser" id="rs-admin-tree" aria-label="博客内容树">
+      <header class="tree-card-head">
+        <div>
+          <span class="tree-card-kicker">STRUCTURE MAP</span>
+          <h2>博客内容树</h2>
+        </div>
+        <div class="tree-card-tools">
+          <button class="tree-refresh" id="tree-refresh" type="button">↻ 刷新</button>
+          <button class="tree-mobile-close" id="tree-mobile-close" type="button" aria-label="关闭内容树">×</button>
+        </div>
+      </header>
+      <div class="tree-toolbar">
+        <label class="tree-search">
+          <span aria-hidden="true">⌕</span>
+          <input id="tree-search-input" type="search" placeholder="搜索标题、标签或别名" autocomplete="off" />
+        </label>
+        <div class="tree-filters" role="group" aria-label="内容状态筛选">
+          <button class="is-active" data-filter="all" type="button">全部</button>
+          <button data-filter="published" type="button">已发布</button>
+          <button data-filter="draft" type="button">草稿</button>
+        </div>
+      </div>
+      <div class="tree-actions">
+        <a href="/admin/index.html#/collections/posts/new">＋ 新建文章</a>
+        <a href="/admin/index.html#/collections/posts">列表视图</a>
+      </div>
+      <div class="tree-state" id="tree-state" aria-live="polite"><span class="state-dot"></span><span>正在连接内容仓库…</span></div>
+      <div class="tree-list-wrap">
+        <ul class="tree-list" id="tree-list" aria-label="博客层级"></ul>
+        <div class="tree-empty" id="tree-empty" hidden>
+          <span>◇</span>
+          <p id="tree-empty-text">还没有加载内容。</p>
+          <button id="tree-connect" type="button">连接仓库</button>
+        </div>
+      </div>
+      <footer class="tree-help">
+        <span class="help-line"></span>
+        <p>点击标题就在右侧编辑；拖到中间成为子文档，拖到上下边缘调整同级顺序。</p>
+      </footer>
+    </aside>
     <main id="nc-root"></main>
     <style>
       :root { color-scheme: dark; }
@@ -27,14 +69,50 @@
       .rs-admin-nav nav { display: flex; gap: 18px; }
       .rs-admin-nav nav a { color: #9eb7b5; text-decoration: none; }
       .rs-admin-nav nav a:hover, .rs-admin-nav nav a.is-active { color: #ffe14d; }
-      #nc-root { position: absolute; inset: 50px 0 0; }
+      #nc-root { position: absolute; inset: 50px 0 0 330px; min-width: 0; }
+      .rs-admin-tree { position: fixed; z-index: 3; inset: 50px auto 0 0; width: 330px; min-height: 0; border-width: 0 1px 0 0; border-radius: 0; box-shadow: 12px 0 32px rgba(0,0,0,.18); }
+      .rs-admin-tree .tree-card-head { padding: 1rem 1rem .8rem; }
+      .rs-admin-tree .tree-card-tools { display: flex; align-items: center; gap: .45rem; }
+      .rs-tree-mobile-open, .tree-mobile-close { display: none; }
+      .rs-admin-tree .tree-toolbar { padding: .8rem 1rem .45rem; }
+      .rs-admin-tree .tree-actions { display: flex; gap: .45rem; padding: .15rem 1rem .65rem; }
+      .rs-admin-tree .tree-state { padding: 0 1rem .55rem; }
+      .rs-admin-tree .tree-list-wrap { padding: .1rem .45rem 1rem; }
+      .rs-admin-tree .tree-help { padding: .75rem 1rem .95rem; }
+      .rs-admin-tree .tree-title { font-size: .75rem; }
+      .rs-admin-tree .tree-meta { font-size: .56rem; }
+      .rs-admin-tree .tree-row { min-height: 44px; }
+      .rs-admin-tree .tree-entry { padding-top: .38rem; padding-bottom: .38rem; }
+      .rs-admin-tree .tree-grip { opacity: .55; }
+      .tree-actions a { padding: .42rem .55rem; border: 1px solid rgba(164,209,205,.16); color: #9eb7b5; font: .64rem/1 "IBM Plex Mono", ui-monospace, monospace; text-decoration: none; }
+      .tree-actions a:first-child { border-color: rgba(26,227,201,.45); color: #1ae3c9; }
+      .tree-actions a:hover { border-color: #1ae3c9; color: #1ae3c9; }
+      .rs-admin-tree .tree-empty { padding: 2.5rem .75rem; }
+      .rs-admin-tree .tree-empty button { background: transparent; }
+      @media (max-width: 900px) {
+        #nc-root { inset: 50px 0 0; }
+        .rs-admin-tree { width: min(330px, calc(100vw - 20px)); transform: translateX(-105%); transition: transform 220ms ease; }
+        .rs-admin-tree.is-open { transform: translateX(0); }
+        .rs-admin-tree::after { content: ''; position: fixed; z-index: -1; inset: 0; background: rgba(0,0,0,.36); pointer-events: none; }
+        .rs-admin-tree:not(.is-open)::after { display: none; }
+        .rs-admin-tree .tree-mobile-close { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid rgba(164,209,205,.16); border-radius: 50%; background: transparent; color: #9eb7b5; cursor: pointer; font-size: 1.05rem; line-height: 1; }
+        .rs-admin-tree .tree-mobile-close:hover { border-color: #ffe14d; color: #ffe14d; }
+        .rs-tree-mobile-open { display: block; margin-left: auto; margin-right: 1rem; padding: .4rem .55rem; border: 1px solid rgba(164,209,205,.16); background: transparent; color: #ffe14d; cursor: pointer; font: .62rem/1 "IBM Plex Mono", ui-monospace, monospace; }
+      }
+      @media (max-width: 560px) {
+        .rs-admin-nav { padding: 0 1rem; }
+        .rs-admin-nav nav a:last-child { display: none; }
+      }
       @media (prefers-color-scheme: light) {
         html, body { background: #f4faf8; }
         .rs-admin-nav { background: rgba(244,250,248,.96); color: #102125; border-color: rgba(16,33,37,.15); }
         .rs-admin-brand { color: #008e7c; }
         .rs-admin-brand span, .rs-admin-nav nav a { color: #49666a; }
+        .tree-actions a { border-color: rgba(16,33,37,.15); color: #49666a; }
+        .tree-actions a:first-child { border-color: rgba(0,142,124,.45); color: #008e7c; }
       }
     </style>
     <script src="/admin/sveltia-cms.js"></script>
+    <script type="module" src="/admin/content-tree.js"></script>
   </body>
 </html>

@@ -2,104 +2,13 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="refresh" content="0; url=/admin/index.html#/collections/posts" />
     <meta name="robots" content="noindex" />
-    <link rel="icon" href="/favicon.svg" />
-    <link rel="stylesheet" href="/admin/content-tree.css" />
     <title>内容树 · ruansilver 后台</title>
   </head>
   <body>
-    <header class="tree-topbar">
-      <a class="tree-brand" href="/admin/index.html">RUANSILVER <span>后台</span></a>
-      <div class="tree-top-actions">
-        <span class="tree-branch">MAIN / BLOG STRUCTURE</span>
-        <a href="/admin/index.html#/collections/posts">返回内容库</a>
-        <a href="/">返回前台</a>
-      </div>
-    </header>
-
-    <main class="tree-app">
-      <section class="tree-hero">
-        <span class="tree-eyebrow">ARCHIVE / CONTENT TREE</span>
-        <h1>博客内容树</h1>
-        <p>每个节点都是一篇可编辑博客；有子节点时，它同时成为一个文件夹。</p>
-      </section>
-
-      <section class="tree-layout" aria-label="博客内容树管理">
-        <section class="tree-card tree-browser">
-          <header class="tree-card-head">
-            <div>
-              <span class="tree-card-kicker">STRUCTURE MAP</span>
-              <h2>内容结构</h2>
-            </div>
-            <button class="tree-refresh" id="tree-refresh" type="button">↻ 刷新</button>
-          </header>
-          <div class="tree-toolbar">
-            <label class="tree-search">
-              <span aria-hidden="true">⌕</span>
-              <input id="tree-search-input" type="search" placeholder="搜索标题、标签或别名" autocomplete="off" />
-            </label>
-            <div class="tree-filters" role="group" aria-label="内容状态筛选">
-              <button class="is-active" data-filter="all" type="button">全部</button>
-              <button data-filter="published" type="button">已发布</button>
-              <button data-filter="draft" type="button">草稿</button>
-            </div>
-          </div>
-          <div class="tree-state" id="tree-state" aria-live="polite"><span class="state-dot"></span><span>正在连接内容仓库…</span></div>
-          <div class="tree-list-wrap">
-            <ul class="tree-list" id="tree-list" aria-label="博客层级"></ul>
-            <div class="tree-empty" id="tree-empty" hidden>
-              <span>◇</span>
-              <p id="tree-empty-text">还没有加载内容。</p>
-              <button id="tree-connect" type="button">连接仓库</button>
-            </div>
-          </div>
-          <footer class="tree-help">
-            <span class="help-line"></span>
-            <p>拖到节点中间成为子文档；拖到上方或下方调整同级顺序。移动前会要求确认。</p>
-          </footer>
-        </section>
-
-        <aside class="tree-card tree-inspector">
-          <span class="tree-card-kicker">SELECTED NODE</span>
-          <div id="tree-inspector-empty" class="inspector-empty">
-            <span class="inspector-mark">⌁</span>
-            <h2>选择一个节点</h2>
-            <p>点击标题进入 Sveltia 编辑，拖动手柄调整它在内容树中的位置。</p>
-          </div>
-          <div id="tree-inspector-content" hidden>
-            <span class="inspector-type" id="inspector-type"></span>
-            <h2 id="inspector-title"></h2>
-            <p class="inspector-path" id="inspector-path"></p>
-            <dl class="inspector-meta">
-              <div><dt>上级文档</dt><dd id="inspector-parent">顶层</dd></div>
-              <div><dt>同级排序</dt><dd id="inspector-order">0</dd></div>
-              <div><dt>后代节点</dt><dd id="inspector-descendants">0</dd></div>
-            </dl>
-            <a class="inspector-edit" id="inspector-edit" href="/admin/index.html#/collections/posts/entries/">在 Sveltia 中编辑 <span>↗</span></a>
-          </div>
-          <div class="tree-legend">
-            <span><i class="legend-folder"></i>有子文档</span>
-            <span><i class="legend-file"></i>普通文章</span>
-            <span><i class="legend-draft"></i>草稿</span>
-          </div>
-        </aside>
-      </section>
-    </main>
-
-    <dialog class="tree-confirm" id="tree-confirm">
-      <form method="dialog">
-        <span class="tree-card-kicker">CHANGE STRUCTURE</span>
-        <h2>确认调整层级？</h2>
-        <p id="tree-confirm-text"></p>
-        <div class="confirm-actions">
-          <button value="cancel" type="submit">取消</button>
-          <button value="confirm" id="tree-confirm-button" type="submit">确认移动</button>
-        </div>
-      </form>
-    </dialog>
-
-    <div class="tree-toast" id="tree-toast" role="status" aria-live="polite" hidden></div>
-    <script type="module" src="/admin/content-tree.js"></script>
+    <p>正在打开统一内容工作台…</p>
+    <p><a href="/admin/index.html#/collections/posts">如果没有自动跳转，请点击这里</a></p>
+    <script>location.replace('/admin/index.html#/collections/posts');</script>
   </body>
 </html>

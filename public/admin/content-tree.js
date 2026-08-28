@@ -9,6 +9,9 @@ const REST_BASE = 'https://api.github.com';
 const GRAPHQL_URL = 'https://api.github.com/graphql';
 
 const elements = {
+  panel: document.querySelector('#rs-admin-tree'),
+  mobileOpen: document.querySelector('#tree-mobile-open'),
+  mobileClose: document.querySelector('#tree-mobile-close'),
   list: document.querySelector('#tree-list'),
   empty: document.querySelector('#tree-empty'),
   emptyText: document.querySelector('#tree-empty-text'),
@@ -80,6 +83,12 @@ function setEmpty(message, connect = false) {
   elements.emptyText.textContent = message;
   elements.connect.hidden = !connect;
   elements.empty.hidden = false;
+}
+
+function setMobileTreeOpen(open) {
+  if (!elements.panel || !elements.mobileOpen) return;
+  elements.panel.classList.toggle('is-open', open);
+  elements.mobileOpen.setAttribute('aria-expanded', String(open));
 }
 
 function clearEmpty() {
@@ -185,6 +194,8 @@ function selectNode(id) {
   state.selectedId = id;
   const node = state.tree?.byId.get(id);
   if (!node) return;
+  document.querySelectorAll('[data-tree-row]').forEach((row) => row.classList.toggle('is-selected', row.dataset.id === id));
+  if (!elements.inspectorEmpty || !elements.inspectorContent) return;
   const hasChildren = (state.tree.children.get(id) || []).length > 0;
   elements.inspectorEmpty.hidden = true;
   elements.inspectorContent.hidden = false;
@@ -195,7 +206,6 @@ function selectNode(id) {
   elements.inspectorOrder.textContent = String(node.order);
   elements.inspectorDescendants.textContent = String(state.tree.descendants(node.id).length);
   elements.inspectorEdit.href = editUrl(node.id);
-  document.querySelectorAll('[data-tree-row]').forEach((row) => row.classList.toggle('is-selected', row.dataset.id === id));
 }
 
 function ancestorsOf(row, rowById) {
@@ -285,6 +295,7 @@ function rowElement(entry, depth) {
   const link = document.createElement('a');
   link.className = 'tree-entry';
   link.href = editUrl(entry.id);
+  link.addEventListener('click', () => selectNode(entry.id));
   const icon = document.createElement('span');
   icon.className = `tree-icon${hasChildren ? ' is-folder' : ''}`;
   icon.textContent = hasChildren ? '▰' : '·';
@@ -530,6 +541,11 @@ async function load() {
 
 elements.connect?.addEventListener('click', connectLocal);
 elements.refresh?.addEventListener('click', load);
+elements.mobileOpen?.addEventListener('click', () => setMobileTreeOpen(true));
+elements.mobileClose?.addEventListener('click', () => setMobileTreeOpen(false));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && elements.panel?.classList.contains('is-open')) setMobileTreeOpen(false);
+});
 elements.search?.addEventListener('input', syncVisibility);
 elements.filters.forEach((filter) => {
   filter.addEventListener('click', () => {
@@ -545,3 +561,7 @@ elements.confirm?.addEventListener('close', () => {
 });
 
 load();
+
+window.addEventListener('storage', (event) => {
+  if (event.key === 'sveltia-cms.user') load();
+});
