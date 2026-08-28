@@ -29,7 +29,6 @@ const posts = defineCollection({
     tags: z.array(z.string()).default([]),
     date: z.coerce.date(),
     updated: optDate,
-    series: z.string().optional().nullable(),
     // 层级系列（「数字书架」）：parent 指向上级文章的 slug（= 该条目 id），空=顶层系列/独立文章；
     // order 决定同级封面墙的先后。树在构建期由 src/lib/series.ts 从这两个指针重建（含环检测）。
     parent: z.string().optional().nullable(),

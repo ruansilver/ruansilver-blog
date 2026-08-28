@@ -63,11 +63,7 @@ collections:
         type: date
         format: YYYY-MM-DD
         required: false
-      - label: 系列（可选）
-        name: series
-        widget: string
-        required: false
-      - label: 上级（留空=顶层系列 / 独立文章）
+      - label: 上级文档（留空=顶层）
         name: parent
         widget: relation
         collection: posts
@@ -76,14 +72,14 @@ collections:
           - title
         search_fields:
           - title
-        hint: 选一篇作为本篇的上级；留空表示这是一个顶层系列根或普通独立文章
+        hint: 选择本篇归属的上级博客；上级博客本身仍可编辑正文
         required: false
       - label: 同级排序
         name: order
         widget: number
         value_type: int
         default: 0
-        hint: 同一层级内从小到大排列（封面墙顺序）
+        hint: 同一上级下从小到大排列（封面墙顺序）
         required: false
       - label: 草稿（不发布）
         name: draft

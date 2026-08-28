@@ -14,6 +14,7 @@
     "verify:immersive-backgrounds": "node scripts/verify/verify-immersive-backgrounds.mjs",
     "verify:immersive-preferences": "node scripts/verify/verify-immersive-preferences.mjs",
     "verify:immersive-entry-seo-performance": "node scripts/verify/verify-immersive-entry-seo-performance.mjs",
+    "verify:content-tree": "node scripts/verify/verify-content-tree.mjs",
     "verify:zoom": "node scripts/verify/verify-zoom.mjs",
     "verify:mnav": "node scripts/verify/verify-mnav.mjs",
     "astro": "astro"

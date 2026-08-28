@@ -124,6 +124,7 @@ docs/                 活需求文档、后台指南、设计原型与历史归�
 - **正文和内容图片一律使用 `/img/...` 绝对路径**：Sveltia 对应字段写入 `public/img/...`。相对路径会进入 Astro 内容图片优化解析，缺图时可直接让构建崩溃。
 - **背景源图只进 `src/assets/bg/*.webp`**：管理员默认值保存 `/src/assets/bg/<file>.webp` 这一稳定源 ID；浏览器 URL 必须由构建期 bg-manifest 映射到 `/_astro/*` 指纹图，禁止前台直接请求 `/src/...`。
 - **Sveltia 是静态后台**：`public/admin/index.html` 只加载本地 `sveltia-cms.js`，不依赖 CDN；生产 `/admin/` 通过独立 OAuth Worker 登录。不要把认证重新塞进 Astro API 路由，也不要把 token 登录写成日常流程。
+- **后台内容树是静态 Sveltia 辅助页**：`public/admin/tree.html` + `content-tree.js` 使用 Sveltia 已登录的浏览器状态读取 GitHub，或在本地模式重新选择仓库根目录；移动和排序直接提交到内容仓库，不新增 Astro 鉴权 API、数据库或第二套账号体系。
 - **纯静态产物必须没有 `_worker.js` / `_routes.json`**：顶层 `404.html` 是 Cloudflare Pages 返回真实 404、避免未知路径 fallback 到首页的必要条件，不能删除。
 - **弹层打开必须冻结背景动画**：搜索、移动目录、大图查看器和沉浸图库统一用 `html.rs-lock`。全屏半透明 / 毛玻璃层叠常驻动画会逐帧重算并明显卡顿。
 - **大图查看器保持 `Base.astro` 的单一委托弹层**：`.prose img` 与 `.shots .ph[data-zoom]` 才可缩放；装饰图、视频封面和带链接图片要排除。缩放 / 平移走 Pointer Events + transform；移动端手势、焦点陷阱、Esc、reduced-motion 与 `rs-lock` 不能退化。
@@ -169,6 +170,7 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 ## 12. 内容、后台与沉浸配置
 
 - `posts`：展示分析 / 博客长文，字段以 `src/content.config.ts` 与 `public/admin/config.yml` 为准；支持 `parent` / `order` 组成层级系列。
+- `public/admin/tree.html`：博客内容树；拖到节点中间表示成为子文档，拖到上下边缘表示调整同级顺序；每个节点仍然是可编辑文章。
 - `notes`：随心记录，frontmatter `slug` 定 URL，支持多图；标题和正文可以为空。
 - 首页单例：`src/data/home.json`。
 - 沉浸管理员默认：`immersive-pages.json` 只保存两页背景；`clock-defaults.json` 与 `focus-defaults.json` 分别保存页面默认设置。访客本地选择高于管理员默认，30 天过期或源图删除后回落。
