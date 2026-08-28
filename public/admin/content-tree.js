@@ -91,6 +91,11 @@ function setMobileTreeOpen(open) {
   elements.mobileOpen.setAttribute('aria-expanded', String(open));
 }
 
+function syncSveltiaLayout() {
+  const isPostsMode = /^#\/collections\/posts(?:\/|$)/.test(window.location.hash);
+  document.body.classList.toggle('rs-posts-mode', isPostsMode);
+}
+
 function clearEmpty() {
   if (!elements.empty) return;
   elements.empty.hidden = true;
@@ -546,6 +551,7 @@ elements.mobileClose?.addEventListener('click', () => setMobileTreeOpen(false));
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && elements.panel?.classList.contains('is-open')) setMobileTreeOpen(false);
 });
+window.addEventListener('hashchange', syncSveltiaLayout);
 elements.search?.addEventListener('input', syncVisibility);
 elements.filters.forEach((filter) => {
   filter.addEventListener('click', () => {
@@ -560,6 +566,7 @@ elements.confirm?.addEventListener('close', () => {
   if (elements.confirm.returnValue === 'confirm' && move) void persistMove(move);
 });
 
+syncSveltiaLayout();
 load();
 
 window.addEventListener('storage', (event) => {
