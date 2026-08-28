@@ -114,6 +114,17 @@ function adminRouteFromHash() {
   return null;
 }
 
+function navigateAdmin(event) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.currentTarget;
+  const target = new URL(link.href, window.location.href);
+  if (target.origin !== window.location.origin || target.pathname !== window.location.pathname) return;
+  event.preventDefault();
+  link.closest('details')?.removeAttribute('open');
+  if (window.location.hash !== target.hash) window.location.hash = target.hash;
+  else syncSveltiaLayout();
+}
+
 function syncAdminNavigation() {
   const route = adminRouteFromHash();
   elements.navLinks.forEach((link) => {
@@ -122,11 +133,17 @@ function syncAdminNavigation() {
     if (isCurrent) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  const settings = document.querySelector('.rs-admin-settings');
-  settings?.classList.toggle('is-current', ['immersive', 'focus', 'clock'].includes(route));
   const context = document.querySelector('.rs-admin-context');
-  if (context) context.textContent = route === 'posts' ? '博客内容工作台' : route === 'notes' ? '随心记录' : '站点设置';
-  document.title = route === 'posts' ? 'ruansilver · 博客工作台' : route === 'notes' ? 'ruansilver · 随心记录' : 'ruansilver · 站点设置';
+  const contexts = {
+    posts: '博客内容工作台',
+    notes: '随心记录',
+    home: '首页设置',
+    immersive: '沉浸页设置',
+    focus: 'Focus 默认设置',
+    clock: 'Clock 默认设置',
+  };
+  if (context && contexts[route]) context.textContent = contexts[route];
+  if (contexts[route]) document.title = `ruansilver · ${contexts[route]}`;
 }
 
 function syncCurrentSelection({ scroll = false } = {}) {
@@ -158,7 +175,9 @@ function syncCurrentSelection({ scroll = false } = {}) {
 
 function syncSveltiaLayout() {
   const isPostsMode = /^#\/collections\/posts(?:\/|$)/.test(window.location.hash);
+  const isUnifiedContent = Boolean(adminRouteFromHash());
   document.body.classList.toggle('rs-posts-mode', isPostsMode);
+  document.body.classList.toggle('rs-unified-content', isUnifiedContent);
   if (!isPostsMode) setMobileTreeOpen(false);
   syncAdminNavigation();
   syncCurrentSelection({ scroll: true });
@@ -274,7 +293,7 @@ async function loadLocalRoot(root) {
 }
 
 function editUrl(id) {
-  return `/admin/index.html#/collections/posts/entries/${encodeURIComponent(id)}`;
+  return `#/collections/posts/entries/${encodeURIComponent(id)}`;
 }
 
 function selectNode(id) {
@@ -644,12 +663,14 @@ function scheduleContentTreeLoad() {
 
 elements.connect?.addEventListener('click', connectLocal);
 elements.refresh?.addEventListener('click', load);
+elements.navLinks.forEach((link) => link.addEventListener('click', navigateAdmin));
 elements.mobileOpen?.addEventListener('click', () => setMobileTreeOpen(true));
 elements.mobileClose?.addEventListener('click', () => setMobileTreeOpen(false));
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && elements.panel?.classList.contains('is-open')) setMobileTreeOpen(false);
 });
 window.addEventListener('hashchange', syncSveltiaLayout);
+window.addEventListener('popstate', syncSveltiaLayout);
 elements.search?.addEventListener('input', syncVisibility);
 elements.filters.forEach((filter) => {
   filter.addEventListener('click', () => {

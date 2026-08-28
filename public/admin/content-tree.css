@@ -80,12 +80,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 }
 .rs-admin-brand-divider { width: 1px; height: 18px; background: var(--rs-rule); }
 .rs-admin-context { color: var(--rs-muted); font-size: 12px; white-space: nowrap; }
-.rs-admin-links { justify-content: center; gap: 3px; min-width: 0; }
+.rs-admin-links { justify-content: center; gap: 5px; min-width: 0; }
+.rs-admin-nav-group { display: flex; align-items: center; gap: 2px; }
+.rs-admin-nav-label { color: var(--rs-subtle); font-size: 9px; font-weight: 700; letter-spacing: .08em; }
+.rs-admin-nav-divider { width: 1px; height: 20px; margin-inline: 3px; background: var(--rs-rule); }
 .rs-admin-link, .rs-admin-frontdoor {
   display: inline-flex;
   align-items: center;
   min-height: 36px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 1px solid transparent;
   border-radius: 10px;
   color: var(--rs-muted);
@@ -101,29 +104,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
   background: var(--rs-panel-muted);
   color: var(--rs-teal-strong);
 }
-.rs-admin-settings { position: relative; }
-.rs-admin-settings summary { cursor: pointer; list-style: none; }
-.rs-admin-settings summary::-webkit-details-marker { display: none; }
-.rs-admin-settings summary span { margin-left: 5px; color: var(--rs-subtle); font-size: 11px; }
-.rs-admin-settings[open] summary { border-color: rgba(8, 127, 115, .2); background: var(--rs-teal-tint); color: var(--rs-teal-strong); }
-.rs-admin-settings.is-current summary { border-color: rgba(8, 127, 115, .2); color: var(--rs-teal-strong); }
-.rs-admin-settings-menu {
-  position: absolute;
-  z-index: 35;
-  top: calc(100% + 9px);
-  right: 0;
-  display: grid;
-  gap: 3px;
-  width: 210px;
-  padding: 8px;
-  border: 1px solid var(--rs-rule);
-  border-radius: 14px;
-  background: rgba(255, 255, 255, .98);
-  box-shadow: 0 16px 40px rgba(28, 43, 64, .13);
-}
-.rs-admin-settings-menu::before { position: absolute; top: -5px; right: 35px; width: 8px; height: 8px; border-top: 1px solid var(--rs-rule); border-left: 1px solid var(--rs-rule); background: #fff; content: ''; transform: rotate(45deg); }
 .rs-admin-menu-label { padding: 6px 9px 4px; color: var(--rs-subtle); font-size: 10px; font-weight: 700; letter-spacing: .08em; }
-.rs-admin-settings-menu a, .rs-admin-mobile-menu-panel a {
+.rs-admin-mobile-menu-panel a {
   display: block;
   padding: 9px;
   border-radius: 8px;
@@ -131,8 +113,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
   font-size: 12px;
   text-decoration: none;
 }
-.rs-admin-settings-menu a:hover, .rs-admin-mobile-menu-panel a:hover,
-.rs-admin-settings-menu a[aria-current='page'], .rs-admin-mobile-menu-panel a[aria-current='page'] { background: var(--rs-teal-tint); color: var(--rs-teal-strong); }
+.rs-admin-mobile-menu-panel a:hover, .rs-admin-mobile-menu-panel a[aria-current='page'] { background: var(--rs-teal-tint); color: var(--rs-teal-strong); }
 .rs-admin-frontdoor { margin-left: 8px; color: var(--rs-teal-strong); }
 .rs-admin-frontdoor span { margin-left: 5px; font-size: 13px; }
 .rs-admin-mobile-actions, .rs-admin-mobile-menu { display: none; }
@@ -145,7 +126,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
   overflow: hidden;
   background: var(--rs-canvas);
 }
-body.rs-posts-mode #nc-root .primary-sidebar { display: none; }
+/* Top navigation replaces Sveltia's collection rail, so every route gets one content edge. */
+body.rs-unified-content #nc-root .primary-sidebar { display: none !important; }
+body.rs-unified-content #nc-root .content-editor { width: 100% !important; max-width: none !important; }
 body:not(.rs-posts-mode) #nc-root { inset: var(--rs-nav-height) 0 0; }
 body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
 .rs-admin-tree {
@@ -175,7 +158,7 @@ body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
 .tree-card-head h2 { margin: 8px 0 0; color: var(--rs-ink); font-size: 20px; letter-spacing: -.035em; }
 .tree-title-note { color: var(--rs-subtle); font-size: 11px; }
 .tree-heading p { margin: 7px 0 0; color: var(--rs-muted); font-size: 11px; line-height: 1.5; }
-.tree-card-tools { display: flex; align-items: center; gap: 6px; }
+.tree-card-tools { display: flex; align-items: center; flex: 0 0 auto; gap: 6px; }
 .tree-refresh, .tree-mobile-close {
   border: 1px solid var(--rs-rule);
   border-radius: 8px;
@@ -183,7 +166,7 @@ body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
   color: var(--rs-muted);
   cursor: pointer;
 }
-.tree-refresh { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 9px; font-size: 11px; font-weight: 600; }
+.tree-refresh { display: inline-flex; align-items: center; gap: 5px; min-width: 64px; min-height: 30px; padding: 0 9px; font-size: 11px; font-weight: 600; white-space: nowrap; word-break: keep-all; }
 .tree-refresh span:first-child { color: var(--rs-teal); font-size: 15px; line-height: 1; }
 .tree-refresh:hover, .tree-refresh:focus-visible { border-color: rgba(8, 127, 115, .35); background: var(--rs-teal-tint); color: var(--rs-teal-strong); }
 .tree-refresh:disabled { cursor: wait; opacity: .55; }

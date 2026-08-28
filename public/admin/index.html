@@ -12,9 +12,14 @@
       .rs-admin-nav { position: fixed; z-index: 30; inset: 0 0 auto; display: grid; grid-template-columns: minmax(205px, auto) minmax(0, 1fr) auto; align-items: center; gap: 24px; height: 68px; padding: 0 28px; border-bottom: 1px solid rgba(28, 43, 64, .12); background: rgba(255, 255, 255, .96); box-shadow: 0 1px 18px rgba(35, 49, 70, .045); }
       .rs-admin-brand-wrap, .rs-admin-brand, .rs-admin-links, .rs-admin-mobile-actions { display: flex; align-items: center; }
       .rs-admin-brand { gap: 9px; color: #05665f; font: 700 12px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif; letter-spacing: .13em; text-decoration: none; }
-      .rs-admin-links { justify-content: center; gap: 3px; }
-      .rs-admin-link, .rs-admin-frontdoor { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border-radius: 10px; color: #718096; font: 600 12px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif; text-decoration: none; white-space: nowrap; }
+      .rs-admin-links { justify-content: center; gap: 5px; }
+      .rs-admin-nav-group { display: flex; align-items: center; gap: 2px; }
+      .rs-admin-nav-divider { width: 1px; height: 20px; margin-inline: 3px; background: rgba(28, 43, 64, .12); }
+      .rs-admin-nav-label { color: #9aa6b6; font: 700 9px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif; letter-spacing: .08em; }
+      .rs-admin-link, .rs-admin-frontdoor { display: inline-flex; align-items: center; min-height: 36px; padding: 0 10px; border-radius: 10px; color: #718096; font: 600 12px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif; text-decoration: none; white-space: nowrap; }
       #nc-root { position: absolute; inset: 68px 0 0 312px; min-width: 0; overflow: hidden; }
+      .rs-unified-content #nc-root .primary-sidebar { display: none !important; }
+      .rs-unified-content #nc-root .content-editor { width: 100% !important; max-width: none !important; }
       .rs-admin-tree { position: fixed; z-index: 20; inset: 68px auto 0 0; display: flex; flex-direction: column; width: 312px; min-height: 0; border-right: 1px solid rgba(28, 43, 64, .12); background: rgba(255, 255, 255, .98); }
       body:not(.rs-posts-mode) #nc-root { inset: 68px 0 0; }
       body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
@@ -29,14 +34,16 @@
       .tree-row { display: flex; align-items: stretch; min-height: 48px; }
       .tree-entry { display: flex; align-items: center; min-width: 0; flex: 1; color: #2a374b; text-decoration: none; }
       .tree-list { list-style: none; margin: 0; padding: 0; }
+      .tree-card-tools { display: flex; align-items: center; flex: 0 0 auto; gap: 6px; }
+      .tree-refresh { min-width: 64px; white-space: nowrap; word-break: keep-all; }
     </style>
-    <link rel="stylesheet" href="/admin/content-tree.css?v=20260828-2" />
+    <link rel="stylesheet" href="/admin/content-tree.css?v=20260828-3" />
     <title>ruansilver · 内容工作台</title>
   </head>
   <body class="rs-admin-workspace">
     <header class="rs-admin-nav">
       <div class="rs-admin-brand-wrap">
-        <a class="rs-admin-brand" href="/admin/index.html#/collections/posts" aria-label="返回博客工作台">
+        <a class="rs-admin-brand" href="#/collections/posts" aria-label="返回博客工作台">
           <span class="rs-admin-mark" aria-hidden="true">r</span>
           <span>RUANSILVER</span>
         </a>
@@ -45,18 +52,19 @@
       </div>
 
       <nav class="rs-admin-links" aria-label="后台主导航">
-        <a class="rs-admin-link" data-nav-route="posts" href="/admin/index.html#/collections/posts">博客</a>
-        <a class="rs-admin-link" data-nav-route="notes" href="/admin/index.html#/collections/notes">随心记录</a>
-        <a class="rs-admin-link" data-nav-route="home" href="/admin/index.html#/collections/_singletons/entries/home">首页设置</a>
-        <details class="rs-admin-settings">
-          <summary class="rs-admin-link">更多设置 <span aria-hidden="true">⌄</span></summary>
-          <div class="rs-admin-settings-menu">
-            <span class="rs-admin-menu-label">沉浸页与默认值</span>
-            <a data-nav-route="immersive" href="/admin/index.html#/collections/_singletons/entries/immersive_pages">沉浸页设置</a>
-            <a data-nav-route="focus" href="/admin/index.html#/collections/_singletons/entries/focus_defaults">Focus 默认设置</a>
-            <a data-nav-route="clock" href="/admin/index.html#/collections/_singletons/entries/clock_defaults">Clock 默认设置</a>
-          </div>
-        </details>
+        <span class="rs-admin-nav-label">内容</span>
+        <div class="rs-admin-nav-group" role="group" aria-label="内容">
+          <a class="rs-admin-link" data-nav-route="posts" data-admin-nav href="#/collections/posts" target="_self">博客</a>
+          <a class="rs-admin-link" data-nav-route="notes" data-admin-nav href="#/collections/notes" target="_self">随心记录</a>
+        </div>
+        <span class="rs-admin-nav-divider" aria-hidden="true"></span>
+        <span class="rs-admin-nav-label">设置</span>
+        <div class="rs-admin-nav-group" role="group" aria-label="设置">
+          <a class="rs-admin-link" data-nav-route="home" data-admin-nav href="#/collections/_singletons/entries/home" target="_self">首页设置</a>
+          <a class="rs-admin-link" data-nav-route="immersive" data-admin-nav href="#/collections/_singletons/entries/immersive_pages" target="_self">沉浸页</a>
+          <a class="rs-admin-link" data-nav-route="focus" data-admin-nav href="#/collections/_singletons/entries/focus_defaults" target="_self">Focus</a>
+          <a class="rs-admin-link" data-nav-route="clock" data-admin-nav href="#/collections/_singletons/entries/clock_defaults" target="_self">Clock</a>
+        </div>
         <a class="rs-admin-frontdoor" href="/" target="_blank" rel="noreferrer">查看前台 <span aria-hidden="true">↗</span></a>
       </nav>
 
@@ -69,13 +77,13 @@
           <summary aria-label="打开后台导航">导航</summary>
           <div class="rs-admin-mobile-menu-panel">
             <span class="rs-admin-menu-label">内容</span>
-            <a data-nav-route="posts" href="/admin/index.html#/collections/posts">博客</a>
-            <a data-nav-route="notes" href="/admin/index.html#/collections/notes">随心记录</a>
+            <a data-nav-route="posts" data-admin-nav href="#/collections/posts" target="_self">博客</a>
+            <a data-nav-route="notes" data-admin-nav href="#/collections/notes" target="_self">随心记录</a>
             <span class="rs-admin-menu-label">设置</span>
-            <a data-nav-route="home" href="/admin/index.html#/collections/_singletons/entries/home">首页设置</a>
-            <a data-nav-route="immersive" href="/admin/index.html#/collections/_singletons/entries/immersive_pages">沉浸页设置</a>
-            <a data-nav-route="focus" href="/admin/index.html#/collections/_singletons/entries/focus_defaults">Focus 默认设置</a>
-            <a data-nav-route="clock" href="/admin/index.html#/collections/_singletons/entries/clock_defaults">Clock 默认设置</a>
+            <a data-nav-route="home" data-admin-nav href="#/collections/_singletons/entries/home" target="_self">首页设置</a>
+            <a data-nav-route="immersive" data-admin-nav href="#/collections/_singletons/entries/immersive_pages" target="_self">沉浸页设置</a>
+            <a data-nav-route="focus" data-admin-nav href="#/collections/_singletons/entries/focus_defaults" target="_self">Focus 默认设置</a>
+            <a data-nav-route="clock" data-admin-nav href="#/collections/_singletons/entries/clock_defaults" target="_self">Clock 默认设置</a>
             <a class="mobile-frontdoor" href="/" target="_blank" rel="noreferrer">查看前台 ↗</a>
           </div>
         </details>
@@ -114,7 +122,7 @@
       </div>
 
       <div class="tree-actions">
-        <a class="tree-new" href="/admin/index.html#/collections/posts/new"><span aria-hidden="true">＋</span> 新建博客文章</a>
+        <a class="tree-new" href="#/collections/posts/new"><span aria-hidden="true">＋</span> 新建博客文章</a>
       </div>
 
       <div class="tree-state" id="tree-state" aria-live="polite"><span class="state-dot"></span><span>正在连接内容仓库…</span></div>
@@ -168,8 +176,9 @@
         history.replaceState(null, '', `${location.pathname}${location.search}#/collections/posts`);
       }
       document.body.classList.toggle('rs-posts-mode', /^#\/collections\/posts(?:\/|$)/.test(location.hash));
+      document.body.classList.toggle('rs-unified-content', /^(?:#\/collections\/(?:posts|notes)(?:\/|$)|#\/collections\/_singletons\/entries\/(?:home|immersive_pages|focus_defaults|clock_defaults)(?:\/|$))/.test(location.hash));
     </script>
     <script src="/admin/sveltia-cms.js"></script>
-    <script type="module" src="/admin/content-tree.js?v=20260828-2"></script>
+    <script type="module" src="/admin/content-tree.js?v=20260828-3"></script>
   </body>
 </html>
