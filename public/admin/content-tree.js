@@ -11,6 +11,7 @@ const REQUEST_TIMEOUT_MS = 15000;
 
 const elements = {
   panel: document.querySelector('#rs-admin-tree'),
+  navLinks: [...document.querySelectorAll('[data-nav-route]')],
   mobileOpen: document.querySelector('#tree-mobile-open'),
   mobileClose: document.querySelector('#tree-mobile-close'),
   list: document.querySelector('#tree-list'),
@@ -102,6 +103,32 @@ function entryIdFromHash() {
   }
 }
 
+function adminRouteFromHash() {
+  const hash = window.location.hash;
+  if (/^#\/collections\/posts(?:\/|$)/.test(hash)) return 'posts';
+  if (/^#\/collections\/notes(?:\/|$)/.test(hash)) return 'notes';
+  if (hash.includes('/entries/home')) return 'home';
+  if (hash.includes('/entries/immersive_pages')) return 'immersive';
+  if (hash.includes('/entries/focus_defaults')) return 'focus';
+  if (hash.includes('/entries/clock_defaults')) return 'clock';
+  return null;
+}
+
+function syncAdminNavigation() {
+  const route = adminRouteFromHash();
+  elements.navLinks.forEach((link) => {
+    const isCurrent = link.dataset.navRoute === route;
+    link.classList.toggle('is-active', isCurrent);
+    if (isCurrent) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+  const settings = document.querySelector('.rs-admin-settings');
+  settings?.classList.toggle('is-current', ['immersive', 'focus', 'clock'].includes(route));
+  const context = document.querySelector('.rs-admin-context');
+  if (context) context.textContent = route === 'posts' ? '博客内容工作台' : route === 'notes' ? '随心记录' : '站点设置';
+  document.title = route === 'posts' ? 'ruansilver · 博客工作台' : route === 'notes' ? 'ruansilver · 随心记录' : 'ruansilver · 站点设置';
+}
+
 function syncCurrentSelection({ scroll = false } = {}) {
   const id = entryIdFromHash();
   state.selectedId = id;
@@ -133,6 +160,7 @@ function syncSveltiaLayout() {
   const isPostsMode = /^#\/collections\/posts(?:\/|$)/.test(window.location.hash);
   document.body.classList.toggle('rs-posts-mode', isPostsMode);
   if (!isPostsMode) setMobileTreeOpen(false);
+  syncAdminNavigation();
   syncCurrentSelection({ scroll: true });
 }
 
@@ -172,7 +200,7 @@ async function githubRequest(url, options = {}) {
     return response.json();
   } catch (error) {
     if (error?.name === 'AbortError') {
-      const timeoutError = new Error('GitHub 内容读取超时，请检查网络后点击“同步内容”重试。');
+      const timeoutError = new Error('GitHub 内容读取超时，请点击“同步”重试。');
       timeoutError.code = 'TIMEOUT';
       throw timeoutError;
     }
@@ -598,7 +626,7 @@ async function load() {
       isAuthError
         ? 'GitHub 登录已失效，请回到 Sveltia 重新登录。'
         : isTimeout
-          ? '内容读取超时，请检查网络后点击“同步内容”重试。'
+          ? '内容读取超时，请点击“同步”重试。'
           : '内容仓库读取失败，请检查登录状态和仓库权限。',
       false,
     );
@@ -629,6 +657,13 @@ elements.filters.forEach((filter) => {
     elements.filters.forEach((item) => item.classList.toggle('is-active', item === filter));
     syncVisibility();
   });
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+  const target = event.target;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable) return;
+  event.preventDefault();
+  elements.search?.focus();
 });
 elements.confirm?.addEventListener('close', () => {
   const move = state.pendingMove;
