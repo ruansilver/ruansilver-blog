@@ -94,6 +94,7 @@ function setMobileTreeOpen(open) {
 function syncSveltiaLayout() {
   const isPostsMode = /^#\/collections\/posts(?:\/|$)/.test(window.location.hash);
   document.body.classList.toggle('rs-posts-mode', isPostsMode);
+  if (!isPostsMode) setMobileTreeOpen(false);
 }
 
 function clearEmpty() {

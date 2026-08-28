@@ -12,7 +12,6 @@
     <header class="rs-admin-nav">
       <a class="rs-admin-brand" href="/admin/index.html">RUANSILVER <span>后台</span></a>
       <nav aria-label="后台工具">
-        <a class="is-active" href="/admin/index.html#/collections/posts">内容树</a>
         <a href="/admin/index.html#/settings">站点设置</a>
         <a href="/">返回前台</a>
       </nav>
@@ -25,7 +24,7 @@
           <h2>博客内容树</h2>
         </div>
         <div class="tree-card-tools">
-          <button class="tree-refresh" id="tree-refresh" type="button">↻ 刷新</button>
+          <button class="tree-refresh" id="tree-refresh" type="button">↻ 同步内容</button>
           <button class="tree-mobile-close" id="tree-mobile-close" type="button" aria-label="关闭内容树">×</button>
         </div>
       </header>
@@ -42,7 +41,6 @@
       </div>
       <div class="tree-actions">
         <a href="/admin/index.html#/collections/posts/new">＋ 新建文章</a>
-        <a href="/admin/index.html#/collections/posts">列表视图</a>
       </div>
       <div class="tree-state" id="tree-state" aria-live="polite"><span class="state-dot"></span><span>正在连接内容仓库…</span></div>
       <div class="tree-list-wrap">
@@ -59,6 +57,13 @@
       </footer>
     </aside>
     <main id="nc-root"></main>
+    <script>
+      // 后台默认进入博客工作台；站点设置等其它页面仍由 Sveltia 原生导航处理。
+      if (!location.hash || location.hash === '#/' || location.hash === '#/collections') {
+        history.replaceState(null, '', `${location.pathname}${location.search}#/collections/posts`);
+      }
+      document.body.classList.toggle('rs-posts-mode', /^#\/collections\/posts(?:\/|$)/.test(location.hash));
+    </script>
     <style>
       :root { color-scheme: dark; }
       * { box-sizing: border-box; }
@@ -72,6 +77,8 @@
       .rs-admin-nav nav a:hover, .rs-admin-nav nav a.is-active { color: #ffe14d; }
       #nc-root { position: absolute; inset: 50px 0 0 330px; min-width: 0; }
       body.rs-posts-mode #nc-root .primary-sidebar { display: none; }
+      body:not(.rs-posts-mode) #nc-root { inset: 50px 0 0; }
+      body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
       .rs-admin-tree { position: fixed; z-index: 3; inset: 50px auto 0 0; width: 330px; min-height: 0; border-width: 0 1px 0 0; border-radius: 0; box-shadow: 12px 0 32px rgba(0,0,0,.18); }
       .rs-admin-tree .tree-card-head { padding: 1rem 1rem .8rem; }
       .rs-admin-tree .tree-card-tools { display: flex; align-items: center; gap: .45rem; }
@@ -94,6 +101,7 @@
       @media (max-width: 900px) {
         #nc-root { inset: 50px 0 0; }
         .rs-admin-tree { width: min(330px, calc(100vw - 20px)); transform: translateX(-105%); transition: transform 220ms ease; }
+        body:not(.rs-posts-mode) .rs-tree-mobile-open { display: none; }
         .rs-admin-tree.is-open { transform: translateX(0); }
         .rs-admin-tree::after { content: ''; position: fixed; z-index: -1; inset: 0; background: rgba(0,0,0,.36); pointer-events: none; }
         .rs-admin-tree:not(.is-open)::after { display: none; }
