@@ -7,18 +7,7 @@ const CONFIG = {
 };
 const REST_BASE = 'https://api.github.com';
 const GRAPHQL_URL = 'https://api.github.com/graphql';
-
-function forceLightTheme() {
-  document.documentElement.dataset.autoTheming = 'false';
-  document.documentElement.dataset.theme = 'light';
-}
-
-const themeObserver = new MutationObserver(forceLightTheme);
-themeObserver.observe(document.documentElement, {
-  attributes: true,
-  attributeFilter: ['data-auto-theming', 'data-theme'],
-});
-forceLightTheme();
+const REQUEST_TIMEOUT_MS = 15000;
 
 const elements = {
   panel: document.querySelector('#rs-admin-tree'),
@@ -167,16 +156,30 @@ async function githubRequest(url, options = {}) {
     error.code = 'AUTH';
     throw error;
   }
-  const response = await fetch(url, {
-    ...options,
-    headers: { ...githubHeaders(token), ...(options.headers || {}) },
-  });
-  if (!response.ok) {
-    const error = new Error(`GitHub 请求失败（${response.status}）`);
-    error.code = response.status === 401 || response.status === 403 ? 'AUTH' : 'REMOTE';
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers: { ...githubHeaders(token), ...(options.headers || {}) },
+    });
+    if (!response.ok) {
+      const error = new Error(`GitHub 请求失败（${response.status}）`);
+      error.code = response.status === 401 || response.status === 403 ? 'AUTH' : 'REMOTE';
+      throw error;
+    }
+    return response.json();
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      const timeoutError = new Error('GitHub 内容读取超时，请检查网络后点击“同步内容”重试。');
+      timeoutError.code = 'TIMEOUT';
+      throw timeoutError;
+    }
     throw error;
+  } finally {
+    window.clearTimeout(timeout);
   }
-  return response.json();
 }
 
 function decodeBase64(value) {
@@ -589,11 +592,26 @@ async function load() {
     renderTree();
   } catch (error) {
     state.mode = null;
-    setEmpty(error?.code === 'AUTH' ? 'GitHub 登录已失效，请回到 Sveltia 重新登录。' : '内容仓库读取失败，请检查登录状态和仓库权限。', false);
-    setStateMessage(error?.code === 'AUTH' ? '登录状态已失效' : '读取失败', 'error');
+    const isAuthError = error?.code === 'AUTH';
+    const isTimeout = error?.code === 'TIMEOUT';
+    setEmpty(
+      isAuthError
+        ? 'GitHub 登录已失效，请回到 Sveltia 重新登录。'
+        : isTimeout
+          ? '内容读取超时，请检查网络后点击“同步内容”重试。'
+          : '内容仓库读取失败，请检查登录状态和仓库权限。',
+      false,
+    );
+    setStateMessage(isAuthError ? '登录状态已失效' : isTimeout ? '读取超时' : '读取失败', 'error');
   } finally {
     elements.refresh.disabled = false;
   }
+}
+
+function scheduleContentTreeLoad() {
+  const start = () => { void load(); };
+  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(start, { timeout: 1200 });
+  else window.setTimeout(start, 250);
 }
 
 elements.connect?.addEventListener('click', connectLocal);
@@ -619,7 +637,7 @@ elements.confirm?.addEventListener('close', () => {
 });
 
 syncSveltiaLayout();
-load();
+scheduleContentTreeLoad();
 
 window.addEventListener('storage', (event) => {
   if (event.key === 'sveltia-cms.user') load();
