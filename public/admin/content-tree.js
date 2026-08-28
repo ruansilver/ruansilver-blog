@@ -11,6 +11,7 @@ const REQUEST_TIMEOUT_MS = 15000;
 
 const elements = {
   panel: document.querySelector('#rs-admin-tree'),
+  tools: document.querySelector('#rs-admin-tools'),
   navLinks: [...document.querySelectorAll('[data-nav-route]')],
   mobileOpen: document.querySelector('#tree-mobile-open'),
   mobileClose: document.querySelector('#tree-mobile-close'),
@@ -48,6 +49,8 @@ const state = {
   draggedId: null,
   pendingMove: null,
   toastTimer: 0,
+  toolbarFrame: 0,
+  toolbarTimer: 0,
 };
 
 function storedUser() {
@@ -146,6 +149,28 @@ function syncAdminNavigation() {
   if (contexts[route]) document.title = `ruansilver · ${contexts[route]}`;
 }
 
+function mountGlobalToolbar() {
+  if (!elements.tools) return;
+  const shouldPortal = document.body.classList.contains('rs-unified-content');
+  const toolbar = elements.tools.querySelector('[data-rs-global-toolbar]')
+    || document.querySelector('#nc-root [data-rs-global-toolbar]')
+    || document.querySelector('#nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper > .sui.toolbar.primary');
+  if (!toolbar) return;
+  toolbar.dataset.rsGlobalToolbar = 'true';
+  const originalParent = document.querySelector('#nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper');
+  const target = shouldPortal ? elements.tools : originalParent;
+  if (target && toolbar.parentElement !== target) target.append(toolbar);
+}
+
+function scheduleGlobalToolbarMount() {
+  window.cancelAnimationFrame(state.toolbarFrame);
+  window.clearTimeout(state.toolbarTimer);
+  state.toolbarFrame = window.requestAnimationFrame(() => {
+    mountGlobalToolbar();
+    state.toolbarTimer = window.setTimeout(mountGlobalToolbar, 220);
+  });
+}
+
 function syncCurrentSelection({ scroll = false } = {}) {
   const id = entryIdFromHash();
   state.selectedId = id;
@@ -180,6 +205,7 @@ function syncSveltiaLayout() {
   document.body.classList.toggle('rs-unified-content', isUnifiedContent);
   if (!isPostsMode) setMobileTreeOpen(false);
   syncAdminNavigation();
+  scheduleGlobalToolbarMount();
   syncCurrentSelection({ scroll: true });
 }
 
@@ -693,6 +719,7 @@ elements.confirm?.addEventListener('close', () => {
 });
 
 syncSveltiaLayout();
+window.setTimeout(scheduleGlobalToolbarMount, 800);
 scheduleContentTreeLoad();
 
 window.addEventListener('storage', (event) => {

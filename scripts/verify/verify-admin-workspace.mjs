@@ -19,6 +19,7 @@ assert.match(index, /data-nav-route="clock"/);
 assert.match(index, /collections\/_singletons\/entries\/home/);
 assert.match(index, /collections\/notes/);
 assert.match(index, /data-admin-nav[^>]+target="_self"/);
+assert.match(index, /id="rs-admin-tools"/);
 assert.doesNotMatch(index, /rs-admin-settings/);
 assert.match(index, /id="tree-confirm"/);
 assert.match(index, /id="tree-toast"/);
@@ -27,6 +28,9 @@ assert.match(styles, /rs-unified-content[^}]*primary-sidebar[^}]*display:\s*none
 assert.match(styles, /resizable-pane:has\(> \.primary-sidebar\)[^}]*display:\s*none\s*!important/s);
 assert.match(styles, /infobar\.info[^}]*display:\s*none\s*!important/s);
 assert.match(styles, /toolbar-wrapper[^}]*position:\s*sticky\s*!important/s);
+assert.match(styles, /rs-admin-tools[^}]*position:\s*fixed/s);
+assert.match(tree, /function mountGlobalToolbar/);
+assert.match(tree, /data-rs-global-toolbar/);
 assert.match(styles, /content-editor[^}]*position:\s*absolute/s);
 assert.match(styles, /Content Preview/);
 assert.match(tree, /function entryIdFromHash/);
