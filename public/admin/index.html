@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light" data-auto-theming="false">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -65,21 +65,21 @@
       document.body.classList.toggle('rs-posts-mode', /^#\/collections\/posts(?:\/|$)/.test(location.hash));
     </script>
     <style>
-      :root { color-scheme: dark; }
+      :root { color-scheme: light; --rs-nav-height: 56px; --rs-tree-width: 320px; }
       * { box-sizing: border-box; }
-      html, body { margin: 0; min-height: 100%; background: #0d1518; }
+      html, body { margin: 0; min-height: 100%; background: #f5f7fa; }
       body { overflow: hidden; }
-      .rs-admin-nav { position: fixed; z-index: 10; inset: 0 0 auto; display: flex; align-items: center; justify-content: space-between; height: 50px; padding: 0 20px; border-bottom: 1px solid rgba(164,209,205,.16); background: rgba(13,27,32,.96); color: #e7f1ef; font: 600 12px/1 "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .08em; }
-      .rs-admin-brand { color: #1ae3c9; text-decoration: none; }
-      .rs-admin-brand span { margin-left: 8px; color: #9eb7b5; font-weight: 400; }
-      .rs-admin-nav nav { display: flex; gap: 18px; }
-      .rs-admin-nav nav a { color: #9eb7b5; text-decoration: none; }
-      .rs-admin-nav nav a:hover, .rs-admin-nav nav a.is-active { color: #ffe14d; }
-      #nc-root { position: absolute; inset: 50px 0 0 330px; min-width: 0; }
+      .rs-admin-nav { position: fixed; z-index: 30; inset: 0 0 auto; display: flex; align-items: center; justify-content: space-between; height: var(--rs-nav-height); padding: 0 24px; border-bottom: 1px solid rgba(29,29,31,.10); background: rgba(255,255,255,.88); box-shadow: 0 1px 12px rgba(29,29,31,.04); color: #1d1d1f; font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: .01em; backdrop-filter: blur(20px) saturate(1.15); }
+      .rs-admin-brand { color: #087f73; text-decoration: none; letter-spacing: .12em; }
+      .rs-admin-brand span { margin-left: 8px; color: #6e747b; font-weight: 400; letter-spacing: .01em; }
+      .rs-admin-nav nav { display: flex; gap: 20px; }
+      .rs-admin-nav nav a { color: #6e747b; text-decoration: none; }
+      .rs-admin-nav nav a:hover, .rs-admin-nav nav a.is-active { color: #087f73; }
+      #nc-root { position: absolute; inset: var(--rs-nav-height) 0 0 var(--rs-tree-width); min-width: 0; overflow: hidden; }
       body.rs-posts-mode #nc-root .primary-sidebar { display: none; }
-      body:not(.rs-posts-mode) #nc-root { inset: 50px 0 0; }
+      body:not(.rs-posts-mode) #nc-root { inset: var(--rs-nav-height) 0 0; }
       body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
-      .rs-admin-tree { position: fixed; z-index: 3; inset: 50px auto 0 0; width: 330px; min-height: 0; border-width: 0 1px 0 0; border-radius: 0; box-shadow: 12px 0 32px rgba(0,0,0,.18); }
+      .rs-admin-tree { position: fixed; z-index: 20; inset: var(--rs-nav-height) auto 0 0; width: var(--rs-tree-width); min-height: 0; border-width: 0 1px 0 0; border-color: rgba(29,29,31,.10); border-radius: 0; background: rgba(255,255,255,.96); box-shadow: 12px 0 32px rgba(29,29,31,.06); }
       .rs-admin-tree .tree-card-head { padding: 1rem 1rem .8rem; }
       .rs-admin-tree .tree-card-tools { display: flex; align-items: center; gap: .45rem; }
       .rs-tree-mobile-open, .tree-mobile-close { display: none; }
@@ -93,36 +93,55 @@
       .rs-admin-tree .tree-row { min-height: 44px; }
       .rs-admin-tree .tree-entry { padding-top: .38rem; padding-bottom: .38rem; }
       .rs-admin-tree .tree-grip { opacity: .55; }
-      .tree-actions a { padding: .42rem .55rem; border: 1px solid rgba(164,209,205,.16); color: #9eb7b5; font: .64rem/1 "IBM Plex Mono", ui-monospace, monospace; text-decoration: none; }
-      .tree-actions a:first-child { border-color: rgba(26,227,201,.45); color: #1ae3c9; }
-      .tree-actions a:hover { border-color: #1ae3c9; color: #1ae3c9; }
+      .tree-actions a { padding: .48rem .7rem; border: 1px solid rgba(29,29,31,.12); border-radius: 8px; color: #50565d; font: 600 .68rem/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif; text-decoration: none; }
+      .tree-actions a:first-child { border-color: rgba(8,127,115,.42); color: #087f73; background: rgba(8,127,115,.04); }
+      .tree-actions a:hover { border-color: #087f73; color: #087f73; background: rgba(8,127,115,.07); }
       .rs-admin-tree .tree-empty { padding: 2.5rem .75rem; }
       .rs-admin-tree .tree-empty button { background: transparent; }
-      @media (max-width: 900px) {
-        #nc-root { inset: 50px 0 0; }
-        .rs-admin-tree { width: min(330px, calc(100vw - 20px)); transform: translateX(-105%); transition: transform 220ms ease; }
+      @media (max-width: 980px) {
+        #nc-root { inset: var(--rs-nav-height) 0 0; }
+        .rs-admin-tree { width: min(var(--rs-tree-width), calc(100vw - 20px)); transform: translateX(-105%); transition: transform 220ms ease; }
         body:not(.rs-posts-mode) .rs-tree-mobile-open { display: none; }
         .rs-admin-tree.is-open { transform: translateX(0); }
         .rs-admin-tree::after { content: ''; position: fixed; z-index: -1; inset: 0; background: rgba(0,0,0,.36); pointer-events: none; }
         .rs-admin-tree:not(.is-open)::after { display: none; }
-        .rs-admin-tree .tree-mobile-close { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid rgba(164,209,205,.16); border-radius: 50%; background: transparent; color: #9eb7b5; cursor: pointer; font-size: 1.05rem; line-height: 1; }
-        .rs-admin-tree .tree-mobile-close:hover { border-color: #ffe14d; color: #ffe14d; }
-        .rs-tree-mobile-open { display: block; margin-left: auto; margin-right: 1rem; padding: .4rem .55rem; border: 1px solid rgba(164,209,205,.16); background: transparent; color: #ffe14d; cursor: pointer; font: .62rem/1 "IBM Plex Mono", ui-monospace, monospace; }
+        .rs-admin-tree .tree-mobile-close { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid rgba(29,29,31,.12); border-radius: 50%; background: transparent; color: #6e747b; cursor: pointer; font-size: 1.05rem; line-height: 1; }
+        .rs-admin-tree .tree-mobile-close:hover { border-color: #087f73; color: #087f73; }
+        .rs-tree-mobile-open { display: block; margin-left: auto; margin-right: 1rem; padding: .45rem .7rem; border: 1px solid rgba(8,127,115,.32); border-radius: 8px; background: rgba(8,127,115,.04); color: #087f73; cursor: pointer; font: 600 .68rem/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif; }
       }
       @media (max-width: 560px) {
         .rs-admin-nav { padding: 0 1rem; }
         .rs-admin-nav nav a:last-child { display: none; }
       }
       @media (prefers-color-scheme: light) {
-        html, body { background: #f4faf8; }
-        .rs-admin-nav { background: rgba(244,250,248,.96); color: #102125; border-color: rgba(16,33,37,.15); }
-        .rs-admin-brand { color: #008e7c; }
-        .rs-admin-brand span, .rs-admin-nav nav a { color: #49666a; }
-        .tree-actions a { border-color: rgba(16,33,37,.15); color: #49666a; }
-        .tree-actions a:first-child { border-color: rgba(0,142,124,.45); color: #008e7c; }
+        html, body { background: #f5f7fa; }
       }
     </style>
     <script src="/admin/sveltia-cms.js"></script>
+    <style id="rs-sveltia-overrides">
+      /* Sveltia 的编辑器默认 fixed 到整个 viewport；这里把它收回工作区。 */
+      #nc-root > .sui.app-shell { position: absolute; inset: 0; }
+      #nc-root > .sui.app-shell .content-editor { position: absolute; inset: 0; z-index: 1; }
+      #nc-root > .sui.app-shell .content-editor .content-area,
+      #nc-root > .sui.app-shell .content-editor .pane { min-width: 0; }
+
+      /* 预览保留字段语义，但减少重复卡片和封面占屏。 */
+      #nc-root .content-editor [aria-label="Content Preview"] { max-width: 760px; margin: 0 auto; padding: 24px 32px 48px; }
+      #nc-root .content-editor [aria-label="Content Preview"] > section { padding: 14px 0; border-bottom: 1px solid rgba(29,29,31,.10); }
+      #nc-root .content-editor [aria-label="Content Preview"] > section > h4 { margin: 0 0 6px; color: #6e747b; font-size: 12px; font-weight: 600; }
+      #nc-root .content-editor [aria-label="Content Preview"] > section[data-key-path="tags"] .items { display: flex; flex-wrap: wrap; gap: 8px; }
+      #nc-root .content-editor [aria-label="Content Preview"] > section[data-key-path="tags"] .items > section { display: inline-flex; align-items: baseline; gap: 8px; width: auto; min-width: 0; margin: 0; padding: 8px 12px; border: 1px solid rgba(8,127,115,.20); border-radius: 999px; background: rgba(8,127,115,.05); }
+      #nc-root .content-editor [aria-label="Content Preview"] > section[data-key-path="tags"] .items > section > h4 { margin: 0; color: #087f73; font-size: 11px; }
+      #nc-root .content-editor [aria-label="Content Preview"] > section[data-key-path="cover"] .preview { display: grid; place-items: center; min-height: 140px; max-height: 320px; overflow: hidden; border-radius: 14px; background: #f1f3f5; }
+      #nc-root .content-editor [aria-label="Content Preview"] > section[data-key-path="cover"] .preview img { width: auto; max-width: 100%; max-height: 320px; object-fit: contain; border-radius: 12px; }
+      #nc-root .content-editor .content { scrollbar-color: #b7bec6 transparent; }
+
+      @media (max-width: 980px) {
+        #nc-root .content-editor .content-area { display: block; }
+        #nc-root .content-editor #second-pane-body { display: none; }
+        #nc-root .content-editor [aria-label="Content Preview"] { padding: 20px 22px 40px; }
+      }
+    </style>
     <script type="module" src="/admin/content-tree.js"></script>
   </body>
 </html>

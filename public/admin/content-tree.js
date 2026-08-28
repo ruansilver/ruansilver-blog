@@ -8,6 +8,18 @@ const CONFIG = {
 const REST_BASE = 'https://api.github.com';
 const GRAPHQL_URL = 'https://api.github.com/graphql';
 
+function forceLightTheme() {
+  document.documentElement.dataset.autoTheming = 'false';
+  document.documentElement.dataset.theme = 'light';
+}
+
+const themeObserver = new MutationObserver(forceLightTheme);
+themeObserver.observe(document.documentElement, {
+  attributes: true,
+  attributeFilter: ['data-auto-theming', 'data-theme'],
+});
+forceLightTheme();
+
 const elements = {
   panel: document.querySelector('#rs-admin-tree'),
   mobileOpen: document.querySelector('#tree-mobile-open'),
@@ -91,10 +103,48 @@ function setMobileTreeOpen(open) {
   elements.mobileOpen.setAttribute('aria-expanded', String(open));
 }
 
+function entryIdFromHash() {
+  const match = window.location.hash.match(/^#\/collections\/posts\/entries\/([^/?#]+)/);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
+
+function syncCurrentSelection({ scroll = false } = {}) {
+  const id = entryIdFromHash();
+  state.selectedId = id;
+  if (!state.tree) return;
+
+  const node = id ? state.tree.byId.get(id) : null;
+  let parentId = node?.parentId || null;
+  const visited = new Set();
+  while (parentId && !visited.has(parentId)) {
+    visited.add(parentId);
+    state.openIds.add(parentId);
+    parentId = state.tree.byId.get(parentId)?.parentId || null;
+  }
+  document.querySelectorAll('[data-tree-row]').forEach((row) => {
+    if (state.openIds.has(row.dataset.id)) {
+      row.dataset.open = 'true';
+      row.querySelector('[data-tree-toggle]')?.setAttribute('aria-expanded', 'true');
+    }
+    row.classList.toggle('is-selected', row.dataset.id === id);
+  });
+  if (node) selectNode(node.id);
+  syncVisibility();
+  if (scroll && node) {
+    document.querySelector(`[data-tree-row][data-id="${CSS.escape(node.id)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+}
+
 function syncSveltiaLayout() {
   const isPostsMode = /^#\/collections\/posts(?:\/|$)/.test(window.location.hash);
   document.body.classList.toggle('rs-posts-mode', isPostsMode);
   if (!isPostsMode) setMobileTreeOpen(false);
+  syncCurrentSelection({ scroll: true });
 }
 
 function clearEmpty() {
@@ -286,6 +336,8 @@ function rowElement(entry, depth) {
     if (!hasChildren) return;
     const open = row.dataset.open !== 'true';
     row.dataset.open = String(open);
+    if (open) state.openIds.add(entry.id);
+    else state.openIds.delete(entry.id);
     toggle.setAttribute('aria-expanded', String(open));
     syncVisibility();
   });
@@ -394,8 +446,7 @@ function renderTree() {
     }
   });
   if (state.tree.errors.length) showToast(`层级有 ${state.tree.errors.length} 项需要检查，请先修正父级关系。`, 'error');
-  if (state.selectedId && state.tree.byId.has(state.selectedId)) selectNode(state.selectedId);
-  syncVisibility();
+  syncCurrentSelection({ scroll: true });
 }
 
 function openMoveConfirm(move) {
