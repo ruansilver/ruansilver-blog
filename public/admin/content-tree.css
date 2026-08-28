@@ -134,6 +134,9 @@ body.rs-unified-content #nc-root .resizable-pane:has(> .primary-sidebar) + .resi
 body.rs-unified-content #nc-root .resizable-pane:has(> .primary-sidebar) + .resizable-handle + .resizable-pane { width: 100% !important; max-width: none !important; flex: 1 1 auto !important; }
 body.rs-unified-content #nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper { position: relative; z-index: 30; display: block !important; flex: 0 0 56px !important; width: 100% !important; height: 56px !important; border-bottom: 1px solid var(--rs-rule-soft); background: rgba(255, 255, 255, .96); box-shadow: 0 1px 10px rgba(28, 43, 64, .04); backdrop-filter: blur(16px) saturate(1.15); }
 body.rs-unified-content #nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper > .sui.toolbar.primary { position: absolute !important; inset: 0; z-index: 1; width: 100% !important; min-height: 56px; height: 56px; border: 0 !important; background: transparent !important; box-shadow: none !important; }
+body.rs-unified-content #nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper[inert] { filter: none !important; pointer-events: auto !important; user-select: auto !important; }
+body.rs-unified-content #nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper[inert] .sui.search-bar { display: block !important; }
+body.rs-unified-content #nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper[inert] > .sui.toolbar.primary { filter: none !important; pointer-events: auto !important; }
 body:not(.rs-posts-mode) #nc-root { inset: var(--rs-nav-height) 0 0; }
 body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
 .rs-admin-tree {

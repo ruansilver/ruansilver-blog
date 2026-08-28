@@ -146,6 +146,27 @@ function syncAdminNavigation() {
   if (contexts[route]) document.title = `ruansilver · ${contexts[route]}`;
 }
 
+function wakeGlobalToolbar() {
+  if (!document.body.classList.contains('rs-unified-content')) return;
+  const wrapper = document.querySelector('#nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper');
+  if (wrapper?.hasAttribute('inert')) wrapper.removeAttribute('inert');
+}
+
+function scheduleGlobalToolbarWake() {
+  window.clearTimeout(state.toolbarWakeTimer);
+  let attempts = 0;
+  const check = () => {
+    if (!document.body.classList.contains('rs-unified-content')) return;
+    wakeGlobalToolbar();
+    const wrapper = document.querySelector('#nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper');
+    if (wrapper && !wrapper.hasAttribute('inert') && attempts > 8) return;
+    if (attempts >= 60) return;
+    attempts += 1;
+    state.toolbarWakeTimer = window.setTimeout(check, 250);
+  };
+  check();
+}
+
 function syncCurrentSelection({ scroll = false } = {}) {
   const id = entryIdFromHash();
   state.selectedId = id;
@@ -180,6 +201,7 @@ function syncSveltiaLayout() {
   document.body.classList.toggle('rs-unified-content', isUnifiedContent);
   if (!isPostsMode) setMobileTreeOpen(false);
   syncAdminNavigation();
+  scheduleGlobalToolbarWake();
   syncCurrentSelection({ scroll: true });
 }
 
