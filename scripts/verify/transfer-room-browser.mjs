@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+
+// Called by the real JWT/JWKS + Pages/DO harness. No auth bypass or UI chat fixture.
+export async function verifyRoomBrowser({ base, signed, out }) {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true,
+    args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
+  const contexts = [];
+  const report = { browser: browser.version(), checks: [], screenshots: [], boundary: 'Local real Pages/DO and independent BrowserContexts; no RTC/cloud/six-person acceptance.' };
+  const errors = [];
+  async function check(name, run) {
+    await run(); report.checks.push(name); console.log(`PASS browser: ${name}`);
+  }
+  async function pageFor(sub, token) {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
+      extraHTTPHeaders: token === null ? {} : { 'Cf-Access-Jwt-Assertion': token ?? await signed({ sub }) } });
+    contexts.push(context);
+    context.setDefaultTimeout(20000);
+    const page = await context.newPage();
+    page.on('pageerror', (error) => errors.push(error.message));
+    return page;
+  }
+  async function open(page, suffix = '') {
+    await page.goto(`${base}/transfer/${suffix}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#transfer-app[data-controller-ready="true"]');
+  }
+  const screen = (page, value) => page.waitForSelector(`#transfer-app[data-screen="${value}"]`);
+  const count = (page, number) => page.waitForFunction((number) => document.querySelector('[data-member-count]')?.textContent === `${number}/6`, number);
+  async function joinCode(page, code) {
+    await open(page); await page.getByLabel('房间码', { exact: true }).fill(code);
+    await page.getByRole('button', { name: '加入', exact: true }).click();
+  }
+  const exit = (page) => page.getByRole('button', { name: '退出房间', exact: true }).click();
+  let first, second, third, roomCode, shareUrl;
+  try {
+    first = await pageFor('browser-first');
+    await check('invalid/short/alphabetic codes are rejected without any room request', async () => {
+      await open(first);
+      const requests = [];
+      first.on('request', (request) => { if (request.url().includes('/api/transfer')) requests.push(request.url()); });
+      for (const value of ['Room-abc', '123456', '１２３４５６７８９０１２', '<script>']) {
+        await first.getByLabel('房间码', { exact: true }).fill(value);
+        await first.getByRole('button', { name: '加入', exact: true }).click();
+        assert.equal(await first.getByLabel('房间码', { exact: true }).getAttribute('aria-invalid'), 'true');
+      }
+      assert.deepEqual(requests, []);
+    });
+    await check('product create sends one empty POST and only confirmed membership enters chat', async () => {
+      const creates = [];
+      first.on('request', (request) => { if (new URL(request.url()).pathname === '/api/transfer/rooms') creates.push(request); });
+      const frames = [];
+      first.on('websocket', (socket) => socket.on('framesent', ({ payload }) => frames.push(JSON.parse(payload))));
+      await first.getByRole('button', { name: '创建房间', exact: true }).click();
+      await screen(first, 'chat'); await count(first, 1);
+      roomCode = await first.locator('[data-action="copy-code"]').textContent();
+      assert.match(roomCode, /^Room-\d{12}$/);
+      assert.equal(creates.length, 1); assert.equal(creates[0].method(), 'POST'); assert.equal(creates[0].postData(), null);
+      assert.deepEqual(frames, [{ type: 'join' }]);
+      assert.equal(await first.locator('#transfer-app').getAttribute('data-connection'), 'joined');
+      assert.equal(await first.locator('[data-connection-label]').textContent(), '等待成员加入');
+      const state = await first.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
+      assert.doesNotMatch(JSON.stringify(state), /eyJ|memberId|roomCode/);
+      const shot = path.join(out, 'real-one-member.png'); await first.screenshot({ path: shot }); report.screenshots.push(shot);
+    });
+    await check('existing HTTP diagnostic returns readable 426 and exposes no member data', async () => {
+      const result = await first.evaluate(async (code) => {
+        const response = await fetch(`/api/transfer/rooms/${code}/ws`);
+        return { status: response.status, body: await response.json(), upgrade: response.headers.get('Upgrade'), cache: response.headers.get('Cache-Control') };
+      }, roomCode);
+      const network = await first.request.get(`${base}/api/transfer/rooms/${roomCode}/ws`);
+      report.diagnostic426 = { browser: result, networkUpgrade: network.headers().upgrade ?? null };
+      // The local Pages/workerd forwarding path removes this hop-by-hop header;
+      // the application-level response is checked in the Node fixture separately.
+      assert.deepEqual({ status: result.status, body: result.body, cache: result.cache },
+        { status: 426, body: { error: 'websocket-required' }, cache: 'no-store' });
+      await count(first, 1);
+    });
+    await check('withheld real join acknowledgement keeps product connecting until released', async () => {
+      const gated = await pageFor('browser-ack-gated');
+      let release;
+      let held;
+      const received = new Promise((resolve) => { held = resolve; });
+      await gated.routeWebSocket('**/api/transfer/rooms/*/ws', (route) => {
+        const server = route.connectToServer();
+        const buffered = [];
+        let paused = true;
+        release = () => { paused = false; for (const message of buffered) route.send(message); };
+        server.onMessage((message) => {
+          const data = JSON.parse(message);
+          if (paused && ['join-accepted', 'peer-list'].includes(data.type)) {
+            buffered.push(message); if (data.type === 'join-accepted') held();
+          } else route.send(message);
+        });
+      });
+      await open(gated, `?room=${roomCode}`);
+      await gated.getByRole('button', { name: `加入 ${roomCode}`, exact: true }).click();
+      let timer;
+      try { await Promise.race([received, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('real ack not received')), 15000); })]); }
+      finally { clearTimeout(timer); }
+      await count(first, 2);
+      assert.equal(await gated.locator('#transfer-app').getAttribute('data-screen'), 'connecting');
+      assert.equal(await gated.locator('.transfer-chat').count(), 0);
+      release(); await screen(gated, 'chat'); await exit(gated); await count(first, 1);
+    });
+    await check('independent browser joins canonical code; membership keeps draft, attachments and focus', async () => {
+      await first.getByLabel('输入消息').fill('local draft');
+      await first.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'metadata-only.txt', mimeType: 'text/plain', buffer: Buffer.from('not transferred') });
+      await first.getByLabel('输入消息').focus();
+      second = await pageFor('browser-second');
+      await joinCode(second, ` room-${roomCode.slice(5)} `); await screen(second, 'chat');
+      await count(first, 2); await count(second, 2);
+      assert.equal(await first.getByLabel('输入消息').inputValue(), 'local draft');
+      assert.match(await first.locator('[data-pending-files]').textContent(), /metadata-only/);
+      assert.equal(await first.getByLabel('输入消息').evaluate((element) => element === document.activeElement), true);
+      assert.equal(await first.locator('[data-connection-label]').textContent(), '等待连通');
+      await first.getByRole('button', { name: '成员，2/6', exact: true }).click();
+      await second.getByRole('button', { name: '成员，2/6', exact: true }).click();
+      const identities = (page) => page.locator('.transfer-member-id').evaluateAll((items) => items.map((item) => item.title).sort());
+      assert.deepEqual(await identities(first), await identities(second));
+      assert.equal(new Set(await identities(first)).size, 2);
+      assert.match(await first.getByRole('dialog', { name: '成员', exact: true }).textContent(), /你 · ID/);
+      await second.getByRole('button', { name: '关闭成员', exact: true }).click();
+    });
+    await check('real clipboard share contains only room code; third browser joins and open member dialog updates', async () => {
+      await second.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await second.getByRole('button', { name: '分享', exact: true }).click();
+      shareUrl = await second.evaluate(() => navigator.clipboard.readText());
+      assert.equal(shareUrl, `${base}/transfer/?room=${roomCode}`);
+      third = await pageFor('browser-third'); await open(third, `?room=${roomCode}`);
+      await third.getByRole('button', { name: `加入 ${roomCode}`, exact: true }).click();
+      await screen(third, 'chat'); await count(first, 3); await count(second, 3); await count(third, 3);
+      assert.equal(await first.getByRole('dialog', { name: '成员', exact: true }).isVisible(), true);
+      assert.equal(await first.locator('.transfer-member-dialog li').count(), 3);
+      await first.getByRole('button', { name: '关闭成员', exact: true }).click();
+      const shot = path.join(out, 'real-three-members.png'); await first.screenshot({ path: shot }); report.screenshots.push(shot);
+    });
+    await check('sending remains unavailable and preserves the draft', async () => {
+      await first.getByLabel('输入消息').press('Enter');
+      assert.match(await first.locator('[data-compose-notice]').textContent(), /暂时无法发送/);
+      assert.equal(await first.getByLabel('输入消息').inputValue(), 'local draft');
+      assert.equal(await first.locator('[data-message-id]').count(), 0);
+    });
+    await check('explicit exit updates peers; last exit expires old code and re-create sends POST', async () => {
+      await exit(third); await screen(third, 'lobby'); await count(first, 2);
+      await second.getByRole('button', { name: '成员，2/6', exact: true }).click();
+      await second.getByRole('button', { name: '修改我的昵称', exact: true }).focus();
+      await exit(first); await screen(first, 'lobby'); await count(second, 1);
+      assert.equal(await second.getByRole('button', { name: '修改我的昵称', exact: true }).evaluate((element) => element === document.activeElement), true);
+      await second.getByRole('button', { name: '关闭成员', exact: true }).click();
+      await exit(second); await screen(second, 'lobby');
+      await joinCode(second, roomCode); await screen(second, 'error');
+      assert.equal(await second.locator('[data-connection-label]').textContent(), '房间已失效');
+      const created = second.waitForRequest((request) => new URL(request.url()).pathname === '/api/transfer/rooms' && request.method() === 'POST');
+      await second.getByRole('button', { name: '重新创建', exact: true }).click(); await created;
+      await screen(second, 'chat');
+      assert.notEqual(await second.locator('[data-action="copy-code"]').textContent(), roomCode);
+      await exit(second);
+    });
+    await check('real browser handshake hides HTTP status; ordinary fetch classifies nonexistent and unauthenticated', async () => {
+      const observed = await first.evaluate((code) => new Promise((resolve) => {
+        let errorStatus;
+        const socket = new WebSocket(`${location.origin.replace('http:', 'ws:')}/api/transfer/rooms/${code}/ws`);
+        socket.onerror = (event) => { errorStatus = { type: event.constructor.name, status: event.status ?? null }; };
+        socket.onclose = (event) => resolve({ error: errorStatus, code: event.code, reason: event.reason });
+      }), roomCode);
+      assert.deepEqual(observed, { error: { type: 'Event', status: null }, code: 1006, reason: '' });
+      report.browserHandshake = observed;
+      await joinCode(first, '000000000000'); await screen(first, 'error');
+      assert.equal(await first.locator('[data-connection-label]').textContent(), '房间已失效');
+      const anonymous = await pageFor('none', null); await joinCode(anonymous, roomCode); await screen(anonymous, 'error');
+      assert.equal(await anonymous.locator('[data-connection-label]').textContent(), '授权已过期');
+      const invalid = await pageFor('invalid', 'not-a-signed-jwt'); await joinCode(invalid, roomCode); await screen(invalid, 'error');
+      assert.equal(await invalid.locator('[data-connection-label]').textContent(), '授权已过期');
+      const unknownKey = await pageFor('unknown', await signed({}, { header: { kid: 'unknown-key' } }));
+      await joinCode(unknownKey, roomCode); await screen(unknownKey, 'error');
+      assert.equal(await unknownKey.locator('[data-connection-label]').textContent(), '授权已过期');
+      const parts = (await signed({ sub: 'browser-bad-signature' })).split('.');
+      parts[2] = (parts[2][0] === 'A' ? 'B' : 'A') + parts[2].slice(1);
+      const forged = await pageFor('forged', parts.join('.'));
+      await joinCode(forged, roomCode); await screen(forged, 'error');
+      assert.equal(await forged.locator('[data-connection-label]').textContent(), '授权已过期');
+    });
+    await check('service/unknown HTTP failures remain unavailable and never claim membership', async () => {
+      const unavailable = await pageFor('browser-unavailable');
+      let response = { status: 503, json: { error: 'room-binding-unavailable' } };
+      await unavailable.route('**/api/transfer/rooms', (route) => route.fulfill(response));
+      await open(unavailable); await unavailable.getByRole('button', { name: '创建房间', exact: true }).click();
+      await screen(unavailable, 'error'); assert.match(await unavailable.locator('[data-connection-label]').textContent(), /暂时无法连接/);
+      assert.equal(await unavailable.locator('.transfer-chat').count(), 0);
+      response = { status: 410, contentType: 'text/html', body: '<p>Unknown upstream response</p>' };
+      await unavailable.getByRole('button', { name: '返回', exact: true }).click();
+      await unavailable.getByRole('button', { name: '创建房间', exact: true }).click();
+      await screen(unavailable, 'error'); assert.match(await unavailable.locator('[data-connection-label]').textContent(), /暂时无法连接/);
+    });
+    await check('cancelled delayed create cannot open a late session; synchronous double click creates once', async () => {
+      const cancelled = await pageFor('browser-cancelled');
+      let release, arrived;
+      const reached = new Promise((resolve) => { arrived = resolve; });
+      const gate = new Promise((resolve) => { release = resolve; });
+      let posts = 0, sockets = 0;
+      cancelled.on('websocket', () => sockets++);
+      await cancelled.route('**/api/transfer/rooms', async (route) => {
+        posts++; const response = await route.fetch(); arrived(); await gate;
+        try { await route.fulfill({ response }); } catch {}
+      });
+      await open(cancelled);
+      await cancelled.evaluate(() => { const button = document.querySelector('[data-action="create"]'); button.click(); button.click(); });
+      await reached; await screen(cancelled, 'connecting');
+      await cancelled.getByRole('button', { name: '取消', exact: true }).click();
+      release(); await cancelled.unrouteAll({ behavior: 'wait' });
+      await screen(cancelled, 'lobby'); assert.equal(posts, 1); assert.equal(sockets, 0);
+    });
+    assert.deepEqual(errors, []);
+    report.passed = true;
+    return report;
+  } catch (error) {
+    report.passed = false; report.failure = { message: error.message, stack: error.stack }; throw error;
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+    await browser.close();
+    await writeFile(path.join(out, 'browser-report.json'), JSON.stringify(report, null, 2));
+  }
+}

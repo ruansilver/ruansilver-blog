@@ -9,8 +9,10 @@ import WebSocket from 'ws';
 import { RoomMembership } from '../../workers/transfer-room/room-membership.mjs';
 import { hasEmptyRequestBody } from '../../server/transfer/request-body.mjs';
 import { generateRoomCode, normalizeRoomCode } from '../../server/transfer/room-code.mjs';
+import { verifyRoomBrowser } from './transfer-room-browser.mjs';
 
-const out = path.resolve('output/s023-rooms');
+const withBrowser = process.argv.includes('--browser');
+const out = path.resolve(withBrowser ? 'output/s025-room-browser' : 'output/s023-rooms');
 await mkdir(out, { recursive: true });
 const results = [];
 const processes = [];
@@ -149,6 +151,12 @@ try {
     const internal = new Request('http://127.0.0.1/internal/transfer/rooms/Room-123456789012', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } });
     assert.equal((await fixture.fetch(internal)).status, 201);
     const marker = structuredClone(values.get('room'));
+    const diagnostic = await fixture.fetch(new Request('http://127.0.0.1/api/transfer/rooms/Room-123456789012/ws', {
+      headers: { 'Cf-Access-Jwt-Assertion': token },
+    }));
+    assert.equal(diagnostic.status, 426);
+    assert.equal(diagnostic.headers.get('Upgrade'), 'websocket');
+    report.application426Upgrade = diagnostic.headers.get('Upgrade');
     assert.equal((await fixture.fetch(internal)).status, 409);
     assert.deepEqual(values.get('room'), marker);
     const socket = (expired, fails) => ({
@@ -187,6 +195,7 @@ try {
   const pages = start('pages', ['pages', 'dev', 'dist', '--ip', '127.0.0.1', '--port', String(pagesPort), '--inspector-port', String(await freePort()), '--do', `TRANSFER_ROOM=TransferRoom@${name}`, '--binding', `ACCESS_ISSUER=${issuer}`, '--binding', `ACCESS_AUD=${env.ACCESS_AUD}`, '--persist-to', path.join(out, `pages-state-${process.pid}`)]);
   const base = `http://127.0.0.1:${pagesPort}`;
   await ready(base, pages);
+  if (withBrowser) report.browser = await verifyRoomBrowser({ base, signed, out });
   const token = await signed();
   let roomCode;
   let abandonedRoom;

@@ -32,8 +32,10 @@ export async function verifyAccess(request, env) {
   const token = request.headers.get('Cf-Access-Jwt-Assertion');
   if (!token) throw new AccessFailure(401, 'access-required');
   if (token.length > 8192) throw new AccessFailure(401, 'access-invalid');
+  let header;
+  try { header = decodeProtectedHeader(token); }
+  catch { throw new AccessFailure(401, 'access-invalid'); }
   try {
-    const header = decodeProtectedHeader(token);
     if (header.alg !== 'RS256' || !header.kid || header.jku || header.jwk || header.x5u) throw new Error();
     if (cachedKeySet?.issuer !== config.issuer) {
       cachedKeySet = {

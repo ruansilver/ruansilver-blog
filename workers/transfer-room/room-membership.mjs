@@ -141,7 +141,11 @@ export class RoomMembership {
       if (!roomCode || request.method !== 'GET') return jsonResponse({ error: 'not-found' }, 404);
       const room = await this.reconcile();
       if (!room || room.roomCode !== roomCode) return jsonResponse({ error: 'room-expired' }, 410);
-      if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return jsonResponse({ error: 'websocket-required' }, 426);
+      if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+        const response = jsonResponse({ error: 'websocket-required' }, 426);
+        response.headers.set('Upgrade', 'websocket');
+        return response;
+      }
       const pending = this.sockets().filter((socket) => socket.deserializeAttachment().phase === 'pending');
       if (pending.length >= MAX_PENDING) return jsonResponse({ error: 'pending-limit' }, 429);
       // HTTP/handshake churn is bounded per room/isolate; this is separate from

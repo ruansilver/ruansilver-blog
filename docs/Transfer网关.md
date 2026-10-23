@@ -1,6 +1,6 @@
 # Transfer 受鉴权网关
 
-S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。页面仍待S024接入，保持真实未连接；没有RTC、文字、文件或resume能力。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
+S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025页面接通创建、凭码/分享加入、权威名单和退出；本人改名与完整六人/生命周期浏览器验收归S026。没有RTC、文字、文件或resume能力，已入房仍显示等待成员/等待连通。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
@@ -19,6 +19,7 @@ npm ci
 npm run build
 npm run verify:transfer-gateway
 npm run verify:transfer-rooms
+npm run verify:transfer-room-browser
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
@@ -47,7 +48,7 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 官方依据：[Pages DO 绑定](https://developers.cloudflare.com/pages/functions/bindings/#durable-objects)、[路由](https://developers.cloudflare.com/pages/functions/routing/)、[JWT 校验](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)、[Access WS 限制](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)、[DO WebSocket](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)。平台说明与账户实测分别记录；S017云门槛证据保留；S019只读列表更新见资源名称清单，列表可读不代表云鉴权/WS门槛已通过。
 
-## 房间服务端契约（S023，本地已接通，页面待S024）
+## 房间服务端契约（S023；S025页面接入）
 
 | 路径/事件 | 约束和结果 |
 | --- | --- |
@@ -61,7 +62,7 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 | ping / pong | 经过权限到期检查；WS打开/入房均不能解释为RTC连通 |
 | error | room-full、already-joined、invalid-display-name、unsupported-message等；memberId/senderId等客户端身份选择字段不改变权威状态 |
 
-命名/职责：gateway只处理鉴权、Origin/方法/路径/空body及namespace映射；room-code是服务端码格式/生成的唯一规则，S024须替换页面暂定解析；request-body复用网关/DO的有界空流读取（workerd空POST可能有非null空流）；RoomMembership负责分配/房间与成员生命周期；TransferProbe提取原探针实现，TransferRoom保持既有导出和v1迁移身份，仅按用途分派，不新增空框架或云资源。既有probe HTTP/WS契约不变。
+命名/职责：gateway只处理鉴权、Origin/方法/路径/空body及namespace映射；src/lib/transfer/room-code.mjs是浏览器/服务端共享的码规范化唯一实现，server/transfer/room-code.mjs只重导出解析并负责随机生成；request-body复用网关/DO的有界空流读取（workerd空POST可能有非null空流）；RoomMembership负责分配/房间与成员生命周期；TransferProbe提取原探针实现，TransferRoom保持既有导出和v1迁移身份，仅按用途分派，不新增空框架或云资源。既有probe HTTP/WS契约不变。
 
 逻辑namespace名字：room-allocator和room:<Room-十二位数字>；均属于已有TRANSFER_ROOM绑定，不是新Worker/DO class或迁移。内部/internal/transfer/rooms/<code>只由allocator经私有绑定调用，公网Worker/gateway不暴露初始化入口，两端仍复验原JWT。
 
@@ -71,4 +72,14 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 活跃码冲突不会覆盖原房间，旧码join从不创建。完全删除marker后随机将来重新抽中某个旧十二位数字仅有概率保证；不保留永久墓碑，不宣称数学上永不复用。
 
-验证脚本保存真实Pages→DO/JWT/WS证据（并发六人容量、身份、跨房、限控、真实时间到期和空房TTL），另将碰撞/最后发送失败等难以通过网络强制触发的分支标记为Node定点夹具。产品多浏览器、复制/分享、DOM文本安全和软导航清理归S024；云端Access/保护域/绑定/WS101和费用门槛保持未通过。
+验证脚本保存真实Pages→DO/JWT/WS证据（并发六人容量、身份、跨房、限控、真实时间到期和空房TTL），另将碰撞/最后发送失败等难以通过网络强制触发的分支标记为Node定点夹具。S025新增产品真实浏览器创建/凭码/分享/退出、ack前等待与基本取消验证；完整六人、改名/DOM文本安全与软导航等竞态验收归S026；云端Access/保护域/绑定/WS101和费用门槛保持未通过。
+
+
+## 页面会话与失败分类（S025）
+控制器协调页面状态与操作世代，room-session.ts负责一个可取消会话的fetch/WS/有限超时和关闭责任，视图把权威成员映射为展示字段。生产只有join-accepted进入chat；peer-list局部更新名单，保留草稿/附件/焦点/菜单。没有RTC时，单人等待成员加入，多人等待连通；WS101与普通HTTP诊断均不是入房证明。
+
+浏览器WebSocket error不会提供握手HTTP状态（[WHATWG](https://websockets.spec.whatwg.org/#feedback-from-the-protocol)）。失败后普通同源GET既有/ws路径，带相同Access保护：401+已知Access错误映射授权过期，410+room-expired映射失效，503/429/426/网络失败/HTML/未知结果映射暂时不可用；满员只由房间WS业务错误确认。查询发生在socket/pending创建前，不占名额、不续空房TTL、不初始化旧码，也不返回成员或身份；426仅表示查询当时仍存在，不能保证下一次加入。
+
+426应用响应补Upgrade: websocket；本地真实Pages→DO路径的外部HTTP响应未保留该头，浏览器和普通网络客户端均读到null，应用级Node夹具可读到websocket。分类不依赖此头，不把本地观测当作云端HTTP行为保证。云端Access可能在应用前跳转，前端不跟随诊断/创建重定向，不保证未经验证的云环境都能直接返回本地JSON错误。
+
+退出/取消/卸载先撤销回调、abort请求，再尝试leave并关闭socket。迟到201不会继续开WS，留下的新空房由服务端有限TTL清理；不自动重连或实现resume。消息/附件发送和页面改名当前仍真实不可用，不读取文件正文、不存浏览器JWT。verify:transfer-room-browser复用真实JWT/JWKS及独立Pages/DO启动方式，并随后运行原16组房间回归；withheld ack和503为明确标注的网络控制观察，主创建/加入/退出使用实际服务。

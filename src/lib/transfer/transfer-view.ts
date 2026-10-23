@@ -1,7 +1,7 @@
 import { connectionLabels, renderConnectionState, type ConnectionState } from './connection-view';
 
-// These are UI presentation inputs, not a room/WS/file protocol. Only a future service
-// confirmation may supply chat inputs in the product; tests mount isolated fixtures.
+// UI presentation inputs. The controller maps confirmed room membership here;
+// message/file transport remains separate from isolated presentation fixtures.
 export interface MemberView { id: string; name: string; connection: ConnectionState; }
 export interface FileView {
   name: string; size: number; progress: number; phase: 'transferring' | 'failed' | 'complete' | 'cancelled';
@@ -220,28 +220,56 @@ export function createMemberDialog(chat: ChatView): HTMLDialogElement {
   dialog.className = 'transfer-dialog transfer-member-dialog';
   dialog.setAttribute('aria-labelledby', 'transfer-member-title');
   dialog.innerHTML = `<header><h2 id="transfer-member-title">成员</h2><button class="transfer-icon-button" type="button" aria-label="关闭成员" data-action="close-dialog">×</button></header><ul></ul>`;
-  for (const member of chat.members) {
-    const item = document.createElement('li');
-    const identity = document.createElement('div');
-    identity.className = 'transfer-member-identity';
-    const name = document.createElement(member.id === chat.selfId ? 'button' : 'span');
-    name.textContent = memberLabel(member, chat.members);
-    if (name instanceof HTMLButtonElement) {
-      name.className = 'transfer-text-button';
-      name.type = 'button';
-      name.dataset.action = 'edit-name';
-      name.setAttribute('aria-label', '修改我的昵称');
-    }
-    const status = document.createElement('span');
-    status.className = 'transfer-meta';
-    status.textContent = connectionLabels[member.connection];
-    const id = document.createElement('span');
-    id.className = 'transfer-meta transfer-member-id';
-    id.textContent = `${member.id === chat.selfId ? '你 · ' : ''}ID ${member.id.slice(-8)}`;
-    id.title = member.id;
-    identity.append(name, id);
-    item.append(identity, status);
-    dialog.querySelector('ul')!.append(item);
-  }
+  renderMemberList(dialog, chat);
   return dialog;
+}
+
+function renderMemberList(dialog: HTMLElement, chat: ChatView): void {
+  const list = dialog.querySelector('ul')!;
+  const focused = dialog.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+  const existing = new Map(Array.from(list.children, (item) => [(item as HTMLElement).dataset.memberId, item]));
+  for (const [id, item] of existing) {
+    if (!chat.members.some((member) => member.id === id)) { item.remove(); existing.delete(id); }
+  }
+  for (const [index, member] of chat.members.entries()) {
+    let item = existing.get(member.id) as HTMLLIElement | undefined;
+    if (!item) {
+      item = document.createElement('li');
+      item.dataset.memberId = member.id;
+      const identity = document.createElement('div');
+      identity.className = 'transfer-member-identity';
+      const name = document.createElement(member.id === chat.selfId ? 'button' : 'span');
+      if (name instanceof HTMLButtonElement) {
+        name.className = 'transfer-text-button';
+        name.type = 'button';
+        name.dataset.action = 'edit-name';
+        name.setAttribute('aria-label', '修改我的昵称');
+      }
+      const status = document.createElement('span');
+      status.className = 'transfer-meta';
+      status.dataset.memberStatus = '';
+      const id = document.createElement('span');
+      id.className = 'transfer-meta transfer-member-id';
+      id.textContent = `${member.id === chat.selfId ? '你 · ' : ''}ID ${member.id.slice(-8)}`;
+      id.title = member.id;
+      identity.append(name, id);
+      item.append(identity, status);
+    }
+    item.querySelector('.transfer-member-identity')!.firstElementChild!.textContent = memberLabel(member, chat.members);
+    item.querySelector('[data-member-status]')!.textContent = connectionLabels[member.connection];
+    if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
+    existing.delete(member.id);
+  }
+  for (const item of existing.values()) item.remove();
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+}
+
+// Membership updates preserve composer, file metadata, focus and open dialogs.
+export function updateRoomMembers(root: HTMLElement, chat: ChatView): void {
+  root.querySelector('[data-member-count]')!.textContent = `${chat.members.length}/6`;
+  root.querySelector('[data-action="members"]')!.setAttribute('aria-label', `成员，${chat.members.length}/6`);
+  renderConnectionState(root, chat.connection);
+  const dialog = root.querySelector<HTMLElement>('.transfer-member-dialog');
+  if (dialog) renderMemberList(dialog, chat);
+  if (!chat.messages.length) renderMessages(root, chat);
 }

@@ -1,10 +1,7 @@
-import { createMemberDialog, formatFileSize, renderTransferView, type ChatView, type TransferView } from './transfer-view';
-
-// Provisional UI syntax; S018 must align this with the confirmed service contract.
-export function normalizeRoomCode(value: string): string | null {
-  const suffix = value.trim().replace(/^room-/i, '');
-  return /^[a-zA-Z0-9]+$/.test(suffix) ? `Room-${suffix}` : null;
-}
+import { createMemberDialog, formatFileSize, renderTransferView, updateRoomMembers, type ChatView, type TransferView } from './transfer-view';
+import { normalizeRoomCode } from './room-code.mjs';
+import { createRoomSession, type RoomMember } from './room-session';
+export { normalizeRoomCode } from './room-code.mjs';
 
 export function detectFileSaveCapabilities() {
   const secure = window.isSecureContext;
@@ -36,6 +33,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let dragDepth = 0;
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let viewportFrame: number | null = null;
+  let disposeSession: (() => void) | null = null;
+  let operationGeneration = 0;
   const viewport = window.visualViewport;
   renderTransferView(root, view);
   function fitVisibleViewport(): void {
@@ -138,9 +137,35 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const input = root.querySelector<HTMLInputElement>('input[type="file"]');
     if (input) input.value = '';
   }
-  function requestRoom(): void {
-    // S017 is a gateway probe, not a room service. Do not invoke it as create/join.
-    changeView({ screen: 'error', reason: 'unavailable' });
+  function stopRoom(): void {
+    operationGeneration++;
+    disposeSession?.();
+    disposeSession = null;
+  }
+  function requestRoom(roomCode?: string): void {
+    if (disposeSession || signal.aborted) return;
+    const generation = ++operationGeneration;
+    const current = () => !signal.aborted && operationGeneration === generation;
+    const memberViews = (members: RoomMember[]) => members.map(({ memberId, displayName }) => ({
+      id: memberId, name: displayName, connection: 'joined' as const,
+    }));
+    changeView({ screen: 'connecting' });
+    disposeSession = createRoomSession({
+      joined: (room) => {
+        if (current()) changeView({ screen: 'chat', roomCode: room.roomCode, selfId: room.memberId,
+          connection: 'joined', members: memberViews(room.members), messages: [] });
+      },
+      members: (members) => {
+        if (!current() || view.screen !== 'chat') return;
+        view.members = memberViews(members);
+        updateRoomMembers(root, view);
+      },
+      failed: (reason) => {
+        if (!current()) return;
+        disposeSession = null;
+        changeView({ screen: 'error', reason });
+      },
+    }, roomCode);
   }
   function submitMessage(): void {
     // UI layout cannot confer a working transport; leave the draft intact on failure.
@@ -217,12 +242,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const normalized = normalizeRoomCode(code.value);
     code.setAttribute('aria-invalid', String(!normalized));
     if (!normalized) {
-      root.querySelector('#transfer-room-notice')!.textContent = '请输入有效房间码：Room- 后接字母或数字';
+      root.querySelector('#transfer-room-notice')!.textContent = '请输入有效房间码：Room- 后接十二位数字';
       code.focus();
       return;
     }
     code.value = normalized;
-    requestRoom();
+    requestRoom(normalized);
   }, { signal });
   root.addEventListener('input', (event) => {
     const target = event.target;
@@ -265,12 +290,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       return;
     }
     const action = target.dataset.action;
-    if (action === 'create' || action === 'join-shared') requestRoom();
+    if (action === 'create') requestRoom();
+    if (action === 'join-shared' && sharedRoomCode) requestRoom(sharedRoomCode);
     if (action === 'back') {
       if (view.screen === 'error' && view.reason === 'expired') requestRoom();
-      else changeView({ screen: 'lobby', ...(sharedRoomCode ? { sharedRoomCode } : {}) });
+      else { stopRoom(); changeView({ screen: 'lobby', ...(sharedRoomCode ? { sharedRoomCode } : {}) }); }
     }
-    if (action === 'exit') changeView({ screen: 'lobby' });
+    if (action === 'exit') { stopRoom(); changeView({ screen: 'lobby' }); }
     if (action === 'attach') root.querySelector<HTMLInputElement>('input[type="file"]')!.click();
     if (action === 'send') submitMessage();
     if (action === 'close-dialog') closeDialog();
@@ -370,6 +396,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }, { signal, capture: true });
 
   return () => {
+    stopRoom();
     lifetime.abort();
     clearFeedback();
     if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);

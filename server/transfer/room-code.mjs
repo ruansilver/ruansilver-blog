@@ -1,10 +1,4 @@
-// The prefix is optional on input and case-insensitive; the suffix is 12 digits.
-// A room code selects a room and never serves as an authentication credential.
-export function normalizeRoomCode(value) {
-  if (typeof value !== 'string') return null;
-  const suffix = value.trim().replace(/^room-/i, '');
-  return /^\d{12}$/.test(suffix) ? `Room-${suffix}` : null;
-}
+export { normalizeRoomCode } from '../../src/lib/transfer/room-code.mjs';
 
 export function generateRoomCode() {
   // Rejection sampling avoids modulo bias. 256 has 25 complete sets of 10.

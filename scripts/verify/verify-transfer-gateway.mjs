@@ -105,6 +105,7 @@ try {
     ['blank subject', { sub: '   ' }], ['missing expiry', { exp: undefined }],
     ['future nbf', { nbf: Math.floor(Date.now() / 1000) + 300 }],
   ]) await check(name, async () => denied(await signed(claims), 401));
+  await check('malformed JWT is unauthorized, separate from JWKS failure', async () => denied('not-a-signed-jwt', 401));
   await check('forged signature', async () => denied(await signed({}, { key: other.privateKey }), 401));
   await check('unknown signing key', async () => denied(await signed({}, { header: { kid: 'unknown' } }), 401));
   await check('JWT cannot select remote key URL', async () => denied(await signed({}, { header: { jku: 'https://untrusted.invalid/keys' } }), 401));
