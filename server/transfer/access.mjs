@@ -1,3 +1,4 @@
+import { jsonResponse } from './http-response.mjs';
 import { createRemoteJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 
 export class AccessFailure extends Error {
@@ -8,11 +9,11 @@ export class AccessFailure extends Error {
   }
 }
 
-let cached;
+let cachedKeySet;
 
 // Only service configuration chooses keys. JWT jku/jwk/x5u and identity headers
 // never select a key or establish an identity. Loopback is for isolated fixtures.
-function configuration(request, env) {
+function readAccessConfiguration(request, env) {
   try {
     const issuer = new URL(env.ACCESS_ISSUER);
     const local = (url) => ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
@@ -27,22 +28,22 @@ function configuration(request, env) {
 }
 
 export async function verifyAccess(request, env) {
-  const config = configuration(request, env);
+  const config = readAccessConfiguration(request, env);
   const token = request.headers.get('Cf-Access-Jwt-Assertion');
   if (!token) throw new AccessFailure(401, 'access-required');
   if (token.length > 8192) throw new AccessFailure(401, 'access-invalid');
   try {
     const header = decodeProtectedHeader(token);
     if (header.alg !== 'RS256' || !header.kid || header.jku || header.jwk || header.x5u) throw new Error();
-    if (cached?.issuer !== config.issuer) {
-      cached = {
+    if (cachedKeySet?.issuer !== config.issuer) {
+      cachedKeySet = {
         issuer: config.issuer,
         keys: createRemoteJWKSet(new URL(`${config.issuer}/cdn-cgi/access/certs`), {
           timeoutDuration: 3000, cooldownDuration: 5000, cacheMaxAge: 300000,
         }),
       };
     }
-    const { payload } = await jwtVerify(token, cached.keys, {
+    const { payload } = await jwtVerify(token, cachedKeySet.keys, {
       issuer: config.issuer, audience: config.audience, algorithms: ['RS256'],
       requiredClaims: ['iss', 'aud', 'exp', 'sub'],
     });
@@ -59,9 +60,5 @@ export async function verifyAccess(request, env) {
 
 export function failureResponse(error) {
   const known = error instanceof AccessFailure;
-  return json({ error: known ? error.code : 'service-unavailable' }, known ? error.status : 503);
-}
-
-export function json(body, status = 200) {
-  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+  return jsonResponse({ error: known ? error.code : 'service-unavailable' }, known ? error.status : 503);
 }

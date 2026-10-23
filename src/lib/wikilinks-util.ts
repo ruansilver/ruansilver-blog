@@ -1,6 +1,6 @@
 // 双链纯工具：被 wikilinks.ts（构建索引）与 markdoc.config.mjs（transform 里解析）共用。
 // 不依赖 astro:content，故可被 esbuild 打进 markdoc.config 的 bundle（见 @astrojs/markdoc/load-config）。
-// ⚠️ norm / cleanTarget 必须两侧一致：建表（wikilinks.ts）与查表（markdoc transform）用同一套规整。
+// ⚠️ normalizeWikiKey / cleanTarget 必须两侧一致：建表（wikilinks.ts）与查表（markdoc transform）用同一套规整。
 
 export type LinkType = 'post' | 'note';
 export interface ResolveHit {
@@ -10,7 +10,7 @@ export interface ResolveHit {
 export type ResolveMap = Record<string, ResolveHit>;
 
 /** 规整解析键：NFC + 去空白 + 小写（中文不受 toLowerCase 影响）。 */
-export function norm(s: string): string {
+export function normalizeWikiKey(s: string): string {
   return String(s).normalize('NFC').trim().toLowerCase();
 }
 
@@ -30,7 +30,7 @@ export function cleanTarget(raw: string): string {
 export function resolveFromMap(map: ResolveMap | undefined | null, target: string): ResolveHit | null {
   if (!map || !target) return null;
   const t = cleanTarget(target);
-  return map[norm(t)] ?? map[norm(t.split('/').pop() || t)] ?? null;
+  return map[normalizeWikiKey(t)] ?? map[normalizeWikiKey(t.split('/').pop() || t)] ?? null;
 }
 
 /** 单个 href 是否「内部 .md 相对链接」（nodes.link 用）。 */

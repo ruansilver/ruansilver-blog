@@ -2,12 +2,12 @@
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
 import { cssUrl } from '../../lib/css-url';
-import { getIndex } from '../../lib/wikilinks';
+import { getWikiIndex } from '../../lib/wikilinks';
 
 const notes = (await getCollection('notes', ({ data }) => !data.draft))
   .sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
 const items = await Promise.all(notes.map(async (n) => ({ n, Content: (await render(n)).Content })));
-const idx = await getIndex();
+const idx = await getWikiIndex();
 const fmt = (d: Date) => `${d.getFullYear()} / ${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
 ---
 <Base title="随心" path="/notes/" description="随心记录 —— 朋友圈 / 微博式图文动态" breadcrumbs={[{ name: '首页', url: '/' }, { name: '随心', url: '/notes/' }]}>

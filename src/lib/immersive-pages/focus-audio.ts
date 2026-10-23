@@ -1,8 +1,5 @@
-export const FOCUS_SOUND_OPTIONS = Object.freeze([
-  Object.freeze({ value: 'glass', label: '玻璃轻响' }),
-  Object.freeze({ value: 'droplet', label: '水滴双音' }),
-  Object.freeze({ value: 'soft-gong', label: '柔和余韵' }),
-] as const);
+import { FOCUS_SOUND_OPTIONS } from './focus-rules.ts';
+export { FOCUS_SOUND_OPTIONS } from './focus-rules.ts';
 
 export type FocusSoundName = (typeof FOCUS_SOUND_OPTIONS)[number]['value'];
 

@@ -24,7 +24,7 @@ import type { BackgroundManifestEntry } from '../immersive-backgrounds/manifest'
 
 type Cleanup = () => void;
 
-function bool(value: string | undefined, fallback: boolean): boolean {
+function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   return value === 'true' ? true : value === 'false' ? false : fallback;
 }
 
@@ -67,8 +67,8 @@ export function mountClockPage(): Cleanup | null {
   const storage: PreferenceStorage | null | undefined = undefined;
 
   const initialClock: ClockPreferences = {
-    showSeconds: bool(app.dataset.defaultShowSeconds, false),
-    solidBackground: bool(app.dataset.defaultSolidBackground, false),
+    showSeconds: parseBoolean(app.dataset.defaultShowSeconds, false),
+    solidBackground: parseBoolean(app.dataset.defaultSolidBackground, false),
     customCursor: true,
     textTone: app.dataset.defaultTextTone === 'light' || app.dataset.defaultTextTone === 'dark' ? app.dataset.defaultTextTone : 'auto',
     overlayPercent: app.dataset.defaultOverlayMode === 'manual' ? safeOverlay(Number(app.dataset.defaultOverlayPercent)) : null,

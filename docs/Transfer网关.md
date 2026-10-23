@@ -2,6 +2,8 @@
 
 S017 提供最小 HTTP/WS 探针，尚无房间、成员、RTC、消息或文件传输。页面保持未连接。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
 
+修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
+
 ## 配置与信任边界
 
 Pages 和独立 Worker 都需配置服务端 `ACCESS_ISSUER`、`ACCESS_AUD`，分别为真实 Access team origin（`https://<team>.cloudflareaccess.com`，不带路径）及该应用 AUD。默认配置未填这些值，API 返回 503。JWKS 只能从配置 issuer 的 `/cdn-cgi/access/certs` 获取；验 RS256 签名、iss/aud/exp/nbf 和非空 sub，不信任邮箱头、成员 ID 或 token 自带的密钥地址。网关丢弃自报内部身份头，DO 再验原始 JWT；不会把身份或 JWT 返回前端、写日志或存储。
@@ -42,4 +44,4 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 本次未部署云资源，未改生产、DNS、Access、名单、Secret、OAuth、TURN 或计费。当前本地绑定名 `TRANSFER_ROOM` 指向计划中的独立 `ruansilver-transfer-room`；云部署前先创建经审核的隔离 Worker、核实 SQLite/免费账户条件，再配置隔离 Pages 绑定与两端 issuer/AUD，取得受邀测试身份，完成匿名拒绝和授权 WS101。生产自动构建仍为 `npm run build`，不能把本地代码 push main 当作无影响同步。
 
-官方依据：[Pages DO 绑定](https://developers.cloudflare.com/pages/functions/bindings/#durable-objects)、[路由](https://developers.cloudflare.com/pages/functions/routing/)、[JWT 校验](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)、[Access WS 限制](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)、[DO WebSocket](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)。平台说明与账户实测分别记录；云门槛的最新状态见资料仓 S017 证据。
+官方依据：[Pages DO 绑定](https://developers.cloudflare.com/pages/functions/bindings/#durable-objects)、[路由](https://developers.cloudflare.com/pages/functions/routing/)、[JWT 校验](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)、[Access WS 限制](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)、[DO WebSocket](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)。平台说明与账户实测分别记录；S017云门槛证据保留；S019只读列表更新见资源名称清单，列表可读不代表云鉴权/WS门槛已通过。

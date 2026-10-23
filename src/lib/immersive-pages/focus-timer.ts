@@ -1,6 +1,5 @@
-export const FOCUS_DURATION_MINUTES_MIN = 1;
-export const FOCUS_DURATION_MINUTES_MAX = 720;
-export const FOCUS_PRESET_COUNT_MAX = 8;
+import { FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX, FOCUS_PRESET_COUNT_MAX } from './focus-rules.ts';
+export { FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX, FOCUS_PRESET_COUNT_MAX } from './focus-rules.ts';
 
 export type FocusTimerPhase = 'idle' | 'running' | 'paused' | 'completed';
 

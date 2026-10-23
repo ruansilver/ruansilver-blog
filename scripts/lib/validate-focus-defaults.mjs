@@ -1,7 +1,5 @@
-export const FOCUS_DURATION_MINUTES_MIN = 1;
-export const FOCUS_DURATION_MINUTES_MAX = 720;
-export const FOCUS_PRESET_COUNT_MAX = 8;
-export const FOCUS_SOUND_NAMES = Object.freeze(['glass', 'droplet', 'soft-gong']);
+import { FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX, FOCUS_PRESET_COUNT_MAX, FOCUS_SOUND_NAMES } from '../../src/lib/immersive-pages/focus-rules.ts';
+export { FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX, FOCUS_PRESET_COUNT_MAX, FOCUS_SOUND_NAMES } from '../../src/lib/immersive-pages/focus-rules.ts';
 
 export const FOCUS_DEFAULT_FIELDS = Object.freeze([
   'durationMinutes',

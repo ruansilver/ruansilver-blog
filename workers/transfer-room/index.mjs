@@ -1,11 +1,12 @@
+import { jsonResponse } from '../../server/transfer/http-response.mjs';
 import { DurableObject } from 'cloudflare:workers';
-import { verifyAccess, failureResponse, json } from '../../server/transfer/access.mjs';
+import { verifyAccess, failureResponse } from '../../server/transfer/access.mjs';
 
 // This is an authenticated transport probe, not a room or membership service.
 export class TransferRoom extends DurableObject {
-  requests = new Map();
+  requestWindows = new Map();
 
-  active() {
+  getActiveProbeSockets() {
     return this.ctx.getWebSockets().filter((socket) => socket.readyState === WebSocket.OPEN && socket.deserializeAttachment().expiresAt > Date.now());
   }
 
@@ -16,27 +17,27 @@ export class TransferRoom extends DurableObject {
       const subject = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity.sub))))
         .map((byte) => byte.toString(16).padStart(2, '0')).join('');
       const now = Date.now();
-      for (const [key, value] of this.requests) if (value.until <= now) this.requests.delete(key);
-      let bucket = this.requests.get(subject);
+      for (const [key, value] of this.requestWindows) if (value.until <= now) this.requestWindows.delete(key);
+      let bucket = this.requestWindows.get(subject);
       if (!bucket) {
-        if (this.requests.size >= 256) return json({ error: 'probe-rate-limited' }, 429);
+        if (this.requestWindows.size >= 256) return jsonResponse({ error: 'probe-rate-limited' }, 429);
         bucket = { count: 0, until: now + 10000 };
-        this.requests.set(subject, bucket);
+        this.requestWindows.set(subject, bucket);
       }
-      if (++bucket.count > 20) return json({ error: 'probe-rate-limited' }, 429);
+      if (++bucket.count > 20) return jsonResponse({ error: 'probe-rate-limited' }, 429);
       const path = new URL(request.url).pathname;
-      if (path === '/api/transfer/probe') return json({ service: 'transfer-probe', authenticated: true, connections: this.active().length });
-      if (path !== '/api/transfer/ws') return json({ error: 'not-found' }, 404);
-      if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'websocket-required' }, 426);
-      const active = this.active();
-      if (active.length >= 16 || active.filter((socket) => socket.deserializeAttachment().subject === subject).length >= 2) return json({ error: 'probe-connection-limit' }, 429);
+      if (path === '/api/transfer/probe') return jsonResponse({ service: 'transfer-probe', authenticated: true, connections: this.getActiveProbeSockets().length });
+      if (path !== '/api/transfer/ws') return jsonResponse({ error: 'not-found' }, 404);
+      if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return jsonResponse({ error: 'websocket-required' }, 426);
+      const activeSockets = this.getActiveProbeSockets();
+      if (activeSockets.length >= 16 || activeSockets.filter((socket) => socket.deserializeAttachment().subject === subject).length >= 2) return jsonResponse({ error: 'probe-connection-limit' }, 429);
       const [client, server] = Object.values(new WebSocketPair());
       const expiresAt = Math.min(identity.expiresAt, now + 60000);
       this.ctx.acceptWebSocket(server);
       server.serializeAttachment({ subject, expiresAt, window: now, count: 0 });
       // Compute from accepted sockets before the first storage await: concurrent
       // handshakes cannot overwrite an earlier expiry with a later one.
-      await this.ctx.storage.setAlarm(Math.min(...this.active().map((socket) => socket.deserializeAttachment().expiresAt)));
+      await this.ctx.storage.setAlarm(Math.min(...this.getActiveProbeSockets().map((socket) => socket.deserializeAttachment().expiresAt)));
       server.send(JSON.stringify({ type: 'probe-ready' }));
       return new Response(null, { status: 101, webSocket: client });
     } catch (error) {
@@ -74,4 +75,4 @@ export class TransferRoom extends DurableObject {
 }
 
 // The Worker has no public proxy to its DO namespace, even with forged headers.
-export default { fetch() { return json({ error: 'not-found' }, 404); } };
+export default { fetch() { return jsonResponse({ error: 'not-found' }, 404); } };

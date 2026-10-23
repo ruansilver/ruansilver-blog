@@ -2,7 +2,7 @@
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
 import { cssUrl } from '../../lib/css-url';
-import { getIndex } from '../../lib/wikilinks';
+import { getWikiIndex } from '../../lib/wikilinks';
 
 export async function getStaticPaths() {
   const notes = await getCollection('notes', ({ data }) => !data.draft);
@@ -10,7 +10,7 @@ export async function getStaticPaths() {
 }
 const { entry } = Astro.props;
 const { Content } = await render(entry);
-const idx = await getIndex();
+const idx = await getWikiIndex();
 const backlinks = idx.backlinks(entry.id);
 const fmt = (d: Date) => `${d.getFullYear()} / ${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
 const noteSnippet = (entry.body ?? '').replace(/[#>*`_\-\[\]!()]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
