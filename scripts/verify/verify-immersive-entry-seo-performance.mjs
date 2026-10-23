@@ -4,6 +4,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { cpus, homedir, platform, release } from 'node:os';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { chromium } from 'playwright';
+import { gunzipSync } from 'node:zlib';
 
 const PROJECT_ROOT = process.cwd();
 const DIST = join(PROJECT_ROOT, 'dist');
@@ -11,6 +12,8 @@ const OUTPUT = join(PROJECT_ROOT, 'output', 'playwright');
 const RESULT_PATH = join(OUTPUT, 'immersive-step09-results.json');
 const TRACE_PREFIX = 'immersive-step09-failure-';
 const SHORT_MODE = process.argv.includes('--short');
+const ENTRY_ONLY = process.argv.includes('--entry-only');
+const TOOL_PATHS = ['/clock/', '/focus/', '/transfer/'];
 const SOAK_DURATION_MS = 60 * 60 * 1_000;
 const SOAK_SAMPLE_INTERVAL_MS = 5 * 60 * 1_000;
 const LOCAL_PREFERENCE_KEYS = ['rs-bg-clock', 'rs-bg-focus', 'rs-focus-prefs', 'rs-focus-log'];
@@ -39,6 +42,7 @@ const MIME = Object.freeze({
 
 const report = {
   startedAt: new Date().toISOString(),
+  mode: ENTRY_ONLY ? 'entry-seo-only' : SHORT_MODE ? 'short' : 'full',
   environment: {
     node: process.version,
     os: `${platform()} ${release()}`,
@@ -306,6 +310,7 @@ async function verifyEntryAndSeo() {
       if (!column) throw new Error('首页第 03 栏不存在');
       return {
         heading: column.querySelector('h3')?.textContent?.trim(),
+        heroTools: Array.from(document.querySelectorAll('.hero-tools a'), (anchor) => anchor.getAttribute('href')),
         tools: Array.from(column.querySelectorAll('.tool-tag'), (element) => ({
           tag: element.tagName,
           text: element.textContent?.trim(),
@@ -323,14 +328,19 @@ async function verifyEntryAndSeo() {
       ['星图 ◷', '/star/'],
       ['Clock', '/clock/'],
       ['Focus', '/focus/'],
+      ['Transfer', '/transfer/'],
     ]);
-    assert.ok(home.tools.filter(({ href }) => href === '/clock/' || href === '/focus/').every(({ tabIndex }) => tabIndex >= 0));
+    assert.deepEqual(home.heroTools, TOOL_PATHS);
+    assert.ok(home.tools.filter(({ href }) => TOOL_PATHS.includes(href)).every(({ tabIndex }) => tabIndex >= 0));
     const expectedNav = ['博客', '随心', '星图', '关于'];
     assert.deepEqual(home.headerNav, expectedNav);
     assert.equal(home.mobileNav.length, 4);
     assert.deepEqual(home.footerNav, expectedNav);
 
-    for (const pathname of ['/clock/', '/focus/']) {
+    await page.goto(`${baseUrl}/about/`, { waitUntil: 'domcontentloaded' });
+    assert.deepEqual(await page.locator('.about-tool').evaluateAll((anchors) => anchors.map((anchor) => anchor.getAttribute('href'))), TOOL_PATHS);
+
+    for (const pathname of TOOL_PATHS) {
       await page.goto(`${baseUrl}${pathname}`, { waitUntil: 'domcontentloaded' });
       const seo = await page.evaluate(() => ({
         robots: Array.from(document.querySelectorAll('meta[name="robots"]'), (meta) => meta.getAttribute('content')),
@@ -352,32 +362,48 @@ async function verifyEntryAndSeo() {
       sitemapUrls.push(...await parseXml(page, await readFile(join(DIST, name), 'utf8'), 'url > loc'));
     }
     const sitemapPaths = sitemapUrls.map((value) => new URL(value).pathname);
-    assert.ok(!sitemapPaths.includes('/clock/') && !sitemapPaths.includes('/focus/'));
+    assert.ok(TOOL_PATHS.every((pathname) => !sitemapPaths.includes(pathname)));
     for (const pathname of ['/', '/blog/', '/notes/', '/star/', '/about/']) {
       assert.ok(sitemapPaths.includes(pathname), `sitemap 应保留 ${pathname}`);
     }
 
     const rssLinks = await parseXml(page, await readFile(join(DIST, 'rss.xml'), 'utf8'), 'item > link');
     assert.ok(rssLinks.length > 0);
-    assert.ok(rssLinks.every((value) => !['/clock/', '/focus/'].includes(new URL(value).pathname)));
+    assert.ok(rssLinks.every((value) => !TOOL_PATHS.includes(new URL(value).pathname)));
 
     await page.goto(`${baseUrl}/star/`, { waitUntil: 'domcontentloaded' });
     const star = await page.evaluate(() => ({
       anchorPaths: Array.from(document.querySelectorAll('a[href]'), (anchor) => new URL(anchor.href).pathname),
       data: JSON.parse(document.getElementById('star-data')?.textContent ?? '{}'),
     }));
-    assert.ok(star.anchorPaths.every((pathname) => pathname !== '/clock/' && pathname !== '/focus/'));
+    assert.ok(star.anchorPaths.every((pathname) => !TOOL_PATHS.includes(pathname)));
     assert.ok(star.data.nodes.length > 0);
-    assert.ok(star.data.nodes.every(({ url }) => url !== '/clock/' && url !== '/focus/'));
+    assert.ok(star.data.nodes.every(({ url }) => !TOOL_PATHS.includes(url)));
+
+    const fragmentDirectory = join(DIST, 'pagefind', 'fragment');
+    const fragmentFiles = (await readdir(fragmentDirectory)).filter((name) => name.endsWith('.pf_fragment'));
+    assert.ok(fragmentFiles.length > 0, '缺少本轮 Pagefind fragment');
+    const pagefindUrls = [];
+    for (const name of fragmentFiles) {
+      const unpacked = gunzipSync(await readFile(join(fragmentDirectory, name))).toString('utf8');
+      assert.ok(unpacked.startsWith('pagefind_dcd'), 'Pagefind fragment 格式已改变，请复核解析');
+      pagefindUrls.push(JSON.parse(unpacked.slice('pagefind_dcd'.length)).url);
+    }
+    const pagefindPaths = pagefindUrls.map((url) => new URL(url, baseUrl).pathname);
+    assert.ok(pagefindPaths.every((pathname) => !TOOL_PATHS.includes(pathname)));
+    assert.deepEqual([...new Set(pagefindPaths)].sort(), star.data.nodes.map(({ url }) => new URL(url, baseUrl).pathname).sort());
 
     report.seo = {
       homeToolTags: home.tools,
+      heroToolPaths: home.heroTools,
+      aboutToolPaths: TOOL_PATHS,
+      pagefindUrls: pagefindUrls.sort(),
       navItems: expectedNav,
       sitemapUrlCount: sitemapPaths.length,
       rssItemCount: rssLinks.length,
       starNodeCount: star.data.nodes.length,
     };
-    pass('首页第 03 栏入口、4 项导航、robots/canonical、sitemap、RSS 与星图结构');
+    pass('首页两处/About入口、4项导航、三工具SEO排除及实际Pagefind/星图URL集合');
   } finally {
     await context.close();
   }
@@ -1403,6 +1429,13 @@ async function verifyOneHourSoak() {
 async function main() {
   await removeOldFailureTraces();
   await startStaticServer();
+  if (ENTRY_ONLY) {
+    browser = await launchBrowser();
+    report.environment.chromium = browser.version();
+    await verifyEntryAndSeo();
+    report.soak = { skipped: true, reason: '--entry-only 只验证入口与索引，不执行性能或一小时 soak' };
+    return;
+  }
   await connectUserChrome();
   browser = await launchBrowser();
   report.environment.chromium = browser.version();
@@ -1427,7 +1460,7 @@ async function main() {
 try {
   await main();
   await saveReport('passed');
-  console.log(`\n✓ 步骤 09 入口 / SEO / 性能验证通过。测量 JSON：${RESULT_PATH}`);
+  console.log(`\n✓ ${ENTRY_ONLY ? '入口 / SEO（未执行性能）' : '步骤 09 入口 / SEO / 性能'}验证通过。测量 JSON：${RESULT_PATH}`);
 } catch (error) {
   await saveReport('failed', error).catch(() => {});
   throw error;

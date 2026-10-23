@@ -2,7 +2,7 @@ import { defineConfig } from 'astro/config';
 import markdoc from '@astrojs/markdoc';
 import sitemap from '@astrojs/sitemap';
 
-const immersiveToolPaths = new Set(['/clock/', '/focus/']);
+const immersiveToolPaths = new Set(['/clock/', '/focus/', '/transfer/']);
 
 // https://astro.build/config
 export default defineConfig({

@@ -10,6 +10,7 @@
     "preview": "astro preview",
     "verify:clock": "npm run build && node scripts/verify/verify-clock.mjs",
     "verify:focus": "npm run build && node scripts/verify/verify-focus.mjs",
+    "verify:transfer": "node scripts/verify/verify-transfer.mjs",
     "verify:background-manifest": "node scripts/verify/verify-background-manifest.mjs",
     "verify:immersive-backgrounds": "node scripts/verify/verify-immersive-backgrounds.mjs",
     "verify:immersive-preferences": "node scripts/verify/verify-immersive-preferences.mjs",
