@@ -1,0 +1,204 @@
+import { connectionLabels, renderConnectionState, type ConnectionState } from './connection-view';
+
+// These are UI presentation inputs, not a room/WS/file protocol. Only a future service
+// confirmation may supply chat inputs in the product; tests mount isolated fixtures.
+export interface MemberView { id: string; name: string; connection: ConnectionState; }
+export interface FileView {
+  name: string; size: number; progress: number; phase: 'transferring' | 'failed' | 'complete' | 'cancelled';
+  receivers?: { name: string; progress: number; complete: boolean }[];
+  saveWarning?: string;
+}
+export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; }
+export interface ChatView {
+  screen: 'chat'; roomCode: string; selfId: string; connection: ConnectionState;
+  members: MemberView[]; messages: MessageView[];
+}
+export type TransferView = { screen: 'lobby'; sharedRoomCode?: string }
+  | { screen: 'connecting' } | { screen: 'error'; reason: 'full' | 'expired' | 'unauthorized' | 'unavailable' }
+  | ChatView;
+
+export const lobbyMarkup = `<section class="transfer-lobby" aria-label="加入房间">
+  <header><h1>TRANSFER</h1><p>把文字和文件，带到另一端。</p></header>
+  <button class="transfer-button transfer-primary" type="button" data-action="create">创建房间</button>
+  <div class="transfer-divider"><span>或</span></div>
+  <form data-join-form novalidate>
+    <input id="transfer-room-code" aria-label="房间码" aria-describedby="transfer-room-notice" name="room" placeholder="输入房间码" autocomplete="off" autocapitalize="off" spellcheck="false" />
+    <button class="transfer-button transfer-join" type="submit">加入</button>
+  </form>
+  <p id="transfer-room-notice" class="transfer-notice" role="status" aria-live="polite"></p>
+</section>`;
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  const unit = Math.min(4, Math.floor(Math.log10(bytes) / 3));
+  return `${Number((bytes / 1000 ** unit).toFixed(1))} ${['B', 'KB', 'MB', 'GB', 'TB'][unit]}`;
+}
+
+export function memberLabel(member: MemberView, members: MemberView[]): string {
+  return members.filter(({ name }) => name === member.name).length > 1
+    ? `${member.name} · ${member.id.slice(-4)}` : member.name;
+}
+
+export function renderMessages(root: HTMLElement, chat: ChatView): void {
+  const stream = root.querySelector<HTMLElement>('[data-message-stream]')!;
+  const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+  const previousScrollTop = stream.scrollTop;
+  stream.replaceChildren();
+  for (const message of chat.messages) {
+    const row = document.createElement('article');
+    row.className = 'transfer-message';
+    row.dataset.messageId = message.id;
+    row.classList.toggle('is-own', message.senderId === chat.selfId);
+    const sender = document.createElement('span');
+    sender.className = 'transfer-sender';
+    const member = chat.members.find(({ id }) => id === message.senderId);
+    sender.textContent = message.senderId === chat.selfId ? '我' : member ? memberLabel(member, chat.members) : message.senderName;
+    row.append(sender);
+    if (message.text) {
+      const text = document.createElement('p');
+      text.textContent = message.text;
+      row.append(text);
+    }
+    if (message.file) {
+      const file = message.file;
+      row.classList.add('transfer-file-message');
+      row.dataset.filePhase = file.phase;
+      const line = document.createElement('div');
+      line.className = 'transfer-file-line';
+      const name = document.createElement('strong');
+      name.textContent = file.name;
+      const size = document.createElement('span');
+      size.className = 'transfer-meta';
+      size.textContent = formatFileSize(file.size);
+      line.append(name, size);
+      if (file.phase === 'transferring') {
+        const progress = document.createElement('progress');
+        progress.max = 100;
+        progress.value = file.progress;
+        progress.setAttribute('aria-label', `${file.name}传输进度`);
+        const summary = document.createElement('span');
+        summary.className = 'transfer-meta';
+        summary.textContent = file.receivers?.length
+          ? `${file.receivers.filter(({ complete }) => complete).length}/${file.receivers.length} 完成` : `${file.progress}%`;
+        line.append(progress, summary);
+      } else {
+        const phase = document.createElement('span');
+        phase.textContent = { failed: '传输失败', complete: '已完成', cancelled: '已取消' }[file.phase];
+        line.append(phase);
+      }
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'transfer-icon-button';
+      action.dataset.action = file.phase === 'failed' ? 'retry-file' : file.phase === 'transferring' ? 'cancel-file' : 'close-file';
+      action.setAttribute('aria-label', file.phase === 'failed' ? '重试文件' : file.phase === 'transferring' ? '取消传输' : '关闭文件');
+      action.textContent = file.phase === 'failed' ? '重试' : '×';
+      line.append(action);
+      if (file.phase === 'failed') {
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'transfer-icon-button';
+        close.dataset.action = 'close-file';
+        close.setAttribute('aria-label', '关闭文件');
+        close.textContent = '×';
+        line.append(close);
+      }
+      row.append(line);
+      if (file.receivers?.length) {
+        const details = document.createElement('details');
+        details.className = 'transfer-receivers';
+        const summary = document.createElement('summary');
+        summary.textContent = '接收详情';
+        details.append(summary);
+        for (const receiver of file.receivers) {
+          const item = document.createElement('p');
+          item.textContent = `${receiver.name} · ${receiver.complete ? '已完成' : `${receiver.progress}%`}`;
+          details.append(item);
+        }
+        row.append(details);
+      }
+      if (file.phase === 'transferring' || file.saveWarning) {
+        const hint = document.createElement('p');
+        hint.className = 'transfer-file-hint';
+        hint.textContent = file.saveWarning ?? '传输中请保持此页面打开';
+        row.append(hint);
+      }
+    }
+    stream.append(row);
+  }
+  if (!chat.messages.length) {
+    const empty = document.createElement('p');
+    empty.dataset.emptyMessages = '';
+    empty.className = 'transfer-empty';
+    empty.textContent = '还没有消息';
+    stream.append(empty);
+  }
+  if (nearBottom) stream.scrollTop = stream.scrollHeight;
+  else stream.scrollTop = previousScrollTop;
+  const latest = root.querySelector<HTMLButtonElement>('[data-action="latest"]')!;
+  latest.hidden = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+}
+
+export function renderTransferView(root: HTMLElement, view: TransferView): void {
+  root.dataset.screen = view.screen;
+  root.dataset.connection = 'disconnected';
+  if (view.screen === 'lobby') {
+    root.innerHTML = lobbyMarkup;
+    if (view.sharedRoomCode) {
+      root.querySelector('form')!.remove();
+      root.querySelector('.transfer-divider')!.remove();
+      const join = root.querySelector<HTMLButtonElement>('[data-action="create"]')!;
+      join.dataset.action = 'join-shared';
+      join.textContent = `加入 ${view.sharedRoomCode}`;
+    }
+    return;
+  }
+  if (view.screen === 'connecting' || view.screen === 'error') {
+    const messages = { full: '房间已满', expired: '房间已失效', unauthorized: '授权已过期', unavailable: '暂时无法连接，请稍后重试' };
+    root.innerHTML = `<section class="transfer-lobby transfer-state" aria-label="连接状态"><h1>TRANSFER</h1><p class="transfer-state-message" role="status"><span class="transfer-dot" aria-hidden="true"></span><span data-connection-label></span></p><button class="transfer-button transfer-primary" type="button" data-action="back"></button></section>`;
+    root.dataset.connection = view.screen === 'connecting' ? 'connecting' : 'failed';
+    root.querySelector('[data-connection-label]')!.textContent = view.screen === 'connecting' ? '连接中' : messages[view.reason];
+    root.querySelector('[data-action="back"]')!.textContent = view.screen === 'connecting' ? '取消' : view.reason === 'expired' ? '重新创建' : '返回';
+    return;
+  }
+  root.innerHTML = `<section class="transfer-chat" aria-label="房间聊天">
+    <header class="transfer-chat-bar">
+      <button class="transfer-room-code transfer-text-button" type="button" data-action="copy-code"></button>
+      <button class="transfer-text-button transfer-desktop" type="button" data-action="share">分享</button>
+      <button class="transfer-presence transfer-text-button" type="button" data-action="members" aria-haspopup="dialog"><span class="transfer-dot" aria-hidden="true"></span><span data-member-count></span></button>
+      <span class="transfer-connection-label" data-connection-label aria-live="polite"></span>
+      <div class="transfer-desktop transfer-chat-actions"><select aria-label="翻译显示语言" title="仅当前页面有效" data-language><option value="original">原文</option><option value="en">EN</option><option value="zh">中</option></select><button class="transfer-text-button" type="button" data-action="exit">退出</button></div>
+      <button class="transfer-icon-button transfer-mobile" type="button" aria-label="更多" data-action="more" aria-haspopup="dialog">···</button>
+    </header>
+    <div class="transfer-timeline"><div class="transfer-message-stream" data-message-stream role="log" aria-label="消息" aria-live="polite" tabindex="0"></div><button class="transfer-button transfer-latest" type="button" data-action="latest" hidden>回到最新 ↓</button></div>
+    <footer class="transfer-composer"><ul class="transfer-pending" data-pending-files aria-label="待发送文件"></ul><p class="transfer-notice" data-compose-notice role="status" aria-live="polite"></p><div class="transfer-input-row"><button class="transfer-icon-button" type="button" aria-label="添加附件" data-action="attach">＋</button><input class="transfer-file-input" type="file" multiple tabindex="-1" aria-label="选择文件" /><textarea aria-label="输入消息" placeholder="输入消息…" rows="1"></textarea><span data-send-slot></span></div></footer>
+  </section>`;
+  root.querySelector('[data-action="copy-code"]')!.textContent = view.roomCode;
+  root.querySelector('[data-member-count]')!.textContent = `${view.members.length}/6`;
+  root.querySelector('[data-action="members"]')!.setAttribute('aria-label', `成员，${view.members.length}/6`);
+  renderConnectionState(root, view.connection);
+  renderMessages(root, view);
+}
+
+export function createMemberDialog(chat: ChatView): HTMLDialogElement {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'transfer-dialog transfer-member-dialog';
+  dialog.setAttribute('aria-labelledby', 'transfer-member-title');
+  dialog.innerHTML = `<header><h2 id="transfer-member-title">成员</h2><button class="transfer-icon-button" type="button" aria-label="关闭成员" data-action="close-dialog">×</button></header><ul></ul>`;
+  for (const member of chat.members) {
+    const item = document.createElement('li');
+    const name = document.createElement(member.id === chat.selfId ? 'button' : 'span');
+    name.textContent = memberLabel(member, chat.members);
+    if (name instanceof HTMLButtonElement) {
+      name.className = 'transfer-text-button';
+      name.type = 'button';
+      name.dataset.action = 'edit-name';
+      name.setAttribute('aria-label', '修改我的昵称');
+    }
+    const status = document.createElement('span');
+    status.className = 'transfer-meta';
+    status.textContent = connectionLabels[member.connection];
+    item.append(name, status);
+    dialog.querySelector('ul')!.append(item);
+  }
+  return dialog;
+}

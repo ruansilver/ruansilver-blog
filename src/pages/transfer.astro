@@ -1,98 +1,12 @@
 ---
 import Base from '../layouts/Base.astro';
+import { lobbyMarkup } from '../lib/transfer/transfer-view';
 import '../styles/transfer.css';
 ---
 <Base title="Transfer" description="临时房间内的文字与文件传输工具" path="/transfer/" noindex>
-  <main class="transfer-page" id="transfer-app" data-connection="disconnected">
-    <header class="transfer-heading">
-      <div>
-        <a class="transfer-back mono" href="/">← 返回首页</a>
-        <p class="transfer-eyebrow mono">TOOLS / 文字与文件</p>
-        <h1>TRANS<span class="transfer-heading-arrow" aria-hidden="true">↗</span>FER</h1>
-        <p class="transfer-intro">把文字和文件，带到另一端。</p>
-      </div>
-      <div class="transfer-status" role="status" aria-live="polite" aria-atomic="true">
-        <span class="transfer-status-label" data-connection-label>未连接</span>
-        <p data-connection-detail>创建房间或输入房间码后加入。当前没有房间或成员身份。</p>
-      </div>
-    </header>
-
-    <noscript><p class="transfer-notice">此工具需要 JavaScript 才能交互。当前没有建立连接或发送文件。</p></noscript>
-    <div class="transfer-workspace">
-      <aside class="transfer-room" aria-label="房间与成员">
-        <section class="transfer-panel">
-          <div class="transfer-panel-heading"><h2>房间</h2><span class="mono">ROOM</span></div>
-          <p class="transfer-help">新建一个临时房间，或用已有房间码汇合。最多 6 位成员。</p>
-          <button class="transfer-button transfer-primary" type="button" data-create-room>创建房间 <span aria-hidden="true">↗</span></button>
-          <div class="transfer-divider"><span>已有房间码</span></div>
-          <form data-join-form novalidate>
-            <label for="transfer-room-code">房间码</label>
-            <input id="transfer-room-code" name="room" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Room-…" aria-describedby="transfer-code-hint" />
-            <p class="transfer-help" id="transfer-code-hint">输入字母或数字码，可带 Room- 前缀。创建时由网站分配。</p>
-            <div class="transfer-actions">
-              <button class="transfer-button" type="button" data-paste-code>粘贴房间码</button>
-              <button class="transfer-button" type="submit">加入房间 →</button>
-            </div>
-          </form>
-          <p class="transfer-notice" data-room-notice role="status" aria-live="polite" aria-atomic="true"></p>
-          <div class="transfer-room-id"><span>当前房间</span><strong class="mono">未取得</strong></div>
-          <div class="transfer-actions">
-            <button class="transfer-button" type="button" disabled>复制房间码</button>
-            <button class="transfer-button" type="button" disabled>分享链接</button>
-          </div>
-        </section>
-        <section class="transfer-panel">
-          <div class="transfer-panel-heading"><h2>成员</h2><span class="mono">— / 6</span></div>
-          <p class="transfer-empty-small">入房后显示本人昵称、临时 ID 与成员连接状态。</p>
-          <div class="transfer-actions">
-            <button class="transfer-button" type="button" disabled>修改我的昵称</button>
-            <button class="transfer-button" type="button" disabled>退出房间</button>
-          </div>
-        </section>
-      </aside>
-
-      <div class="transfer-main">
-        <section class="transfer-panel transfer-messages" aria-labelledby="transfer-messages-title">
-          <div class="transfer-panel-heading"><h2 id="transfer-messages-title">文字</h2><span class="mono">LIVE TEXT</span></div>
-          <div class="transfer-language">
-            <label for="transfer-language">接收文字显示为</label>
-            <select id="transfer-language"><option value="original">原文</option><option value="en">英文</option><option value="zh">中文</option></select>
-          </div>
-          <p class="transfer-help" data-language-notice role="status">显示收到的原文。此选择仅在当前页面有效。</p>
-          <div class="transfer-empty">
-            <span class="transfer-open-path mono" aria-hidden="true">○ ─ ─ ─ ○</span>
-            <h3>连接之后，从这里开始</h3>
-            <p>当前没有消息。入房并连通后可实时收发；离开或刷新后不保留聊天历史。</p>
-          </div>
-          <label class="transfer-label" for="transfer-message">要发送的原文</label>
-          <textarea id="transfer-message" rows="3" placeholder="可以先输入或粘贴文字，当前尚不能发送。" aria-describedby="transfer-send-hint"></textarea>
-          <div class="transfer-compose-foot"><p class="transfer-help" id="transfer-send-hint">未连接 · 草稿仅留在当前页面</p><button class="transfer-button" type="button" disabled>发送原文 ↑</button></div>
-        </section>
-        <section class="transfer-panel" aria-labelledby="transfer-files-title">
-          <div class="transfer-panel-heading"><h2 id="transfer-files-title">文件</h2><span class="mono">FILES</span></div>
-          <div class="transfer-dropzone" data-dropzone>
-            <span class="transfer-file-mark mono" aria-hidden="true">↳</span>
-            <div><label class="transfer-file-picker" for="transfer-files">选择文件</label><span class="transfer-help">，或拖到这里</span><p class="transfer-help">仅查看文件信息，尚未开始传输。</p></div>
-            <input id="transfer-files" type="file" multiple aria-label="选择文件" />
-          </div>
-          <ul class="transfer-file-list" data-file-list aria-label="待选文件"></ul>
-          <p class="transfer-help" data-file-notice role="status">选择或拖入文件查看信息；当前未连接，不能发送。</p>
-          <div class="transfer-actions transfer-files-actions"><button class="transfer-button" type="button" data-clear-files>清除选择</button><button class="transfer-button" type="button" disabled>发送文件 ↑</button></div>
-        </section>
-      </div>
-    </div>
-    <details class="transfer-capabilities">
-      <summary>此设备的文件保存能力 <span class="mono">DEVICE CAPABILITIES</span></summary>
-      <dl>
-        <div><dt>运行环境</dt><dd data-capability="context">等待检测</dd></div>
-        <div><dt>设备平台</dt><dd data-capability="platform">等待检测</dd></div>
-        <div><dt>保存位置</dt><dd data-capability="picker">等待检测</dd></div>
-        <div><dt>流式写入</dt><dd data-capability="writable">等待检测</dd></div>
-        <div><dt>私有暂存</dt><dd data-capability="opfs">等待检测</dd></div>
-      </dl>
-      <p class="transfer-help">能力检测不会申请保存权限或创建暂存。应用不设固定文件大小上限；实际可保存大小受设备、磁盘、浏览器与网络限制，GB / 20GB 传输尚未验证。移动设备切到后台可能中断。</p>
-    </details>
-    <p class="transfer-boundary">房间服务尚未就绪。当前页面可试用输入与文件选择，尚不具备房间连接、消息收发或文件传输能力。</p>
+  <main class="transfer-page" id="transfer-app" data-screen="lobby" data-connection="disconnected">
+    <Fragment set:html={lobbyMarkup} />
+    <noscript><p>请启用 JavaScript 后使用此工具。</p></noscript>
   </main>
   <script>
     import { mountTransferPage } from '../lib/transfer/transfer-controller';

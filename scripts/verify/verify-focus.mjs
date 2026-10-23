@@ -257,7 +257,11 @@ async function verifyWakeLockStateMachine() {
 
 async function verifySourceContracts() {
   await Promise.all([
-    assert.rejects(access(join(DIST, '_routes.json')), { code: 'ENOENT' }),
+    readFile(join(DIST, '_routes.json'), 'utf8').then((source) => {
+      assert.deepEqual(JSON.parse(source), {
+        version: 1, include: ['/api/transfer', '/api/transfer/*'], exclude: [],
+      }, 'Functions 必须仅覆盖 Transfer API，Focus 保持静态');
+    }),
     assert.rejects(access(join(DIST, '_worker.js')), { code: 'ENOENT' }),
   ]);
 
