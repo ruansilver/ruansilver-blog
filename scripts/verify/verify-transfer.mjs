@@ -29,7 +29,8 @@ function moduleUrl(source) { return 'data:text/javascript;base64,' + Buffer.from
 const connectionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/connection-view.ts', 'utf8')));
 const viewModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-view.ts', 'utf8')).replace("'./connection-view'", JSON.stringify(connectionModule)));
 const roomCodeModule = moduleUrl(await readFile('src/lib/transfer/room-code.mjs', 'utf8'));
-const sessionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/room-session.ts', 'utf8')).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)));
+const signalModule = moduleUrl(await readFile('src/lib/transfer/rtc-signal.mjs', 'utf8'));
+const sessionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/room-session.ts', 'utf8')).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replaceAll("'./rtc-signal.mjs'", JSON.stringify(signalModule)));
 const controllerModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-controller.ts', 'utf8')).replace("'./transfer-view'", JSON.stringify(viewModule)).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replace("'./room-session'", JSON.stringify(sessionModule)));
 const chatFixture = {
   screen: 'chat', roomCode: 'Room-000000583921', selfId: 'self-01', connection: 'connected',

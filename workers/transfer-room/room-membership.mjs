@@ -2,6 +2,7 @@ import { verifyAccess, failureResponse } from '../../server/transfer/access.mjs'
 import { jsonResponse } from '../../server/transfer/http-response.mjs';
 import { hasEmptyRequestBody } from '../../server/transfer/request-body.mjs';
 import { generateRoomCode, normalizeRoomCode } from '../../server/transfer/room-code.mjs';
+import { RTC_SIGNAL_MAX_BYTES, isMemberId, readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
 const PENDING_TIMEOUT_MS = 5000;
 const EMPTY_ROOM_TIMEOUT_MS = 120000;
@@ -179,7 +180,23 @@ export class RoomMembership {
     const room = await this.reconcile();
     const state = socket.deserializeAttachment();
     if (!room || socket.readyState !== WebSocket.OPEN || state.phase === 'left') return;
-    if (typeof message !== 'string' || new TextEncoder().encode(message).byteLength > 1024) {
+    const sizeBytes = typeof message === 'string' ? new TextEncoder().encode(message).byteLength : Infinity;
+    if (sizeBytes > (state.phase === 'joined' ? RTC_SIGNAL_MAX_BYTES : 1024)) {
+      this.close(socket, 'invalid-message');
+      return this.release(socket);
+    }
+    let data;
+    try { data = JSON.parse(message); } catch {
+      this.close(socket, 'invalid-message');
+      return this.release(socket);
+    }
+    if (state.phase === 'joined' && data?.type === 'rtc-signal') {
+      await this.forwardSignal(socket, state, data, sizeBytes);
+      const current = await this.reconcile();
+      if (current) await this.schedule(current);
+      return;
+    }
+    if (sizeBytes > 1024) {
       this.close(socket, 'invalid-message');
       return this.release(socket);
     }
@@ -190,11 +207,6 @@ export class RoomMembership {
       return this.release(socket);
     }
     socket.serializeAttachment(state);
-    let data;
-    try { data = JSON.parse(message); } catch {
-      this.close(socket, 'invalid-message');
-      return this.release(socket);
-    }
     const validKeys = (keys) => data && typeof data === 'object' && !Array.isArray(data) &&
       Object.keys(data).every((key) => keys.includes(key));
     if (state.phase === 'pending') {
@@ -240,11 +252,44 @@ export class RoomMembership {
     } else if (validKeys(['type']) && data.type === 'join') {
       this.send(socket, { type: 'error', error: 'already-joined' });
     } else {
-      // Identity selectors and chat/file/signalling payloads have no authority.
+      // Identity selectors and chat/file payloads have no authority.
       this.send(socket, { type: 'error', error: 'unsupported-message' });
     }
     const current = await this.reconcile();
     if (current) await this.schedule(current);
+  }
+
+  forwardSignal(socket, state, data, sizeBytes) {
+    // Only counters survive hibernation; SDP/ICE is never attached or stored.
+    const now = Date.now();
+    const budget = state.signalBudget ?? {};
+    for (const [key, durationMs] of [['second', 1000], ['minute', 60000]]) {
+      if (!budget[key] || now - budget[key].atMs >= durationMs) budget[key] = { atMs: now, count: 0, bytes: 0 };
+      budget[key].count++;
+      budget[key].bytes += sizeBytes;
+    }
+    socket.serializeAttachment({ ...state, signalBudget: budget });
+    if (budget.second.count > 64 || budget.second.bytes > 256 * 1024
+      || budget.minute.count > 256 || budget.minute.bytes > 1024 * 1024) {
+      this.close(socket, 'signal-rate-limited');
+      return this.release(socket);
+    }
+    const signal = readRtcSignal(data, 'targetMemberId');
+    const targetMemberId = isMemberId(data.targetMemberId) ? data.targetMemberId : null;
+    const error = (reason) => {
+      if (!this.send(socket, { type: 'rtc-signal-error', targetMemberId, error: reason })) this.broadcastMembers();
+    };
+    if (!signal) { error('invalid-signal'); return; }
+    const target = this.members().find((peer) => peer !== socket
+      && peer.deserializeAttachment().memberId === signal.targetMemberId);
+    if (!target) { error('target-unavailable'); return; }
+    const { targetMemberId: _, ...payload } = signal;
+    if (!this.send(target, { type: 'rtc-signal', fromMemberId: state.memberId, ...payload })) {
+      error('target-unavailable');
+      // send() already marks the failed target left; reconcile alone cannot
+      // discover that transition and would leave survivors with a stale list.
+      this.broadcastMembers();
+    }
   }
 
   async release(socket) {

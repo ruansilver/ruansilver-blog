@@ -1,6 +1,6 @@
 # Transfer 受鉴权网关
 
-S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025页面接通创建、凭码/分享加入、权威名单和退出；S026接通本人改名并补齐本地六人/生命周期浏览器验收。没有RTC、文字、文件或resume能力，已入房仍显示等待成员/等待连通。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
+S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025页面接通创建、凭码/分享加入、权威名单和退出；S026接通本人改名并补齐本地六人/生命周期浏览器验收。S027新增受鉴权同房定向RTC信令及专用客户端操作；尚无产品RTC/DataChannel、文字、文件或resume能力，已入房仍显示等待成员/等待连通。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
@@ -20,6 +20,7 @@ npm run build
 npm run verify:transfer-gateway
 npm run verify:transfer-rooms
 npm run verify:transfer-room-browser
+npm run verify:transfer-signaling
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
@@ -54,7 +55,7 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 | --- | --- |
 | POST /api/transfer/rooms | 不带body/query；服务端分配Room-十二位数字，201仅返回roomCode。私有allocator最多六次碰撞重试；客户端不能指定创建码 |
 | GET /api/transfer/rooms/<code>/ws | 受保护WS；前缀大小写不敏感、可只用十二位数字，规范输出Room-；不存在/失效410，非WS426 |
-| join-required → {type:"join"} | 握手后仅pending，不是成员；5秒内首包join，最多12个pending，首包/后续帧均≤1024字节 |
+| join-required → {type:"join"} | 握手后仅pending，不是成员；5秒内首包join，最多12个pending，首包和成员控制帧≤1024字节；joined专用RTC信令例外见下文 |
 | join-accepted | roomCode、服务端memberId/displayName、含自身的members；每个成员有memberId/displayName/label，最多六个socket会话，同Access主体多标签各占一位 |
 | peer-list | 权威全量members快照；入房/改名/退出时发送，重名label附当前成员互异的ID短后缀 |
 | rename | 只接受type/displayName，NFC规范化、去首尾空白、1～24个Unicode码点，拒绝控制/格式字符。显示名作为文本数据，消费者必须textContent渲染 |
@@ -66,7 +67,7 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 逻辑namespace名字：room-allocator和room:<Room-十二位数字>；均属于已有TRANSFER_ROOM绑定，不是新Worker/DO class或迁移。内部/internal/transfer/rooms/<code>只由allocator经私有绑定调用，公网Worker/gateway不暴露初始化入口，两端仍复验原JWT。
 
-限控：allocator持久固定60秒窗口，总60次、每主体6次创建；主体仅存SHA-256摘要计数，窗口到期deleteAll，主体数受总计数限制。房间握手每主体10秒30次、最多64临时主体桶（内存，休眠后可重置）；每socket每秒10帧，pending总量12。它们是本地服务端防护，不能冒充Cloudflare预算/账户额度或全云接入验收。
+限控：allocator持久固定60秒窗口，总60次、每主体6次创建；主体仅存SHA-256摘要计数，窗口到期deleteAll，主体数受总计数限制。房间握手每主体10秒30次、最多64临时主体桶（内存，休眠后可重置）；每socket成员控制每秒10帧，pending总量12；joined信令独立计量见下文。它们是本地服务端防护，不能冒充Cloudflare预算/账户额度或全云接入验收。
 
 生命周期：新建且未join房间120秒清理；首次join后不受旧空房TTL影响，也不按聊天静默失效。成员有效期取JWT exp和入房握手后一小时的较早值，消息与Alarm均检查。基础关闭即释放，末人退出关闭pending、deleteAlarm/deleteAll；S007仍须实现resume哈希/保留位/轮换与旧socket竞态，当前不承诺长时续接。元数据仅room marker、创建额度及活socket附件；不存JWT/邮箱/正文/文件/译文。Alarm可能延迟，路径读取也校验到期；选用Hibernation API不等于已强制观测生产休眠。
 
@@ -87,8 +88,24 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 ## 本人改名与完整本地浏览器验收（S026）
 
-room-session只暴露dispose/rename专用操作，rename仅发送type/displayName。同一会话至多一个待确认改名，页面禁用本次表单，服务peer-list中本人的NFC/trim后名字与请求目标一致才结束编辑；invalid-display-name只在表单反馈。提交前取消/Esc不发送请求并恢复焦点，关闭弹窗后的旧异步结果不能删除后来打开的编辑表单。名单继续采用textContent和memberId局部更新，不清理草稿、附件或菜单。
+S026时room-session只暴露dispose/rename专用操作；S027增加下述信令操作，rename仅发送type/displayName。同一会话至多一个待确认改名，页面禁用本次表单，服务peer-list中本人的NFC/trim后名字与请求目标一致才结束编辑；invalid-display-name只在表单反馈。提交前取消/Esc不发送请求并恢复焦点，关闭弹窗后的旧异步结果不能删除后来打开的编辑表单。名单继续采用textContent和memberId局部更新，不清理草稿、附件或菜单。
 
 改名等待5秒。现有契约没有请求编号，超时后仍接收权威名单，但本会话不再发送改名，提示重新入房后重试，防止迟到错误误结算下一命令。断线诊断/取消/卸载会清除改名计时器并结算等待。此处不增加resume、自动重连或新WS字段。
 
 verify:transfer-room-browser保留原11组产品检查，增加六个独立BrowserContext的一致名单、并发第七人拒绝/最后空位争抢、跨房/同名/Unicode/字面HTML、真实复制和受限手工回退，以及实际Astro软导航后名额释放。原生WebSocket的迟到101由隔离回环原始HTTP代理暂缓实际Pages响应，确认浏览器仍为CONNECTING后取消/导航；真实201、join ack和改名超时/异常使用明确标注的网络控制。pagehide/pageshow是合成生命周期事件，与实际软导航证据分开。随后仍跑原16组服务端回归；具体通过数量与证据在版本S026资料，不把本地结果当作云端、真机、RTC或强制休眠验证。
+
+
+## 定向RTC信令（S027）
+
+仅已有joined socket可发送`rtc-signal`。入站精确字段为`type`、`targetMemberId`及以下两者之一；不接受来源/房码/正文/文件/ACK/进度/取消等额外字段。目标限定本DO内仍有效的其他joined成员；来源只取当前socket附件的memberId。转发只带`type:rtc-signal`、`fromMemberId`与原负载；只送目标，不广播、不缓存、不补发。
+
+- `description:{type:"offer"|"answer",sdp:string}`：UTF-8最多16KiB，SDP为v=0、可打印行且恰好一个application数据通道m段，不接受音视频段。这里只验证有界的数据通道信令形状；最终SDP语义仍由RTCPeerConnection验证。
+- `candidate:RTCIceCandidateInit|null`：精确candidate/sdpMid/sdpMLineIndex/usernameFragment字段；candidate字符串最多2048字节、单行ICE形状，mid/ufrag最多256个ASCII字符，index为0～65535整数。null/空candidate允许结束候选；可选mid/index未给时最终由RTC层判断合法性，不把封闭字段形状视为addIceCandidate必然成功。
+
+入帧先以24KiB绝对上限拒绝再解析；成员控制仍最多1024字节/每秒10帧。每socket信令独立固定窗口：每秒64帧和256KiB、每60秒256帧和1MiB；非法信令尝试也计数。超限1008/signal-rate-limited关闭并释放，二进制或绝对过大1008/invalid-message；保留pending/lease/Alarm规则，不因信令续租。有限计数写附件供重建，SDP/ICE不写附件、storage或日志。固定窗口边界允许相邻窗口突发；这些是应用本地防护，不是云账户预算。
+
+`rtc-signal-error`只返回`targetMemberId`（合法UUID或null）和`error:invalid-signal|target-unavailable`，不回显负载，也不提供跨房身份信息。自身/未知/跨房/离开/过期目标统一unavailable。目标send失败撤销目标并向幸存者广播名单，源不因目标故障被移除；错误回包自身失败也撤销该连接并刷新名单。没有送达回执或服务端重试。
+
+共享验证唯一实现为`src/lib/transfer/rtc-signal.mjs`，供DO与浏览器复用；没有Node/Cloudflare依赖。RoomSession增加`sendSignal(targetMemberId,payload):boolean`及可选signal/signalFailed回调。发送前检查当前权威名单、会话和有界WS发送队列（bufferedAmount大于256KiB则拒绝），boolean仅表示本地已交给WS。收到已离开/自身/非法来源信令忽略，dispose撤销监听/名单；不自动重连。专属信令错误和普通unsupported-message不会结算改名，invalid-display-name才影响该操作。controller/view本步不调用信令或宣称connected，文字/附件发送仍不可用。
+
+`verify:transfer-signaling`复用真实JWT/JWKS→Pages→DO，附带原房间回归；真实Chrome五条RTCPeerConnection仅产生SDP/ICE并计量字节/突发，原生WS通过生产RoomSession进行信令。边界扩大SDP、强制send失败/附件重建/分钟预算、合成迟到MessageEvent分别标为夹具；无产品DataChannel/公网/强制生产休眠结论。精确测量/验证记录归版本S027证据。后续RTC消费者须捕获SDP/ICE处理错误、处理协商碰撞与候选先后，并将新连接资源接入既有清理责任。

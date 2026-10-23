@@ -1,10 +1,18 @@
 import { normalizeRoomCode } from './room-code.mjs';
+import { RTC_SIGNAL_MAX_BYTES, isMemberId, isRtcSignalPayload, readRtcSignal } from './rtc-signal.mjs';
 
 export type RoomFailure = 'full' | 'expired' | 'unauthorized' | 'unavailable';
 export interface RoomMember { memberId: string; displayName: string; }
 export interface JoinedRoom { roomCode: string; memberId: string; members: RoomMember[]; }
 export type RenameResult = 'accepted' | 'invalid-display-name' | 'timeout' | 'unavailable';
-export interface RoomSession { dispose: () => void; rename: (displayName: string) => Promise<RenameResult>; }
+export type RtcSignalPayload = { description: { type: 'offer' | 'answer'; sdp: string } }
+  | { candidate: RTCIceCandidateInit | null };
+export type RtcSignalError = { targetMemberId: string | null; error: 'invalid-signal' | 'target-unavailable' };
+export interface RoomSession {
+  dispose: () => void;
+  rename: (displayName: string) => Promise<RenameResult>;
+  sendSignal: (targetMemberId: string, payload: RtcSignalPayload) => boolean;
+}
 
 function readMembers(value: unknown): RoomMember[] | null {
   if (!Array.isArray(value) || !value.length || value.length > 6) return null;
@@ -23,11 +31,14 @@ export function createRoomSession(callbacks: {
   joined: (room: JoinedRoom) => void;
   members: (members: RoomMember[]) => void;
   failed: (reason: RoomFailure) => void;
+  signal?: (signal: RtcSignalPayload & { fromMemberId: string }) => void;
+  signalFailed?: (error: RtcSignalError) => void;
 }, inputRoomCode?: string): RoomSession {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let socket: WebSocket | null = null;
   let selfId: string | null = null;
+  let memberIds = new Set<string>();
   let diagnosing = false;
   let joinSent = false;
   let renameTimedOut = false;
@@ -53,9 +64,18 @@ export function createRoomSession(callbacks: {
       catch { finishRename('unavailable'); }
     });
   }
+  function sendSignal(targetMemberId: string, payload: RtcSignalPayload): boolean {
+    if (signal.aborted || diagnosing || !selfId || targetMemberId === selfId || !memberIds.has(targetMemberId)
+      || !isMemberId(targetMemberId) || !isRtcSignalPayload(payload) || socket?.readyState !== WebSocket.OPEN) return false;
+    const frame = JSON.stringify({ type: 'rtc-signal', targetMemberId, ...payload });
+    // Bound the native WS queue as well as each individual frame. No retry queue.
+    if (new TextEncoder().encode(frame).byteLength > RTC_SIGNAL_MAX_BYTES || socket.bufferedAmount > 256 * 1024) return false;
+    try { socket.send(frame); return true; } catch { return false; }
+  }
   function dispose(): void {
     if (signal.aborted) return;
     lifetime.abort();
+    memberIds.clear();
     finishRename('unavailable');
     if (timeout !== null) clearTimeout(timeout);
     timeout = null;
@@ -124,19 +144,27 @@ export function createRoomSession(callbacks: {
             if (data.roomCode !== roomCode || typeof data.memberId !== 'string'
               || !members?.some(({ memberId }) => memberId === data.memberId)) return fail('unavailable');
             selfId = data.memberId;
+            memberIds = new Set(members.map(({ memberId }) => memberId));
             if (timeout !== null) clearTimeout(timeout);
             timeout = null;
             callbacks.joined({ roomCode: roomCode!, memberId: selfId!, members });
           } else if (data.type === 'peer-list' && selfId) {
             const members = readMembers(data.members);
             if (!members?.some(({ memberId }) => memberId === selfId)) return fail('unavailable');
+            memberIds = new Set(members.map(({ memberId }) => memberId));
             callbacks.members(members);
             if (pendingRename && members.find(({ memberId }) => memberId === selfId)?.displayName === pendingRename.name) {
               finishRename('accepted');
             }
+          } else if (data.type === 'rtc-signal' && selfId) {
+            const received = readRtcSignal(data, 'fromMemberId');
+            if (received && received.fromMemberId !== selfId && memberIds.has(received.fromMemberId)) callbacks.signal?.(received);
+          } else if (data.type === 'rtc-signal-error' && selfId) {
+            if ((data.targetMemberId === null || isMemberId(data.targetMemberId))
+              && ['invalid-signal', 'target-unavailable'].includes(data.error)) callbacks.signalFailed?.(data);
           } else if (data.type === 'error') {
             if (data.error === 'room-full') fail('full');
-            else finishRename(data.error === 'invalid-display-name' ? 'invalid-display-name' : 'unavailable');
+            else if (data.error === 'invalid-display-name') finishRename('invalid-display-name');
           }
         } catch { fail('unavailable'); }
       }, { signal });
@@ -150,5 +178,5 @@ export function createRoomSession(callbacks: {
     } catch { fail('unavailable'); }
   }
   queueMicrotask(() => { if (!signal.aborted) void start(); });
-  return { dispose, rename };
+  return { dispose, rename, sendSignal };
 }
