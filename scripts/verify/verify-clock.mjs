@@ -379,6 +379,7 @@ async function verifyDesktop(browser) {
   assert.ok(state.secondsOpacity > 0.8);
   assert.equal(state.progressPlayState, 'running');
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'clock-settings-button');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-immersive-cursor]')).opacity === '0');
   assert.equal(await page.locator('[data-immersive-cursor]').evaluate((element) => getComputedStyle(element).opacity), '0');
   const secondsBefore = state.seconds;
   await page.waitForTimeout(1100);
@@ -390,6 +391,152 @@ async function verifyDesktop(browser) {
   assert.deepEqual(errors, []);
   await context.close();
   pass('桌面 Clock：时间 / CSS 秒线 / 控件淡出 / 设置焦点陷阱 / 动画冻结');
+}
+
+async function verifyOverlayRestoration(browser) {
+  const focusPreferences = {
+    durationMinutes: 45, presetMinutes: [15, 25, 45, 60], sound: 'soft-gong',
+    soundEnabled: true, volume: 0.35, showSeconds: true, autoHideControls: true,
+    breathingEnabled: false, solidBackground: false, customCursor: true,
+    textTone: 'auto', overlayPercent: 47, wakeLock: false,
+  };
+  const storedPreferences = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? 'null'));
+  const openSettings = async (page) => {
+    await page.waitForFunction(() => document.getElementById('clock-app')?.dataset.controllerReady === 'true');
+    await page.waitForFunction(() => {
+      const image = document.querySelector('.clock-background img');
+      return image?.complete && image.naturalWidth > 0;
+    });
+    await page.getByRole('button', { name: '打开 Clock 设置' }).click();
+  };
+  const verifyOverlay = async (page, percent, label) => {
+    const observed = await page.locator('#clock-app').evaluate((app) => ({
+      imageBackground: app.classList.contains('has-background-image') && !app.classList.contains('is-solid'),
+      label: app.querySelector('[data-immersive-overlay-output]').value,
+      slider: Number(app.querySelector('[data-immersive-overlay]').value),
+      automatic: app.querySelector('[data-immersive-overlay-auto]').disabled,
+      overlays: ['time', 'micro'].map((prefix) => ({
+        actual: Number(getComputedStyle(app).getPropertyValue(`--clock-${prefix}-overlay`)),
+        automatic: Number(app.dataset[`auto${prefix === 'time' ? 'Time' : 'Micro'}Overlay`]),
+      })),
+    }));
+    const expectedPercent = percent ?? Math.round(Math.max(...observed.overlays.map((overlay) => overlay.automatic)) * 100);
+    console.log(JSON.stringify({ scenario: label, expectedPercent, ...observed }));
+    assert.equal(observed.imageBackground, true, '必须在实际图片背景上验证 CSS 比例');
+    assert.equal(observed.label, `${expectedPercent}%`, label);
+    assert.equal(observed.slider, expectedPercent, label);
+    assert.equal(observed.automatic, percent === null, '手工 0 与自动 null 必须区分');
+    for (const overlay of observed.overlays) {
+      approximately(overlay.actual, percent === null ? overlay.automatic : percent / 100, 0.000001, label);
+    }
+  };
+
+  const scenarios = [
+    { name: '访客恢复30%', percent: 30, administratorPercent: 60 },
+    { name: '访客恢复0%', percent: 0, administratorPercent: 30 },
+    { name: '访客恢复60%', percent: 60, administratorPercent: 30 },
+    { name: '访客自动覆盖管理员手工', percent: null, administratorPercent: 30 },
+    ...[0, 30, 60].map((percent) => ({ name: `管理员手工${percent}%`, percent, administratorPercent: percent, defaultsOnly: true })),
+    { name: '管理员自动', percent: null, defaultsOnly: true },
+  ];
+  for (const scenario of scenarios) {
+    const context = await browser.newContext({ reducedMotion: 'reduce' });
+    try {
+      const page = await context.newPage();
+      const errors = [];
+      collectPageErrors(page, errors);
+      // Simulate CMS defaults at the controller's HTML boundary; never rewrite tracked configuration.
+      if (scenario.administratorPercent !== undefined) {
+        await page.route(`${BASE_URL}/clock/`, async (route) => route.fulfill({
+          contentType: 'text/html; charset=utf-8',
+          body: (await readFile(join(DIST, 'clock/index.html'), 'utf8'))
+            .replace(/data-default-overlay-mode="[^"]*"/, 'data-default-overlay-mode="manual"')
+            .replace(/data-default-overlay-percent="[^"]*"/, `data-default-overlay-percent="${scenario.administratorPercent}"`),
+        }));
+      }
+      await page.goto(BASE_URL);
+      const initialStored = scenario.defaultsOnly ? null : { version: 1, clock: { overlayPercent: scenario.percent }, focus: focusPreferences };
+      await page.evaluate((preferences) => {
+        if (preferences) localStorage.setItem('rs-focus-prefs', JSON.stringify(preferences));
+      }, initialStored);
+      await page.goto(`${BASE_URL}/clock/`);
+      await openSettings(page);
+      await verifyOverlay(page, scenario.percent, scenario.name);
+      assert.deepEqual(await storedPreferences(page), initialStored, '仅挂载不能固化管理员默认或迁移存储');
+      await page.reload();
+      await openSettings(page);
+      await verifyOverlay(page, scenario.percent, `${scenario.name}刷新`);
+
+      if (scenario.name === '访客恢复30%') {
+        for (const percent of [0, 30, 60]) {
+          await page.getByRole('slider', { name: '局部蒙层' }).fill(String(percent));
+          await verifyOverlay(page, percent, `拖动${percent}%`);
+          const stored = await storedPreferences(page);
+          assert.equal(stored.version, 1);
+          assert.equal(stored.clock.overlayPercent, percent, '存储继续使用百分数');
+          assert.deepEqual(stored.focus, focusPreferences);
+          await page.reload();
+          await openSettings(page);
+          await verifyOverlay(page, percent, `拖动${percent}%后刷新`);
+        }
+        await page.getByRole('button', { name: '恢复自动蒙层' }).click();
+        assert.equal((await storedPreferences(page)).clock.overlayPercent, null);
+        await verifyOverlay(page, null, '恢复自动');
+        await page.reload();
+        await openSettings(page);
+        await verifyOverlay(page, null, '自动刷新');
+        await page.getByRole('slider', { name: '局部蒙层' }).fill('30');
+        await page.getByRole('checkbox', { name: '纯色背景' }).check();
+        assert.deepEqual(await page.locator('#clock-app').evaluate((app) => ['time', 'micro'].map((prefix) => Number(getComputedStyle(app).getPropertyValue(`--clock-${prefix}-overlay`)))), [0, 0]);
+        await page.getByRole('checkbox', { name: '纯色背景' }).uncheck();
+        await verifyOverlay(page, 30, '从纯色返回图片');
+        await page.getByRole('button', { name: '完成', exact: true }).click();
+        const defaultBackgroundSrc = await page.locator('[data-background-layer="front"]').evaluate((image) => image.currentSrc);
+        await page.getByRole('button', { name: '切换 Clock 背景' }).click();
+        await page.waitForFunction(() => document.querySelectorAll('[data-gallery-id]').length > 0);
+        await page.locator('[data-gallery-id][aria-pressed="false"]').first().click();
+        await page.waitForFunction((previousSrc) => {
+          const image = document.querySelector('[data-background-layer="front"]');
+          return image?.complete && image.naturalWidth > 0 && image.currentSrc !== previousSrc;
+        }, defaultBackgroundSrc);
+        assert.notEqual(await page.evaluate(() => localStorage.getItem('rs-bg-clock')), null, '切换后必须先保存非默认背景');
+        await page.getByRole('button', { name: '恢复默认', exact: true }).click();
+        await page.waitForFunction((expectedSrc) => {
+          const image = document.querySelector('[data-background-layer="front"]');
+          return image?.complete && image.naturalWidth > 0 && image.currentSrc === expectedSrc;
+        }, defaultBackgroundSrc);
+        assert.equal(await page.evaluate(() => localStorage.getItem('rs-bg-clock')), null);
+        await page.keyboard.press('Escape');
+        await openSettings(page);
+        await verifyOverlay(page, 30, '恢复默认背景保留手工蒙层');
+        await page.getByRole('button', { name: '完成', exact: true }).click();
+        await page.evaluate(() => { window.__clockOverlayOldApp = document.getElementById('clock-app'); });
+        await page.getByRole('link', { name: '返回首页', exact: true }).click();
+        await page.waitForURL(`${BASE_URL}/`);
+        await page.locator('a.tool-tag[href="/clock/"]').click();
+        await page.waitForURL(`${BASE_URL}/clock/`);
+        await openSettings(page);
+        assert.equal(await page.evaluate(() => window.__clockOverlayOldApp?.dataset.controllerReady), undefined, '软导航必须卸载旧控制器');
+        assert.equal(await page.evaluate(() => Boolean(window.__clockOverlayOldApp)), true, '必须是保留同一 document 的软导航');
+        await verifyOverlay(page, 30, '软导航重挂');
+        assert.deepEqual((await storedPreferences(page)).focus, focusPreferences);
+        await page.screenshot({ path: join(OUTPUT, 'clock-overlay-restored.png') });
+        await page.goto(`${BASE_URL}/focus/`);
+        await page.waitForFunction(() => document.getElementById('focus-app')?.dataset.controllerReady === 'true');
+        await page.getByRole('button', { name: '打开 Focus 设置' }).click();
+        assert.equal(await page.locator('[data-immersive-overlay-output]').textContent(), '47%');
+        assert.deepEqual(await page.locator('#focus-app').evaluate((app) => ['time', 'micro'].map((prefix) => Number(getComputedStyle(app).getPropertyValue(`--focus-${prefix}-overlay`)))), [0.47, 0.47]);
+        assert.deepEqual((await storedPreferences(page)).focus, focusPreferences);
+      } else if (scenario.defaultsOnly) {
+        await page.getByRole('slider', { name: '局部蒙层' }).fill('30');
+        assert.equal((await storedPreferences(page)).focus, undefined, 'Clock 操作不创建 Focus 偏好域');
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+  pass('Clock 蒙层：管理员 / 访客 0、30、60、自动 / CSS 比例 / 刷新 / 软导航 / Focus 隔离');
 }
 
 async function verifyReducedMotion(browser) {
@@ -588,6 +735,7 @@ async function verifyBrowser() {
       server.listen(PORT, HOST, resolve);
     });
     browser = await launchBrowser();
+    await verifyOverlayRestoration(browser);
     await verifyDesktop(browser);
     await verifyReducedMotion(browser);
     await verifyMobile(browser);

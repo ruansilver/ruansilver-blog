@@ -97,7 +97,7 @@ export function mountClockPage(): Cleanup | null {
   let solidBackground = preferences.clock.solidBackground;
   let customCursor = preferences.clock.customCursor;
   let selectedTone: 'auto' | ReadabilityTone = preferences.clock.textTone;
-  let manualOverlay: number | null = preferences.clock.overlayPercent;
+  let manualOverlayOpacity: number | null = preferences.clock.overlayPercent === null ? null : preferences.clock.overlayPercent / 100;
   let settingsOpen = false;
   let minuteTimer: ReturnType<typeof setTimeout> | null = null;
   let secondTimer: ReturnType<typeof setTimeout> | null = null;
@@ -162,7 +162,7 @@ export function mountClockPage(): Cleanup | null {
     for (const prefix of ['time', 'micro'] as const) {
       const automatic = automaticDecision(prefix);
       const tone = selectedTone === 'auto' ? (imageBackground ? automatic.tone : themeTone) : selectedTone;
-      const overlay = imageBackground ? (manualOverlay ?? automatic.overlay) : 0;
+      const overlay = imageBackground ? (manualOverlayOpacity ?? automatic.overlay) : 0;
       app.style.setProperty(`--clock-${prefix}-color`, tone === 'light' ? LIGHT_TEXT_COLOR : DARK_TEXT_COLOR);
       app.style.setProperty(`--clock-${prefix}-overlay-rgb`, tone === 'light' ? '0 0 0' : '255 255 255');
       app.style.setProperty(`--clock-${prefix}-overlay`, String(overlay));
@@ -173,10 +173,10 @@ export function mountClockPage(): Cleanup | null {
 
   function syncOverlayControl(): void {
     const automatic = Math.round(Math.max(automaticDecision('time').overlay, automaticDecision('micro').overlay) * 100);
-    const percent = manualOverlay === null ? automatic : Math.round(manualOverlay * 100);
+    const percent = manualOverlayOpacity === null ? automatic : Math.round(manualOverlayOpacity * 100);
     if (overlayRange) overlayRange.value = String(percent);
     if (overlayOutput) overlayOutput.value = `${percent}%`;
-    if (overlayAutoButton) overlayAutoButton.disabled = manualOverlay === null;
+    if (overlayAutoButton) overlayAutoButton.disabled = manualOverlayOpacity === null;
   }
 
   function updateThemeButton(): void {
@@ -306,8 +306,8 @@ export function mountClockPage(): Cleanup | null {
   solidBackgroundToggle?.addEventListener('change', () => { solidBackground = solidBackgroundToggle.checked; app.classList.toggle('is-solid', solidBackground); persist({ solidBackground }); applyReadability(); }, { signal: abortController.signal });
   customCursorToggle?.addEventListener('change', () => { customCursor = customCursorToggle.checked; immersiveCursor.setEnabled(customCursor); persist({ customCursor }); }, { signal: abortController.signal });
   toneSelect?.addEventListener('change', () => { selectedTone = toneSelect.value === 'light' || toneSelect.value === 'dark' ? toneSelect.value : 'auto'; persist({ textTone: selectedTone }); applyReadability(); }, { signal: abortController.signal });
-  overlayRange?.addEventListener('input', () => { manualOverlay = Math.min(MAX_LOCAL_OVERLAY, Math.max(0, Number(overlayRange.value) / 100)); persist({ overlayPercent: Math.round(manualOverlay * 100) }); syncOverlayControl(); applyReadability(); }, { signal: abortController.signal });
-  overlayAutoButton?.addEventListener('click', () => { manualOverlay = null; persist({ overlayPercent: null }); syncOverlayControl(); applyReadability(); }, { signal: abortController.signal });
+  overlayRange?.addEventListener('input', () => { manualOverlayOpacity = Math.min(MAX_LOCAL_OVERLAY, Math.max(0, Number(overlayRange.value) / 100)); persist({ overlayPercent: Math.round(manualOverlayOpacity * 100) }); syncOverlayControl(); applyReadability(); }, { signal: abortController.signal });
+  overlayAutoButton?.addEventListener('click', () => { manualOverlayOpacity = null; persist({ overlayPercent: null }); syncOverlayControl(); applyReadability(); }, { signal: abortController.signal });
   wakeToggle?.addEventListener('change', () => { wakeLock.setDesired(wakeToggle.checked); persist({ wakeLock: wakeToggle.checked }); }, { signal: abortController.signal });
 
   const teardown = (): void => { abortController.abort(); clearTimer(minuteTimer); clearTimer(secondTimer); clearTimer(idleTimer); galleryCleanup?.(); galleryCleanup = null; document.documentElement.classList.remove('rs-page-hidden', 'rs-lock'); void wakeLock.destroy(); delete app.dataset.controllerReady; };
