@@ -1,0 +1,382 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { generateKeyPair, exportJWK, SignJWT } from 'jose';
+import WebSocket from 'ws';
+import { RoomMembership } from '../../workers/transfer-room/room-membership.mjs';
+import { hasEmptyRequestBody } from '../../server/transfer/request-body.mjs';
+import { generateRoomCode, normalizeRoomCode } from '../../server/transfer/room-code.mjs';
+
+const out = path.resolve('output/s023-rooms');
+await mkdir(out, { recursive: true });
+const results = [];
+const processes = [];
+const sockets = new Set();
+const report = { results, cloud: { status: 'not-verified', reason: 'Local suite does not exercise Cloudflare Access or a cloud deployment.' } };
+const event = (target, name, timeout = 10000) => once(target, name, { signal: AbortSignal.timeout(timeout) }).catch(() => { throw new Error(`Timed out awaiting ${name}; readyState=${target.readyState}; releaseStage=${report.releaseStage}`); });
+const check = async (name, work) => {
+  await work();
+  results.push({ name, passed: true });
+  console.log(`PASS ${name}`);
+};
+const keys = await generateKeyPair('RS256', { extractable: true });
+const other = await generateKeyPair('RS256');
+const jwk = { ...await exportJWK(keys.publicKey), kid: 's023-fixture', alg: 'RS256', use: 'sig' };
+let jwksStatus = 200;
+let jwksBody = { keys: [jwk] };
+const jwks = createServer((request, response) => {
+  response.writeHead(jwksStatus, { 'content-type': 'application/json' });
+  response.end(JSON.stringify(jwksBody));
+});
+await new Promise((resolve) => jwks.listen(0, '127.0.0.1', resolve));
+const issuer = `http://127.0.0.1:${jwks.address().port}`;
+const env = { ACCESS_ISSUER: issuer, ACCESS_AUD: 's023-isolated-fixture' };
+const signed = (claims = {}, options = {}) => new SignJWT({
+  iss: issuer, aud: env.ACCESS_AUD, sub: 'fixture-a', exp: Math.floor(Date.now() / 1000) + 300, ...claims,
+}).setProtectedHeader({ alg: 'RS256', kid: 's023-fixture', ...options.header }).sign(options.key ?? keys.privateKey);
+const freePort = async () => {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+};
+function start(name, args) {
+  const child = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', ...args], {
+    detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', BROWSER: 'none' }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  child.stdout.on('data', (data) => { log += data; });
+  child.stderr.on('data', (data) => { log += data; });
+  processes.push({ child, name, log: () => log });
+  return child;
+}
+async function ready(url, child) {
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`Runtime exited before ready (${child.exitCode})`);
+    try { await fetch(url, { signal: AbortSignal.timeout(1000) }); return; } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error('Runtime readiness timeout');
+}
+function connect(base, token, roomCode, extra = {}) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => { socket.terminate(); reject(new Error('WebSocket first-frame timeout')); }, 10000);
+    const socket = new WebSocket(`${base.replace('http:', 'ws:')}/api/transfer/rooms/${roomCode}/ws`, {
+      headers: { ...(token ? { 'Cf-Access-Jwt-Assertion': token } : {}), ...extra }, handshakeTimeout: 10000,
+    });
+    sockets.add(socket);
+    socket.frames = [];
+    socket.on('message', (data) => socket.frames.push(JSON.parse(data.toString())));
+    socket.on('error', () => { clearTimeout(timeout); reject(new Error('WebSocket connection failed')); });
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('unexpected-response', (_, response) => { clearTimeout(timeout); response.resume(); resolve({ status: response.statusCode }); socket.terminate(); });
+    socket.once('message', (data) => { clearTimeout(timeout); resolve({ status: 101, socket, message: JSON.parse(data.toString()) }); });
+  });
+}
+async function frame(socket, type, predicate = () => true, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const index = socket.frames.findIndex((item) => item.type === type && predicate(item));
+    if (index !== -1) return socket.frames.splice(index, 1)[0];
+    if (socket.readyState === WebSocket.CLOSED) throw new Error(`Socket closed awaiting ${type}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`Frame timeout: ${type}`);
+}
+function send(socket, data) { socket.send(JSON.stringify(data)); }
+async function join(base, token, code) {
+  const result = await connect(base, token, code);
+  assert.equal(result.status, 101);
+  assert.equal(result.message.type, 'join-required');
+  send(result.socket, { type: 'join' });
+  const accepted = await frame(result.socket, 'join-accepted');
+  return { socket: result.socket, accepted };
+}
+async function leave(socket) {
+  if (socket.readyState !== WebSocket.OPEN) return;
+  const closed = event(socket, 'close');
+  send(socket, { type: 'leave' });
+  await closed;
+}
+async function createRoom(base, token, body) {
+  const response = await fetch(`${base}/api/transfer/rooms`, {
+    method: 'POST', headers: token ? { 'Cf-Access-Jwt-Assertion': token } : {}, ...(body ? { body } : {}),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+try {
+  await check('empty workerd-style POST streams allowed; nonempty and stalled streams rejected with bounded read', async () => {
+    const bodyRequest = (body) => new Request('http://127.0.0.1/api/transfer/rooms', { method: 'POST', body, duplex: 'half' });
+    assert.equal(await hasEmptyRequestBody(bodyRequest(new ReadableStream({ start(controller) { controller.close(); } }))), true);
+    assert.equal(await hasEmptyRequestBody(bodyRequest('client-selected-room')), false);
+    const startedAtMs = Date.now();
+    assert.equal(await hasEmptyRequestBody(bodyRequest(new ReadableStream())), false);
+    assert.ok(Date.now() - startedAtMs < 3000);
+  });
+  await check('room-code normalization and CSPRNG output have one canonical rule', async () => {
+    assert.equal(normalizeRoomCode(' room-123456789012 '), 'Room-123456789012');
+    assert.equal(normalizeRoomCode('123456789012'), 'Room-123456789012');
+    for (const code of ['', 'Room-abc', '123456', '１２３４５６７８９０１２', 'Room-1234567890123']) assert.equal(normalizeRoomCode(code), null);
+    const codes = new Set(Array.from({ length: 1000 }, generateRoomCode));
+    assert.equal(codes.size, 1000);
+    assert.ok([...codes].every((code) => /^Room-\d{12}$/.test(code)));
+  });
+  await check('focused lifecycle/allocator branches: collision retry, live marker immutable, failed final broadcast cannot revive', async () => {
+    const values = new Map();
+    const context = {
+      storage: {
+        get: async (key) => values.get(key), put: async (key, value) => values.set(key, structuredClone(value)),
+        setAlarm: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => values.clear(),
+      },
+      getWebSockets: () => [],
+    };
+    let attempts = 0;
+    const fixture = new RoomMembership(context, { ...env, TRANSFER_ROOM: {
+      idFromName: (name) => name,
+      get: () => ({ fetch: async () => new Response('{}', { status: ++attempts === 1 ? 409 : 201 }) }),
+    } });
+    const token = await signed();
+    const creation = new Request('http://127.0.0.1/api/transfer/rooms', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } });
+    assert.equal((await fixture.allocate(creation, 'fixture-hash')).status, 201);
+    assert.equal(attempts, 2);
+    values.clear();
+    const internal = new Request('http://127.0.0.1/internal/transfer/rooms/Room-123456789012', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } });
+    assert.equal((await fixture.fetch(internal)).status, 201);
+    const marker = structuredClone(values.get('room'));
+    assert.equal((await fixture.fetch(internal)).status, 409);
+    assert.deepEqual(values.get('room'), marker);
+    const socket = (expired, fails) => ({
+      readyState: WebSocket.OPEN,
+      state: { kind: 'room', phase: 'joined', expiresAtMs: Date.now() + (expired ? -1000 : 60000), memberId: expired ? 'early' : 'last', displayName: 'peer' },
+      deserializeAttachment() { return this.state; }, serializeAttachment(state) { this.state = state; },
+      close() { this.readyState = WebSocket.CLOSED; },
+      send() { if (fails) throw new Error('fixture send failure'); },
+    });
+    const peers = [socket(true, false), socket(false, true)];
+    context.getWebSockets = () => peers;
+    values.set('room', { ...marker, hasJoined: true });
+    assert.equal(await fixture.reconcile(), null);
+    assert.equal(values.size, 0);
+    assert.equal(fixture.members().length, 0);
+    const expired = socket(true, false), live = socket(false, false);
+    let expiredReplies = 0;
+    expired.send = () => expiredReplies++;
+    context.getWebSockets = () => [expired, live];
+    values.set('room', { ...marker, hasJoined: true });
+    await fixture.webSocketMessage(expired, '{"type":"ping"}');
+    assert.equal(expired.state.phase, 'left');
+    assert.equal(expiredReplies, 0);
+    assert.equal(fixture.members().length, 1);
+    report.focusedBranches = 'Node fixtures; real binding/WS behavior tested separately below';
+  });
+  const workerPort = await freePort(), pagesPort = await freePort();
+  const name = `s023-rooms-${process.pid}`;
+  const config = JSON.parse(await readFile('workers/transfer-room/wrangler.jsonc', 'utf8'));
+  config.name = name; config.main = path.resolve('workers/transfer-room/index.mjs'); config.vars = env;
+  const configPath = path.join(out, 'worker.local.json');
+  await writeFile(configPath, JSON.stringify(config));
+  const worker = start('worker', ['dev', '--config', configPath, '--ip', '127.0.0.1', '--port', String(workerPort), '--inspector-port', String(await freePort()), '--persist-to', path.join(out, `worker-state-${process.pid}`)]);
+  const workerBase = `http://127.0.0.1:${workerPort}`;
+  await ready(workerBase, worker);
+  const pages = start('pages', ['pages', 'dev', 'dist', '--ip', '127.0.0.1', '--port', String(pagesPort), '--inspector-port', String(await freePort()), '--do', `TRANSFER_ROOM=TransferRoom@${name}`, '--binding', `ACCESS_ISSUER=${issuer}`, '--binding', `ACCESS_AUD=${env.ACCESS_AUD}`, '--persist-to', path.join(out, `pages-state-${process.pid}`)]);
+  const base = `http://127.0.0.1:${pagesPort}`;
+  await ready(base, pages);
+  const token = await signed();
+  let roomCode;
+  let abandonedRoom;
+  await check('real signed Pages POST allocates canonical random room codes; no client selection', async () => {
+    const created = await createRoom(base, token);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    roomCode = created.body.roomCode;
+    assert.match(roomCode, /^Room-\d{12}$/);
+    assert.deepEqual(Object.keys(created.body), ['roomCode']);
+    abandonedRoom = (await createRoom(base, await signed({ sub: 'empty-room' }))).body.roomCode;
+    report.emptyRoomCreatedAtMs = Date.now();
+    assert.equal((await createRoom(base, token, '{"roomCode":"Room-000000000000"}')).status, 400);
+    const another = await createRoom(base, token);
+    assert.equal(another.status, 201);
+    assert.notEqual(another.body.roomCode, roomCode);
+  });
+  await check('creation and room handshakes fail closed; no public initialization bypass', async () => {
+    assert.equal((await createRoom(base)).status, 401);
+    assert.equal((await createRoom(base, await signed({}, { key: other.privateKey }))).status, 401);
+    assert.equal((await connect(base, null, roomCode)).status, 401);
+    assert.equal((await connect(base, await signed({}, { key: other.privateKey }), roomCode)).status, 401);
+    assert.equal((await fetch(`${workerBase}/api/transfer/rooms`, { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } })).status, 404);
+    for (const [route, status] of [[`/internal/transfer/rooms/${roomCode}`, 405], [`/api/transfer/internal/transfer/rooms/${roomCode}`, 404]]) {
+      assert.equal((await fetch(`${base}${route}`, { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } })).status, status);
+    }
+    assert.equal((await connect(base, token, roomCode, { Origin: 'https://untrusted.invalid' })).status, 403);
+    assert.equal((await fetch(`${base}/api/transfer/rooms`, { headers: { 'Cf-Access-Jwt-Assertion': token } })).status, 405);
+    assert.equal((await fetch(`${base}/api/transfer/rooms?token=fixture`, { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } })).status, 400);
+    for (const code of ['Room-1', 'Room-abc', 'Room-1234567890123']) assert.equal((await connect(base, token, code)).status, 404);
+  });
+  await check('unknown room cannot be joined or implicitly created', async () => {
+    assert.equal((await connect(base, token, 'Room-000000000000')).status, 410);
+    assert.equal((await connect(base, token, 'Room-000000000000')).status, 410);
+  });
+  let members = [];
+  await check('pending is not a member; same Access subject has five distinct authoritative sessions', async () => {
+    for (let i = 0; i < 5; i++) members.push(await join(base, token, roomCode.toLowerCase()));
+    assert.equal(new Set(members.map(({ accepted }) => accepted.memberId)).size, 5);
+    assert.equal(new Set(members.map(({ accepted }) => accepted.memberId.slice(-4))).size, 5);
+    assert.equal(members[4].accepted.members.length, 5);
+    assert.equal(members[0].accepted.roomCode, roomCode);
+    send(members[0].socket, { type: 'join' });
+    assert.equal((await frame(members[0].socket, 'error')).error, 'already-joined');
+  });
+  await check('two simultaneous pending joins compete atomically for final place; seventh rejected', async () => {
+    const pending = await Promise.all([connect(base, token, roomCode), connect(base, token, roomCode)]);
+    for (const item of pending) send(item.socket, { type: 'join' });
+    const outcomes = await Promise.all(pending.map(async ({ socket }) => {
+      // Both accepted and rejected frames are captured even if close immediately follows.
+      const deadline = Date.now() + 10000;
+      while (!socket.frames.some((item) => ['join-accepted', 'error'].includes(item.type)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+      return { socket, response: socket.frames.find((item) => ['join-accepted', 'error'].includes(item.type)) };
+    }));
+    assert.equal(outcomes.filter(({ response }) => response?.type === 'join-accepted').length, 1);
+    assert.equal(outcomes.filter(({ response }) => response?.error === 'room-full').length, 1);
+    const winner = outcomes.find(({ response }) => response.type === 'join-accepted');
+    members.push({ socket: winner.socket, accepted: winner.response });
+    assert.equal(winner.response.members.length, 6);
+    await Promise.all(members.map(({ socket }) => frame(socket, 'peer-list', (item) => item.members.length === 6)));
+  });
+  await check('own rename only, duplicate suffixes, safe literal payload, invalid names and forged identity rejected', async () => {
+    for (const member of members.slice(0, 2)) {
+      send(member.socket, { type: 'rename', displayName: '相同昵称' });
+      await frame(member.socket, 'peer-list', (item) => item.members.find((peer) => peer.memberId === member.accepted.memberId)?.displayName === '相同昵称');
+    }
+    send(members[2].socket, { type: 'rename', displayName: '<img src=x onerror=x>' });
+    const list = await frame(members[2].socket, 'peer-list', (item) => item.members.filter((peer) => peer.displayName === '相同昵称').length === 2 && item.members.some((peer) => peer.displayName === '<img src=x onerror=x>'));
+    const duplicates = list.members.filter((peer) => peer.displayName === '相同昵称');
+    assert.equal(new Set(duplicates.map(({ label }) => label)).size, 2);
+    assert.ok(duplicates.every((peer) => peer.label.endsWith(peer.memberId.slice(-4))));
+    assert.ok(!JSON.stringify(list).includes('fixture-a'));
+    send(members[0].socket, { type: 'rename', memberId: members[1].accepted.memberId, displayName: 'forged' });
+    assert.equal((await frame(members[0].socket, 'error')).error, 'unsupported-message');
+    for (const displayName of ['', 'a'.repeat(25), 'bad\nname', 'bad\u202ename']) {
+      send(members[0].socket, { type: 'rename', displayName });
+      assert.equal((await frame(members[0].socket, 'error')).error, 'invalid-display-name');
+    }
+    send(members[0].socket, { type: 'rename', displayName: 'e\u0301' });
+    await frame(members[0].socket, 'peer-list', (item) => item.members.some((peer) => peer.displayName === 'é'));
+  });
+  await check('active room snapshot isolated from another room; chat/file and identity selectors cannot act', async () => {
+    const code = (await createRoom(base, await signed({ sub: 'cross-room' }))).body.roomCode;
+    const otherRoom = await join(base, token, code);
+    assert.equal(otherRoom.accepted.members.length, 1);
+    assert.ok(!otherRoom.accepted.members.some((peer) => peer.memberId === members[0].accepted.memberId));
+    send(otherRoom.socket, { type: 'rename', memberId: members[0].accepted.memberId, displayName: 'forged' });
+    assert.equal((await frame(otherRoom.socket, 'error')).error, 'unsupported-message');
+    for (const type of ['chat', 'file', 'transfer-progress', 'resume']) {
+      send(otherRoom.socket, { type });
+      assert.equal((await frame(otherRoom.socket, 'error')).error, 'unsupported-message');
+    }
+    await leave(otherRoom.socket);
+    assert.equal((await connect(base, token, code)).status, 410);
+  });
+  await check('active close releases one place; final explicit exit invalidates code and closes pending', async () => {
+    report.releaseStage = 'peer-close';
+    const departed = members.pop().socket;
+    const closed = event(departed, 'close'); departed.close(); await closed;
+    report.releaseStage = 'peer-close-snapshot';
+    await frame(members[0].socket, 'peer-list', (item) => item.members.length === 5);
+    report.releaseStage = 'replacement-join';
+    const replacement = await join(base, token, roomCode); members.push(replacement);
+    assert.equal(replacement.accepted.members.length, 6);
+    for (const [index, member] of members.slice(1).entries()) { report.releaseStage = `explicit-leave-${index}`; await leave(member.socket); }
+    report.releaseStage = 'late-pending-connect';
+    const pending = await connect(base, await signed({ sub: 'late-pending' }), roomCode);
+    const pendingClosedAtMs = Date.now();
+    const pendingClosed = event(pending.socket, 'close', 45000);
+    report.releaseStage = 'final-leave';
+    await leave(members[0].socket);
+    report.releaseStage = 'pending-closed-after-final';
+    await pendingClosed;
+    report.pendingTransportCloseDelayMs = Date.now() - pendingClosedAtMs;
+    assert.equal((await connect(base, token, roomCode)).status, 410);
+  });
+  await check('bounded pending count, initial packet validation and pending timeout; no member slot consumed', async () => {
+    const code = (await createRoom(base, await signed({ sub: 'pending-tests' }))).body.roomCode;
+    const pending = await Promise.all(Array.from({ length: 13 }, (_, i) => connect(base, token, code)));
+    assert.equal(pending.filter(({ status }) => status === 101).length, 12);
+    assert.equal(pending.filter(({ status }) => status === 429).length, 1);
+    const opened = pending.filter(({ socket }) => socket);
+    const closed = opened.map(({ socket }) => event(socket, 'close', 45000));
+    send(opened[0].socket, { type: 'join', memberId: 'forged' });
+    opened[1].socket.send('x'.repeat(1025));
+    opened[2].socket.send(Buffer.from([1]));
+    opened[3].socket.send('{invalid');
+    send(opened[4].socket, { type: 'rename', displayName: 'before-join' });
+    await Promise.all(closed);
+    const admitted = await join(base, await signed({ sub: 'after-pending' }), code);
+    assert.equal(admitted.accepted.members.length, 1);
+    await leave(admitted.socket);
+  });
+  await check('joined oversized/binary/invalid JSON/rate violations release room resources', async () => {
+    for (const [sub, payload] of [['oversize', 'x'.repeat(1025)], ['binary', Buffer.from([1])], ['json', '{invalid'], ['rate', null]]) {
+      const credential = await signed({ sub });
+      const code = (await createRoom(base, credential)).body.roomCode;
+      const joined = await join(base, credential, code);
+      const closed = event(joined.socket, 'close');
+      if (payload !== null) joined.socket.send(payload);
+      else for (let i = 0; i < 20; i++) send(joined.socket, { type: 'ping' });
+      await closed;
+      assert.equal((await connect(base, credential, code)).status, 410);
+    }
+  });
+  await check('creation rate survives separate gateway requests; durable per-subject bounded quota', async () => {
+    const credential = await signed({ sub: 'creation-rate' });
+    const attempts = await Promise.all(Array.from({ length: 7 }, () => createRoom(base, credential)));
+    assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
+    assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
+  });
+  await check('real idle JWT alarm expiry releases members; message expiry separately covered by focused fixture', async () => {
+    const credential = await signed({ sub: 'jwt-expiry' });
+    const code = (await createRoom(base, credential)).body.roomCode;
+    const now = Math.floor(Date.now() / 1000);
+    const early = await join(base, await signed({ sub: 'early', exp: now + 8 }), code);
+    const late = await join(base, await signed({ sub: 'late', exp: now + 24 }), code);
+    const earlyClosed = event(early.socket, 'close', 30000);
+    const lateClosed = event(late.socket, 'close', 45000);
+    report.expiry = { issuedAtMs: now * 1000 };
+    await earlyClosed; report.expiry.earlyClosedAtMs = Date.now();
+    assert.equal(late.socket.readyState, WebSocket.OPEN);
+    send(late.socket, { type: 'ping' });
+    await frame(late.socket, 'pong');
+    await lateClosed; report.expiry.lateClosedAtMs = Date.now();
+    assert.equal((await connect(base, credential, code)).status, 410);
+  });
+  await check('new empty room expires after finite real TTL; first join prevents stale empty-room alarm', async () => {
+    const credential = await signed({ sub: 'active-past-empty-ttl' });
+    const created = await createRoom(base, credential);
+    const active = await join(base, credential, created.body.roomCode);
+    const createdAtMs = Date.now();
+    // Wait in short intervals so the test records actual runtime behavior.
+    while (Date.now() < createdAtMs + 122000) await new Promise((resolve) => setTimeout(resolve, 500));
+    send(active.socket, { type: 'ping' });
+    await frame(active.socket, 'pong');
+    assert.equal((await connect(base, token, abandonedRoom)).status, 410);
+    assert.equal((await connect(base, token, abandonedRoom)).status, 410);
+    report.emptyRoomCheckedAtMs = Date.now();
+    await leave(active.socket);
+  });
+  report.passed = true;
+} catch (error) {
+  report.passed = false;
+  report.failure = { name: error.name, message: error.message, stack: error.stack };
+  console.error(error); process.exitCode = 1;
+} finally {
+  for (const socket of sockets) socket.terminate();
+  for (const { child } of processes) { try { process.kill(-child.pid, 'SIGTERM'); } catch {} }
+  await Promise.all(processes.map(({ child }) => child.exitCode === null ? once(child, 'exit') : undefined));
+  for (const item of processes) await writeFile(path.join(out, `${item.name}.log`), item.log());
+  await new Promise((resolve) => jwks.close(resolve));
+  await writeFile(path.join(out, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
+}

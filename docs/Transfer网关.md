@@ -1,6 +1,6 @@
 # Transfer 受鉴权网关
 
-S017 提供最小 HTTP/WS 探针，尚无房间、成员、RTC、消息或文件传输。页面保持未连接。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
+S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。页面仍待S024接入，保持真实未连接；没有RTC、文字、文件或resume能力。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
@@ -18,6 +18,7 @@ Pages 和独立 Worker 都需配置服务端 `ACCESS_ISSUER`、`ACCESS_AUD`，�
 npm ci
 npm run build
 npm run verify:transfer-gateway
+npm run verify:transfer-rooms
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
@@ -36,7 +37,7 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 跨源 Origin 拒绝，query 拒绝；无 Origin 的受鉴权 CLI 探针允许。
 
-探针限制：总 16 条、每主体 2 条连接；每主体 HTTP/握手每 10 秒 20 次、最多 256 个临时计数项；单 socket 每秒 10 条、文本最多 1024 字节，拒绝二进制与其他消息。连接最长 60 秒且不超过 JWT exp，DO Alarm 按最早到期关闭。在线计数、到期及 WS 消息窗口放 attachment，可用于 Hibernation 恢复；HTTP 计数为内存窗口，重启/休眠后可重置，不能代替正式云层配额。退出关闭 socket，无正文存储；只调度 Alarm，不写聊天、文件或身份记录。这些是探针保护参数，S018 的六人成员与 S007 的长时租期须独立实现。
+探针限制：总 16 条、每主体 2 条连接；每主体 HTTP/握手每 10 秒 20 次、最多 256 个临时计数项；单 socket 每秒 10 条、文本最多 1024 字节，拒绝二进制与其他消息。连接最长 60 秒且不超过 JWT exp，DO Alarm 按最早到期关闭。在线计数、到期及 WS 消息窗口放 attachment，可用于 Hibernation 恢复；HTTP 计数为内存窗口，重启/休眠后可重置，不能代替正式云层配额。退出关闭 socket，无正文存储；只调度 Alarm，不写聊天、文件或身份记录。这些是探针保护参数，与下述房间规则分别执行；S007的长时续接仍未实现。
 
 ## 云端门槛与后续接入
 
@@ -45,3 +46,29 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 本次未部署云资源，未改生产、DNS、Access、名单、Secret、OAuth、TURN 或计费。当前本地绑定名 `TRANSFER_ROOM` 指向计划中的独立 `ruansilver-transfer-room`；云部署前先创建经审核的隔离 Worker、核实 SQLite/免费账户条件，再配置隔离 Pages 绑定与两端 issuer/AUD，取得受邀测试身份，完成匿名拒绝和授权 WS101。生产自动构建仍为 `npm run build`，不能把本地代码 push main 当作无影响同步。
 
 官方依据：[Pages DO 绑定](https://developers.cloudflare.com/pages/functions/bindings/#durable-objects)、[路由](https://developers.cloudflare.com/pages/functions/routing/)、[JWT 校验](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)、[Access WS 限制](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)、[DO WebSocket](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)。平台说明与账户实测分别记录；S017云门槛证据保留；S019只读列表更新见资源名称清单，列表可读不代表云鉴权/WS门槛已通过。
+
+## 房间服务端契约（S023，本地已接通，页面待S024）
+
+| 路径/事件 | 约束和结果 |
+| --- | --- |
+| POST /api/transfer/rooms | 不带body/query；服务端分配Room-十二位数字，201仅返回roomCode。私有allocator最多六次碰撞重试；客户端不能指定创建码 |
+| GET /api/transfer/rooms/<code>/ws | 受保护WS；前缀大小写不敏感、可只用十二位数字，规范输出Room-；不存在/失效410，非WS426 |
+| join-required → {type:"join"} | 握手后仅pending，不是成员；5秒内首包join，最多12个pending，首包/后续帧均≤1024字节 |
+| join-accepted | roomCode、服务端memberId/displayName、含自身的members；每个成员有memberId/displayName/label，最多六个socket会话，同Access主体多标签各占一位 |
+| peer-list | 权威全量members快照；入房/改名/退出时发送，重名label附当前成员互异的ID短后缀 |
+| rename | 只接受type/displayName，NFC规范化、去首尾空白、1～24个Unicode码点，拒绝控制/格式字符。显示名作为文本数据，消费者必须textContent渲染 |
+| leave / left | 实际连接本人退出，先撤销成员再关闭；基础断线也释放，不实现跨socket恢复 |
+| ping / pong | 经过权限到期检查；WS打开/入房均不能解释为RTC连通 |
+| error | room-full、already-joined、invalid-display-name、unsupported-message等；memberId/senderId等客户端身份选择字段不改变权威状态 |
+
+命名/职责：gateway只处理鉴权、Origin/方法/路径/空body及namespace映射；room-code是服务端码格式/生成的唯一规则，S024须替换页面暂定解析；request-body复用网关/DO的有界空流读取（workerd空POST可能有非null空流）；RoomMembership负责分配/房间与成员生命周期；TransferProbe提取原探针实现，TransferRoom保持既有导出和v1迁移身份，仅按用途分派，不新增空框架或云资源。既有probe HTTP/WS契约不变。
+
+逻辑namespace名字：room-allocator和room:<Room-十二位数字>；均属于已有TRANSFER_ROOM绑定，不是新Worker/DO class或迁移。内部/internal/transfer/rooms/<code>只由allocator经私有绑定调用，公网Worker/gateway不暴露初始化入口，两端仍复验原JWT。
+
+限控：allocator持久固定60秒窗口，总60次、每主体6次创建；主体仅存SHA-256摘要计数，窗口到期deleteAll，主体数受总计数限制。房间握手每主体10秒30次、最多64临时主体桶（内存，休眠后可重置）；每socket每秒10帧，pending总量12。它们是本地服务端防护，不能冒充Cloudflare预算/账户额度或全云接入验收。
+
+生命周期：新建且未join房间120秒清理；首次join后不受旧空房TTL影响，也不按聊天静默失效。成员有效期取JWT exp和入房握手后一小时的较早值，消息与Alarm均检查。基础关闭即释放，末人退出关闭pending、deleteAlarm/deleteAll；S007仍须实现resume哈希/保留位/轮换与旧socket竞态，当前不承诺长时续接。元数据仅room marker、创建额度及活socket附件；不存JWT/邮箱/正文/文件/译文。Alarm可能延迟，路径读取也校验到期；选用Hibernation API不等于已强制观测生产休眠。
+
+活跃码冲突不会覆盖原房间，旧码join从不创建。完全删除marker后随机将来重新抽中某个旧十二位数字仅有概率保证；不保留永久墓碑，不宣称数学上永不复用。
+
+验证脚本保存真实Pages→DO/JWT/WS证据（并发六人容量、身份、跨房、限控、真实时间到期和空房TTL），另将碰撞/最后发送失败等难以通过网络强制触发的分支标记为Node定点夹具。产品多浏览器、复制/分享、DOM文本安全和软导航清理归S024；云端Access/保护域/绑定/WS101和费用门槛保持未通过。
