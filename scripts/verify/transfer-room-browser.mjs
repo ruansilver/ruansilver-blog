@@ -2,23 +2,31 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
+import { verifyMemberBrowser } from './transfer-member-browser.mjs';
+import { verifyRoomLifecycleBrowser } from './transfer-room-lifecycle-browser.mjs';
 
 // Called by the real JWT/JWKS + Pages/DO harness. No auth bypass or UI chat fixture.
 export async function verifyRoomBrowser({ base, signed, out }) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true,
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   const contexts = [];
-  const report = { browser: browser.version(), checks: [], screenshots: [], boundary: 'Local real Pages/DO and independent BrowserContexts; no RTC/cloud/six-person acceptance.' };
+  const report = { browser: browser.version(), checks: [], screenshots: [], boundary: 'Local real Pages/DO and independent BrowserContexts, including six members; gated network observations are labelled. No RTC/cloud/physical-device acceptance.' };
   const errors = [];
+  const sentFrames = [];
   async function check(name, run) {
     await run(); report.checks.push(name); console.log(`PASS browser: ${name}`);
   }
   async function pageFor(sub, token) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
-      extraHTTPHeaders: token === null ? {} : { 'Cf-Access-Jwt-Assertion': token ?? await signed({ sub }) } });
+      extraHTTPHeaders: token === null ? {} : { 'Cf-Access-Jwt-Assertion': token ?? await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context);
     context.setDefaultTimeout(20000);
     const page = await context.newPage();
+    page.roomSockets = [];
+    page.on('websocket', (socket) => {
+      page.roomSockets.push(socket);
+      socket.on('framesent', ({ payload }) => sentFrames.push(JSON.parse(payload)));
+    });
     page.on('pageerror', (error) => errors.push(error.message));
     return page;
   }
@@ -212,6 +220,15 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       release(); await cancelled.unrouteAll({ behavior: 'wait' });
       await screen(cancelled, 'lobby'); assert.equal(posts, 1); assert.equal(sockets, 0);
     });
+    await Promise.all(contexts.map((context) => context.close()));
+    const helpers = { base, out, report, check, pageFor, open, screen, count, joinCode, exit };
+    await verifyMemberBrowser(helpers);
+    await verifyRoomLifecycleBrowser(helpers);
+    for (const frame of sentFrames) {
+      assert.ok(['join', 'leave', 'rename'].includes(frame.type));
+      assert.deepEqual(Object.keys(frame).sort(), frame.type === 'rename' ? ['displayName', 'type'] : ['type']);
+    }
+    report.checkedClientFrames = sentFrames.length;
     assert.deepEqual(errors, []);
     report.passed = true;
     return report;

@@ -3,6 +3,8 @@ import { normalizeRoomCode } from './room-code.mjs';
 export type RoomFailure = 'full' | 'expired' | 'unauthorized' | 'unavailable';
 export interface RoomMember { memberId: string; displayName: string; }
 export interface JoinedRoom { roomCode: string; memberId: string; members: RoomMember[]; }
+export type RenameResult = 'accepted' | 'invalid-display-name' | 'timeout' | 'unavailable';
+export interface RoomSession { dispose: () => void; rename: (displayName: string) => Promise<RenameResult>; }
 
 function readMembers(value: unknown): RoomMember[] | null {
   if (!Array.isArray(value) || !value.length || value.length > 6) return null;
@@ -21,17 +23,40 @@ export function createRoomSession(callbacks: {
   joined: (room: JoinedRoom) => void;
   members: (members: RoomMember[]) => void;
   failed: (reason: RoomFailure) => void;
-}, inputRoomCode?: string): () => void {
+}, inputRoomCode?: string): RoomSession {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let socket: WebSocket | null = null;
   let selfId: string | null = null;
   let diagnosing = false;
   let joinSent = false;
+  let renameTimedOut = false;
+  let pendingRename: { name: string; resolve: (result: RenameResult) => void; timer: ReturnType<typeof setTimeout> } | null = null;
   let timeout: ReturnType<typeof setTimeout> | null = setTimeout(() => fail('unavailable'), 15000);
+  function finishRename(result: RenameResult): void {
+    if (!pendingRename) return;
+    clearTimeout(pendingRename.timer);
+    const { resolve } = pendingRename;
+    pendingRename = null;
+    resolve(result);
+  }
+  function rename(displayName: string): Promise<RenameResult> {
+    // Without request IDs, a late error must not settle a newer command.
+    if (renameTimedOut) return Promise.resolve('timeout');
+    if (signal.aborted || diagnosing || !selfId || socket?.readyState !== WebSocket.OPEN || pendingRename) {
+      return Promise.resolve('unavailable');
+    }
+    return new Promise((resolve) => {
+      pendingRename = { name: displayName.normalize('NFC').trim(), resolve,
+        timer: setTimeout(() => { renameTimedOut = true; finishRename('timeout'); }, 5000) };
+      try { socket!.send(JSON.stringify({ type: 'rename', displayName })); }
+      catch { finishRename('unavailable'); }
+    });
+  }
   function dispose(): void {
     if (signal.aborted) return;
     lifetime.abort();
+    finishRename('unavailable');
     if (timeout !== null) clearTimeout(timeout);
     timeout = null;
     if (socket) {
@@ -58,6 +83,7 @@ export function createRoomSession(callbacks: {
   async function diagnose(path: string): Promise<void> {
     if (signal.aborted || diagnosing) return;
     diagnosing = true;
+    finishRename('unavailable');
     if (timeout !== null) clearTimeout(timeout);
     timeout = setTimeout(() => fail('unavailable'), 5000);
     // Browser WebSocket errors hide the handshake HTTP status. A normal GET to
@@ -105,7 +131,13 @@ export function createRoomSession(callbacks: {
             const members = readMembers(data.members);
             if (!members?.some(({ memberId }) => memberId === selfId)) return fail('unavailable');
             callbacks.members(members);
-          } else if (data.type === 'error' && data.error === 'room-full') fail('full');
+            if (pendingRename && members.find(({ memberId }) => memberId === selfId)?.displayName === pendingRename.name) {
+              finishRename('accepted');
+            }
+          } else if (data.type === 'error') {
+            if (data.error === 'room-full') fail('full');
+            else finishRename(data.error === 'invalid-display-name' ? 'invalid-display-name' : 'unavailable');
+          }
         } catch { fail('unavailable'); }
       }, { signal });
       socket.addEventListener('error', () => { void diagnose(path); }, { signal });
@@ -118,5 +150,5 @@ export function createRoomSession(callbacks: {
     } catch { fail('unavailable'); }
   }
   queueMicrotask(() => { if (!signal.aborted) void start(); });
-  return dispose;
+  return { dispose, rename };
 }

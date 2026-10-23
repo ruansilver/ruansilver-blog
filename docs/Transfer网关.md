@@ -1,6 +1,6 @@
 # Transfer 受鉴权网关
 
-S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025页面接通创建、凭码/分享加入、权威名单和退出；本人改名与完整六人/生命周期浏览器验收归S026。没有RTC、文字、文件或resume能力，已入房仍显示等待成员/等待连通。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
+S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025页面接通创建、凭码/分享加入、权威名单和退出；S026接通本人改名并补齐本地六人/生命周期浏览器验收。没有RTC、文字、文件或resume能力，已入房仍显示等待成员/等待连通。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
@@ -72,7 +72,7 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 活跃码冲突不会覆盖原房间，旧码join从不创建。完全删除marker后随机将来重新抽中某个旧十二位数字仅有概率保证；不保留永久墓碑，不宣称数学上永不复用。
 
-验证脚本保存真实Pages→DO/JWT/WS证据（并发六人容量、身份、跨房、限控、真实时间到期和空房TTL），另将碰撞/最后发送失败等难以通过网络强制触发的分支标记为Node定点夹具。S025新增产品真实浏览器创建/凭码/分享/退出、ack前等待与基本取消验证；完整六人、改名/DOM文本安全与软导航等竞态验收归S026；云端Access/保护域/绑定/WS101和费用门槛保持未通过。
+验证脚本保存真实Pages→DO/JWT/WS证据（并发六人容量、身份、跨房、限控、真实时间到期和空房TTL），另将碰撞/最后发送失败等难以通过网络强制触发的分支标记为Node定点夹具。S025新增产品真实浏览器创建/凭码/分享/退出、ack前等待与基本取消验证；S026补齐实际六浏览器、改名/DOM文本安全与软导航等竞态验收；云端Access/保护域/绑定/WS101和费用门槛保持未通过。
 
 
 ## 页面会话与失败分类（S025）
@@ -82,4 +82,13 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 426应用响应补Upgrade: websocket；本地真实Pages→DO路径的外部HTTP响应未保留该头，浏览器和普通网络客户端均读到null，应用级Node夹具可读到websocket。分类不依赖此头，不把本地观测当作云端HTTP行为保证。云端Access可能在应用前跳转，前端不跟随诊断/创建重定向，不保证未经验证的云环境都能直接返回本地JSON错误。
 
-退出/取消/卸载先撤销回调、abort请求，再尝试leave并关闭socket。迟到201不会继续开WS，留下的新空房由服务端有限TTL清理；不自动重连或实现resume。消息/附件发送和页面改名当前仍真实不可用，不读取文件正文、不存浏览器JWT。verify:transfer-room-browser复用真实JWT/JWKS及独立Pages/DO启动方式，并随后运行原16组房间回归；withheld ack和503为明确标注的网络控制观察，主创建/加入/退出使用实际服务。
+退出/取消/卸载先撤销回调、abort请求，再尝试leave并关闭socket。迟到201不会继续开WS，留下的新空房由服务端有限TTL清理；不自动重连或实现resume。消息/附件发送当前仍真实不可用，不读取文件正文、不存浏览器JWT。verify:transfer-room-browser复用真实JWT/JWKS及独立Pages/DO启动方式，并随后运行原16组房间回归；withheld ack和503为明确标注的网络控制观察，主创建/加入/退出使用实际服务。
+
+
+## 本人改名与完整本地浏览器验收（S026）
+
+room-session只暴露dispose/rename专用操作，rename仅发送type/displayName。同一会话至多一个待确认改名，页面禁用本次表单，服务peer-list中本人的NFC/trim后名字与请求目标一致才结束编辑；invalid-display-name只在表单反馈。提交前取消/Esc不发送请求并恢复焦点，关闭弹窗后的旧异步结果不能删除后来打开的编辑表单。名单继续采用textContent和memberId局部更新，不清理草稿、附件或菜单。
+
+改名等待5秒。现有契约没有请求编号，超时后仍接收权威名单，但本会话不再发送改名，提示重新入房后重试，防止迟到错误误结算下一命令。断线诊断/取消/卸载会清除改名计时器并结算等待。此处不增加resume、自动重连或新WS字段。
+
+verify:transfer-room-browser保留原11组产品检查，增加六个独立BrowserContext的一致名单、并发第七人拒绝/最后空位争抢、跨房/同名/Unicode/字面HTML、真实复制和受限手工回退，以及实际Astro软导航后名额释放。原生WebSocket的迟到101由隔离回环原始HTTP代理暂缓实际Pages响应，确认浏览器仍为CONNECTING后取消/导航；真实201、join ack和改名超时/异常使用明确标注的网络控制。pagehide/pageshow是合成生命周期事件，与实际软导航证据分开。随后仍跑原16组服务端回归；具体通过数量与证据在版本S026资料，不把本地结果当作云端、真机、RTC或强制休眠验证。

@@ -1,6 +1,6 @@
 import { createMemberDialog, formatFileSize, renderTransferView, updateRoomMembers, type ChatView, type TransferView } from './transfer-view';
 import { normalizeRoomCode } from './room-code.mjs';
-import { createRoomSession, type RoomMember } from './room-session';
+import { createRoomSession, type RoomMember, type RoomSession } from './room-session';
 export { normalizeRoomCode } from './room-code.mjs';
 
 export function detectFileSaveCapabilities() {
@@ -33,7 +33,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let dragDepth = 0;
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let viewportFrame: number | null = null;
-  let disposeSession: (() => void) | null = null;
+  let roomSession: RoomSession | null = null;
   let operationGeneration = 0;
   const viewport = window.visualViewport;
   renderTransferView(root, view);
@@ -139,18 +139,18 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function stopRoom(): void {
     operationGeneration++;
-    disposeSession?.();
-    disposeSession = null;
+    roomSession?.dispose();
+    roomSession = null;
   }
   function requestRoom(roomCode?: string): void {
-    if (disposeSession || signal.aborted) return;
+    if (roomSession || signal.aborted) return;
     const generation = ++operationGeneration;
     const current = () => !signal.aborted && operationGeneration === generation;
     const memberViews = (members: RoomMember[]) => members.map(({ memberId, displayName }) => ({
       id: memberId, name: displayName, connection: 'joined' as const,
     }));
     changeView({ screen: 'connecting' });
-    disposeSession = createRoomSession({
+    roomSession = createRoomSession({
       joined: (room) => {
         if (current()) changeView({ screen: 'chat', roomCode: room.roomCode, selfId: room.memberId,
           connection: 'joined', members: memberViews(room.members), messages: [] });
@@ -162,7 +162,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       },
       failed: (reason) => {
         if (!current()) return;
-        disposeSession = null;
+        roomSession = null;
         changeView({ screen: 'error', reason });
       },
     }, roomCode);
@@ -220,20 +220,38 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
 
   function cancelRename(form: HTMLFormElement): void {
+    if (form.getAttribute('aria-busy') === 'true') return;
     const original = form.parentElement!.querySelector<HTMLButtonElement>('[data-action="edit-name"]')!;
     form.remove();
     original.hidden = false;
     original.focus();
+  }
+  async function submitRename(form: HTMLFormElement): Promise<void> {
+    if (form.getAttribute('aria-busy') === 'true') return;
+    const input = form.querySelector<HTMLInputElement>('input')!;
+    const notice = form.querySelector<HTMLElement>('[role="status"]')!;
+    if (!roomSession) {
+      notice.textContent = '暂时无法修改昵称，原昵称已保留';
+      return;
+    }
+    form.setAttribute('aria-busy', 'true');
+    form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach((control) => { control.disabled = true; });
+    notice.textContent = '正在修改昵称';
+    const result = await roomSession.rename(input.value);
+    if (signal.aborted || !form.isConnected) return;
+    form.removeAttribute('aria-busy');
+    form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach((control) => { control.disabled = false; });
+    if (result === 'accepted') { cancelRename(form); return; }
+    notice.textContent = result === 'invalid-display-name' ? '昵称需为1～24个字符，不能包含控制字符'
+      : result === 'timeout' ? '修改昵称超时，请重新入房后重试' : '暂时无法修改昵称，请重试';
+    input.focus();
   }
 
   root.addEventListener('submit', (event) => {
     const form = event.target;
     if (form instanceof HTMLFormElement && form.matches('[data-rename-form]')) {
       event.preventDefault();
-      const input = form.querySelector<HTMLInputElement>('input')!;
-      form.querySelector('[role="status"]')!.textContent = input.value.trim()
-        ? '暂时无法修改昵称，原昵称已保留' : '请输入昵称';
-      input.focus();
+      void submitRename(form);
       return;
     }
     if (!(form instanceof HTMLFormElement) || !form.matches('[data-join-form]')) return;

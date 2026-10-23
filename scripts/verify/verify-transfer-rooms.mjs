@@ -12,7 +12,7 @@ import { generateRoomCode, normalizeRoomCode } from '../../server/transfer/room-
 import { verifyRoomBrowser } from './transfer-room-browser.mjs';
 
 const withBrowser = process.argv.includes('--browser');
-const out = path.resolve(withBrowser ? 'output/s025-room-browser' : 'output/s023-rooms');
+const out = path.resolve(withBrowser ? 'output/s026-room-browser' : 'output/s023-rooms');
 await mkdir(out, { recursive: true });
 const results = [];
 const processes = [];
