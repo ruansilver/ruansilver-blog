@@ -34,7 +34,39 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let dialogLifetime: AbortController | null = null;
   let dialogTrigger: HTMLElement | null = null;
   let dragDepth = 0;
+  let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let viewportFrame: number | null = null;
+  const viewport = window.visualViewport;
   renderTransferView(root, view);
+  function fitVisibleViewport(): void {
+    if (signal.aborted) return;
+    const zoomed = viewport && viewport.scale > 1.01;
+    root.style.setProperty('--transfer-viewport-height', `${(!zoomed && viewport?.height) || window.innerHeight}px`);
+    root.style.setProperty('--transfer-viewport-top', `${(!zoomed && viewport?.offsetTop) || 0}px`);
+  }
+  function scheduleViewportFit(): void {
+    if (viewportFrame !== null) return;
+    viewportFrame = requestAnimationFrame(() => { viewportFrame = null; fitVisibleViewport(); });
+  }
+  window.addEventListener('resize', scheduleViewportFit, { signal });
+  viewport?.addEventListener('resize', scheduleViewportFit, { signal });
+  viewport?.addEventListener('scroll', scheduleViewportFit, { signal });
+  fitVisibleViewport();
+
+  function clearFeedback(): void {
+    if (feedbackTimer !== null) clearTimeout(feedbackTimer);
+    feedbackTimer = null;
+    const feedback = root.querySelector<HTMLElement>('[data-action-feedback]');
+    if (feedback) { feedback.textContent = ''; feedback.hidden = true; }
+  }
+  function showActionFeedback(text: string): void {
+    clearFeedback();
+    const feedback = root.querySelector<HTMLElement>('[data-action-feedback]');
+    if (!feedback) return;
+    feedback.textContent = text;
+    feedback.hidden = false;
+    feedbackTimer = setTimeout(clearFeedback, 2800);
+  }
 
   function closeDialog(): void {
     if (!dialog) return;
@@ -60,6 +92,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function changeView(next: TransferView): void {
     closeDialog();
+    clearFeedback();
     pendingFiles = [];
     view = next;
     renderTransferView(root, view);
@@ -116,18 +149,68 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
   }
   async function copyText(text: string, button: HTMLButtonElement, share: boolean): Promise<void> {
+    clearFeedback();
+    dialog?.querySelector('[data-share-fallback]')?.remove();
+    if (share) button.textContent = '分享';
+    else button.title = '复制房间号';
     try {
       await navigator.clipboard.writeText(text);
       if (signal.aborted || !button.isConnected) return;
       if (share) button.textContent = '已复制';
-      else button.title = '已复制房间码';
+      else {
+        button.title = '已复制房间号';
+        showActionFeedback('房间号已复制');
+      }
     } catch {
-      if (!signal.aborted) showComposeNotice('复制失败，请选择房间码后使用系统复制');
+      if (!signal.aborted && button.isConnected) {
+        if (share && dialog?.classList.contains('transfer-menu')) {
+          const fallback = document.createElement('div');
+          fallback.dataset.shareFallback = '';
+          fallback.className = 'transfer-share-fallback';
+          const note = document.createElement('p');
+          note.className = 'transfer-notice';
+          note.setAttribute('role', 'status');
+          note.textContent = '复制失败，请选择下方链接后使用系统复制';
+          const link = document.createElement('input');
+          link.type = 'text';
+          link.readOnly = true;
+          link.setAttribute('aria-label', '分享链接');
+          link.value = text;
+          fallback.append(note, link);
+          dialog.append(fallback);
+          link.focus();
+          link.select();
+          return;
+        }
+        if (!share && button.isConnected) {
+          const range = document.createRange();
+          range.selectNodeContents(button);
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+        }
+        showActionFeedback('复制失败，请使用系统复制');
+      }
     }
+  }
+
+  function cancelRename(form: HTMLFormElement): void {
+    const original = form.parentElement!.querySelector<HTMLButtonElement>('[data-action="edit-name"]')!;
+    form.remove();
+    original.hidden = false;
+    original.focus();
   }
 
   root.addEventListener('submit', (event) => {
     const form = event.target;
+    if (form instanceof HTMLFormElement && form.matches('[data-rename-form]')) {
+      event.preventDefault();
+      const input = form.querySelector<HTMLInputElement>('input')!;
+      form.querySelector('[role="status"]')!.textContent = input.value.trim()
+        ? '暂时无法修改昵称，原昵称已保留' : '请输入昵称';
+      input.focus();
+      return;
+    }
     if (!(form instanceof HTMLFormElement) || !form.matches('[data-join-form]')) return;
     event.preventDefault();
     const code = form.querySelector<HTMLInputElement>('input')!;
@@ -168,14 +251,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       event.preventDefault();
       submitMessage();
     }
-    if (event.target instanceof HTMLInputElement && event.target.matches('[data-rename-input]') && event.key === 'Enter') {
+    if (event.target instanceof HTMLInputElement && event.target.matches('[data-rename-input]') && event.key === 'Escape') {
       event.preventDefault();
-      const note = document.createElement('p');
-      note.className = 'transfer-notice';
-      note.setAttribute('role', 'status');
-      note.textContent = '暂时无法修改昵称';
-      event.target.parentElement?.querySelector('[role="status"]')?.remove();
-      event.target.parentElement?.append(note);
+      cancelRename(event.target.closest('form')!);
     }
   }, { signal });
   root.addEventListener('click', (event) => {
@@ -204,20 +282,41 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       void copyText(link.href, target, true);
     }
     if (action === 'edit-name' && view.screen === 'chat') {
+      const form = document.createElement('form');
+      form.dataset.renameForm = '';
+      form.className = 'transfer-rename-form';
       const input = document.createElement('input');
       input.type = 'text';
       input.dataset.renameInput = '';
       input.setAttribute('aria-label', '我的昵称');
       input.value = view.members.find(({ id }) => id === (view as ChatView).selfId)?.name ?? '';
-      target.replaceWith(input);
+      input.setAttribute('aria-describedby', 'transfer-rename-notice');
+      form.append(input);
+      const save = document.createElement('button');
+      save.type = 'submit';
+      save.className = 'transfer-text-button';
+      save.textContent = '保存';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'transfer-text-button';
+      cancel.dataset.action = 'cancel-rename';
+      cancel.textContent = '取消';
+      const note = document.createElement('p');
+      note.id = 'transfer-rename-notice';
+      note.className = 'transfer-notice';
+      note.setAttribute('role', 'status');
+      form.append(save, cancel, note);
+      target.hidden = true;
+      target.parentElement!.append(form);
       input.focus();
       input.select();
     }
+    if (action === 'cancel-rename') cancelRename(target.closest('form')!);
     if (action === 'more') {
       const menu = document.createElement('dialog');
       menu.className = 'transfer-dialog transfer-menu';
       menu.setAttribute('aria-label', '更多操作');
-      menu.innerHTML = '<header><h2>更多</h2><button type="button" class="transfer-icon-button" aria-label="关闭菜单" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="share">分享</button><label>显示语言<select aria-label="翻译显示语言" data-language title="仅当前页面有效"><option value="original">原文</option><option value="en">EN</option><option value="zh">中</option></select></label><button class="transfer-text-button" type="button" data-action="exit">退出</button>';
+      menu.innerHTML = '<header><h2>更多</h2><button type="button" class="transfer-icon-button" aria-label="关闭菜单" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="share">分享</button><label>翻译<select aria-label="翻译显示语言" data-language title="仅当前页面有效"><option value="original">原文</option><option value="en">EN</option><option value="zh">中</option></select></label><button class="transfer-text-button" type="button" data-action="exit">退出房间</button>';
       menu.querySelector('select')!.value = root.querySelector<HTMLSelectElement>('[data-language]')?.value ?? 'original';
       openDialog(menu, target);
     }
@@ -227,7 +326,14 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       target.hidden = true;
     }
     if (action === 'cancel-file' || action === 'retry-file') showComposeNotice('暂时无法操作此传输');
-    if (action === 'close-file') target.closest('[data-message-id]')?.remove();
+    if (action === 'close-file') {
+      const row = target.closest('[data-message-id]')!;
+      if (row.querySelector('.transfer-message-text')) {
+        row.querySelector('[data-file-content]')?.remove();
+        row.removeAttribute('data-file-phase');
+        row.classList.remove('transfer-file-message');
+      } else row.remove();
+    }
   }, { signal });
   root.addEventListener('paste', (event) => {
     if (view.screen !== 'chat' || !event.clipboardData?.files.length) return;
@@ -265,8 +371,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
 
   return () => {
     lifetime.abort();
+    clearFeedback();
+    if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);
+    root.style.removeProperty('--transfer-viewport-height');
+    root.style.removeProperty('--transfer-viewport-top');
     closeDialog();
     pendingFiles = [];
+    view = { screen: 'lobby' };
     root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea').forEach((input) => { input.value = ''; });
     root.replaceChildren();
     root.dataset.screen = 'lobby';

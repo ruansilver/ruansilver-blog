@@ -7,8 +7,15 @@ export const connectionLabels: Record<ConnectionState, string> = {
 
 export function renderConnectionState(root: HTMLElement, state: ConnectionState): void {
   root.dataset.connection = state;
+  let text = state === 'connected' ? '' : connectionLabels[state];
+  if (root.dataset.screen === 'chat') {
+    if (state === 'connecting') text = '正在恢复连接';
+    if (state === 'disconnected') text = '连接已断开，暂时无法收发';
+    if (state === 'failed') text = '连接失败，请检查网络';
+    if (state === 'joined' && root.querySelector('[data-member-count]')?.textContent === '1/6') text = '等待成员加入';
+  }
   const label = root.querySelector<HTMLElement>('[data-connection-label]');
-  if (label) label.textContent = state === 'connected' ? '' : connectionLabels[state];
+  if (label) label.textContent = text;
   const presence = root.querySelector<HTMLElement>('[data-action="members"]');
-  if (presence) presence.title = connectionLabels[state];
+  if (presence) presence.title = text || connectionLabels[state];
 }

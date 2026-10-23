@@ -190,7 +190,15 @@ try {
   assert.equal(await page.getByRole('dialog', { name: '成员' }).isVisible(), true);
   assert.equal(await page.locator('html').evaluate((el) => el.classList.contains('rs-lock')), true);
   await page.getByRole('button', { name: '修改我的昵称' }).click();
-  assert.equal(await page.getByLabel('我的昵称').inputValue(), '访客-01');
+  assert.equal(await page.getByLabel('我的昵称', { exact: true }).inputValue(), '访客-01');
+  await page.getByLabel('我的昵称', { exact: true }).fill('未提交的新昵称');
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: '修改我的昵称' }).textContent(), '访客-01');
+  await page.getByRole('button', { name: '修改我的昵称' }).click();
+  await page.getByLabel('我的昵称', { exact: true }).press('Enter');
+  assert.match(await page.locator('[data-rename-form] [role="status"]').textContent(), /原昵称已保留/);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByLabel('我的昵称', { exact: true }).count(), 0);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('dialog').count(), 0);
   assert.equal(await page.getByRole('button', { name: '成员，3/6', exact: true }).evaluate((el) => el === document.activeElement), true);
@@ -199,6 +207,16 @@ try {
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), baseUrl + '/transfer/?room=Room-583921');
   await page.getByRole('button', { name: 'Room-583921', exact: true }).click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Room-583921');
+  await page.waitForFunction(() => document.querySelector('[data-action-feedback]')?.textContent === '房间号已复制');
+  assert.equal(await page.locator('[data-action-feedback]').isVisible(), true);
+  await page.evaluate(() => {
+    window.__nativeClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } } });
+  });
+  await page.getByRole('button', { name: 'Room-583921', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[data-action-feedback]')?.textContent.includes('复制失败'));
+  assert.equal(await page.evaluate(() => getSelection().toString()), 'Room-583921');
+  await page.evaluate(() => { delete navigator.clipboard; });
   await page.getByLabel('翻译显示语言').selectOption('en');
   assert.match(await page.locator('[data-compose-notice]').textContent(), /第三方/);
   assert.match(await page.locator('[data-message-stream]').textContent(), /你好，文件在这里/);
@@ -257,13 +275,65 @@ try {
   aggregate.messages.push({ id: 'warning', senderId: 'peer-02', senderName: '访客-02', file: { name: 'large.bin', size: 25e9, progress: 0, phase: 'failed', saveWarning: '此浏览器尚不具备此文件的保存能力' } });
   await fixture(page, aggregate);
   assert.match(await page.locator('[data-message-stream]').textContent(), /3\/5 完成/);
-  await page.getByText('接收详情', { exact: true }).click();
-  assert.match(await page.locator('.transfer-receivers').textContent(), /接收者-4 · 62%/);
+  await page.locator('.transfer-receivers > summary').click();
+  assert.equal(await page.locator('.transfer-receiver').count(), 5);
+  assert.equal(await page.locator('.transfer-receiver').last().locator('.transfer-meta').textContent(), '62%');
+  assert.equal(await page.locator('.transfer-receiver').last().locator('progress').getAttribute('value'), '62');
+  await page.evaluate(() => {
+    window.__fixtureState.messages[1].file.progress = 75;
+    window.__transferView.renderMessages(document.getElementById('transfer-app'), window.__fixtureState);
+  });
+  assert.equal(await page.locator('.transfer-receivers').evaluate((el) => el.open), true);
   assert.match(await page.locator('[data-file-phase="failed"]').textContent(), /保存能力/);
   assert.equal(await page.getByRole('button', { name: '取消传输', exact: true }).count(), 1);
   assert.equal(await page.getByRole('button', { name: '重试文件', exact: true }).count(), 1);
   assert.equal(await page.getByRole('button', { name: '关闭文件', exact: true }).count(), 1);
   pass('内部消息滚动/回到最新、聚合进度展开、文件行保存警告及取消/重试入口');
+
+  const longContent = structuredClone(chatFixture);
+  longContent.members[0].name = '相同昵称';
+  longContent.members[1].name = '相同昵称';
+  longContent.members[2].name = '很长的昵称'.repeat(16);
+  longContent.messages[0].text = '一段较长的原文，保留换行。\n第二行同样不使用聊天气泡。';
+  longContent.messages[1].file.name = '年度资料与评审附件-'.repeat(12) + '.pdf';
+  longContent.messages[1].file.receivers = [{ name: '另一端的长昵称'.repeat(8), progress: 62, complete: false }, { name: '接收方二', progress: 100, complete: true }];
+  longContent.messages.push({ id: 'text-and-file', senderId: 'peer-02', senderName: '相同昵称', text: '关闭附件后，这段文字应保留', file: { name: 'failed.txt', size: 1024, phase: 'failed', progress: 0 } });
+  await fixture(page, longContent);
+  await page.locator('[data-message-id="text-and-file"] [data-action="close-file"]').click();
+  assert.match(await page.locator('[data-message-id="text-and-file"]').textContent(), /这段文字应保留/);
+  assert.equal(await page.locator('[data-message-id="text-and-file"] [data-file-content]').count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.getByRole('button', { name: '成员，3/6', exact: true }).click();
+  assert.match(await page.getByRole('dialog', { name: '成员' }).textContent(), /相同昵称 · f-01/);
+  assert.match(await page.getByRole('dialog', { name: '成员' }).textContent(), /相同昵称 · r-02/);
+  assert.match(await page.getByRole('dialog', { name: '成员' }).textContent(), /你 · ID self-01/);
+  await screenshot(page, 'transfer-390-members', 'isolated-members-fixture');
+  assert.ok(await page.getByRole('dialog', { name: '成员' }).evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.keyboard.press('Escape');
+  await page.locator('.transfer-receivers > summary').click();
+  await screenshot(page, 'transfer-390-receivers', 'isolated-file-receivers-fixture');
+  assert.equal(await page.locator('.transfer-message-text').first().evaluate((el) => getComputedStyle(el).fontSize), '16px');
+  const solo = { ...structuredClone(chatFixture), members: [chatFixture.members[0]], messages: [], connection: 'joined' };
+  await fixture(page, solo);
+  assert.match(await page.locator('[data-empty-messages]').textContent(), /等待另一端加入/);
+  assert.equal(await page.locator('[data-connection-label]').textContent(), '等待成员加入');
+  await screenshot(page, 'transfer-390-empty', 'isolated-empty-room-fixture');
+  await fixture(page, { ...chatFixture, connection: 'connecting' });
+  assert.equal(await page.locator('[data-connection-label]').textContent(), '正在恢复连接');
+  await screenshot(page, 'transfer-390-reconnecting', 'isolated-reconnecting-fixture');
+  await page.getByRole('button', { name: '更多', exact: true }).click();
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } } }));
+  await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '分享', exact: true }).click();
+  await page.getByRole('dialog', { name: '更多操作' }).getByLabel('分享链接').waitFor();
+  assert.equal(await page.getByLabel('分享链接', { exact: true }).inputValue(), baseUrl + '/transfer/?room=Room-583921');
+  assert.match(await page.getByRole('dialog', { name: '更多操作' }).getByRole('status').textContent(), /复制失败/);
+  await page.evaluate(() => { delete navigator.clipboard; });
+  await page.getByRole('button', { name: '退出房间', exact: true }).click();
+  assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby');
+  assert.equal(await page.locator('dialog').count(), 0);
+  assert.equal(await page.locator('html').evaluate((el) => el.classList.contains('rs-lock')), false);
+  pass('长昵称/同名ID与本人标记、编辑取消、复制成功/拒绝、详情展开保持、关闭文件保留原文、空房与恢复反馈');
 
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
@@ -275,6 +345,7 @@ try {
       assert.ok(await page.locator('#transfer-app .transfer-primary').count() <= 1);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       if (state === 'chat') {
+        if (width === 1440) assert.equal(await page.locator('.transfer-chat').evaluate((el) => Math.round(el.getBoundingClientRect().width)), 800);
         assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true, 'chat文档不应滚动');
         assert.ok(await page.getByLabel('输入消息').evaluate((el) => { const rect = el.getBoundingClientRect(); return rect.top >= 0 && rect.bottom <= innerHeight; }));
         if (width === 390) {
@@ -342,6 +413,61 @@ try {
     await capabilityContext.close();
   }
   pass('移动断线状态不盖消息，保留iOS/Android/安全上下文及picker/写流/OPFS独立能力矩阵');
+
+  const keyboardContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  keyboardContext.setDefaultTimeout(20_000);
+  await keyboardContext.addInitScript(() => {
+    const viewport = new EventTarget();
+    Object.assign(viewport, { height: 844, offsetTop: 0, scale: 1 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    window.__testViewport = viewport;
+  });
+  const keyboardPage = await keyboardContext.newPage();
+  await fresh(keyboardPage, baseUrl + '/transfer/');
+  await fixture(keyboardPage, chatFixture);
+  for (const offset of [0, 100]) {
+    await keyboardPage.evaluate((offset) => {
+      Object.assign(window.__testViewport, { height: 480, offsetTop: offset });
+      window.__testViewport.dispatchEvent(new Event('resize'));
+      window.__testViewport.dispatchEvent(new Event('scroll'));
+    }, offset);
+    await keyboardPage.waitForFunction((offset) => {
+      const root = document.getElementById('transfer-app');
+      return root.style.getPropertyValue('--transfer-viewport-height') === '480px' && root.style.getPropertyValue('--transfer-viewport-top') === offset + 'px';
+    }, offset);
+    const bounds = await keyboardPage.locator('.transfer-chat').evaluate((el) => { const rect = el.getBoundingClientRect(); return { top: rect.top, bottom: rect.bottom }; });
+    assert.ok(bounds.top >= offset && bounds.bottom <= offset + 480);
+    await keyboardPage.getByLabel('输入消息').focus();
+    assert.equal(await keyboardPage.getByLabel('输入消息').evaluate((el) => getComputedStyle(el).fontSize), '16px');
+    await keyboardPage.getByRole('button', { name: '成员，3/6', exact: true }).click();
+    const dialogBounds = await keyboardPage.getByRole('dialog', { name: '成员' }).evaluate((el) => { const rect = el.getBoundingClientRect(); return { top: rect.top, bottom: rect.bottom }; });
+    assert.ok(dialogBounds.top >= offset && dialogBounds.bottom <= offset + 481, JSON.stringify(dialogBounds));
+    await keyboardPage.keyboard.press('Escape');
+  }
+  await screenshot(keyboardPage, 'transfer-390-keyboard', 'simulated-visual-viewport-480-offset-100');
+  await keyboardPage.evaluate(() => {
+    Object.assign(window.__testViewport, { height: 300, offsetTop: 70, scale: 2 });
+    window.__testViewport.dispatchEvent(new Event('resize'));
+  });
+  await keyboardPage.waitForFunction(() => document.getElementById('transfer-app').style.getPropertyValue('--transfer-viewport-height') === innerHeight + 'px');
+  await keyboardPage.evaluate(() => {
+    window.__fixtureCleanup();
+    window.__testViewport.dispatchEvent(new Event('resize'));
+  });
+  await keyboardPage.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await keyboardPage.locator('#transfer-app').getAttribute('style'), '');
+  await keyboardContext.close();
+  const fallbackContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  fallbackContext.setDefaultTimeout(20_000);
+  await fallbackContext.addInitScript(() => Object.defineProperty(window, 'visualViewport', { value: undefined }));
+  const fallbackPage = await fallbackContext.newPage();
+  await fresh(fallbackPage, baseUrl + '/transfer/');
+  await fixture(fallbackPage, chatFixture);
+  await fallbackPage.setViewportSize({ width: 390, height: 480 });
+  await fallbackPage.waitForFunction(() => document.getElementById('transfer-app').style.getPropertyValue('--transfer-viewport-height') === '480px');
+  assert.ok(await fallbackPage.getByLabel('输入消息').evaluate((el) => el.getBoundingClientRect().bottom <= 480));
+  await fallbackContext.close();
+  pass('模拟键盘480px及偏移、弹层与16px输入可见、缩放不强制重排、无VisualViewport回退、卸载移除事件/RAF/变量');
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await fresh(page, baseUrl + '/transfer/');
