@@ -6,11 +6,12 @@
   "scripts": {
     "dev": "astro dev",
     "check:content": "node scripts/check-content.mjs",
-    "build": "node scripts/check-content.mjs && astro build && pagefind --site dist",
+    "build": "node scripts/check-content.mjs && astro build && pagefind --site dist && node scripts/build-transfer-routes.mjs",
     "preview": "astro preview",
     "verify:clock": "npm run build && node scripts/verify/verify-clock.mjs",
     "verify:focus": "npm run build && node scripts/verify/verify-focus.mjs",
     "verify:transfer": "node scripts/verify/verify-transfer.mjs",
+    "verify:transfer-gateway": "node scripts/verify/verify-transfer-gateway.mjs",
     "verify:background-manifest": "node scripts/verify/verify-background-manifest.mjs",
     "verify:immersive-backgrounds": "node scripts/verify/verify-immersive-backgrounds.mjs",
     "verify:immersive-preferences": "node scripts/verify/verify-immersive-preferences.mjs",
@@ -31,6 +32,9 @@
     "sharp": "^0.33.5"
   },
   "devDependencies": {
-    "playwright": "^1.62.1"
+    "jose": "6.2.13",
+    "playwright": "^1.62.1",
+    "wrangler": "4.152.0",
+    "ws": "8.22.0"
   }
 }

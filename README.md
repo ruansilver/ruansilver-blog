@@ -38,7 +38,7 @@ npm run preview
 npx wrangler pages dev dist
 ```
 
-`npm run build` 的第一步固定是内容守卫，随后执行 Astro 构建和 Pagefind 索引。产物位于 `dist/`；纯静态构建不生成 `_worker.js` 或 `_routes.json`。
+`npm run build` 的第一步固定是内容守卫，随后执行 Astro 构建、Pagefind 索引及 Transfer API 路由清单生成。站点保持 Astro static，无 `_worker.js`；`dist/_routes.json` 仅包含 `/api/transfer` 与 `/api/transfer/*`，顶层 `404.html` 保留。Functions 与独立 DO 的本地验证、配置和云端门槛见 [Transfer 网关](docs/Transfer网关.md)。
 
 Clock 与 Focus 位于 `/clock/`、`/focus/`，两页默认不进入 sitemap、RSS、Pagefind 或星图。相关专项回归命令见 `package.json` 的 `verify:*` scripts。
 

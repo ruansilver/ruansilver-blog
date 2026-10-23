@@ -86,7 +86,7 @@
 
 Astro 5（`output: 'static'`）· Markdoc 正文 · 自托管 Sveltia CMS 0.182.0 静态后台 · GitHub OAuth · Pagefind 中文搜索 · CSS 合成层动效 · 构建期 satori + sharp 生成 OG 图片和背景衍生图 · Cloudflare Pages。
 
-生产依赖保持 7 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`。Playwright 仅用于开发验证。
+站点生产依赖保持 7 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
 
 ## 8. 仓库地图
 
@@ -125,7 +125,7 @@ docs/                 活需求文档、后台指南、设计原型与历史归�
 - **背景源图只进 `src/assets/bg/*.webp`**：管理员默认值保存 `/src/assets/bg/<file>.webp` 这一稳定源 ID；浏览器 URL 必须由构建期 bg-manifest 映射到 `/_astro/*` 指纹图，禁止前台直接请求 `/src/...`。
 - **Sveltia 是静态后台**：`public/admin/index.html` 只加载本地 `sveltia-cms.js`，不依赖 CDN；生产 `/admin/` 通过独立 OAuth Worker 登录。不要把认证重新塞进 Astro API 路由，也不要把 token 登录写成日常流程。
 - **后台内容树是静态 Sveltia 工作台导航层**：`public/admin/index.html` + `content-tree.js` 使用 Sveltia 已登录的浏览器状态读取 GitHub，或在本地模式重新选择仓库根目录；移动和排序直接提交到内容仓库，不新增 Astro 鉴权 API、数据库或第二套账号体系。
-- **纯静态产物必须没有 `_worker.js` / `_routes.json`**：顶层 `404.html` 是 Cloudflare Pages 返回真实 404、避免未知路径 fallback 到首页的必要条件，不能删除。
+- **Astro 保持 static，无 adapter 和 `_worker.js`**：2.1 构建在 Pagefind 后生成 API 专用 `dist/_routes.json`，仅 include `/api/transfer` 与 `/api/transfer/*`，其余页面仍为静态。独立 Functions bundle 另由 Wrangler 构建；顶层 `404.html` 必须保留。不要恢复全站 SSR 或把所有路径交给 Functions。
 - **弹层打开必须冻结背景动画**：搜索、移动目录、大图查看器和沉浸图库统一用 `html.rs-lock`。全屏半透明 / 毛玻璃层叠常驻动画会逐帧重算并明显卡顿。
 - **大图查看器保持 `Base.astro` 的单一委托弹层**：`.prose img` 与 `.shots .ph[data-zoom]` 才可缩放；装饰图、视频封面和带链接图片要排除。缩放 / 平移走 Pointer Events + transform；移动端手势、焦点陷阱、Esc、reduced-motion 与 `rs-lock` 不能退化。
 - **主页和沉浸页动效只走 CSS transform / opacity 合成层**：不要恢复 canvas 逐帧重绘；图片背景下必须关闭全站光球动效。
@@ -156,7 +156,7 @@ npm ci                  # 按 lockfile 安装
 npm run dev             # http://localhost:4321/
 
 npm run check:content
-npm run build           # check-content → astro build → pagefind；产物 dist/
+npm run build           # check-content → astro build → pagefind → API 路由清单；产物 dist/
 npm run preview         # Astro 静态 preview
 npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 ```
@@ -164,6 +164,7 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 - **本地 Sveltia**：Astro dev 下使用 `http://localhost:4321/admin/index.html`，Chrome / Edge 点击 `Work with Local Repository` 后选择仓库根目录。`/admin/` 在 Astro dev 下会进入站点 404；生产和 Pages / workerd 才使用 `/admin/`。
 - **专项验证**：`package.json` 的 `verify:*` 覆盖 Clock、Focus、沉浸偏好、背景 manifest / 图库、性能、Zoom 与移动导航。浏览器脚本需要已有 `dist/` 时，不得用旧产物冒充本轮结果。
 - **本机代理**：验证 loopback 的 curl 统一加 `--noproxy '*'`；浏览器夹具保留仓库脚本中的 proxy bypass 参数。
+- **Transfer 网关**：运行与部署边界见 `docs/Transfer网关.md`。独立 DO 与 Pages 配置分开；缺 Access 配置失败关闭。S017 仅交付本地受鉴权探针，页面仍未接房间；未部署云端，不可直接 push main 触发发布。
 - **发版**：本地全绿后先向用户展示精确范围并取得确认，再提交；随后 `git pull --rebase origin main` 吸收后台可能产生的远程内容，重跑守卫与构建，最后 `git push origin main` 触发 Pages。冲突时远程后台内容是第一事实。
 - **外部资源边界**：不得擅自部署 OAuth Worker、修改线上机密、删除旧 GitHub App / OAuth App 或触发生产发布。
 
