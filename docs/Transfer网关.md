@@ -4,6 +4,8 @@ S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
+S040新增独立桌面保存模块与真实原生picker验证，尚未接入产品文件发送；生命周期、选择已有文件会立即清空的边界和验证命令见[文件保存验证](文件保存验证.md)。双端文件协议/增量校验/UI仍由S041接入，不能把保存夹具当作文件传输完成。
+
 ## 配置与信任边界
 
 Pages 和独立 Worker 都需配置服务端 `ACCESS_ISSUER`、`ACCESS_AUD`，分别为真实 Access team origin（`https://<team>.cloudflareaccess.com`，不带路径）及该应用 AUD。默认配置未填这些值，API 返回 503。JWKS 只能从配置 issuer 的 `/cdn-cgi/access/certs` 获取；验 RS256 签名、iss/aud/exp/nbf 和非空 sub，不信任邮箱头、成员 ID 或 token 自带的密钥地址。网关丢弃自报内部身份头，DO 再验原始 JWT；不会把身份或 JWT 返回前端、写日志或存储。
