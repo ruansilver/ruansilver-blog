@@ -1,6 +1,6 @@
 # Transfer 受鉴权网关
 
-S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025/S026接通页面和成员交互，S027提供受鉴权同房定向信令；S028接入原生RTC/DataChannel原文收发、真实逐端状态和接收确认。S029拆分后，S030已验证六人正常Mesh/原文广播和成员替换；S031已拆为S033逐目标故障、S034 ACK身份/待确认、S035精确保护边界，S032继续负责复杂生命周期与合计验收。文件和resume仍未实现。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
+S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025/S026接通页面和成员交互，S027提供受鉴权同房定向信令；S028接入原生RTC/DataChannel原文收发、真实逐端状态和接收确认。S029拆分后，S030已验证六人正常Mesh/原文广播和成员替换；S031已拆为S033逐目标故障、S034 ACK身份/待确认、S035精确保护边界，S032拆为S036六人生命周期与S037综合UI/完整合计验收。文件和resume仍未实现。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
@@ -25,11 +25,15 @@ npm run verify:transfer-rtc
 npm run verify:transfer-rtc-mesh
 npm run verify:transfer-rtc-faults
 npm run verify:transfer-rtc-acks
+npm run verify:transfer-rtc-limits
+npm run verify:transfer-rtc-lifecycle
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
 
 依赖已安装时跳过 npm ci。网关脚本启动回环随机端口的 JWKS、`wrangler dev` 独立 Worker、`wrangler pages dev dist`，通过 `--do TRANSFER_ROOM=TransferRoom@<隔离worker名>` 连接真实 workerd。结束关闭全部临时服务和 socket；报告与日志在 `output/s017-gateway/`。此测试无需云登录，不能证明云端 Access 或云 WS101 已通过。
+
+`verify:transfer-rtc-lifecycle`（房间 launcher 的 `--rtc-lifecycle`）在 `output/s036-rtc-lifecycle/` 保存六人生命周期报告：首次协商原生结果的定向方法 gate、真实签名 JWT 到期、实际 Astro 软导航/reload、明确标注的合成 pagehide/pageshow、幸存对象保持与末人退出旧码失效。gate 不替代原生 API，释放后等待实际 settle；SDP 仅内存，报告区分 native 流量与合成事件；合成场景先等当前文档的真实 pageshow，避免混入 reload 尚未结束的系统事件。reload 记录真实 pagehide 时旧 realm 的 PC 关闭及 DC 关闭发起状态，并另查幸存端关闭；不声称真实 bfcache/真机前后台。S032 已拆为 S036 生命周期和 S037 综合 UI/完整合计验收；后者完成前不细化文件步骤。
 
 构建先保留静态 Astro/Pagefind 产物，再生成仅含 API 父/子路径的 `_routes.json`。`functions/` 为根源码，不放入 public，不引入 Astro adapter。Wrangler 单独编译 Functions；DO 的 SQLite migration 仅是待部署声明，本地运行或 dry-run 不代表云端 namespace 已创建。
 

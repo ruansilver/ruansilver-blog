@@ -19,6 +19,7 @@
     "verify:transfer-rtc-faults": "node scripts/verify/verify-transfer-rooms.mjs --faults",
     "verify:transfer-rtc-limits": "node scripts/verify/verify-transfer-rooms.mjs --limits",
     "verify:transfer-rtc-acks": "node scripts/verify/verify-transfer-rooms.mjs --acks",
+    "verify:transfer-rtc-lifecycle": "node scripts/verify/verify-transfer-rooms.mjs --rtc-lifecycle",
     "verify:transfer-gateway": "node scripts/verify/verify-transfer-gateway.mjs",
     "verify:background-manifest": "node scripts/verify/verify-background-manifest.mjs",
     "verify:immersive-backgrounds": "node scripts/verify/verify-immersive-backgrounds.mjs",
