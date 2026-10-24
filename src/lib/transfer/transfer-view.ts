@@ -263,7 +263,7 @@ function renderMemberList(dialog: HTMLElement, chat: ChatView): void {
       item.append(identity, status);
     }
     item.querySelector('.transfer-member-identity')!.firstElementChild!.textContent = memberLabel(member, chat.members);
-    item.querySelector('[data-member-status]')!.textContent = connectionLabels[member.connection];
+    item.querySelector('[data-member-status]')!.textContent = member.id === chat.selfId ? '本机' : connectionLabels[member.connection];
     if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
     existing.delete(member.id);
   }

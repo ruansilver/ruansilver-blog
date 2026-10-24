@@ -27,11 +27,14 @@ npm run verify:transfer-rtc-faults
 npm run verify:transfer-rtc-acks
 npm run verify:transfer-rtc-limits
 npm run verify:transfer-rtc-lifecycle
+npm run verify:transfer-rtc-ui
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
 
 依赖已安装时跳过 npm ci。网关脚本启动回环随机端口的 JWKS、`wrangler dev` 独立 Worker、`wrangler pages dev dist`，通过 `--do TRANSFER_ROOM=TransferRoom@<隔离worker名>` 连接真实 workerd。结束关闭全部临时服务和 socket；报告与日志在 `output/s017-gateway/`。此测试无需云登录，不能证明云端 Access 或云 WS101 已通过。
+
+`verify:transfer-rtc-ui`（`--rtc-ui`）将真实六人综合UI与替换新人主动广播报告保存到 `output/s037-rtc-ui/`。本人行显示“本机”，其他成员按实际通道状态显示；聊天网格使用可收缩列，避免320宽输入区撑出视口。检查菜单/昵称编辑/焦点/滚动、390和320宽两主题、合法长昵称逐端结果及新人五收五ACK；模拟visualViewport与真实原生流量分列，ACK gate只暂缓实际send。失败报告仅stage/name及资源/帧元数据，截图为合成测试内容；不代表真机键盘、文件或云接入。
 
 `verify:transfer-rtc-lifecycle`（房间 launcher 的 `--rtc-lifecycle`）在 `output/s036-rtc-lifecycle/` 保存六人生命周期报告：首次协商原生结果的定向方法 gate、真实签名 JWT 到期、实际 Astro 软导航/reload、明确标注的合成 pagehide/pageshow、幸存对象保持与末人退出旧码失效。gate 不替代原生 API，释放后等待实际 settle；SDP 仅内存，报告区分 native 流量与合成事件；合成场景先等当前文档的真实 pageshow，避免混入 reload 尚未结束的系统事件。reload 记录真实 pagehide 时旧 realm 的 PC 关闭及 DC 关闭发起状态，并另查幸存端关闭；不声称真实 bfcache/真机前后台。S032 已拆为 S036 生命周期和 S037 综合 UI/完整合计验收；后者完成前不细化文件步骤。
 
