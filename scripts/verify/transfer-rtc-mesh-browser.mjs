@@ -4,75 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
-// Installed only in isolated test contexts. SDP is used for identity matching
-// in memory; snapshots contain no SDP, candidate, token, address or text.
-function observeMesh() {
-  const state = window.__mesh = { selfId: null, members: [], pairs: [], signals: [], frames: [], errors: [], states: [] };
-  const descriptions = new Map();
-  function bind(pair, id) {
-    if (pair.remoteMemberId && pair.remoteMemberId !== id) throw new Error('Ambiguous observed peer');
-    pair.remoteMemberId = id;
-  }
-  function channel(pair, dc, created) {
-    pair.channels.push(dc); pair.createdChannels += Number(created);
-    const send = dc.send.bind(dc);
-    dc.send = (data) => {
-      send(data);
-      const frame = JSON.parse(data);
-      state.frames.push({ direction: 'sent', remoteMemberId: pair.remoteMemberId, type: frame.type,
-        sequence: frame.sequence, bytes: new TextEncoder().encode(data).byteLength, atMs: Date.now() });
-    };
-    dc.addEventListener('message', ({ data }) => {
-      const frame = JSON.parse(data);
-      state.frames.push({ direction: 'received', remoteMemberId: pair.remoteMemberId, type: frame.type,
-        sequence: frame.sequence, bytes: new TextEncoder().encode(data).byteLength, atMs: Date.now() });
-    });
-  }
-  const NativePC = window.RTCPeerConnection;
-  window.RTCPeerConnection = class extends NativePC {
-    constructor(...args) {
-      super(...args);
-      this.observedPair = { index: state.pairs.length, remoteMemberId: null, pc: this, channels: [], createdChannels: 0 };
-      state.pairs.push(this.observedPair);
-      this.addEventListener('datachannel', ({ channel: dc }) => channel(this.observedPair, dc, false));
-      this.addEventListener('connectionstatechange', () => state.states.push({ pairIndex: this.observedPair.index,
-        remoteMemberId: this.observedPair.remoteMemberId, state: this.connectionState, atMs: Date.now() }));
-    }
-    createDataChannel(...args) { const dc = super.createDataChannel(...args); channel(this.observedPair, dc, true); return dc; }
-    setRemoteDescription(description) {
-      const id = descriptions.get(description.sdp);
-      if (!id) throw new Error('Missing authoritative description');
-      bind(this.observedPair, id);
-      descriptions.delete(description.sdp);
-      return super.setRemoteDescription(description);
-    }
-  };
-  const NativeWS = window.WebSocket;
-  window.WebSocket = class extends NativeWS {
-    constructor(...args) {
-      super(...args);
-      this.addEventListener('message', ({ data }) => {
-        const frame = JSON.parse(data);
-        if (frame.type === 'join-accepted') state.selfId = frame.memberId;
-        if (frame.type === 'join-accepted' || frame.type === 'peer-list') state.members = frame.members;
-        if (frame.type === 'rtc-signal' && frame.description) descriptions.set(frame.description.sdp, frame.fromMemberId);
-        if (frame.type === 'rtc-signal-error') state.errors.push({ type: frame.type, targetMemberId: frame.targetMemberId });
-      });
-    }
-    send(data) {
-      const frame = JSON.parse(data);
-      if (frame.type === 'rtc-signal' && frame.description) {
-        const pairs = state.pairs.filter(({ pc }) => pc.localDescription?.sdp === frame.description.sdp);
-        if (pairs.length !== 1) throw new Error('Ambiguous local description');
-        bind(pairs[0], frame.targetMemberId);
-      }
-      super.send(data);
-      if (frame.type === 'rtc-signal') state.signals.push({ remoteMemberId: frame.targetMemberId,
-        type: frame.description?.type ?? (frame.candidate === null ? 'ice-end' : 'candidate'),
-        bytes: new TextEncoder().encode(data).byteLength, atMs: Date.now() });
-    }
-  };
-}
+import { observeMesh } from './transfer-rtc-mesh-observer.mjs';
 
 export async function verifyRtcMeshBrowser({ base, signed, out }) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true,

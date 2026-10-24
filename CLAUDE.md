@@ -166,7 +166,7 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 - **本地 Sveltia**：Astro dev 下使用 `http://localhost:4321/admin/index.html`，Chrome / Edge 点击 `Work with Local Repository` 后选择仓库根目录。`/admin/` 在 Astro dev 下会进入站点 404；生产和 Pages / workerd 才使用 `/admin/`。
 - **专项验证**：`package.json` 的 `verify:*` 覆盖 Clock、Focus、沉浸偏好、背景 manifest / 图库、性能、Zoom 与移动导航。浏览器脚本需要已有 `dist/` 时，不得用旧产物冒充本轮结果。
 - **本机代理**：验证 loopback 的 curl 统一加 `--noproxy '*'`；浏览器夹具保留仓库脚本中的 proxy bypass 参数。
-- **Transfer 网关**：运行与部署边界见 `docs/Transfer网关.md`。独立 DO 与 Pages 配置分开；缺 Access 配置失败关闭。S025/S026接通房间和成员，S027提供定向信令，S028接入原生RTC/DataChannel文字及逐接收方确认；S030已补六人正常Mesh/广播及成员替换，完整故障/生命周期由S031/S032继续承接，文件/resume仍未实现。未部署云端，不可直接 push main 触发发布。
+- **Transfer 网关**：运行与部署边界见 `docs/Transfer网关.md`。独立 DO 与 Pages 配置分开；缺 Access 配置失败关闭。S025/S026接通房间和成员，S027提供定向信令，S028接入原生RTC/DataChannel文字及逐接收方确认；S030已补六人正常Mesh/广播及成员替换，S031已拆为S033逐目标故障、S034 ACK身份/待确认和S035保护上限，S032继续负责生命周期与合计验收，文件/resume仍未实现。未部署云端，不可直接 push main 触发发布。
 - **发版**：本地全绿后先向用户展示精确范围并取得确认，再提交；随后 `git pull --rebase origin main` 吸收后台可能产生的远程内容，重跑守卫与构建，最后 `git push origin main` 触发 Pages。冲突时远程后台内容是第一事实。
 - **外部资源边界**：不得擅自部署 OAuth Worker、修改线上机密、删除旧 GitHub App / OAuth App 或触发生产发布。
 

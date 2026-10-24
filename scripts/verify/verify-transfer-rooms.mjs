@@ -13,12 +13,14 @@ import { verifyRoomBrowser } from './transfer-room-browser.mjs';
 import { verifySignaling } from './transfer-signaling.mjs';
 import { verifyRtcBrowser } from './transfer-rtc-browser.mjs';
 import { verifyRtcMeshBrowser } from './transfer-rtc-mesh-browser.mjs';
+import { verifyRtcFaultsBrowser } from './transfer-rtc-faults-browser.mjs';
 
 const withBrowser = process.argv.includes('--browser');
 const withSignaling = process.argv.includes('--signaling');
 const withRtc = process.argv.includes('--rtc');
 const withMesh = process.argv.includes('--mesh');
-const out = path.resolve(withMesh ? 'output/s030-rtc-mesh' : withRtc ? 'output/s028-rtc' : withSignaling ? 'output/s027-signaling' : withBrowser ? 'output/s026-room-browser' : 'output/s023-rooms');
+const withFaults = process.argv.includes('--faults');
+const out = path.resolve(withFaults ? 'output/s033-rtc-faults' : withMesh ? 'output/s030-rtc-mesh' : withRtc ? 'output/s028-rtc' : withSignaling ? 'output/s027-signaling' : withBrowser ? 'output/s026-room-browser' : 'output/s023-rooms');
 await mkdir(out, { recursive: true });
 const results = [];
 const processes = [];
@@ -215,6 +217,7 @@ try {
   if (withBrowser) report.browser = await verifyRoomBrowser({ base, signed, out });
   if (withRtc) report.rtc = await verifyRtcBrowser({ base, signed, out });
   if (withMesh) report.mesh = await verifyRtcMeshBrowser({ base, signed, out });
+  if (withFaults) report.faults = await verifyRtcFaultsBrowser({ base, signed, out });
   if (withSignaling) report.signaling = await verifySignaling({ base, signed, out, connect, frame, send, join, leave, createRoom, check });
   const token = await signed();
   let roomCode;

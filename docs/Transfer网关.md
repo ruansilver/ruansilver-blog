@@ -1,6 +1,6 @@
 # Transfer 受鉴权网关
 
-S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025/S026接通页面和成员交互，S027提供受鉴权同房定向信令；S028接入原生RTC/DataChannel原文收发、真实逐端状态和接收确认。S029拆分后，S030已验证六人正常Mesh/原文广播和成员替换；逐目标故障/限额与复杂生命周期仍由S031/S032验收。文件和resume仍未实现。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
+S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025/S026接通页面和成员交互，S027提供受鉴权同房定向信令；S028接入原生RTC/DataChannel原文收发、真实逐端状态和接收确认。S029拆分后，S030已验证六人正常Mesh/原文广播和成员替换；S031已拆为S033逐目标故障、S034 ACK身份/待确认、S035精确保护边界，S032继续负责复杂生命周期与合计验收。文件和resume仍未实现。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
@@ -23,6 +23,7 @@ npm run verify:transfer-room-browser
 npm run verify:transfer-signaling
 npm run verify:transfer-rtc
 npm run verify:transfer-rtc-mesh
+npm run verify:transfer-rtc-faults
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
@@ -122,7 +123,7 @@ verify:transfer-room-browser保留原11组产品检查，增加六个独立Brows
 
 发送目标取当时所有权威其他成员，逐端显示未发送/等待确认/已确认接收/未确认接收；ACK代表接收应用接受，不代表已读。10秒未确认或端点离开/关闭转未确认。至少一端排队才写本地消息并清空文字；完全失败保留草稿，部分成功不自动重发。附件始终保留并提示尚未发送。所有正文/ACK只走DataChannel和当前页内存/DOM，不进入信令、日志或持久化。翻译尚未接服务，显示语言选择不改变发送原文。
 
-`verify:transfer-rtc`在实际JWT/JWKS→Pages→DO上运行两个独立BrowserContext的产品原生RTC和双向文字，并用第三端观察部分故障；故意拦ACK、重排ICE、发送异常/坏帧及迟到Promise分别标记。原产品26组和信令9组的旧“无RTC”消费者同步更新；六人正常广播由S030补证，完整故障与生命周期矩阵由S031/S032继续承接，本地直连不代表受限公网/中继/真机通过。可一次复用运行时运行`npm run verify:transfer-rooms -- --browser --rtc --signaling`。
+`verify:transfer-rtc`在实际JWT/JWKS→Pages→DO上运行两个独立BrowserContext的产品原生RTC和双向文字，并用第三端观察部分故障；故意拦ACK、重排ICE、发送异常/坏帧及迟到Promise分别标记。原产品26组和信令9组的旧“无RTC”消费者同步更新；六人正常广播由S030补证，完整故障与生命周期矩阵由S033/S034/S035及S032继续承接，本地直连不代表受限公网/中继/真机通过。可一次复用运行时运行`npm run verify:transfer-rooms -- --browser --rtc --signaling`。
 
 
 ## 六人正常Mesh验证（S030）
@@ -131,4 +132,13 @@ verify:transfer-room-browser保留原11组产品检查，增加六个独立Brows
 
 独立观察器在测试Context临时包装native API，以权威信令关联remoteMemberId→PC→DC，调用原生方法，不伪造连通/ACK。SDP仅内存匹配，报告只保留ID、序号、大小、时刻、角色和状态；失败不输出正文assert diff。输出为`output/s030-rtc-mesh/`，可用`npm run verify:transfer-rooms -- --mesh --rtc`联合运行原双端回归和房间检查；原`--rtc`入口保留。配额检查在全新运行时首次创建时执行并记录小于60秒的批次耗时，以保证六次成功/一次限流的同窗口前提；不把跨固定窗的合法新配额误判为超发。
 
-S030是本地正常通信证据；S031仍须验证逐目标注入故障、ACK等待与限额边界，S032负责六人复杂生命周期、综合交互和原S004/S029合计验收。云端Access/绑定/WS101、中继、真机跨网络与20GB、性能/soak仍由原步骤补齐。
+S030是本地正常通信证据；S031已拆为S033逐目标注入故障、S034 ACK等待/身份及S035精确限额边界，S032负责六人复杂生命周期、综合交互和原S004/S029合计验收。云端Access/绑定/WS101、中继、真机跨网络与20GB、性能/soak仍由原步骤补齐。
+
+
+## 六人逐目标故障验证（S033）
+
+`verify:transfer-rtc-faults`（或`verify:transfer-rooms -- --faults`）在独立的`output/s033-rtc-faults/`运行六人故障矩阵，可与`--mesh --rtc`共用实际受鉴权运行时。每场景先核对六个独立Context、十五对原生连接和三十端侧PC/DC，再按权威remoteMemberId定位当前活对象。共享观察器在`transfer-rtc-mesh-observer.mjs`，正常入口保持；非JSON与未知帧仅记录类型/大小，观察失败不替代原生方法的结果。发送尝试、故意丢ACK/抛错、实际native发送和API拒绝分别记录，不输出正文/SDP/ICE/凭据。
+
+覆盖首次协商的形状合法坏SDP（去除ICE必需属性，经真实服务转发后由native拒绝）、形状合法但native拒绝的ICE、关闭一个DC、定向背压/协商尺寸getter、定向send异常及ACK丢失；另用非JSON/未知帧检查观察器不会替产品制造异常。坏SDP通过旧目标退出和新ID补位进入首次协商；其它破坏场景各自重建六人，不假定failed同ID自动恢复。
+
+验证四个健康目标精确原文/身份和逐端ACK，反向发送持续正常，故障对之外十四对的原PC/DC引用保持；可逆注入恢复后只有新提交向五端发送，旧消息不自动重发。五目标均被尺寸getter拒绝时草稿和附件保留，无本地成功消息或native发送；恢复后的明确提交才一发五收。ACK丢失等待十秒后仍显示未确认，ACK不代表已读。该本地矩阵不完成S034的ACK身份/32条待确认、S035精确上下限或S032生命周期/综合UI，更不代替云保护、中继与真机验收。
