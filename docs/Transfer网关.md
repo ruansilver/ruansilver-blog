@@ -24,6 +24,7 @@ npm run verify:transfer-signaling
 npm run verify:transfer-rtc
 npm run verify:transfer-rtc-mesh
 npm run verify:transfer-rtc-faults
+npm run verify:transfer-rtc-acks
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
@@ -142,3 +143,11 @@ S030是本地正常通信证据；S031已拆为S033逐目标注入故障、S034 
 覆盖首次协商的形状合法坏SDP（去除ICE必需属性，经真实服务转发后由native拒绝）、形状合法但native拒绝的ICE、关闭一个DC、定向背压/协商尺寸getter、定向send异常及ACK丢失；另用非JSON/未知帧检查观察器不会替产品制造异常。坏SDP通过旧目标退出和新ID补位进入首次协商；其它破坏场景各自重建六人，不假定failed同ID自动恢复。
 
 验证四个健康目标精确原文/身份和逐端ACK，反向发送持续正常，故障对之外十四对的原PC/DC引用保持；可逆注入恢复后只有新提交向五端发送，旧消息不自动重发。五目标均被尺寸getter拒绝时草稿和附件保留，无本地成功消息或native发送；恢复后的明确提交才一发五收。ACK丢失等待十秒后仍显示未确认，ACK不代表已读。该本地矩阵不完成S034的ACK身份/32条待确认、S035精确上下限或S032生命周期/综合UI，更不代替云保护、中继与真机验收。
+
+## ACK身份与待确认验证（S034）
+
+`verify:transfer-rtc-acks`（或`verify:transfer-rooms -- --acks`）输出到`output/s034-rtc-acks/`，复用真实验签、Pages→DO和原生RTC。三组场景各从六个独立Context与每端五个活连接开始；改名/同名/退出/同名新人、等待期间换人、十秒超时、不同peer或sequence的合成ACK与迟到ACK分别观察。合成native ACK和旧关闭通道的DOM事件明确标记，报告只保留ID、序号、字节、时刻和状态。
+
+已确认和等待中的旧消息都按原memberId刷新结果标签。控制器保存RTC提供的最新TextSend快照，名单变化先由RTC结算离开目标，再局部刷新结果；离开目标沿用ID末8位回退，同名新人不能继承旧目标。消息节点、草稿、附件、焦点和滚动在名单变化时保持，快照随房间视图结束清理。ACK绑定peer.id/sequence、十秒结算和保护参数均未改。
+
+容量场景定向丢一个接收者的ACK，在首条十秒前同时建立32条待确认，健康四端均确认。第33次返回busy，保留精确草稿/附件且五对均无新native text；一个有效ACK释放一槽后可显式发送下一条，busy不消耗序号。逐目标/序号检查没有自动重发，退出前核验仍在等待且退出结算早于自然超时；全部原生PC/DC在Context关闭前检查回收。S035仍负责精确保护边界，S032仍负责完整生命周期、综合UI及原合计验收；本地证据不替代云端、中继或真机验收。

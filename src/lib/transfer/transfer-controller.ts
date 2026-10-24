@@ -38,6 +38,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let roomSession: RoomSession | null = null;
   let rtcSession: ReturnType<typeof createRtcSession> | null = null;
   let peerStates = new Map<string, ConnectionState>();
+  const sentMessages = new Map<string, TextSend>();
   let operationGeneration = 0;
   const viewport = window.visualViewport;
   renderTransferView(root, view);
@@ -97,6 +98,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     closeDialog();
     clearFeedback();
     pendingFiles = [];
+    sentMessages.clear();
     view = next;
     renderTransferView(root, view);
     root.querySelector<HTMLElement>('#transfer-room-code, .transfer-primary')?.focus();
@@ -184,6 +186,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             if (!current() || view.screen !== 'chat') return;
             const item = view.messages.find(({ id }) => id === message.id);
             if (!item) return;
+            sentMessages.set(message.id, message);
             item.delivery = deliveryText(message, view);
             updateMessageDelivery(root, message.id, item.delivery);
           },
@@ -198,6 +201,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           if (member) message.senderName = memberLabel(member, view.members);
         }
         rtcSession?.members(members);
+        for (const message of view.messages) {
+          const sent = sentMessages.get(message.id);
+          if (!sent) continue;
+          message.delivery = deliveryText(sent, view);
+          updateMessageDelivery(root, message.id, message.delivery);
+        }
         updateRoomMembers(root, view);
       },
       failed: (reason) => {
@@ -228,6 +237,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         ? '等待中的消息较多，请稍后重试' : '暂时无法发送，请稍后重试');
       return;
     }
+    sentMessages.set(result.message.id, result.message);
     view.messages.push({ id: result.message.id, senderId: view.selfId, senderName: '我', text: input.value,
       delivery: deliveryText(result.message, view) });
     renderMessages(root, view);
@@ -485,6 +495,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.style.removeProperty('--transfer-viewport-top');
     closeDialog();
     pendingFiles = [];
+    sentMessages.clear();
     view = { screen: 'lobby' };
     root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea').forEach((input) => { input.value = ''; });
     root.replaceChildren();
