@@ -1,6 +1,6 @@
 # Transfer 受鉴权网关
 
-S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025/S026接通页面和成员交互，S027提供受鉴权同房定向信令；S028接入原生RTC/DataChannel原文收发、真实逐端状态和接收确认。S029拆分后，S030已验证六人正常Mesh/原文广播和成员替换；S031已拆为S033逐目标故障、S034 ACK身份/待确认、S035精确保护边界，S032拆为S036六人生命周期与S037综合UI/完整合计验收。文件和resume仍未实现。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
+S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025/S026接通页面和成员交互，S027提供受鉴权同房定向信令；S028接入原生RTC/DataChannel原文收发、真实逐端状态和接收确认。S029拆分后，S030已验证六人正常Mesh/原文广播和成员替换；S031已拆为S033逐目标故障、S034 ACK身份/待确认、S035精确保护边界，S032拆为S036六人生命周期与S037综合UI/完整合计验收。S043增加[双端RTC文件会话](文件会话与背压.md)；产品文件UI/原生落盘待S044，resume仍未实现。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
@@ -30,6 +30,7 @@ npm run verify:transfer-rtc-acks
 npm run verify:transfer-rtc-limits
 npm run verify:transfer-rtc-lifecycle
 npm run verify:transfer-rtc-ui
+npm run verify:transfer-file-session
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
@@ -125,7 +126,7 @@ verify:transfer-room-browser保留原11组产品检查，增加六个独立Brows
 
 ## 原生RTC与原文（S028）
 
-`rtc-session.ts`拥有每对连接、通道、有限信令/ICE队列及确认计时器；controller协调权威名单、UI草稿/附件与mount→cleanup；view只展示文本。每对权威UUID较小者唯一发offer并创建`transfer-text-v1`可靠有序通道，另一端只answer/接通道。当前固定文字通道没有双方重协商，不使用半套perfect negotiation；未来动态通道/ICE restart需要重新审视此契约。每对串行至多64个待处理信令，远端SDP前至多64个ICE；角色不符、重复SDP、原生API异常或30秒未连通只关闭该对。没有自动重建、STUN/TURN服务或云端可靠性声明。
+`rtc-session.ts`拥有每对连接、通道、有限信令/ICE队列及确认计时器；controller协调权威名单、UI草稿/附件与mount→cleanup；view只展示文本。每对权威UUID较小者唯一发offer并创建`transfer-text-v1`可靠有序通道，另一端只answer/接通道。S043由同一offer端同时预建独立transfer-file-v1可靠有序通道，按label/protocol保证两者各唯一；文件故障不取消文字保护。固定双通道没有双方重协商，不使用半套perfect negotiation；未来动态通道/ICE restart需要重新审视此契约。每对串行至多64个待处理信令，远端SDP前至多64个ICE；角色不符、重复SDP、原生API异常或30秒未连通只关闭该对。没有自动重建、STUN/TURN服务或云端可靠性声明。
 
 只有DataChannel open且PC connected才计连通；名单/改名保持状态。单人等待成员，部分通道连通显示partial，断开/失败不会清房。离开、授权失败、软导航/pagehide关闭所有PC/DC、撤销事件/候选/计时器，旧异步不发送、不回写。S007仍须实现健康RTC跨WS轮换和续接。
 
@@ -138,7 +139,7 @@ verify:transfer-room-browser保留原11组产品检查，增加六个独立Brows
 
 ## 六人正常Mesh验证（S030）
 
-`verify:transfer-rtc-mesh`复用真实RS256/JWKS→Pages→独立DO，在六个独立BrowserContext分别完成顺序入房、五人并发加入两种场景；核对每端五条活PC/DC、十五对连接、UUID唯一offer/answer角色。每场景六个来源轮流及并发发送，原文/权威messageId/来源内顺序与每目标ACK均核对；另验证同名改名、满员拒绝、成员替换后的无历史和幸存连接对象保持、跨房隔离及退出清理。
+`verify:transfer-rtc-mesh`复用真实RS256/JWKS→Pages→独立DO，在六个独立BrowserContext分别完成顺序入房、五人并发加入两种场景；核对每端五条活PC、各一文字/文件DC、十五对连接、UUID唯一offer/answer角色。每场景六个来源轮流及并发发送，原文/权威messageId/来源内顺序与每目标ACK均核对；另验证同名改名、满员拒绝、成员替换后的无历史和幸存连接对象保持、跨房隔离及退出清理。
 
 独立观察器在测试Context临时包装native API，以权威信令关联remoteMemberId→PC→DC，调用原生方法，不伪造连通/ACK。SDP仅内存匹配，报告只保留ID、序号、大小、时刻、角色和状态；失败不输出正文assert diff。输出为`output/s030-rtc-mesh/`，可用`npm run verify:transfer-rooms -- --mesh --rtc`联合运行原双端回归和房间检查；原`--rtc`入口保留。配额检查在全新运行时首次创建时执行并记录小于60秒的批次耗时，以保证六次成功/一次限流的同窗口前提；不把跨固定窗的合法新配额误判为超发。
 

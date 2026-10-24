@@ -17,6 +17,7 @@ export async function verifyRtcQueueLimits({ browser, moduleUrl }) {
         const f = window.__fixture = { pcs: [], session: null, release: () => {} };
         const donor = f.donor = new NativePC();
         f.donorChannel = donor.createDataChannel('transfer-text-v1', { ordered: true, protocol: 'transfer-text-v1' });
+        f.donorFileChannel = donor.createDataChannel('transfer-file-v1', { ordered: true, protocol: 'transfer-file-v1' });
         let candidate;
         donor.addEventListener('icecandidate', (event) => { if (event.candidate) candidate ??= event.candidate.toJSON(); });
         await donor.setLocalDescription(await donor.createOffer());
@@ -77,9 +78,9 @@ export async function verifyRtcQueueLimits({ browser, moduleUrl }) {
         }
         must(counts.rejected === 0 && counts.text === 0 && counts.sent === 0);
         const beforeDispose = JSON.stringify(counts);
-        session.dispose(); donor.close(); f.donorChannel.close();
+        await session.dispose(); donor.close(); f.donorChannel.close(); f.donorFileChannel.close();
         await wait(() => f.pcs.every((p) => p.connectionState === 'closed') && donor.connectionState === 'closed'
-          && f.donorChannel.readyState === 'closed');
+          && f.donorChannel.readyState === 'closed' && f.donorFileChannel.readyState === 'closed');
         session.receive({ fromMemberId: 'a', candidate: null });
         session.members([{ memberId: 'z' }, { memberId: 'a' }]);
         must(session.sendText('after-dispose').error === 'unavailable');
@@ -93,7 +94,7 @@ export async function verifyRtcQueueLimits({ browser, moduleUrl }) {
     } finally {
       await page.evaluate(() => {
         const f = window.__fixture; if (!f) return;
-        f.release(); f.session?.dispose(); f.donor?.close(); f.donorChannel?.close();
+        f.release(); f.session?.dispose(); f.donor?.close(); f.donorChannel?.close(); f.donorFileChannel?.close();
         for (const pc of f.pcs) pc.close();
       }).catch(() => {});
       await context.close();

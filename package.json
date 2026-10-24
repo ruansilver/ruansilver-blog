@@ -33,7 +33,8 @@
     "verify:content-tree": "node scripts/verify/verify-content-tree.mjs",
     "verify:zoom": "node scripts/verify/verify-zoom.mjs",
     "verify:mnav": "node scripts/verify/verify-mnav.mjs",
-    "astro": "astro"
+    "astro": "astro",
+    "verify:transfer-file-session": "node scripts/verify/verify-file-session.mjs"
   },
   "dependencies": {
     "@astrojs/markdoc": "^0.15.11",

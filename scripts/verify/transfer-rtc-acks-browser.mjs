@@ -56,14 +56,13 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
       return document.querySelector('#transfer-app')?.dataset.connection === 'connected'
         && JSON.stringify(state.members.map(({ memberId }) => memberId).sort()) === JSON.stringify(ids)
         && live.length === 5 && live.every(({ remoteMemberId, pc, channels }) => ids.includes(remoteMemberId)
-          && pc.connectionState === 'connected' && channels.length === 1 && channels[0].readyState === 'open');
+          && pc.connectionState === 'connected' && window.__mesh.validChannels(channels));
     }, ids)));
     for (const page of group) assert.equal(await page.evaluate((ids) => {
       const state = window.__mesh, live = state.pairs.filter(({ pc }) => pc.connectionState !== 'closed');
       return !state.errors.length && new Set(live.map(({ remoteMemberId }) => remoteMemberId)).size === 5
         && live.every(({ remoteMemberId, createdChannels, channels }) => remoteMemberId !== state.selfId && ids.includes(remoteMemberId)
-          && createdChannels === Number(state.selfId < remoteMemberId) && channels[0].ordered
-          && channels[0].maxRetransmits === null && channels[0].maxPacketLifeTime === null);
+          && createdChannels === 2 * Number(state.selfId < remoteMemberId) && window.__mesh.validChannels(channels));
     }, ids), true);
     scenario.barriers ??= []; scenario.barriers.push({ ids, endpointCount: 30, atMs: Date.now() });
   }
@@ -85,11 +84,11 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
       && f.direction === 'received' && f.remoteMemberId === senderId && f.sequence === number).length, { senderId, number });
     await page.evaluate(({ remoteId, number }) => {
       const state = window.__mesh, pairs = state.pairs.filter(({ remoteMemberId, pc, channels }) => remoteMemberId === remoteId
-        && pc.connectionState === 'connected' && channels.length === 1 && channels[0].readyState === 'open');
+        && pc.connectionState === 'connected' && window.__mesh.validChannels(channels));
       if (pairs.length !== 1) throw new Error('Expected unique live ACK pair');
       const saved = state.faults[remoteId]; delete state.faults[remoteId];
       try {
-        pairs[0].channels[0].send(JSON.stringify({ type: 'text-ack', sequence: number }));
+        pairs[0].textChannel.send(JSON.stringify({ type: 'text-ack', sequence: number }));
         state.frames.at(-1).injected = true; state.attempts.at(-1).injected = true;
       } finally { state.faults[remoteId] = saved; }
     }, { remoteId, number });
@@ -210,7 +209,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         const survivorIds = await Promise.all(survivors.map(selfId));
         await Promise.all(survivors.map((page) => page.evaluate((ids) => {
           window.__mesh.healthy = window.__mesh.pairs.filter((p) => ids.includes(p.remoteMemberId) && p.pc.connectionState === 'connected')
-            .map((pair) => ({ pair, pc: pair.pc, dc: pair.channels[0] }));
+            .map((pair) => ({ pair, pc: pair.pc, dc: pair.textChannel }));
         }, survivorIds)));
         await target(source, pending, victimId, '等待确认');
         const sentAtMs = await source.evaluate((n) => window.__mesh.frames.find((f) => f.direction === 'sent' && f.type === 'text' && f.sequence === n).atMs, sequence(pending));
@@ -238,7 +237,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         const next = await send(source, group.slice(1), 'new member only receives new original', { '已确认接收': 4, '等待确认': 1 });
         await source.evaluate((number) => {
           const s = window.__mesh;
-          s.oldPair.channels[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'text-ack', sequence: number }) }));
+          s.oldPair.textChannel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'text-ack', sequence: number }) }));
           s.frames.at(-1).injected = true; s.frames.at(-1).kind = 'closed-channel-dom-event';
           (s.injectedOldEvents ??= []).push({ remoteMemberId: s.oldPair.remoteMemberId, sequence: number, atMs: Date.now(), kind: 'closed-channel-dom-event' });
         }, sequence(next));
@@ -247,7 +246,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         await ack(newcomer, sourceId, sequence(next)); await delivery(source, next, { '已确认接收': 5 });
         scenario.replacement = { oldId: victimId, newId, oldMessageId: pending, newMessageId: next };
         for (const page of survivors) assert.equal(await page.evaluate(() => window.__mesh.healthy.length === 4
-          && window.__mesh.healthy.every(({ pair, pc, dc }) => pair.pc === pc && pair.channels[0] === dc && pc.connectionState === 'connected' && dc.readyState === 'open')), true);
+          && window.__mesh.healthy.every(({ pair, pc, dc }) => pair.pc === pc && pair.textChannel === dc && pc.connectionState === 'connected' && dc.readyState === 'open')), true);
         assert.equal(await source.getByLabel('输入消息').inputValue(), '');
         assert.equal(await source.evaluate(() => window.__mesh.retainedInput === document.querySelector('textarea')
           && window.__mesh.retainedFile === document.querySelector('[data-pending-files] li')), true);

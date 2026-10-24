@@ -108,8 +108,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         && live.length === ids.length - 1 && new Set(live.map(({ remoteMemberId }) => remoteMemberId)).size === live.length
         && live.every(({ remoteMemberId, pc, channels, createdChannels }) => remoteMemberId !== s.selfId && ids.includes(remoteMemberId)
           && pc.connectionState === 'connected' && pc.signalingState === 'stable'
-          && createdChannels === Number(s.selfId < remoteMemberId) && channels.length === 1 && channels[0].readyState === 'open'
-          && channels[0].ordered && channels[0].maxRetransmits === null && channels[0].maxPacketLifeTime === null)
+          && createdChannels === 2 * Number(s.selfId < remoteMemberId) && window.__mesh.validChannels(channels))
         && (ids.length === 1 || document.querySelector('#transfer-app')?.dataset.connection === 'connected');
     }, ids)));
     scenario.barriers.push({ ids, pairCount: ids.length * (ids.length - 1) / 2,
@@ -133,7 +132,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
   async function remember(group) {
     await Promise.all(group.map((page) => page.evaluate(() => {
       window.__life.healthy = window.__mesh.pairs.filter(({ pc }) => pc.connectionState === 'connected')
-        .map((pair) => ({ pair, pc: pair.pc, channel: pair.channels[0] }));
+        .map((pair) => ({ pair, pc: pair.pc, channel: pair.textChannel }));
     })));
   }
   async function released(group, departedId) {
@@ -145,7 +144,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
           .every(({ pc, channels }) => pc.connectionState === 'closed' && channels.every((dc) => dc.readyState === 'closed'));
       }, departedId);
       assert.equal(await page.evaluate((id) => window.__life.healthy.filter(({ pair }) => pair.remoteMemberId !== id)
-        .every(({ pair, pc, channel }) => window.__mesh.pairs.includes(pair) && pair.pc === pc && pair.channels[0] === channel
+        .every(({ pair, pc, channel }) => window.__mesh.pairs.includes(pair) && pair.pc === pc && pair.textChannel === channel
           && pc.connectionState === 'connected' && channel.readyState === 'open'), departedId), true);
     }));
     scenario.releases.push({ departedId, survivors: await Promise.all(group.map(selfId)), atMs: Date.now(), healthyObjectsKept: true });
@@ -223,15 +222,34 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       }
       await count(group[0], 1); await closed(group[0]); await exit(group[0]);
       for (const { page } of scenario.pages) await closed(page);
-      const response = await fetch(`${base}/api/transfer/rooms/${code}/ws`, {
-        headers: { 'Cf-Access-Jwt-Assertion': await signed({ sub: `life-${scenario.kind}-old-code` }) } });
-      assert.equal(response.status, 410); assert.equal((await response.json()).error, 'room-expired');
+      // Local PC/DC closure precedes the service receiving the final leave.
+      // Wait for its authority; only the existing-room 426 may precede 410.
+      const headers = { 'Cf-Access-Jwt-Assertion': await signed({ sub: `life-${scenario.kind}-old-code` }) };
+      const deadlineAtMs = Date.now() + 25000;
+      scenario.oldCodeStatusObservations = [];
+      for (;;) {
+        const remainingMs = deadlineAtMs - Date.now();
+        assert.ok(remainingMs > 0, 'Final leave must invalidate the old code within the bounded wait');
+        const response = await fetch(`${base}/api/transfer/rooms/${code}/ws`, { headers, signal: AbortSignal.timeout(Math.min(5000, remainingMs)) });
+        scenario.oldCodeStatusObservations.push({ status: response.status, atMs: Date.now() });
+        if (response.status === 410) { assert.equal((await response.json()).error, 'room-expired'); break; }
+        await response.body?.cancel();
+        assert.equal(response.status, 426);
+        assert.ok(Date.now() < deadlineAtMs, 'Final leave must invalidate the old code within the bounded wait');
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
       scenario.oldCodeStatus = 410;
     });
     await collect();
     for (const observation of scenario.observations) {
       assert.equal(observation.collectionFailure, undefined);
-      assert.deepEqual(observation.errors, []);
+      if (scenario.gate) assert.ok(observation.signals.filter((signal) => signal.remoteMemberId === scenario.gate.replacementId)
+        .every((signal) => signal.targetWasMember === true), 'Signals must stop once the authoritative target is removed');
+      const expectedDepartureErrors = observation.errors.filter((error) => error.type === 'rtc-signal-error'
+        && error.error === 'target-unavailable' && error.targetMemberId === scenario.gate?.replacementId
+        && error.atMs >= scenario.gate?.departureAtMs);
+      observation.expectedDepartureErrors = expectedDepartureErrors;
+      assert.deepEqual(observation.errors.filter((error) => !expectedDepartureErrors.includes(error)), []);
     }
     for (const { page } of scenario.pages) await page.context().close();
     scenario.collected = true;
@@ -252,6 +270,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         assert.equal(gated[0].nativeOutcome, 'fulfilled'); assert.equal(gated[0].settledAtMs, null);
         const replacementId = await selfId(delayed); assert.notEqual(replacementId, departedId);
         const owned = await delayed.evaluate(() => window.__mesh.pairs.length); assert.equal(owned, 5);
+        const departureAtMs = Date.now();
         if (action === 'exit') await exit(delayed); else await navigate(delayed, '/about/');
         await closed(delayed); await released(group, replacementId);
         const before = await quietSnapshot(delayed);
@@ -262,7 +281,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         await broadcast(group[0], group, `healthy after ${action}\n原文🙂`);
         assert.deepEqual(await quietSnapshot(delayed), before);
         await mesh(group);
-        scenario.gate = { targetId, replacementId, ownedBeforeExit: owned, before, after: await quietSnapshot(delayed),
+        scenario.gate = { targetId, replacementId, departureAtMs, ownedBeforeExit: owned, before, after: await quietSnapshot(delayed),
           calls: await delayed.evaluate(() => window.__life.calls), nativeResultsRetained: true };
       });
       await finish(group, code);

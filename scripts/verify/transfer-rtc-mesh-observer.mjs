@@ -3,6 +3,9 @@
 export function observeMesh() {
   const state = window.__mesh = { selfId: null, members: [], pairs: [], signals: [], frames: [], errors: [], states: [],
     sockets: [], attempts: [], apiCalls: [], faults: {} };
+  state.validChannels = (channels) => channels.length === 2
+    && ['transfer-text-v1', 'transfer-file-v1'].every((label) => channels.filter((dc) => dc.label === label && dc.protocol === label).length === 1)
+    && channels.every((dc) => dc.readyState === 'open' && dc.ordered && dc.maxRetransmits === null && dc.maxPacketLifeTime === null);
   const descriptions = new Map();
   const parse = (data) => { try { return JSON.parse(data); } catch { return null; } };
   const bytes = (data) => typeof data === 'string' ? new TextEncoder().encode(data).byteLength : data.byteLength ?? data.size;
@@ -26,10 +29,13 @@ export function observeMesh() {
     }
   }
   function channel(pair, dc, created) {
-    pair.channels.push(dc); pair.createdChannels += Number(created);
+    pair.channels.push(dc);
+    if (dc.label === 'transfer-text-v1' && dc.protocol === 'transfer-text-v1') pair.textChannel = dc;
+    if (dc.label === 'transfer-file-v1' && dc.protocol === 'transfer-file-v1') pair.fileChannel = dc;
+    pair.createdChannels += Number(created);
     const send = dc.send.bind(dc);
     dc.send = (data) => {
-      const frame = metadata(data), fault = state.faults[pair.remoteMemberId];
+      const frame = { ...metadata(data), channelLabel: dc.label, channelProtocol: dc.protocol }, fault = state.faults[pair.remoteMemberId];
       const attempt = { ...frame, remoteMemberId: pair.remoteMemberId };
       state.attempts.push(attempt);
       if (fault?.dropAcks && frame.type === 'text-ack') { attempt.outcome = 'injected-drop'; return; }
@@ -41,7 +47,7 @@ export function observeMesh() {
       state.frames.push({ ...frame, direction: 'sent', remoteMemberId: pair.remoteMemberId });
     };
     dc.addEventListener('message', ({ data }) => {
-      state.frames.push({ ...metadata(data), direction: 'received', remoteMemberId: pair.remoteMemberId });
+      state.frames.push({ ...metadata(data), channelLabel: dc.label, channelProtocol: dc.protocol, direction: 'received', remoteMemberId: pair.remoteMemberId });
     });
   }
   const NativePC = window.RTCPeerConnection;
@@ -77,7 +83,8 @@ export function observeMesh() {
         if (frame.type === 'join-accepted') state.selfId = frame.memberId;
         if (frame.type === 'join-accepted' || frame.type === 'peer-list') state.members = frame.members;
         if (frame.type === 'rtc-signal' && frame.description) descriptions.set(frame.description.sdp, frame.fromMemberId);
-        if (frame.type === 'rtc-signal-error') state.errors.push({ type: frame.type, targetMemberId: frame.targetMemberId });
+        if (frame.type === 'rtc-signal-error') state.errors.push({ type: frame.type, targetMemberId: frame.targetMemberId,
+          error: frame.error, atMs: Date.now() });
       });
     }
     send(data) {
@@ -99,6 +106,7 @@ export function observeMesh() {
       }
       super.send(data);
       if (frame.type === 'rtc-signal') state.signals.push({ remoteMemberId: frame.targetMemberId,
+        targetWasMember: state.members.some(({ memberId }) => memberId === frame.targetMemberId),
         type: frame.description?.type ?? (frame.candidate === null ? 'ice-end' : 'candidate'),
         bytes: new TextEncoder().encode(data).byteLength, atMs: Date.now() });
     }

@@ -96,14 +96,16 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       assert.equal(await a.locator('[data-message-id]').count(), 0);
     });
     b = await pageFor('rtc-b'); await join(b, code);
-    await check('two independent product browsers establish one native reliable ordered channel per pair', async () => {
+    await check('two independent product browsers establish one native reliable ordered text and file channel per pair', async () => {
       await Promise.all([connected(a), connected(b)]);
       for (const page of [a, b]) {
+        await page.waitForFunction(() => window.__rtc.channels.length === 2
+          && ['transfer-text-v1', 'transfer-file-v1'].every((label) => window.__rtc.channels.filter((dc) => dc.label === label && dc.protocol === label && dc.readyState === 'open').length === 1));
         const state = await page.evaluate(() => ({ pcs: window.__rtc.pcs.map((pc) => ({ connection: pc.connectionState, signaling: pc.signalingState })),
           channels: window.__rtc.channels.map((channel) => ({ ready: channel.readyState, ordered: channel.ordered, retries: channel.maxRetransmits,
             lifetime: channel.maxPacketLifeTime, label: channel.label, protocol: channel.protocol })) }));
         assert.deepEqual(state.pcs, [{ connection: 'connected', signaling: 'stable' }]);
-        assert.deepEqual(state.channels, [{ ready: 'open', ordered: true, retries: null, lifetime: null, label: 'transfer-text-v1', protocol: 'transfer-text-v1' }]);
+        assert.deepEqual([...state.channels].sort((a, b) => a.label.localeCompare(b.label)), ['transfer-file-v1', 'transfer-text-v1'].map((label) => ({ ready: 'open', ordered: true, retries: null, lifetime: null, label, protocol: label })));
         (report.nativeConnections ??= []).push(state);
       }
       assert.equal(await a.getByLabel('输入消息').inputValue(), '  原文草稿 🌏\ncode();  ');
@@ -176,7 +178,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       for (const constraint of ['buffer', 'size']) {
         await a.evaluate((constraint) => {
           const pc = window.__rtc.pcs.find((pc) => pc.connectionState === 'connected');
-          const channel = window.__rtc.channels.find((channel) => channel.readyState === 'open');
+          const channel = window.__rtc.channels.find((channel) => channel.readyState === 'open' && channel.label === 'transfer-text-v1' && channel.protocol === 'transfer-text-v1');
           Object.defineProperty(constraint === 'buffer' ? channel : pc.sctp, constraint === 'buffer' ? 'bufferedAmount' : 'maxMessageSize', { configurable: true, get: () => constraint === 'buffer' ? 999999 : 1 });
         }, constraint);
         await send(a, `blocked by ${constraint}`);
@@ -184,7 +186,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
         assert.equal(await a.locator('[data-message-id]').count(), before);
         await a.evaluate((constraint) => {
           const pc = window.__rtc.pcs.find((pc) => pc.connectionState === 'connected');
-          const channel = window.__rtc.channels.find((channel) => channel.readyState === 'open');
+          const channel = window.__rtc.channels.find((channel) => channel.readyState === 'open' && channel.label === 'transfer-text-v1' && channel.protocol === 'transfer-text-v1');
           if (constraint === 'buffer') delete channel.bufferedAmount; else delete pc.sctp.maxMessageSize;
         }, constraint);
       }
@@ -225,7 +227,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
     await check('injected duplicate/retrograde sequences do not append or misattribute messages', async () => {
       const before = await a.locator('[data-message-id]').count();
       await b.evaluate(() => {
-        const channel = window.__rtc.channels.find((channel) => channel.readyState === 'open');
+        const channel = window.__rtc.channels.find((channel) => channel.readyState === 'open' && channel.label === 'transfer-text-v1' && channel.protocol === 'transfer-text-v1');
         channel.__nativeSend(JSON.stringify({ type: 'text', sequence: 1000, text: 'bound identity' }));
         channel.__nativeSend(JSON.stringify({ type: 'text', sequence: 1000, text: 'duplicate' }));
         channel.__nativeSend(JSON.stringify({ type: 'text', sequence: 999, text: 'retrograde' }));
@@ -299,7 +301,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
     const held = await pageFor('rtc-held-description'); await join(held, code);
     await Promise.all([connected(a), connected(held)]);
     await check('injected forged sender schema closes native pair without adding forged text', async () => {
-      await held.evaluate(() => window.__rtc.channels.find((channel) => channel.readyState === 'open').__nativeSend(
+      await held.evaluate(() => window.__rtc.channels.find((channel) => channel.readyState === 'open' && channel.label === 'transfer-text-v1' && channel.protocol === 'transfer-text-v1').__nativeSend(
         JSON.stringify({ type: 'text', sequence: 1, text: 'forged', senderId: 'another-member' })));
       await a.waitForSelector('#transfer-app[data-connection="failed"]');
       await count(a, 2);

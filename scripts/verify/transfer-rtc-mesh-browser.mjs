@@ -69,7 +69,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
           && JSON.stringify(state.members.map(({ memberId }) => memberId).sort()) === JSON.stringify(ids)
           && live.length === ids.length - 1 && live.every(({ remoteMemberId, pc, channels }) => remoteMemberId
             && pc.connectionState === 'connected' && pc.signalingState === 'stable'
-            && channels.length === 1 && channels[0].readyState === 'open');
+            && window.__mesh.validChannels(channels));
       }, ids);
     }));
     const observations = await Promise.all(group.map(snapshot));
@@ -78,9 +78,8 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
       const live = state.pairs.filter(({ connection }) => connection !== 'closed');
       assert.deepEqual(live.map(({ remoteMemberId }) => remoteMemberId).sort(), ids.filter((id) => id !== state.selfId));
       for (const pair of live) {
-        assert.equal(pair.createdChannels, Number(state.selfId < pair.remoteMemberId));
-        assert.deepEqual(pair.channels, [{ ready: 'open', ordered: true, retries: null, lifetime: null,
-          label: 'transfer-text-v1', protocol: 'transfer-text-v1' }]);
+        assert.equal(pair.createdChannels, 2 * Number(state.selfId < pair.remoteMemberId));
+        assert.deepEqual([...pair.channels].sort((a, b) => a.label.localeCompare(b.label)), ['transfer-file-v1', 'transfer-text-v1'].map((label) => ({ ready: 'open', ordered: true, retries: null, lifetime: null, label, protocol: label })));
         const descriptions = await group[observations.indexOf(state)].evaluate((id) => window.__mesh.signals
           .filter((frame) => frame.remoteMemberId === id && ['offer', 'answer'].includes(frame.type)).map(({ type }) => type), pair.remoteMemberId);
         assert.deepEqual(descriptions, [state.selfId < pair.remoteMemberId ? 'offer' : 'answer']);

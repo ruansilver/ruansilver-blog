@@ -67,16 +67,15 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
       return document.querySelector('#transfer-app')?.dataset.connection === 'connected'
         && JSON.stringify(state.members.map(({ memberId }) => memberId).sort()) === JSON.stringify(ids)
         && live.length === 5 && live.every(({ remoteMemberId, pc, channels }) => remoteMemberId
-          && pc.connectionState === 'connected' && channels.length === 1 && channels[0].readyState === 'open');
+          && pc.connectionState === 'connected' && window.__mesh.validChannels(channels));
     }, ids)));
     const observations = await Promise.all(group.map(snapshot));
     for (const state of observations) {
       assert.deepEqual(state.errors, []);
       assert.deepEqual(state.pairs.map(({ remoteMemberId }) => remoteMemberId).sort(), ids.filter((id) => id !== state.selfId));
       for (const pair of state.pairs) {
-        assert.equal(pair.createdChannels, Number(state.selfId < pair.remoteMemberId));
-        assert.deepEqual(pair.channels, [{ ready: 'open', ordered: true, retries: null, lifetime: null,
-          label: 'transfer-text-v1', protocol: 'transfer-text-v1' }]);
+        assert.equal(pair.createdChannels, 2 * Number(state.selfId < pair.remoteMemberId));
+        assert.deepEqual([...pair.channels].sort((a, b) => a.label.localeCompare(b.label)), ['transfer-file-v1', 'transfer-text-v1'].map((label) => ({ ready: 'open', ordered: true, retries: null, lifetime: null, label, protocol: label })));
         assert.deepEqual(state.signals.filter((f) => f.remoteMemberId === pair.remoteMemberId && ['offer', 'answer'].includes(f.type))
           .map(({ type }) => type), [state.selfId < pair.remoteMemberId ? 'offer' : 'answer']);
       }
@@ -90,17 +89,17 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
     await Promise.all(group.map((page) => page.evaluate(({ ids, sourceId, victimId }) => {
       window.__mesh.healthy = window.__mesh.pairs.filter((pair) => ids.includes(pair.remoteMemberId) && pair.pc.connectionState === 'connected'
         && !([sourceId, victimId].includes(window.__mesh.selfId) && [sourceId, victimId].includes(pair.remoteMemberId)))
-        .map((pair) => ({ pair, pc: pair.pc, dc: pair.channels[0] }));
+        .map((pair) => ({ pair, pc: pair.pc, dc: pair.textChannel }));
     }, { ids, sourceId, victimId })));
   }
   async function healthyUnchanged(group) {
     for (const page of group) assert.equal(await page.evaluate(() => window.__mesh.healthy.every(({ pair, pc, dc }) =>
-      window.__mesh.pairs.includes(pair) && pair.pc === pc && pair.channels[0] === dc && pc.connectionState === 'connected' && dc.readyState === 'open')), true);
+      window.__mesh.pairs.includes(pair) && pair.pc === pc && pair.textChannel === dc && pc.connectionState === 'connected' && dc.readyState === 'open')), true);
   }
   async function selectTarget(page, targetId) {
     return page.evaluate((targetId) => {
       const matches = window.__mesh.pairs.filter(({ remoteMemberId, pc, channels }) => remoteMemberId === targetId
-        && pc.connectionState === 'connected' && channels.length === 1 && channels[0].readyState === 'open');
+        && pc.connectionState === 'connected' && window.__mesh.validChannels(channels));
       if (matches.length !== 1) throw new Error('Target must have exactly one live native pair');
       window.__mesh.target = matches[0]; return matches[0].index;
     }, targetId);
@@ -192,10 +191,10 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
         if (kind === 'bad-ice') await victim.evaluate((id) => window.__mesh.sockets.find((socket) => socket.readyState === WebSocket.OPEN).send(JSON.stringify({
           type: 'rtc-signal', targetMemberId: id, candidate: { candidate: 'candidate:1 1 udp 1 127.0.0.1 9 typ host', sdpMid: 'not-a-real-mid', sdpMLineIndex: 65535 },
         })), sourceId);
-        if (kind === 'channel-close') await source.evaluate(() => window.__mesh.target.channels[0].close());
+        if (kind === 'channel-close') await source.evaluate(() => window.__mesh.target.textChannel.close());
         if (kind === 'backpressure' || kind === 'max-message-size') await source.evaluate((kind) => {
           const pair = window.__mesh.target;
-          Object.defineProperty(kind === 'backpressure' ? pair.channels[0] : pair.pc.sctp,
+          Object.defineProperty(kind === 'backpressure' ? pair.textChannel : pair.pc.sctp,
             kind === 'backpressure' ? 'bufferedAmount' : 'maxMessageSize', { configurable: true, get: () => kind === 'backpressure' ? 262144 : 1 });
         }, kind);
         if (kind === 'send-throw') await source.evaluate((id) => { window.__mesh.faults[id] = { throwText: true }; }, victimId);
@@ -205,7 +204,7 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
         }
         if (['non-json', 'unknown-frame'].includes(kind)) {
           await selectTarget(victim, sourceId);
-          await victim.evaluate((kind) => window.__mesh.target.channels[0].send(kind === 'non-json' ? '{' : JSON.stringify({ type: 'unexpected', sequence: 999 })), kind);
+          await victim.evaluate((kind) => window.__mesh.target.textChannel.send(kind === 'non-json' ? '{' : JSON.stringify({ type: 'unexpected', sequence: 999 })), kind);
         }
         if (kind === 'all-unavailable') await source.evaluate(() => {
           for (const { pc } of window.__mesh.pairs.filter(({ pc }) => pc.connectionState === 'connected')) {
@@ -239,7 +238,7 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
               && !([sourceId, victimId].includes(state.selfId) && [sourceId, victimId].includes(id)));
             const pairs = state.pairs.filter(({ remoteMemberId, pc }) => wanted.includes(remoteMemberId) && pc.connectionState !== 'closed');
             return JSON.stringify(pairs.map(({ remoteMemberId }) => remoteMemberId).sort()) === JSON.stringify(wanted)
-              && pairs.every(({ pc, channels }) => pc.connectionState === 'connected' && channels.length === 1 && channels[0].readyState === 'open');
+              && pairs.every(({ pc, channels }) => pc.connectionState === 'connected' && window.__mesh.validChannels(channels));
           }, { ids, sourceId, victimId })));
           await healthyUnchanged(healthy);
           await rememberHealthy(group, sourceId, victimId); objectGroup = group;
@@ -285,7 +284,7 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
           if (['backpressure', 'max-message-size', 'ack-drop'].includes(kind)) {
             await source.evaluate((kind) => {
               const pair = window.__mesh.target;
-              if (kind === 'backpressure') delete pair.channels[0].bufferedAmount;
+              if (kind === 'backpressure') delete pair.textChannel.bufferedAmount;
               if (kind === 'max-message-size') delete pair.pc.sctp.maxMessageSize;
             }, kind);
             await victim.evaluate(() => { window.__mesh.faults = {}; });

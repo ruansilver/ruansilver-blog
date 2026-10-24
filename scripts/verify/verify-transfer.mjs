@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join, resolve, relative } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
+import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
 
@@ -31,7 +32,8 @@ const viewModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transf
 const roomCodeModule = moduleUrl(await readFile('src/lib/transfer/room-code.mjs', 'utf8'));
 const signalModule = moduleUrl(await readFile('src/lib/transfer/rtc-signal.mjs', 'utf8'));
 const sessionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/room-session.ts', 'utf8')).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replaceAll("'./rtc-signal.mjs'", JSON.stringify(signalModule)));
-const rtcModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/rtc-session.ts', 'utf8')));
+const rtcBundle = await build({ entryPoints: ['src/lib/transfer/rtc-session.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
+const rtcModule = moduleUrl(rtcBundle.outputFiles[0].text);
 const controllerModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-controller.ts', 'utf8')).replace("'./transfer-view'", JSON.stringify(viewModule)).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replace("'./room-session'", JSON.stringify(sessionModule)).replace("'./rtc-session'", JSON.stringify(rtcModule)));
 const chatFixture = {
   screen: 'chat', roomCode: 'Room-000000583921', selfId: 'self-01', connection: 'connected',

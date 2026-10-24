@@ -1,8 +1,8 @@
-import { stripTypeScriptTypes } from 'node:module';
+import { build } from 'esbuild';
 import { verifyRtcQueueLimits } from './transfer-rtc-queue-limits.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { observeMesh } from './transfer-rtc-mesh-observer.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
@@ -58,14 +58,13 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
       return document.querySelector('#transfer-app')?.dataset.connection === 'connected'
         && JSON.stringify(state.members.map(({ memberId }) => memberId).sort()) === JSON.stringify(ids)
         && live.length === 5 && live.every(({ remoteMemberId, pc, channels }) => ids.includes(remoteMemberId)
-          && pc.connectionState === 'connected' && channels.length === 1 && channels[0].readyState === 'open');
+          && pc.connectionState === 'connected' && window.__mesh.validChannels(channels));
     }, ids)));
     for (const page of group) assert.equal(await page.evaluate((ids) => {
       const state = window.__mesh, live = state.pairs.filter(({ pc }) => pc.connectionState !== 'closed');
       return !state.errors.length && new Set(live.map(({ remoteMemberId }) => remoteMemberId)).size === 5
         && live.every(({ remoteMemberId, createdChannels, channels }) => remoteMemberId !== state.selfId && ids.includes(remoteMemberId)
-          && createdChannels === Number(state.selfId < remoteMemberId) && channels[0].ordered
-          && channels[0].maxRetransmits === null && channels[0].maxPacketLifeTime === null);
+          && createdChannels === 2 * Number(state.selfId < remoteMemberId) && window.__mesh.validChannels(channels));
     }, ids), true);
     scenario.barriers ??= []; scenario.barriers.push({ ids, endpointCount: 30, atMs: Date.now() });
   }
@@ -151,12 +150,12 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
   async function preserve(group, broken = []) {
     for (const page of group) assert.equal(await page.evaluate((broken) => window.__mesh.saved
       .filter(({ pair }) => !broken.includes([window.__mesh.selfId, pair.remoteMemberId].sort().join(':')))
-      .every(({ pair, pc, dc }) => pair.pc === pc && pair.channels[0] === dc && pc.connectionState === 'connected' && dc.readyState === 'open'), broken), true);
+      .every(({ pair, pc, dc }) => pair.pc === pc && pair.textChannel === dc && pc.connectionState === 'connected' && dc.readyState === 'open'), broken), true);
   }
   async function save(group) {
     await Promise.all(group.map((p) => p.evaluate(() => {
       window.__mesh.saved = window.__mesh.pairs.filter((p) => p.pc.connectionState === 'connected')
-        .map((pair) => ({ pair, pc: pair.pc, dc: pair.channels[0] }));
+        .map((pair) => ({ pair, pc: pair.pc, dc: pair.textChannel }));
     })));
   }
   async function raw(source, remoteId, sizes, utf8 = false) {
@@ -166,7 +165,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
         const json = JSON.stringify(utf8 ? { type: 'text', sequence: 1000 + i, text: '界' } : { type: 'text-ack', sequence: 1000 + i });
         const data = json + ' '.repeat(size - new TextEncoder().encode(json).byteLength);
         const meta = { bytes: new TextEncoder().encode(data).byteLength, stringLength: data.length, sequence: 1000 + i, atMs: Date.now() };
-        p.channels[0].send(data); return meta;
+        p.textChannel.send(data); return meta;
       });
     }, { remoteId, sizes, utf8 });
   }
@@ -175,9 +174,9 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     await receiver.evaluate((sourceId) => {
       const p = window.__mesh.pairs.find((p) => p.remoteMemberId === sourceId && p.pc.connectionState === 'connected');
       const observations = window.__mesh.receiveProbe = [];
-      p.channels[0].addEventListener('message', (event) => observations.push({
+      p.textChannel.addEventListener('message', (event) => observations.push({
         sourceId, sequence: JSON.parse(event.data).sequence, atMs: Date.now(), bytes: new TextEncoder().encode(event.data).byteLength, stringLength: event.data.length,
-        trusted: event.isTrusted, channelStateAfterProduct: p.channels[0].readyState, pcStateAfterProduct: p.pc.connectionState,
+        trusted: event.isTrusted, channelStateAfterProduct: p.textChannel.readyState, pcStateAfterProduct: p.pc.connectionState,
       }));
     }, sourceId);
     // Idle beyond the production window makes the first next event reset that window.
@@ -209,7 +208,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
           await source.evaluate(({ victimId, kind, wire, extra }) => {
             const s = window.__mesh, p = s.pairs.find((p) => p.remoteMemberId === victimId && p.pc.connectionState === 'connected');
             const value = kind === 'maxMessageSize' ? wire - extra : 262144 - wire + extra;
-            Object.defineProperty(kind === 'maxMessageSize' ? p.pc.sctp : p.channels[0], kind, { configurable: true, get: () => value });
+            Object.defineProperty(kind === 'maxMessageSize' ? p.pc.sctp : p.textChannel, kind, { configurable: true, get: () => value });
             (s.injectedGetters ??= []).push({ kind, memberId: victimId, value, wire, atMs: Date.now() });
           }, { victimId, kind, wire, extra });
           const id = await send(source, extra ? group.slice(2) : group.slice(1), text,
@@ -220,7 +219,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
           assert.equal(frames.some((f) => f.remoteMemberId === victimId), !extra);
           await source.evaluate(({ victimId, kind }) => {
             const p = window.__mesh.pairs.find((p) => p.remoteMemberId === victimId && p.pc.connectionState === 'connected');
-            delete (kind === 'maxMessageSize' ? p.pc.sctp : p.channels[0])[kind];
+            delete (kind === 'maxMessageSize' ? p.pc.sctp : p.textChannel)[kind];
           }, { victimId, kind });
           if (extra) await send(source, group.slice(1), 'explicit submit after restoration', { '已确认接收': 5 });
         });
@@ -275,8 +274,8 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
       await preserve(group, broken ? [[sourceId, victimId].sort().join(':')] : []); await finish(group);
     }
     await check('imported production module: separate early ICE and in-flight queue limits', async () => {
-      const source = await readFile('src/lib/transfer/rtc-session.ts', 'utf8');
-      const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source)).toString('base64');
+      const compiled = await build({ entryPoints: ['src/lib/transfer/rtc-session.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
+      const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].text).toString('base64');
       report.queueFixtures = await verifyRtcQueueLimits({ browser, moduleUrl });
     });
     assert.deepEqual(errors, []); report.passed = true; return report;

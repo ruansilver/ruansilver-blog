@@ -55,9 +55,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
         && JSON.stringify(s.members.map((m) => m.memberId).sort()) === JSON.stringify(ids)
         && pairs.length === 5 && new Set(pairs.map((p) => p.remoteMemberId)).size === 5
         && pairs.every(({ remoteMemberId, pc, channels, createdChannels }) => ids.includes(remoteMemberId) && remoteMemberId !== s.selfId
-          && pc.connectionState === 'connected' && pc.signalingState === 'stable' && channels.length === 1
-          && channels[0].readyState === 'open' && channels[0].ordered && channels[0].maxRetransmits === null
-          && channels[0].maxPacketLifeTime === null && createdChannels === Number(s.selfId < remoteMemberId));
+          && pc.connectionState === 'connected' && pc.signalingState === 'stable' && window.__mesh.validChannels(channels) && createdChannels === 2 * Number(s.selfId < remoteMemberId));
     }, ids)));
     report.barriers.push({ ids, pairCount: 15, endpointCount: 30, atMs: Date.now() });
   }
@@ -140,7 +138,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
         return rows.length === 6 && rows.every((row) => {
           const id = row.dataset.memberId, label = row.querySelector('[data-member-status]').textContent;
           return id === s.selfId ? label === '本机' : label === '全部连通'
-            && s.pairs.some((p) => p.remoteMemberId === id && p.pc.connectionState === 'connected' && p.channels[0]?.readyState === 'open');
+            && s.pairs.some((p) => p.remoteMemberId === id && p.pc.connectionState === 'connected' && p.textChannel?.readyState === 'open');
         });
       }), true);
     }
@@ -189,7 +187,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     });
     const victimId = await selfId(victim), survivors = group.slice(0, 5), survivorIds = await Promise.all(survivors.map(selfId));
     await Promise.all(survivors.map((p) => p.evaluate((ids) => { window.__mesh.healthy = window.__mesh.pairs.filter((p) => ids.includes(p.remoteMemberId)
-      && p.pc.connectionState === 'connected').map((pair) => ({ pair, pc: pair.pc, dc: pair.channels[0] })); }, survivorIds)));
+      && p.pc.connectionState === 'connected').map((pair) => ({ pair, pc: pair.pc, dc: pair.textChannel })); }, survivorIds)));
     let newcomer;
     await check('leave and new identity preserve active editor, draft, attachment, focus, scroll and healthy objects', async () => {
       await exit(victim); await closed(victim); await Promise.all(survivors.map((p) => count(p, 5))); await retained(watcher);
@@ -197,7 +195,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
       await retained(watcher); assert.notEqual(await selfId(newcomer), victimId); assert.equal(await newcomer.locator('[data-message-id]').count(), 0);
       assert.equal(await newcomer.evaluate(() => window.__mesh.frames.filter((f) => f.type === 'text').length), 0);
       for (const p of survivors) assert.equal(await p.evaluate(() => window.__mesh.healthy.length === 4 && window.__mesh.healthy.every(({ pair, pc, dc }) =>
-        pair.pc === pc && pair.channels[0] === dc && pc.connectionState === 'connected' && dc.readyState === 'open')), true);
+        pair.pc === pc && pair.textChannel === dc && pc.connectionState === 'connected' && dc.readyState === 'open')), true);
       await watcher.getByLabel('我的昵称', { exact: true }).press('Escape'); await watcher.getByRole('button', { name: '关闭成员', exact: true }).click();
       report.replacement = { oldId: victimId, newId: await selfId(newcomer), noHistoryBeforeFirstSend: true };
     });
@@ -225,7 +223,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
       await newcomer.evaluate((id) => {
         const pair = window.__mesh.pairs.filter((p) => p.remoteMemberId === id && p.pc.connectionState === 'connected');
         if (pair.length !== 1) throw new Error('Unique ACK target required');
-        const dc = pair[0].channels[0], send = dc.send.bind(dc), pending = [];
+        const dc = pair[0].textChannel, send = dc.send.bind(dc), pending = [];
         window.__mesh.ackGate = { pending, release() { dc.send = send; for (const data of pending.splice(0)) send(data); } };
         dc.send = (data) => { if (JSON.parse(data).type === 'text-ack') pending.push(data); else send(data); };
       }, watcherId);

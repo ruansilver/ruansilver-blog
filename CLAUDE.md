@@ -88,7 +88,7 @@
 
 Astro 5（`output: 'static'`）· Markdoc 正文 · 自托管 Sveltia CMS 0.182.0 静态后台 · GitHub OAuth · Pagefind 中文搜索 · CSS 合成层动效 · 构建期 satori + sharp 生成 OG 图片和背景衍生图 · Cloudflare Pages。
 
-站点生产依赖共 8 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`@noble/hashes`。后者固定2.4.0，仅供文件增量SHA-256，当前独立模块尚未接入产品。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
+站点生产依赖共 8 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`@noble/hashes`。后者固定2.4.0，仅供文件增量SHA-256，已随RTC文件会话加载，产品文件UI/原生接收保存待S044。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
 
 ## 8. 仓库地图
 
@@ -166,7 +166,7 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 - **本地 Sveltia**：Astro dev 下使用 `http://localhost:4321/admin/index.html`，Chrome / Edge 点击 `Work with Local Repository` 后选择仓库根目录。`/admin/` 在 Astro dev 下会进入站点 404；生产和 Pages / workerd 才使用 `/admin/`。
 - **专项验证**：`package.json` 的 `verify:*` 覆盖 Clock、Focus、沉浸偏好、背景 manifest / 图库、性能、Zoom 与移动导航。浏览器脚本需要已有 `dist/` 时，不得用旧产物冒充本轮结果。
 - **本机代理**：验证 loopback 的 curl 统一加 `--noproxy '*'`；浏览器夹具保留仓库脚本中的 proxy bypass 参数。
-- **Transfer 网关**：运行与部署边界见 `docs/Transfer网关.md`。独立 DO 与 Pages 配置分开；缺 Access 配置失败关闭。S025/S026接通房间和成员，S027提供定向信令，S028接入原生RTC/DataChannel文字及逐接收方确认；S030已补六人正常Mesh/广播及成员替换，S033已补逐目标故障，S034已补ACK身份/待确认及旧结果随名单刷新；S035已补精确保护边界；S032拆为S036六人生命周期和S037综合UI/完整合计验收，文件/resume仍未实现。未部署云端，不可直接 push main 触发发布。
+- **Transfer 网关**：运行与部署边界见 `docs/Transfer网关.md`。独立 DO 与 Pages 配置分开；缺 Access 配置失败关闭。S025/S026接通房间和成员，S027提供定向信令，S028接入原生RTC/DataChannel文字及逐接收方确认；S030已补六人正常Mesh/广播及成员替换，S033已补逐目标故障，S034已补ACK身份/待确认及旧结果随名单刷新；S035已补精确保护边界；S032拆为S036六人生命周期和S037综合UI/完整合计验收，S043提供独立文件DC与双端会话/背压，产品文件UI/原生保存待S044，resume仍未实现。未部署云端，不可直接 push main 触发发布。
 - **发版**：本地全绿后先向用户展示精确范围并取得确认，再提交；随后 `git pull --rebase origin main` 吸收后台可能产生的远程内容，重跑守卫与构建，最后 `git push origin main` 触发 Pages。冲突时远程后台内容是第一事实。
 - **外部资源边界**：不得擅自部署 OAuth Worker、修改线上机密、删除旧 GitHub App / OAuth App 或触发生产发布。
 
