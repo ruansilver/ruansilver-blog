@@ -12,11 +12,13 @@ import { generateRoomCode, normalizeRoomCode } from '../../server/transfer/room-
 import { verifyRoomBrowser } from './transfer-room-browser.mjs';
 import { verifySignaling } from './transfer-signaling.mjs';
 import { verifyRtcBrowser } from './transfer-rtc-browser.mjs';
+import { verifyRtcMeshBrowser } from './transfer-rtc-mesh-browser.mjs';
 
 const withBrowser = process.argv.includes('--browser');
 const withSignaling = process.argv.includes('--signaling');
 const withRtc = process.argv.includes('--rtc');
-const out = path.resolve(withRtc ? 'output/s028-rtc' : withSignaling ? 'output/s027-signaling' : withBrowser ? 'output/s026-room-browser' : 'output/s023-rooms');
+const withMesh = process.argv.includes('--mesh');
+const out = path.resolve(withMesh ? 'output/s030-rtc-mesh' : withRtc ? 'output/s028-rtc' : withSignaling ? 'output/s027-signaling' : withBrowser ? 'output/s026-room-browser' : 'output/s023-rooms');
 await mkdir(out, { recursive: true });
 const results = [];
 const processes = [];
@@ -199,8 +201,20 @@ try {
   const pages = start('pages', ['pages', 'dev', 'dist', '--ip', '127.0.0.1', '--port', String(pagesPort), '--inspector-port', String(await freePort()), '--do', `TRANSFER_ROOM=TransferRoom@${name}`, '--binding', `ACCESS_ISSUER=${issuer}`, '--binding', `ACCESS_AUD=${env.ACCESS_AUD}`, '--persist-to', path.join(out, `pages-state-${process.pid}`)]);
   const base = `http://127.0.0.1:${pagesPort}`;
   await ready(base, pages);
+  // Run against the fresh allocator before optional browser suites. A burst at
+  // the end of an existing global fixed window may legally use both windows.
+  await check('creation rate survives separate gateway requests; durable per-subject bounded quota', async () => {
+    const credential = await signed({ sub: 'creation-rate' });
+    const startedAtMs = Date.now();
+    const attempts = await Promise.all(Array.from({ length: 7 }, () => createRoom(base, credential)));
+    report.creationQuota = { startedAtMs, finishedAtMs: Date.now(), statuses: attempts.map(({ status }) => status) };
+    assert.ok(report.creationQuota.finishedAtMs - startedAtMs < 60000, 'Quota burst must remain within the fresh window');
+    assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
+    assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
+  });
   if (withBrowser) report.browser = await verifyRoomBrowser({ base, signed, out });
   if (withRtc) report.rtc = await verifyRtcBrowser({ base, signed, out });
+  if (withMesh) report.mesh = await verifyRtcMeshBrowser({ base, signed, out });
   if (withSignaling) report.signaling = await verifySignaling({ base, signed, out, connect, frame, send, join, leave, createRoom, check });
   const token = await signed();
   let roomCode;
@@ -345,12 +359,6 @@ try {
       await closed;
       assert.equal((await connect(base, credential, code)).status, 410);
     }
-  });
-  await check('creation rate survives separate gateway requests; durable per-subject bounded quota', async () => {
-    const credential = await signed({ sub: 'creation-rate' });
-    const attempts = await Promise.all(Array.from({ length: 7 }, () => createRoom(base, credential)));
-    assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
-    assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
   await check('real idle JWT alarm expiry releases members; message expiry separately covered by focused fixture', async () => {
     const credential = await signed({ sub: 'jwt-expiry' });

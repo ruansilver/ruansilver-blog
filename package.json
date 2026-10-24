@@ -15,6 +15,7 @@
     "verify:transfer-room-browser": "node scripts/verify/verify-transfer-rooms.mjs --browser",
     "verify:transfer-signaling": "node scripts/verify/verify-transfer-rooms.mjs --signaling",
     "verify:transfer-rtc": "node scripts/verify/verify-transfer-rooms.mjs --rtc",
+    "verify:transfer-rtc-mesh": "node scripts/verify/verify-transfer-rooms.mjs --mesh",
     "verify:transfer-gateway": "node scripts/verify/verify-transfer-gateway.mjs",
     "verify:background-manifest": "node scripts/verify/verify-background-manifest.mjs",
     "verify:immersive-backgrounds": "node scripts/verify/verify-immersive-backgrounds.mjs",
