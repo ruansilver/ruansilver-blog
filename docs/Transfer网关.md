@@ -1,6 +1,6 @@
 # Transfer 受鉴权网关
 
-S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025页面接通创建、凭码/分享加入、权威名单和退出；S026接通本人改名并补齐本地六人/生命周期浏览器验收。S027新增受鉴权同房定向RTC信令及专用客户端操作；尚无产品RTC/DataChannel、文字、文件或resume能力，已入房仍显示等待成员/等待连通。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
+S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建、入房、名单、改名、退出）。S025/S026接通页面和成员交互，S027提供受鉴权同房定向信令；S028接入原生RTC/DataChannel原文收发、真实逐端状态和接收确认。完整六人文字矩阵由S029验收；文件和resume仍未实现。实现路径为根 `functions/api/transfer/[[path]].js` → `server/transfer/gateway.mjs` → 独立 `TransferRoom` DO；独立 Worker 的公网 fetch 一律 404，配置关闭 workers.dev 和 preview URLs，无自定义公开路由。
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
@@ -21,6 +21,7 @@ npm run verify:transfer-gateway
 npm run verify:transfer-rooms
 npm run verify:transfer-room-browser
 npm run verify:transfer-signaling
+npm run verify:transfer-rtc
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
@@ -83,7 +84,7 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 426应用响应补Upgrade: websocket；本地真实Pages→DO路径的外部HTTP响应未保留该头，浏览器和普通网络客户端均读到null，应用级Node夹具可读到websocket。分类不依赖此头，不把本地观测当作云端HTTP行为保证。云端Access可能在应用前跳转，前端不跟随诊断/创建重定向，不保证未经验证的云环境都能直接返回本地JSON错误。
 
-退出/取消/卸载先撤销回调、abort请求，再尝试leave并关闭socket。迟到201不会继续开WS，留下的新空房由服务端有限TTL清理；不自动重连或实现resume。消息/附件发送当前仍真实不可用，不读取文件正文、不存浏览器JWT。verify:transfer-room-browser复用真实JWT/JWKS及独立Pages/DO启动方式，并随后运行原16组房间回归；withheld ack和503为明确标注的网络控制观察，主创建/加入/退出使用实际服务。
+退出/取消/卸载先撤销回调、abort请求，再尝试leave并关闭socket。迟到201不会继续开WS，留下的新空房由服务端有限TTL清理；不自动重连或实现resume。S025时消息/附件均不可用，文字由S028接通，附件仍只保留元数据，不读取文件正文、不存浏览器JWT。verify:transfer-room-browser复用真实JWT/JWKS及独立Pages/DO启动方式，并随后运行原16组房间回归；withheld ack和503为明确标注的网络控制观察，主创建/加入/退出使用实际服务。
 
 
 ## 本人改名与完整本地浏览器验收（S026）
@@ -106,6 +107,18 @@ verify:transfer-room-browser保留原11组产品检查，增加六个独立Brows
 
 `rtc-signal-error`只返回`targetMemberId`（合法UUID或null）和`error:invalid-signal|target-unavailable`，不回显负载，也不提供跨房身份信息。自身/未知/跨房/离开/过期目标统一unavailable。目标send失败撤销目标并向幸存者广播名单，源不因目标故障被移除；错误回包自身失败也撤销该连接并刷新名单。没有送达回执或服务端重试。
 
-共享验证唯一实现为`src/lib/transfer/rtc-signal.mjs`，供DO与浏览器复用；没有Node/Cloudflare依赖。RoomSession增加`sendSignal(targetMemberId,payload):boolean`及可选signal/signalFailed回调。发送前检查当前权威名单、会话和有界WS发送队列（bufferedAmount大于256KiB则拒绝），boolean仅表示本地已交给WS。收到已离开/自身/非法来源信令忽略，dispose撤销监听/名单；不自动重连。专属信令错误和普通unsupported-message不会结算改名，invalid-display-name才影响该操作。controller/view本步不调用信令或宣称connected，文字/附件发送仍不可用。
+共享验证唯一实现为`src/lib/transfer/rtc-signal.mjs`，供DO与浏览器复用；没有Node/Cloudflare依赖。RoomSession增加`sendSignal(targetMemberId,payload):boolean`及可选signal/signalFailed回调。发送前检查当前权威名单、会话和有界WS发送队列（bufferedAmount大于256KiB则拒绝），boolean仅表示本地已交给WS。收到已离开/自身/非法来源信令忽略，dispose撤销监听/名单；不自动重连。专属信令错误和普通unsupported-message不会结算改名，invalid-display-name才影响该操作。S027时controller/view不调用信令，S028接入方式见下节。
 
 `verify:transfer-signaling`复用真实JWT/JWKS→Pages→DO，附带原房间回归；真实Chrome五条RTCPeerConnection仅产生SDP/ICE并计量字节/突发，原生WS通过生产RoomSession进行信令。边界扩大SDP、强制send失败/附件重建/分钟预算、合成迟到MessageEvent分别标为夹具；无产品DataChannel/公网/强制生产休眠结论。精确测量/验证记录归版本S027证据。后续RTC消费者须捕获SDP/ICE处理错误、处理协商碰撞与候选先后，并将新连接资源接入既有清理责任。
+
+## 原生RTC与原文（S028）
+
+`rtc-session.ts`拥有每对连接、通道、有限信令/ICE队列及确认计时器；controller协调权威名单、UI草稿/附件与mount→cleanup；view只展示文本。每对权威UUID较小者唯一发offer并创建`transfer-text-v1`可靠有序通道，另一端只answer/接通道。当前固定文字通道没有双方重协商，不使用半套perfect negotiation；未来动态通道/ICE restart需要重新审视此契约。每对串行至多64个待处理信令，远端SDP前至多64个ICE；角色不符、重复SDP、原生API异常或30秒未连通只关闭该对。没有自动重建、STUN/TURN服务或云端可靠性声明。
+
+只有DataChannel open且PC connected才计连通；名单/改名保持状态。单人等待成员，部分通道连通显示partial，断开/失败不会清房。离开、授权失败、软导航/pagehide关闭所有PC/DC、撤销事件/候选/计时器，旧异步不发送、不回写。S007仍须实现健康RTC跨WS轮换和续接。
+
+文字帧精确为`{type:"text",sequence,text}`，确认帧为`{type:"text-ack",sequence}`。来源从绑定peer取得，消息ID为`memberId:sequence`；同来源有序，序号允许空洞，新成员不补历史，重复/倒退不重复显示。未知字段（含自报senderId）拒绝。原文保持空白/Unicode，不转换HTML，textContent展示。原文最多8KiB UTF-8，wire最多52KiB（覆盖JSON转义），还检查协商maxMessageSize；发送队列256KiB，无应用正文重试队列。每peer接收固定秒窗128帧/256KiB、最多32条待确认广播。这些文本保护不限制未来文件大小。
+
+发送目标取当时所有权威其他成员，逐端显示未发送/等待确认/已确认接收/未确认接收；ACK代表接收应用接受，不代表已读。10秒未确认或端点离开/关闭转未确认。至少一端排队才写本地消息并清空文字；完全失败保留草稿，部分成功不自动重发。附件始终保留并提示尚未发送。所有正文/ACK只走DataChannel和当前页内存/DOM，不进入信令、日志或持久化。翻译尚未接服务，显示语言选择不改变发送原文。
+
+`verify:transfer-rtc`在实际JWT/JWKS→Pages→DO上运行两个独立BrowserContext的产品原生RTC和双向文字，并用第三端观察部分故障；故意拦ACK、重排ICE、发送异常/坏帧及迟到Promise分别标记。原产品26组和信令9组的旧“无RTC”消费者同步更新；完整六人一发五收及并发故障矩阵交S029，本地直连不代表受限公网/中继/真机通过。可一次复用运行时运行`npm run verify:transfer-rooms -- --browser --rtc --signaling`。

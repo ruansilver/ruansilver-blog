@@ -65,6 +65,7 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-file-phase{grid-area:meter;font-size:14px}
 .transfer-file-meter{grid-area:meter;display:flex;align-items:center;gap:12px}
 .transfer-meta{font-size:13px;color:var(--transfer-muted);white-space:nowrap}
+.transfer-message [data-message-delivery]{white-space:normal}
 .transfer-file-meter progress,.transfer-receiver progress{width:100%;height:6px;accent-color:var(--teal);min-width:0}
 .transfer-receivers{font-size:14px;margin-top:8px}
 .transfer-receivers summary{cursor:pointer;display:list-item}

@@ -1,6 +1,8 @@
-import { createMemberDialog, formatFileSize, renderTransferView, updateRoomMembers, type ChatView, type TransferView } from './transfer-view';
+import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateMessageDelivery, updateRoomMembers, type ChatView, type TransferView } from './transfer-view';
 import { normalizeRoomCode } from './room-code.mjs';
 import { createRoomSession, type RoomMember, type RoomSession } from './room-session';
+import { createRtcSession, type TextSend } from './rtc-session';
+import type { ConnectionState } from './connection-view';
 export { normalizeRoomCode } from './room-code.mjs';
 
 export function detectFileSaveCapabilities() {
@@ -34,6 +36,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let viewportFrame: number | null = null;
   let roomSession: RoomSession | null = null;
+  let rtcSession: ReturnType<typeof createRtcSession> | null = null;
+  let peerStates = new Map<string, ConnectionState>();
   let operationGeneration = 0;
   const viewport = window.visualViewport;
   renderTransferView(root, view);
@@ -139,6 +143,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function stopRoom(): void {
     operationGeneration++;
+    rtcSession?.dispose();
+    rtcSession = null;
+    peerStates.clear();
     roomSession?.dispose();
     roomSession = null;
   }
@@ -147,31 +154,87 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const generation = ++operationGeneration;
     const current = () => !signal.aborted && operationGeneration === generation;
     const memberViews = (members: RoomMember[]) => members.map(({ memberId, displayName }) => ({
-      id: memberId, name: displayName, connection: 'joined' as const,
+      id: memberId, name: displayName, connection: peerStates.get(memberId) ?? 'joined' as ConnectionState,
     }));
     changeView({ screen: 'connecting' });
     roomSession = createRoomSession({
       joined: (room) => {
-        if (current()) changeView({ screen: 'chat', roomCode: room.roomCode, selfId: room.memberId,
+        if (!current()) return;
+        changeView({ screen: 'chat', roomCode: room.roomCode, selfId: room.memberId,
           connection: 'joined', members: memberViews(room.members), messages: [] });
+        rtcSession = createRtcSession(room.memberId, (id, payload) => current() && Boolean(roomSession?.sendSignal(id, payload)), {
+          states: (states) => {
+            if (!current() || view.screen !== 'chat') return;
+            peerStates = states;
+            const connected = Array.from(states.values()).filter((state) => state === 'connected').length;
+            view.connection = !states.size ? 'joined' : connected === states.size ? 'connected' : connected ? 'partial'
+              : Array.from(states.values()).every((state) => state === 'failed') ? 'failed'
+                : Array.from(states.values()).some((state) => state === 'disconnected') ? 'disconnected' : 'joined';
+            for (const member of view.members) member.connection = states.get(member.id) ?? 'joined';
+            updateRoomMembers(root, view);
+          },
+          text: (message) => {
+            if (!current() || view.screen !== 'chat') return;
+            const member = view.members.find(({ id }) => id === message.senderId);
+            if (!member) return;
+            view.messages.push({ ...message, senderName: memberLabel(member, view.members) });
+            renderMessages(root, view);
+          },
+          sent: (message) => {
+            if (!current() || view.screen !== 'chat') return;
+            const item = view.messages.find(({ id }) => id === message.id);
+            if (!item) return;
+            item.delivery = deliveryText(message, view);
+            updateMessageDelivery(root, message.id, item.delivery);
+          },
+        });
+        rtcSession.members(room.members);
       },
       members: (members) => {
         if (!current() || view.screen !== 'chat') return;
         view.members = memberViews(members);
+        for (const message of view.messages) {
+          const member = view.members.find(({ id }) => id === message.senderId);
+          if (member) message.senderName = memberLabel(member, view.members);
+        }
+        rtcSession?.members(members);
         updateRoomMembers(root, view);
       },
       failed: (reason) => {
         if (!current()) return;
+        rtcSession?.dispose();
+        rtcSession = null;
+        peerStates.clear();
         roomSession = null;
         changeView({ screen: 'error', reason });
       },
+      signal: (data) => { if (current()) rtcSession?.receive(data); },
+      signalFailed: (error) => { if (current()) rtcSession?.signalFailed(error); },
     }, roomCode);
   }
+  function deliveryText(message: TextSend, chat: ChatView): string {
+    const labels = { queued: '等待确认', confirmed: '已确认接收', unconfirmed: '未确认接收', unavailable: '未发送' };
+    return message.recipients.map(({ memberId, status }) => {
+      const member = chat.members.find(({ id }) => id === memberId);
+      return `${member ? memberLabel(member, chat.members) : `ID ${memberId.slice(-8)}`}：${labels[status]}`;
+    }).join('；');
+  }
   function submitMessage(): void {
-    // UI layout cannot confer a working transport; leave the draft intact on failure.
-    if (pendingFiles.length || root.querySelector<HTMLTextAreaElement>('textarea')?.value.trim()) {
-      showComposeNotice('暂时无法发送，请稍后重试');
+    const input = root.querySelector<HTMLTextAreaElement>('textarea');
+    if (!input?.value.trim()) { if (pendingFiles.length) showComposeNotice('附件尚未发送'); return; }
+    const result = rtcSession?.sendText(input.value);
+    if (!result?.message || view.screen !== 'chat') {
+      showComposeNotice(result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
+        ? '等待中的消息较多，请稍后重试' : '暂时无法发送，请稍后重试');
+      return;
     }
+    view.messages.push({ id: result.message.id, senderId: view.selfId, senderName: '我', text: input.value,
+      delivery: deliveryText(result.message, view) });
+    renderMessages(root, view);
+    input.value = '';
+    input.style.height = 'auto';
+    updateSendButton();
+    showComposeNotice(pendingFiles.length ? '文字已提交，附件尚未发送；逐端结果见消息下方' : '逐端接收结果见消息下方');
   }
   async function copyText(text: string, button: HTMLButtonElement, share: boolean): Promise<void> {
     clearFeedback();

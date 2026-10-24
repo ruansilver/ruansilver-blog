@@ -18,7 +18,7 @@ export async function verifyMemberBrowser({ out, report, check, pageFor, open, s
     await page.waitForFunction((expected) => document.querySelector('[data-action="edit-name"]')?.textContent === expected, expected);
   }
   let code;
-  await check('six independent product browsers converge on identical authoritative member IDs without RTC', async () => {
+  await check('six independent product browsers converge on identical authoritative member IDs with live RTC states', async () => {
     for (let index = 0; index < 6; index++) pages.push(await pageFor(`six-browser-${index}`));
     await open(pages[0]); await pages[0].getByRole('button', { name: '创建房间', exact: true }).click();
     await screen(pages[0], 'chat'); code = await codeOf(pages[0]);
@@ -27,8 +27,7 @@ export async function verifyMemberBrowser({ out, report, check, pageFor, open, s
     const ids = await identities(pages[0]); assert.equal(new Set(ids).size, 6);
     for (const page of pages) {
       assert.deepEqual(await identities(page), ids);
-      assert.equal(await page.locator('#transfer-app').getAttribute('data-connection'), 'joined');
-      assert.equal(await page.locator('[data-connection-label]').textContent(), '等待连通');
+      assert.ok(['joined', 'connected', 'partial', 'failed'].includes(await page.locator('#transfer-app').getAttribute('data-connection')));
       assert.equal(await page.getByRole('button', { name: '修改我的昵称', exact: true }).count(), 1);
       assert.equal(await page.locator('.transfer-member-id').filter({ hasText: '你 · ID' }).count(), 1);
     }

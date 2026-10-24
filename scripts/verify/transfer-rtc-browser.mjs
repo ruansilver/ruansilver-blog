@@ -1,0 +1,342 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
+
+// All happy-path traffic uses the actual product and native browser RTC. The
+// observer records sizes/states only. Deliberate faults below are labelled.
+export async function verifyRtcBrowser({ base, signed, out }) {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true,
+    args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
+  const contexts = [], pages = [], errors = [], signals = [];
+  const report = { browser: browser.version(), checks: [], screenshots: [],
+    boundary: 'Local real signed JWT/JWKS -> Pages -> independent DO; native direct RTC in independent BrowserContexts. Three-member partial-failure probe is not the complete six-member S029 matrix. No cloud/TURN/physical-device claim.' };
+  async function check(name, work) { await work(); report.checks.push(name); console.log(`PASS RTC: ${name}`); }
+  async function pageFor(sub, lifetimeSeconds = 900) {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
+      extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + lifetimeSeconds }) } });
+    contexts.push(context); context.setDefaultTimeout(20000);
+    await context.addInitScript(() => {
+      const observed = window.__rtc = { pcs: [], channels: [], sockets: [], frames: [], states: [], dropAcks: false, throwText: false, holdRemote: false, releases: [], remoteStarted: 0, remoteSettled: 0, wsSends: 0 };
+      function channel(channel) {
+        observed.channels.push(channel);
+        const send = channel.send.bind(channel);
+        channel.__nativeSend = send;
+        channel.send = (data) => {
+          const frame = JSON.parse(data);
+          observed.frames.push({ type: frame.type, sequence: frame.sequence, bytes: new TextEncoder().encode(data).byteLength, atMs: Date.now(),
+            outcome: observed.dropAcks && frame.type === 'text-ack' ? 'injected-drop' : observed.throwText && frame.type === 'text' ? 'injected-throw' : 'native-send' });
+          if (observed.dropAcks && frame.type === 'text-ack') return;
+          if (observed.throwText && frame.type === 'text') throw new DOMException('Injected send failure', 'OperationError');
+          send(data);
+        };
+      }
+      const NativePC = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends NativePC {
+        constructor(...args) {
+          super(...args); observed.pcs.push(this);
+          this.addEventListener('datachannel', (event) => channel(event.channel));
+          this.addEventListener('connectionstatechange', () => observed.states.push({ state: this.connectionState, atMs: Date.now() }));
+        }
+        createDataChannel(...args) { const result = super.createDataChannel(...args); channel(result); return result; }
+        async setRemoteDescription(...args) {
+          observed.remoteStarted++;
+          try {
+            if (observed.holdRemote) await new Promise((resolve) => observed.releases.push(resolve));
+            return await super.setRemoteDescription(...args);
+          } finally { observed.remoteSettled++; }
+        }
+      };
+      const NativeWS = window.WebSocket;
+      window.WebSocket = class extends NativeWS {
+        constructor(...args) { super(...args); observed.sockets.push(this); }
+        send(data) { observed.wsSends++; return super.send(data); }
+      };
+    });
+    const page = await context.newPage(); pages.push(page);
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
+      const frame = JSON.parse(payload);
+      if (frame.type === 'rtc-signal') {
+        assert.ok(readRtcSignal(frame, 'targetMemberId'));
+        signals.push({ type: frame.description?.type ?? (frame.candidate === null ? 'ice-end' : 'candidate'), bytes: Buffer.byteLength(payload), atMs: Date.now() });
+      } else assert.ok(['join', 'leave', 'rename'].includes(frame.type));
+    }));
+    return page;
+  }
+  const open = async (page) => {
+    await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#transfer-app[data-controller-ready="true"]');
+  };
+  const count = (page, number) => page.waitForFunction((number) => document.querySelector('[data-member-count]')?.textContent === `${number}/6`, number);
+  const connected = (page) => page.waitForSelector('#transfer-app[data-connection="connected"]');
+  const messages = (page) => page.locator('.transfer-message-text').allTextContents();
+  const messageCount = (page, number) => page.waitForFunction((number) => document.querySelectorAll('[data-message-id]').length === number, number);
+  const send = async (page, text) => { await page.getByLabel('输入消息').fill(text); await page.getByLabel('输入消息').press('Enter'); };
+  const exit = async (page) => { await page.getByRole('button', { name: '退出房间', exact: true }).click(); };
+  const join = async (page, code) => {
+    await open(page); await page.getByLabel('房间码', { exact: true }).fill(code);
+    await page.getByRole('button', { name: '加入', exact: true }).click(); await count(page, 2);
+  };
+  async function closed(page) {
+    await page.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
+      && window.__rtc.channels.every((channel) => channel.readyState === 'closed'));
+  }
+  let a, b, c, code;
+  try {
+    a = await pageFor('rtc-a'); await open(a);
+    await a.getByRole('button', { name: '创建房间', exact: true }).click(); await count(a, 1);
+    code = await a.locator('[data-action="copy-code"]').textContent();
+    await check('native single-member send failure preserves exact draft and unsent attachment', async () => {
+      await a.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
+      await send(a, '  原文草稿 🌏\ncode();  ');
+      assert.equal(await a.getByLabel('输入消息').inputValue(), '  原文草稿 🌏\ncode();  ');
+      assert.match(await a.locator('[data-compose-notice]').textContent(), /暂时无法发送/);
+      assert.equal(await a.locator('[data-message-id]').count(), 0);
+    });
+    b = await pageFor('rtc-b'); await join(b, code);
+    await check('two independent product browsers establish one native reliable ordered channel per pair', async () => {
+      await Promise.all([connected(a), connected(b)]);
+      for (const page of [a, b]) {
+        const state = await page.evaluate(() => ({ pcs: window.__rtc.pcs.map((pc) => ({ connection: pc.connectionState, signaling: pc.signalingState })),
+          channels: window.__rtc.channels.map((channel) => ({ ready: channel.readyState, ordered: channel.ordered, retries: channel.maxRetransmits,
+            lifetime: channel.maxPacketLifeTime, label: channel.label, protocol: channel.protocol })) }));
+        assert.deepEqual(state.pcs, [{ connection: 'connected', signaling: 'stable' }]);
+        assert.deepEqual(state.channels, [{ ready: 'open', ordered: true, retries: null, lifetime: null, label: 'transfer-text-v1', protocol: 'transfer-text-v1' }]);
+        (report.nativeConnections ??= []).push(state);
+      }
+      assert.equal(await a.getByLabel('输入消息').inputValue(), '  原文草稿 🌏\ncode();  ');
+      assert.match(await a.locator('[data-pending-files]').textContent(), /unsent.txt/);
+    });
+    await check('bidirectional exact Unicode/multiline/code/URL/literal HTML; receiver ACK is distinct from send', async () => {
+      await a.getByLabel('输入消息').press('Enter'); await messageCount(b, 1);
+      await b.getByLabel('翻译显示语言').selectOption('en');
+      const original = '<img src=x onerror="window.__injected=1">\n你好 English 🙂 é\nconst x = `https://example.org/a?x=1&y=2`;';
+      await send(b, original); await messageCount(a, 2);
+      assert.deepEqual(await messages(a), ['  原文草稿 🌏\ncode();  ', original]);
+      assert.deepEqual(await messages(b), await messages(a));
+      assert.equal(await a.locator('.transfer-message-text img').count(), 0);
+      assert.equal(await a.evaluate(() => window.__injected), undefined);
+      await a.waitForFunction(() => document.querySelector('[data-message-delivery]')?.textContent.includes('已确认接收'));
+      assert.match(await a.locator('[data-compose-notice]').textContent(), /附件尚未发送/);
+      const shot = path.join(out, 'native-two-way-text.png'); await a.screenshot({ path: shot }); report.screenshots.push(shot);
+    });
+    await check('actual browser paste and repeated product sends preserve source order', async () => {
+      await a.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+      await a.evaluate(() => navigator.clipboard.writeText('粘贴\n🌏 clipboard'));
+      await a.getByLabel('输入消息').focus(); await a.keyboard.press('Control+V');
+      assert.equal(await a.getByLabel('输入消息').inputValue(), '粘贴\n🌏 clipboard');
+      await a.getByLabel('输入消息').press('Enter');
+      for (let index = 0; index < 8; index++) await send(a, `ordered-${index}`);
+      await messageCount(b, 11);
+      assert.deepEqual((await messages(b)).slice(2), ['粘贴\n🌏 clipboard', ...Array.from({ length: 8 }, (_, index) => `ordered-${index}`)]);
+    });
+    await check('authoritative rename updates old message signature without losing editor/draft/file/scroll', async () => {
+      await a.getByLabel('输入消息').fill('keep draft');
+      await a.evaluate(() => { const stream = document.querySelector('[data-message-stream]'); stream.scrollTop = 0;
+        window.__rtc.originalMessageNode = stream.firstElementChild; window.__rtc.scrollTop = stream.scrollTop; });
+      await a.getByRole('button', { name: '成员，2/6', exact: true }).click();
+      await a.getByRole('button', { name: '修改我的昵称', exact: true }).click();
+      await a.getByLabel('我的昵称', { exact: true }).fill('unsubmitted edit');
+      await b.getByRole('button', { name: '成员，2/6', exact: true }).click();
+      await b.getByRole('button', { name: '修改我的昵称', exact: true }).click();
+      await b.getByLabel('我的昵称', { exact: true }).fill('名字🌏');
+      await b.getByRole('button', { name: '保存', exact: true }).click();
+      await a.waitForFunction(() => document.querySelectorAll('.transfer-sender')[1]?.textContent === '名字🌏');
+      assert.equal(await a.getByLabel('我的昵称', { exact: true }).inputValue(), 'unsubmitted edit');
+      assert.equal(await a.getByLabel('我的昵称', { exact: true }).evaluate((input) => input === document.activeElement), true);
+      assert.equal(await a.evaluate(() => document.querySelector('[data-message-stream]').firstElementChild === window.__rtc.originalMessageNode), true);
+      assert.equal(await a.evaluate(() => document.querySelector('[data-message-stream]').scrollTop === window.__rtc.scrollTop), true);
+      assert.equal(await a.getByLabel('输入消息').inputValue(), 'keep draft');
+      assert.match(await a.locator('[data-pending-files]').textContent(), /unsent.txt/);
+      await a.getByRole('button', { name: '取消', exact: true }).click();
+      await a.getByRole('button', { name: '关闭成员', exact: true }).click();
+      await b.getByRole('button', { name: '关闭成员', exact: true }).click();
+    });
+    await check('UTF-8 text boundary and escaped wire expansion are bounded without trimming original', async () => {
+      const before = await b.locator('[data-message-id]').count();
+      await send(a, '🌏'.repeat(2048)); await messageCount(b, before + 1);
+      await send(a, '🌏'.repeat(2048) + 'x');
+      assert.match(await a.locator('[data-compose-notice]').textContent(), /8 KiB/);
+      assert.equal(await a.getByLabel('输入消息').inputValue(), '🌏'.repeat(2048) + 'x');
+      assert.equal(await b.locator('[data-message-id]').count(), before + 1);
+      await send(a, '\u0001'.repeat(8192)); await messageCount(b, before + 2);
+      assert.equal((await messages(b)).at(-1), '\u0001'.repeat(8192));
+    });
+    await check('injected missing ACK yields unconfirmed rather than delivery success', async () => {
+      await b.evaluate(() => { window.__rtc.dropAcks = true; });
+      await send(a, 'ack deliberately withheld');
+      await b.getByText('ack deliberately withheld', { exact: true }).waitFor();
+      await a.waitForFunction(() => Array.from(document.querySelectorAll('[data-message-delivery]')).at(-1)?.textContent.includes('未确认接收'), null, { timeout: 15000 });
+      await b.evaluate(() => { window.__rtc.dropAcks = false; });
+    });
+    await check('injected native backpressure and negotiated-size constraints preserve completely unsent text', async () => {
+      const before = await a.locator('[data-message-id]').count();
+      for (const constraint of ['buffer', 'size']) {
+        await a.evaluate((constraint) => {
+          const pc = window.__rtc.pcs.find((pc) => pc.connectionState === 'connected');
+          const channel = window.__rtc.channels.find((channel) => channel.readyState === 'open');
+          Object.defineProperty(constraint === 'buffer' ? channel : pc.sctp, constraint === 'buffer' ? 'bufferedAmount' : 'maxMessageSize', { configurable: true, get: () => constraint === 'buffer' ? 999999 : 1 });
+        }, constraint);
+        await send(a, `blocked by ${constraint}`);
+        assert.equal(await a.getByLabel('输入消息').inputValue(), `blocked by ${constraint}`);
+        assert.equal(await a.locator('[data-message-id]').count(), before);
+        await a.evaluate((constraint) => {
+          const pc = window.__rtc.pcs.find((pc) => pc.connectionState === 'connected');
+          const channel = window.__rtc.channels.find((channel) => channel.readyState === 'open');
+          if (constraint === 'buffer') delete channel.bufferedAmount; else delete pc.sctp.maxMessageSize;
+        }, constraint);
+      }
+    });
+    c = await pageFor('rtc-c');
+    await open(c); await c.getByLabel('房间码', { exact: true }).fill(code); await c.getByRole('button', { name: '加入', exact: true }).click();
+    await check('new member receives no history and accepts first source sequence greater than one', async () => {
+      await Promise.all([connected(a), connected(b), connected(c)]);
+      assert.equal(await c.locator('[data-message-id]').count(), 0);
+      await send(a, 'new member only'); await messageCount(c, 1);
+      assert.deepEqual(await messages(c), ['new member only']);
+    });
+    await check('injected shape-valid but native-rejected ICE affects only its pair, preserving healthy text path', async () => {
+      await a.getByRole('button', { name: '成员，3/6', exact: true }).click();
+      const id = await a.locator('.transfer-member-id').filter({ hasText: '你 · ID' }).getAttribute('title');
+      await a.getByRole('button', { name: '关闭成员', exact: true }).click();
+      await c.evaluate((id) => window.__rtc.sockets.find((socket) => socket.readyState === WebSocket.OPEN).send(JSON.stringify({
+        type: 'rtc-signal', targetMemberId: id, candidate: { candidate: 'candidate:1 1 udp 1 127.0.0.1 9 typ host', sdpMid: 'not-a-real-mid', sdpMLineIndex: 65535 },
+      })), id);
+      await a.waitForSelector('#transfer-app[data-connection="partial"]');
+      const before = await b.locator('[data-message-id]').count();
+      await send(a, 'healthy after rejected ICE'); await messageCount(b, before + 1);
+      assert.deepEqual(await messages(c), ['new member only']);
+      await count(a, 3);
+    });
+    await check('native remaining peer channel close preserves partial connectivity and explicit per-target result', async () => {
+      await c.evaluate(() => { for (const channel of window.__rtc.channels) channel.close(); });
+      await a.waitForSelector('#transfer-app[data-connection="partial"]');
+      await b.waitForSelector('#transfer-app[data-connection="partial"]');
+      const before = await b.locator('[data-message-id]').count();
+      await send(a, 'partial result'); await messageCount(b, before + 1);
+      await a.waitForFunction(() => { const note = Array.from(document.querySelectorAll('[data-message-delivery]')).at(-1)?.textContent; return note?.includes('已确认接收') && note.includes('未发送'); });
+      assert.deepEqual(await messages(c), ['new member only']);
+      assert.equal(await a.getByLabel('输入消息').inputValue(), '');
+      assert.match(await a.locator('[data-pending-files]').textContent(), /unsent.txt/);
+      const shot = path.join(out, 'native-partial-result.png'); await a.screenshot({ path: shot }); report.screenshots.push(shot);
+    });
+    await check('injected duplicate/retrograde sequences do not append or misattribute messages', async () => {
+      const before = await a.locator('[data-message-id]').count();
+      await b.evaluate(() => {
+        const channel = window.__rtc.channels.find((channel) => channel.readyState === 'open');
+        channel.__nativeSend(JSON.stringify({ type: 'text', sequence: 1000, text: 'bound identity' }));
+        channel.__nativeSend(JSON.stringify({ type: 'text', sequence: 1000, text: 'duplicate' }));
+        channel.__nativeSend(JSON.stringify({ type: 'text', sequence: 999, text: 'retrograde' }));
+        channel.__nativeSend(JSON.stringify({ type: 'text', sequence: 1001, text: 'ordered barrier' }));
+      });
+      await messageCount(a, before + 2);
+      assert.deepEqual((await messages(a)).slice(-2), ['bound identity', 'ordered barrier']);
+      assert.equal(await a.locator('.transfer-sender').last().textContent(), '名字🌏');
+    });
+    await check('injected send exception produces complete failure with intact draft/file and no fake local message', async () => {
+      const before = await a.locator('[data-message-id]').count();
+      await a.evaluate(() => { window.__rtc.throwText = true; });
+      await send(a, 'retain on total failure');
+      assert.equal(await a.getByLabel('输入消息').inputValue(), 'retain on total failure');
+      assert.equal(await a.locator('[data-message-id]').count(), before);
+      assert.match(await a.locator('[data-compose-notice]').textContent(), /暂时无法发送/);
+      assert.match(await a.locator('[data-pending-files]').textContent(), /unsent.txt/);
+      await a.evaluate(() => { window.__rtc.throwText = false; });
+    });
+    await exit(c); await exit(b); await count(a, 1); await Promise.all([closed(a), closed(b), closed(c)]);
+    const d = await pageFor('rtc-replacement');
+    let reordered = false;
+    await d.routeWebSocket('**/api/transfer/rooms/*/ws', (route) => {
+      const server = route.connectToServer(); let description;
+      server.onMessage((message) => {
+        const frame = JSON.parse(message);
+        if (frame.type === 'rtc-signal' && frame.description) { description = message; return; }
+        if (description && frame.type === 'rtc-signal' && 'candidate' in frame) {
+          route.send(message); route.send(description); description = null; reordered = true; return;
+        }
+        route.send(message);
+      });
+    });
+    await join(d, code);
+    await check('network-reordered actual ICE before SDP connects; replacement has no history', async () => {
+      await Promise.all([connected(a), connected(d)]); assert.equal(reordered, true);
+      assert.deepEqual(await messages(d), []);
+      await send(a, 'replacement receives new only'); await messageCount(d, 1);
+      assert.deepEqual(await messages(d), ['replacement receives new only']);
+    });
+    const other = await pageFor('rtc-other-room'); await open(other);
+    await other.getByRole('button', { name: '创建房间', exact: true }).click(); await count(other, 1);
+    await check('separate actual room remains isolated from text', async () => {
+      await send(a, 'same room only'); await messageCount(d, 2);
+      assert.deepEqual(await messages(other), []); await exit(other);
+    });
+    await check('actual soft navigation disposes native resources; return and rejoin have no history', async () => {
+      await d.evaluate(() => { window.__navigationSentinel = true; const link = document.createElement('a'); link.href = '/about/'; document.body.append(link); link.click(); });
+      await d.waitForURL('**/about/'); await count(a, 1); await closed(d);
+      assert.equal(await d.evaluate(() => window.__navigationSentinel), true);
+      await d.evaluate(() => { const link = document.createElement('a'); link.href = '/transfer/'; document.body.append(link); link.click(); });
+      await d.waitForURL('**/transfer/');
+      await d.getByLabel('房间码', { exact: true }).fill(code); await d.getByRole('button', { name: '加入', exact: true }).click();
+      await connected(d); assert.deepEqual(await messages(d), []);
+    });
+    await check('refresh drops messages and old native peer; new session receives no replay', async () => {
+      await d.reload({ waitUntil: 'domcontentloaded' }); await count(a, 1);
+      assert.equal(await d.locator('[data-message-id]').count(), 0);
+      await d.getByLabel('房间码', { exact: true }).fill(code); await d.getByRole('button', { name: '加入', exact: true }).click();
+      await connected(d); assert.deepEqual(await messages(d), []);
+    });
+    await check('synthetic pagehide disposes RTC; late original events cannot append or send', async () => {
+      await d.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
+      await count(a, 1); await closed(d);
+      const before = signals.length;
+      await d.evaluate(() => { for (const pc of window.__rtc.pcs) pc.dispatchEvent(new RTCPeerConnectionIceEvent('icecandidate', { candidate: null }));
+        for (const channel of window.__rtc.channels) channel.dispatchEvent(new MessageEvent('message', { data: '{"type":"text","sequence":9999,"text":"late"}' })); });
+      assert.equal(signals.length, before);
+      assert.equal(await d.locator('[data-message-id]').count(), 0);
+    });
+    const held = await pageFor('rtc-held-description'); await join(held, code);
+    await Promise.all([connected(a), connected(held)]);
+    await check('injected forged sender schema closes native pair without adding forged text', async () => {
+      await held.evaluate(() => window.__rtc.channels.find((channel) => channel.readyState === 'open').__nativeSend(
+        JSON.stringify({ type: 'text', sequence: 1, text: 'forged', senderId: 'another-member' })));
+      await a.waitForSelector('#transfer-app[data-connection="failed"]');
+      await count(a, 2);
+      assert.equal((await messages(a)).includes('forged'), false);
+      await exit(held); await count(a, 1); await closed(held);
+    });
+    const delayed = await pageFor('rtc-late-description'); await open(delayed);
+    await delayed.evaluate(() => { window.__rtc.holdRemote = true; });
+    await delayed.getByLabel('房间码', { exact: true }).fill(code); await delayed.getByRole('button', { name: '加入', exact: true }).click();
+    await check('injected delayed native SDP completion after exit cannot resurrect or send', async () => {
+      await delayed.waitForFunction(() => window.__rtc.releases.length > 0);
+      await exit(delayed); await count(a, 1); await closed(delayed);
+      const before = await delayed.evaluate(() => window.__rtc.wsSends);
+      await delayed.evaluate(() => { for (const release of window.__rtc.releases) release(); });
+      await delayed.waitForFunction(() => window.__rtc.remoteSettled === window.__rtc.remoteStarted);
+      assert.equal(await delayed.evaluate(() => window.__rtc.wsSends), before);
+      assert.equal(await delayed.locator('#transfer-app').getAttribute('data-screen'), 'lobby');
+    });
+    const expiring = await pageFor('rtc-real-expiring', 12); await join(expiring, code);
+    await check('actual signed JWT expiry after native connection disposes RTC and disables old sends', async () => {
+      await Promise.all([connected(a), connected(expiring)]);
+      await expiring.waitForSelector('#transfer-app[data-screen="error"]', { timeout: 35000 });
+      assert.equal(await expiring.locator('[data-connection-label]').textContent(), '授权已过期');
+      await count(a, 1); await Promise.all([closed(a), closed(expiring)]);
+      const before = await expiring.evaluate(() => window.__rtc.wsSends);
+      await expiring.evaluate(() => { for (const pc of window.__rtc.pcs) pc.dispatchEvent(new RTCPeerConnectionIceEvent('icecandidate', { candidate: null })); });
+      assert.equal(await expiring.evaluate(() => window.__rtc.wsSends), before);
+    });
+    await exit(a); await closed(a);
+    assert.deepEqual(errors, []);
+    report.signals = signals;
+    report.traffic = await Promise.all([a, b, c].map((page) => page.evaluate(() => ({ frames: window.__rtc.frames, states: window.__rtc.states }))));
+    report.passed = true;
+    return report;
+  } catch (error) { report.passed = false; report.failure = { message: error.message, stack: error.stack }; throw error; }
+  finally {
+    await Promise.all(contexts.map((context) => context.close())); await browser.close();
+    await writeFile(path.join(out, 'rtc-browser-report.json'), JSON.stringify(report, null, 2));
+  }
+}

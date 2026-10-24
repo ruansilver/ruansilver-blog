@@ -31,7 +31,8 @@ const viewModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transf
 const roomCodeModule = moduleUrl(await readFile('src/lib/transfer/room-code.mjs', 'utf8'));
 const signalModule = moduleUrl(await readFile('src/lib/transfer/rtc-signal.mjs', 'utf8'));
 const sessionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/room-session.ts', 'utf8')).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replaceAll("'./rtc-signal.mjs'", JSON.stringify(signalModule)));
-const controllerModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-controller.ts', 'utf8')).replace("'./transfer-view'", JSON.stringify(viewModule)).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replace("'./room-session'", JSON.stringify(sessionModule)));
+const rtcModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/rtc-session.ts', 'utf8')));
+const controllerModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-controller.ts', 'utf8')).replace("'./transfer-view'", JSON.stringify(viewModule)).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replace("'./room-session'", JSON.stringify(sessionModule)).replace("'./rtc-session'", JSON.stringify(rtcModule)));
 const chatFixture = {
   screen: 'chat', roomCode: 'Room-000000583921', selfId: 'self-01', connection: 'connected',
   members: [
@@ -300,6 +301,7 @@ try {
   longContent.members[1].name = '相同昵称';
   longContent.members[2].name = '很长的昵称'.repeat(16);
   longContent.messages[0].text = '一段较长的原文，保留换行。\n第二行同样不使用聊天气泡。';
+  longContent.messages[0].delivery = Array.from({ length: 5 }, (_, index) => `很长的同房成员昵称需要可以完整显示${index}：${index ? '未发送' : '已确认接收'}`).join('；');
   longContent.messages[1].file.name = '年度资料与评审附件-'.repeat(12) + '.pdf';
   longContent.messages[1].file.receivers = [{ name: '另一端的长昵称'.repeat(8), progress: 62, complete: false }, { name: '接收方二', progress: 100, complete: true }];
   longContent.messages.push({ id: 'text-and-file', senderId: 'peer-02', senderName: '相同昵称', text: '关闭附件后，这段文字应保留', file: { name: 'failed.txt', size: 1024, phase: 'failed', progress: 0 } });
@@ -309,6 +311,8 @@ try {
   assert.equal(await page.locator('[data-message-id="text-and-file"] [data-file-content]').count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(await page.locator('[data-message-delivery]').evaluate((element) => element.scrollWidth <= element.clientWidth), true);
+  await screenshot(page, 'transfer-390-delivery', 'isolated-five-recipient-delivery-layout');
   await page.getByRole('button', { name: '成员，3/6', exact: true }).click();
   assert.match(await page.getByRole('dialog', { name: '成员' }).textContent(), /相同昵称 · f-01/);
   assert.match(await page.getByRole('dialog', { name: '成员' }).textContent(), /相同昵称 · r-02/);

@@ -4,13 +4,14 @@ import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { verifyMemberBrowser } from './transfer-member-browser.mjs';
 import { verifyRoomLifecycleBrowser } from './transfer-room-lifecycle-browser.mjs';
+import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
 // Called by the real JWT/JWKS + Pages/DO harness. No auth bypass or UI chat fixture.
 export async function verifyRoomBrowser({ base, signed, out }) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true,
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   const contexts = [];
-  const report = { browser: browser.version(), checks: [], screenshots: [], boundary: 'Local real Pages/DO and independent BrowserContexts, including six members; gated network observations are labelled. No RTC/cloud/physical-device acceptance.' };
+  const report = { browser: browser.version(), checks: [], screenshots: [], boundary: 'Local real Pages/DO and independent BrowserContexts, including six-member membership. RTC semantics updated; complete six-member text matrix belongs to S029. No cloud/physical-device acceptance.' };
   const errors = [];
   const sentFrames = [];
   async function check(name, run) {
@@ -122,7 +123,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.equal(await first.getByLabel('输入消息').inputValue(), 'local draft');
       assert.match(await first.locator('[data-pending-files]').textContent(), /metadata-only/);
       assert.equal(await first.getByLabel('输入消息').evaluate((element) => element === document.activeElement), true);
-      assert.equal(await first.locator('[data-connection-label]').textContent(), '等待连通');
+      await first.waitForSelector('#transfer-app[data-connection="connected"]');
       await first.getByRole('button', { name: '成员，2/6', exact: true }).click();
       await second.getByRole('button', { name: '成员，2/6', exact: true }).click();
       const identities = (page) => page.locator('.transfer-member-id').evaluateAll((items) => items.map((item) => item.title).sort());
@@ -144,11 +145,14 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await first.getByRole('button', { name: '关闭成员', exact: true }).click();
       const shot = path.join(out, 'real-three-members.png'); await first.screenshot({ path: shot }); report.screenshots.push(shot);
     });
-    await check('sending remains unavailable and preserves the draft', async () => {
+    await check('real RTC text sends while unsent attachment metadata remains', async () => {
+      await first.waitForSelector('#transfer-app[data-connection="connected"]');
       await first.getByLabel('输入消息').press('Enter');
-      assert.match(await first.locator('[data-compose-notice]').textContent(), /暂时无法发送/);
-      assert.equal(await first.getByLabel('输入消息').inputValue(), 'local draft');
-      assert.equal(await first.locator('[data-message-id]').count(), 0);
+      await second.getByText('local draft', { exact: true }).waitFor();
+      assert.match(await first.locator('[data-compose-notice]').textContent(), /附件尚未发送/);
+      assert.equal(await first.getByLabel('输入消息').inputValue(), '');
+      assert.match(await first.locator('[data-pending-files]').textContent(), /metadata-only/);
+      assert.equal(await first.locator('[data-message-id]').count(), 1);
     });
     await check('explicit exit updates peers; last exit expires old code and re-create sends POST', async () => {
       await exit(third); await screen(third, 'lobby'); await count(first, 2);
@@ -225,6 +229,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     await verifyMemberBrowser(helpers);
     await verifyRoomLifecycleBrowser(helpers);
     for (const frame of sentFrames) {
+      if (frame.type === 'rtc-signal') { assert.ok(readRtcSignal(frame, 'targetMemberId')); continue; }
       assert.ok(['join', 'leave', 'rename'].includes(frame.type));
       assert.deepEqual(Object.keys(frame).sort(), frame.type === 'rename' ? ['displayName', 'type'] : ['type']);
     }

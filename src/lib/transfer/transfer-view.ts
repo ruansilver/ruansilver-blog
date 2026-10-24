@@ -8,7 +8,7 @@ export interface FileView {
   receivers?: { name: string; progress: number; complete: boolean }[];
   saveWarning?: string;
 }
-export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; }
+export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; }
 export interface ChatView {
   screen: 'chat'; roomCode: string; selfId: string; connection: ConnectionState;
   members: MemberView[]; messages: MessageView[];
@@ -61,6 +61,13 @@ export function renderMessages(root: HTMLElement, chat: ChatView): void {
       text.className = 'transfer-message-text';
       text.textContent = message.text;
       row.append(text);
+    }
+    if (message.delivery) {
+      const delivery = document.createElement('p');
+      delivery.className = 'transfer-meta';
+      delivery.dataset.messageDelivery = '';
+      delivery.textContent = message.delivery;
+      row.append(delivery);
     }
     if (message.file) {
       const file = message.file;
@@ -271,5 +278,19 @@ export function updateRoomMembers(root: HTMLElement, chat: ChatView): void {
   renderConnectionState(root, chat.connection);
   const dialog = root.querySelector<HTMLElement>('.transfer-member-dialog');
   if (dialog) renderMemberList(dialog, chat);
+  // Update names in place: renaming must not rebuild messages or disturb scroll.
+  for (const row of root.querySelectorAll<HTMLElement>('[data-message-id]')) {
+    const message = chat.messages.find(({ id }) => id === row.dataset.messageId);
+    if (!message) continue;
+    const member = chat.members.find(({ id }) => id === message.senderId);
+    row.querySelector('.transfer-sender')!.textContent = message.senderId === chat.selfId ? '我'
+      : member ? memberLabel(member, chat.members) : message.senderName;
+  }
   if (!chat.messages.length) renderMessages(root, chat);
+}
+
+export function updateMessageDelivery(root: HTMLElement, id: string, text: string): void {
+  const row = Array.from(root.querySelectorAll<HTMLElement>('[data-message-id]')).find((row) => row.dataset.messageId === id);
+  const delivery = row?.querySelector<HTMLElement>('[data-message-delivery]');
+  if (delivery) delivery.textContent = text;
 }
