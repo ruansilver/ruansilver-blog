@@ -14,6 +14,7 @@ import { verifySignaling } from './transfer-signaling.mjs';
 import { verifyRtcBrowser } from './transfer-rtc-browser.mjs';
 import { verifyRtcMeshBrowser } from './transfer-rtc-mesh-browser.mjs';
 import { verifyRtcFaultsBrowser } from './transfer-rtc-faults-browser.mjs';
+import { verifyRtcLimitsBrowser } from './transfer-rtc-limits-browser.mjs';
 import { verifyRtcAcksBrowser } from './transfer-rtc-acks-browser.mjs';
 
 const withBrowser = process.argv.includes('--browser');
@@ -21,8 +22,9 @@ const withSignaling = process.argv.includes('--signaling');
 const withRtc = process.argv.includes('--rtc');
 const withMesh = process.argv.includes('--mesh');
 const withFaults = process.argv.includes('--faults');
+const withLimits = process.argv.includes('--limits');
 const withAcks = process.argv.includes('--acks');
-const out = path.resolve(withAcks ? 'output/s034-rtc-acks' : withFaults ? 'output/s033-rtc-faults' : withMesh ? 'output/s030-rtc-mesh' : withRtc ? 'output/s028-rtc' : withSignaling ? 'output/s027-signaling' : withBrowser ? 'output/s026-room-browser' : 'output/s023-rooms');
+const out = path.resolve(withLimits ? 'output/s035-rtc-limits' : withAcks ? 'output/s034-rtc-acks' : withFaults ? 'output/s033-rtc-faults' : withMesh ? 'output/s030-rtc-mesh' : withRtc ? 'output/s028-rtc' : withSignaling ? 'output/s027-signaling' : withBrowser ? 'output/s026-room-browser' : 'output/s023-rooms');
 await mkdir(out, { recursive: true });
 const results = [];
 const processes = [];
@@ -195,7 +197,7 @@ try {
   });
   const workerPort = await freePort(), pagesPort = await freePort();
   const workerInspectorPort = await freePort(), pagesInspectorPort = await freePort();
-  if (withAcks) report.runtime = { launcherPid: process.pid, ports: [jwks.address().port, workerPort, pagesPort, workerInspectorPort, pagesInspectorPort] };
+  if (withAcks || withLimits) report.runtime = { launcherPid: process.pid, ports: [jwks.address().port, workerPort, pagesPort, workerInspectorPort, pagesInspectorPort] };
   const name = `s023-rooms-${process.pid}`;
   const config = JSON.parse(await readFile('workers/transfer-room/wrangler.jsonc', 'utf8'));
   config.name = name; config.main = path.resolve('workers/transfer-room/index.mjs'); config.vars = env;
@@ -218,6 +220,7 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
+  if (withLimits) report.limits = await verifyRtcLimitsBrowser({ base, signed, out });
   if (withBrowser) report.browser = await verifyRoomBrowser({ base, signed, out });
   if (withRtc) report.rtc = await verifyRtcBrowser({ base, signed, out });
   if (withMesh) report.mesh = await verifyRtcMeshBrowser({ base, signed, out });
@@ -401,8 +404,8 @@ try {
   report.passed = true;
 } catch (error) {
   report.passed = false;
-  report.failure = withAcks ? { name: error.name } : { name: error.name, message: error.message, stack: error.stack };
-  console.error(withAcks ? `ACK launcher failed (${error.name}); see metadata report` : error); process.exitCode = 1;
+  report.failure = (withAcks || withLimits) ? { name: error.name } : { name: error.name, message: error.message, stack: error.stack };
+  console.error((withAcks || withLimits) ? `RTC launcher failed (${error.name}); see metadata report` : error); process.exitCode = 1;
 } finally {
   for (const socket of sockets) socket.terminate();
   for (const { child } of processes) { try { process.kill(-child.pid, 'SIGTERM'); } catch {} }
