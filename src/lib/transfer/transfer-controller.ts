@@ -363,8 +363,14 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       const selfId = view.selfId;
       fileDispatch?.submit(entries, view.members.filter(({ id }) => id !== selfId).map(({ id }) => id));
       for (const { sourceId } of entries) if (!fileDispatch?.get(sourceId)) fileSources.delete(sourceId);
-      if (fileDraft.size) notice += `${notice ? '；' : ''}${fileDispatch && fileDispatch.size >= FILE_DISPATCH_SOURCES_MAX
-        ? '文件记录已达32份，请关闭旧文件记录后重试' : '附件尚未提交，已保留，可稍后重试或移除'}`;
+      if (fileDraft.size) {
+        const pending = fileDraft.entries().map(({ sourceId }) => fileDispatch?.get(sourceId));
+        const queued = pending.filter((snapshot) => snapshot?.targets.some(({ state }) => state === 'queued')).length;
+        const pendingNotices = queued ? [`${queued} 份附件已排队，将依次发送，可移除`] : [];
+        if (fileDraft.size > queued) pendingNotices.push(pending.some((snapshot) => !snapshot) && fileDispatch && fileDispatch.size >= FILE_DISPATCH_SOURCES_MAX
+          ? '文件记录已达32份，请关闭旧文件记录后重试' : '附件尚未提交，已保留，可稍后重试或移除');
+        notice += `${notice ? '；' : ''}${pendingNotices.join('；')}`;
+      }
       else notice += `${notice ? '；' : ''}附件已提交，逐端结果见文件行`;
     }
     updateSendButton();

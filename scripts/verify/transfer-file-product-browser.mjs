@@ -41,9 +41,20 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     });
     await page.exposeFunction('__productSinkSize', async (id) => (await stat(handles.get(id).filePath)).size);
     await context.addInitScript(() => {
-      window.__productSave = { calls: [], receiveClick: false, fileFrames: [], reads: [], selectedCount: 0,
+      window.__productSave = { calls: [], receiveClick: false, clickedTransferId: null, fileFrames: [], reads: [], selectedCount: 0,
         holdWrites: false, writeStarted: 0, writeSettled: 0, writeReleases: [] };
       const observed = window.__productSave, selected = new WeakMap();
+      const ObservedWS = window.WebSocket;
+      window.WebSocket = class extends ObservedWS {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener('message', ({ data }) => {
+            const frame = JSON.parse(data);
+            if (frame.type === 'join-accepted') observed.selfId = frame.memberId;
+            if (frame.type === 'join-accepted' || frame.type === 'peer-list') observed.members = frame.members;
+          });
+        }
+      };
       document.addEventListener('change', (event) => {
         if (event.target instanceof HTMLInputElement && event.target.type === 'file') {
           for (const file of event.target.files ?? []) selected.set(file, ++observed.selectedCount);
@@ -87,15 +98,17 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         if (type === 'click' && this instanceof Element && this.id === 'transfer-app' && typeof listener === 'function') {
           return addEventListener.call(this, type, function(event) {
             window.__productSave.receiveClick = Boolean(event.target.closest?.('[data-action=accept-file]'));
+            window.__productSave.clickedTransferId = event.target.closest?.('[data-direction=receive]')?.dataset.transferId;
             try { return listener.call(this, event); }
-            finally { window.__productSave.receiveClick = false; }
+            finally { window.__productSave.receiveClick = false; window.__productSave.clickedTransferId = null; }
           }, options);
         }
         return addEventListener.call(this, type, listener, options);
       };
       window.showSaveFilePicker = async () => {
-        const offered = document.querySelector('[data-direction=receive][data-file-phase=offered]');
-        const call = { clickStack: window.__productSave.receiveClick, active: navigator.userActivation.isActive,
+        const transferId = observed.clickedTransferId;
+        const offered = document.querySelector(`[data-direction=receive][data-transfer-id="${transferId}"]`);
+        const call = { transferId, clickStack: window.__productSave.receiveClick, active: navigator.userActivation.isActive,
           warningVisible: Boolean(offered?.querySelector('[data-file-hint]')?.textContent.includes('立即清空')) };
         window.__productSave.calls.push(call);
         const id = call.sinkId = await window.__productSinkOpen();
@@ -128,15 +141,27 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   };
   const send = (page) => page.getByRole('button', { name: '发送', exact: true }).click();
   const exit = (page) => page.getByRole('button', { name: '退出房间', exact: true }).click();
-  async function saved(source, target, sourceId, receiverId, expected) {
-    await waitPhase(source, sourceId, 'saved'); await waitPhase(target, receiverId, 'saved');
+  const rowFor = (page, id) => page.locator(`[data-message-id="${id}"]`);
+  const offers = (page) => page.evaluate(() => window.__productSave.fileFrames.filter((f) => f.direction === 'sent' && f.type === 'file-offer'));
+  async function barrier(source, target) {
+    const text = `barrier-${Date.now()}`;
+    await source.getByLabel('输入消息').fill(text); await send(source);
+    await target.getByText(text, { exact: true }).waitFor();
+    await source.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
+  }
+  async function saved(source, target, sourceId, receiverId, expected, allSaved = true) {
+    if (allSaved) await waitPhase(source, sourceId, 'saved');
+    await waitPhase(target, receiverId, 'saved');
+    const transferId = await target.locator(`[data-message-id="${receiverId}"]`).getAttribute('data-transfer-id');
+    await source.waitForFunction(({ sourceId, transferId }) => [...document.querySelectorAll(`[data-message-id="${sourceId}"] [data-receiver-id]`)]
+      .some((node) => node.dataset.transferId === transferId && node.querySelector('.transfer-meta')?.textContent === '已保存'), { sourceId, transferId });
     const calls = await target.evaluate(() => window.__productSave.calls);
-    const call = calls.at(-1), sink = handles.get(call.sinkId);
+    const matching = calls.filter((call) => call.transferId === transferId); assert.equal(matching.length, 1);
+    const call = matching[0], sink = handles.get(call.sinkId);
     assert.equal(call.clickStack, true); assert.equal(call.active, true); assert.equal(call.warningVisible, true);
     assert.equal(sink.closeCount, 1); assert.equal(sink.abortCount, 0); assert.equal(sink.handle, null);
     const actual = await readFile(sink.filePath);
     assert.equal(actual.length, expected.length); assert.equal(hash(actual), hash(expected));
-    const transferId = await target.locator(`[data-message-id="${receiverId}"]`).getAttribute('data-transfer-id');
     const traffic = await source.evaluate((id) => window.__productSave.fileFrames.filter((frame) => frame.transferId === id), transferId);
     const remote = await target.evaluate((id) => window.__productSave.fileFrames.filter((frame) => frame.transferId === id), transferId);
     const sent = traffic.filter((f) => f.direction === 'sent'), received = traffic.filter((f) => f.direction === 'received');
@@ -162,6 +187,233 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   }
   let a, b;
   try {
+    const capacitySource = await pageFor('capacity-source'), capacityTarget = await pageFor('capacity-target');
+    await capacitySource.getByRole('button', { name: '创建房间', exact: true }).click();
+    await capacitySource.waitForSelector('#transfer-app[data-screen=chat]');
+    await capacityTarget.getByLabel('房间码', { exact: true }).fill(await capacitySource.locator('[data-action=copy-code]').textContent());
+    await capacityTarget.getByRole('button', { name: '加入', exact: true }).click();
+    await Promise.all([capacitySource, capacityTarget].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+    let capacityIds, capacityFirst, capacityExtra;
+    await check('32 actual Files: one offer and 31 admitted queued drafts have an accurate waiting notice', async () => {
+      await capacitySource.getByLabel('选择文件', { exact: true }).setInputFiles(Array.from({ length: 32 }, (_, i) => ({
+        name: `capacity-${i}.bin`, mimeType: 'application/octet-stream', buffer: Buffer.from([i]) })));
+      capacityIds = await capacitySource.locator('[data-remove-file]').evaluateAll((nodes) => nodes.map((node) => `file-source:${node.dataset.removeFile}`));
+      assert.equal(new Set(capacityIds).size, 32);
+      await send(capacitySource); await offered(capacityTarget).waitFor();
+      report.capacity = await capacitySource.evaluate(() => ({
+        pending: document.querySelectorAll('[data-pending-files] li').length,
+        sourceRows: document.querySelectorAll('[data-direction=send]').length,
+        notice: document.querySelector('[data-compose-notice]').textContent,
+        sentOffers: window.__productSave.fileFrames.filter((f) => f.direction === 'sent' && f.type === 'file-offer').length,
+      }));
+      assert.equal(await capacitySource.locator('[data-pending-files] li').count(), 31);
+      assert.equal(await capacitySource.locator('[data-direction=send]').count(), 1);
+      assert.equal(await capacityTarget.locator('[data-direction=receive]').count(), 1);
+      assert.match(await capacitySource.locator('[data-compose-notice]').textContent(), /31.*排队/);
+      assert.doesNotMatch(await capacitySource.locator('[data-compose-notice]').textContent(), /已达32份/);
+    });
+    await check('first save automatically offers the next admitted original File without another send click', async () => {
+      capacityFirst = await offered(capacityTarget).getAttribute('data-message-id');
+      await offered(capacityTarget).getByRole('button', { name: '接收文件', exact: true }).click();
+      await saved(capacitySource, capacityTarget, capacityIds[0], capacityFirst, Buffer.from([0]));
+      await capacityTarget.waitForFunction(() => document.querySelectorAll('[data-direction=receive]').length === 2);
+      await capacitySource.waitForFunction(() => document.querySelectorAll('[data-pending-files] li').length === 30);
+      assert.equal((await offers(capacitySource)).length, 2);
+      assert.equal(await capacitySource.evaluate(() => window.__productSave.selectedCount), 32);
+    });
+    await check('mixed submission distinguishes 30 already queued originals from an unadmitted 33rd File', async () => {
+      const selectedId = await choose(capacitySource, Buffer.from([233]));
+      capacityExtra = { selectedId, sourceId: await capacitySource.locator('[data-remove-file]').last().getAttribute('data-remove-file') };
+      await send(capacitySource); await barrier(capacitySource, capacityTarget);
+      assert.equal((await offers(capacitySource)).length, 2);
+      assert.equal(await capacitySource.locator('[data-pending-files] li').count(), 31);
+      // barrier sends only text while the same draft is present, exercising repeated submit too.
+      const notice = await capacitySource.locator('[data-compose-notice]').textContent();
+      assert.match(notice, /30.*排队/); assert.match(notice, /已达32份/);
+      assert.equal(await capacitySource.evaluate((id) => window.__productSave.reads.filter((r) => r.selectedId === id).length, selectedId), 0);
+      report.capacity.mixed = { queued: 30, unadmitted: 1, notice, noExtraOffer: true };
+    });
+    await check('all 32 retained source records count toward capacity; queued originals advance exactly once', async () => {
+      for (let i = 1; i < 32; i++) {
+        await offered(capacityTarget).waitFor();
+        await offered(capacityTarget).getByRole('button', { name: '拒绝文件', exact: true }).click();
+        await waitPhase(capacitySource, capacityIds[i], 'rejected');
+      }
+      await capacitySource.waitForFunction(() => document.querySelectorAll('[data-pending-files] li').length === 1);
+      const sourceIds = await capacitySource.locator('[data-direction=send]').evaluateAll((nodes) => nodes.map((node) => node.dataset.messageId));
+      assert.deepEqual(sourceIds, capacityIds);
+      const frames = await offers(capacitySource); assert.equal(frames.length, 32);
+      assert.equal(new Set(frames.map((f) => f.transferId)).size, 32);
+      assert.equal(await capacityTarget.locator('[data-direction=receive]').count(), 32);
+      await send(capacitySource);
+      assert.equal(await capacitySource.locator('[data-compose-notice]').textContent(), '文件记录已达32份，请关闭旧文件记录后重试');
+      assert.equal((await offers(capacitySource)).length, 32);
+      assert.equal(await capacitySource.evaluate((id) => window.__productSave.reads.filter((r) => r.selectedId === id).length, capacityExtra.selectedId), 0);
+      report.capacity.originalSourceIds = sourceIds; report.capacity.originalTransferIds = frames.map((f) => f.transferId);
+      report.capacity.processed = { saved: 1, rejected: 31, stillHeldSources: 32, pendingUnadmitted: 1 };
+    });
+    await check('closing a terminal source releases one slot; only explicit send reads and saves the retained 33rd File', async () => {
+      await rowFor(capacitySource, capacityIds[0]).getByRole('button', { name: '关闭文件', exact: true }).click();
+      assert.equal(await rowFor(capacitySource, capacityIds[0]).count(), 0);
+      // The reverse text barrier does not submit the sender draft.
+      await barrier(capacityTarget, capacitySource);
+      assert.equal((await offers(capacitySource)).length, 32);
+      assert.equal(await capacityTarget.locator('[data-direction=receive]').count(), 32);
+      assert.equal(await capacitySource.evaluate((id) => window.__productSave.reads.filter((r) => r.selectedId === id).length, capacityExtra.selectedId), 0);
+      assert.equal(await capacitySource.locator('[data-remove-file]').getAttribute('data-remove-file'), capacityExtra.sourceId);
+      await send(capacitySource); await offered(capacityTarget).waitFor();
+      const receiverId = await offered(capacityTarget).getAttribute('data-message-id');
+      await offered(capacityTarget).getByRole('button', { name: '接收文件', exact: true }).click();
+      await saved(capacitySource, capacityTarget, `file-source:${capacityExtra.sourceId}`, receiverId, Buffer.from([233]));
+      assert.equal((await offers(capacitySource)).length, 33);
+      assert.equal(await capacitySource.locator('[data-pending-files] li').count(), 0);
+      assert.equal(await capacitySource.locator('[data-direction=send]').count(), 32);
+      assert.equal(await capacitySource.evaluate((id) => window.__productSave.reads.filter((r) => r.selectedId === id).length, capacityExtra.selectedId), 1);
+      report.capacity.released = { ...capacityExtra, noAutomaticOffer: true, originalFileReadOnce: true };
+    });
+    await exit(capacityTarget); await exit(capacitySource);
+    const multiSource = await pageFor('multi-source'), multiB = await pageFor('multi-b'), multiC = await pageFor('multi-c');
+    await multiSource.getByRole('button', { name: '创建房间', exact: true }).click();
+    await multiSource.waitForSelector('#transfer-app[data-screen=chat]');
+    const multiCode = await multiSource.locator('[data-action=copy-code]').textContent();
+    async function joinMulti(page) {
+      await page.getByLabel('房间码', { exact: true }).fill(multiCode);
+      await page.getByRole('button', { name: '加入', exact: true }).click();
+    }
+    async function connected(group) {
+      for (const page of group) await page.waitForFunction((count) => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
+        && document.querySelector('[data-member-count]')?.textContent === `${count}/6`, group.length);
+    }
+    async function rename(page, group) {
+      await page.getByRole('button', { name: /^成员，/ }).click();
+      await page.getByRole('button', { name: '修改我的昵称' }).click();
+      await page.getByLabel('我的昵称', { exact: true }).fill('same-target');
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      const id = await page.evaluate(() => window.__productSave.selfId);
+      for (const other of group) await other.waitForFunction((id) => window.__productSave.members.find((m) => m.memberId === id)?.displayName === 'same-target', id);
+      await page.getByRole('button', { name: '关闭成员', exact: true }).click();
+      return id;
+    }
+    await joinMulti(multiB); await connected([multiSource, multiB]);
+    await joinMulti(multiC); await connected([multiSource, multiB, multiC]);
+    const bMemberId = await rename(multiB, [multiSource, multiB, multiC]);
+    const cMemberId = await rename(multiC, [multiSource, multiB, multiC]);
+    const multiBytes = Buffer.alloc(16356 * 2 + 7, 41), sameNameBytes = Buffer.from([19, 39, 59]);
+    let firstMultiId, secondMultiId, bReceiveId, cRejectedId, cCancelledId, bTransferId, cOldTransferId, bSavedBaseline;
+    report.multitarget = { bMemberId, cMemberId };
+    const targetCounts = (page) => page.evaluate(() => ({
+      offers: window.__productSave.fileFrames.filter((f) => f.direction === 'received' && f.type === 'file-offer').length,
+      sinks: window.__productSave.calls.length, rows: document.querySelectorAll('[data-direction=receive]').length,
+    }));
+    await check('three members: saved count stays 1/2 when the other same-name member rejects', async () => {
+      await choose(multiSource, multiBytes); await send(multiSource);
+      await Promise.all([multiB, multiC].map((page) => offered(page).waitFor()));
+      firstMultiId = await outgoing(multiSource).getAttribute('data-message-id');
+      const row = rowFor(multiSource, firstMultiId);
+      await row.locator('summary').click();
+      await row.evaluate((row) => { window.__multiNodes = { row, details: row.querySelector('details'), targets: [...row.querySelectorAll('[data-receiver-id]')] }; });
+      bReceiveId = await offered(multiB).getAttribute('data-message-id');
+      cRejectedId = await offered(multiC).getAttribute('data-message-id');
+      bTransferId = await offered(multiB).getAttribute('data-transfer-id');
+      cOldTransferId = await offered(multiC).getAttribute('data-transfer-id');
+      assert.notEqual(bTransferId, cOldTransferId);
+      const labels = await row.locator('[data-receiver-id] > span:first-child').allTextContents();
+      assert.equal(new Set(labels).size, 2); assert.ok(labels.every((name) => name.includes('same-target')));
+      await offered(multiB).getByRole('button', { name: '接收文件', exact: true }).click();
+      await saved(multiSource, multiB, firstMultiId, bReceiveId, multiBytes, false);
+      bSavedBaseline = await targetCounts(multiB); assert.deepEqual(bSavedBaseline, { offers: 1, sinks: 1, rows: 1 });
+      assert.equal(await row.locator('summary').textContent(), '接收详情 · 1/2 完成');
+      assert.equal(await row.getAttribute('data-file-phase'), 'offered');
+      await offered(multiC).getByRole('button', { name: '拒绝文件', exact: true }).click();
+      await waitPhase(multiSource, firstMultiId, 'failed');
+      assert.match(await row.locator('[data-file-hint]').textContent(), /1\/2 个接收方已保存/);
+      report.multitarget.first = { sourceId: firstMultiId, bTransferId, rejectedTransferId: cOldTransferId, savedCount: 1, total: 2 };
+    });
+    await check('retry and cancel affect only unsaved member; nonterminal written progress never counts as saved', async () => {
+      const row = rowFor(multiSource, firstMultiId);
+      await row.getByRole('button', { name: '重试文件', exact: true }).click(); await offered(multiC).waitFor();
+      const retryId = await offered(multiC).getAttribute('data-transfer-id'); assert.notEqual(retryId, cOldTransferId);
+      cCancelledId = await offered(multiC).getAttribute('data-message-id');
+      await multiC.evaluate(() => { window.__productSave.holdWrites = true; });
+      await offered(multiC).getByRole('button', { name: '接收文件', exact: true }).click();
+      await multiC.waitForFunction(() => window.__productSave.writeReleases.length === 1);
+      await multiC.evaluate(() => window.__productSave.writeReleases.shift()());
+      await multiC.waitForFunction(() => window.__productSave.writeStarted === 2 && window.__productSave.writeReleases.length === 1);
+      await multiSource.waitForFunction(({ id, memberId }) => {
+        const row = document.querySelector(`[data-message-id="${id}"] [data-receiver-id="${memberId}"]`);
+        return row?.querySelector('progress')?.value > 0 && row.querySelector('progress').value < 100;
+      }, { id: firstMultiId, memberId: cMemberId });
+      assert.equal(await row.locator('summary').textContent(), '接收详情 · 1/2 完成');
+      await row.getByRole('button', { name: '取消传输', exact: true }).click();
+      await multiC.evaluate(() => { const s = window.__productSave; s.holdWrites = false; s.writeReleases.splice(0).forEach((release) => release()); });
+      await waitPhase(multiC, cCancelledId, 'cancelled'); await waitPhase(multiSource, firstMultiId, 'failed');
+      await row.getByRole('button', { name: '重试文件', exact: true }).click(); await offered(multiC).waitFor();
+      const finalId = await offered(multiC).getAttribute('data-transfer-id'); assert.notEqual(finalId, retryId);
+      const receiverId = await offered(multiC).getAttribute('data-message-id');
+      await offered(multiC).getByRole('button', { name: '接收文件', exact: true }).click();
+      await saved(multiSource, multiC, firstMultiId, receiverId, multiBytes);
+      assert.equal(await row.locator(`[data-receiver-id="${bMemberId}"]`).getAttribute('data-transfer-id'), bTransferId);
+      assert.equal((await offers(multiSource)).filter((frame) => frame.transferId === bTransferId).length, 1);
+      assert.equal(await multiB.evaluate((id) => window.__productSave.calls.filter((c) => c.transferId === id).length, bTransferId), 1);
+      assert.deepEqual(await targetCounts(multiB), bSavedBaseline);
+      assert.equal(await row.locator('summary').textContent(), '接收详情 · 2/2 完成');
+      assert.equal(await row.evaluate((row) => row === window.__multiNodes.row && row.querySelector('details') === window.__multiNodes.details
+        && row.querySelector('details').open && [...row.querySelectorAll('[data-receiver-id]')].every((node, i) => node === window.__multiNodes.targets[i])), true);
+      const cancelledCall = await multiC.evaluate((id) => window.__productSave.calls.find((c) => c.transferId === id), retryId);
+      assert.equal(handles.get(cancelledCall.sinkId).abortCount, 1); assert.equal(handles.get(cancelledCall.sinkId).closeCount, 0);
+      report.multitarget.first = { ...report.multitarget.first, cancelledRetryId: retryId, finalRetryId: finalId,
+        savedTargetUnchanged: true, rowDetailsAndTargetsRetained: true, progressBeforeCancelNotSaved: true };
+    });
+    await check('same-name different-content Files keep separate source, transfer, sink and hash identities', async () => {
+      await choose(multiSource, sameNameBytes); await send(multiSource);
+      await Promise.all([multiB, multiC].map((page) => offered(page).waitFor()));
+      secondMultiId = await outgoing(multiSource).getAttribute('data-message-id'); assert.notEqual(secondMultiId, firstMultiId);
+      const row = rowFor(multiSource, secondMultiId); await row.locator('summary').click();
+      await row.evaluate((row) => { window.__oldPartialNodes = { row, details: row.querySelector('details'), targets: [...row.querySelectorAll('[data-receiver-id]')] }; });
+      assert.equal(await row.locator('[data-file-content] strong').textContent(), await rowFor(multiSource, firstMultiId).locator('[data-file-content] strong').textContent());
+      const receiverId = await offered(multiB).getAttribute('data-message-id');
+      await offered(multiB).getByRole('button', { name: '接收文件', exact: true }).click();
+      await saved(multiSource, multiB, secondMultiId, receiverId, sameNameBytes, false);
+      await offered(multiC).getByRole('button', { name: '拒绝文件', exact: true }).click();
+      await waitPhase(multiSource, secondMultiId, 'failed');
+      const first = report.samples.find((s) => s.sourceId === firstMultiId), second = report.samples.at(-1);
+      assert.notEqual(first.transferId, second.transferId); assert.notEqual(first.sinkId, second.sinkId); assert.notEqual(first.sha256, second.sha256);
+      report.multitarget.sameName = { firstSourceId: firstMultiId, secondSourceId: secondMultiId, distinctIdentitiesAndHashes: true };
+    });
+    await check('same-name newcomer receives no history, cannot inherit old member targets, and saves a new File', async () => {
+      await exit(multiC); await multiC.context().close();
+      await connected([multiSource, multiB]);
+      const before = (await offers(multiSource)).length;
+      const newcomer = await pageFor('multi-newcomer'); await joinMulti(newcomer);
+      await connected([multiSource, multiB, newcomer]);
+      const newcomerId = await rename(newcomer, [multiSource, multiB, newcomer]); assert.notEqual(newcomerId, cMemberId);
+      await barrier(multiSource, newcomer);
+      assert.equal(await newcomer.locator('[data-direction=receive]').count(), 0); assert.equal((await offers(multiSource)).length, before);
+      assert.deepEqual(await targetCounts(newcomer), { offers: 0, sinks: 0, rows: 0 });
+      for (const id of [firstMultiId, secondMultiId]) {
+        const row = rowFor(multiSource, id);
+        assert.equal(await row.locator(`[data-receiver-id="${cMemberId}"]`).count(), 1);
+        assert.equal(await row.locator(`[data-receiver-id="${newcomerId}"]`).count(), 0);
+        assert.match(await row.locator(`[data-receiver-id="${cMemberId}"] > span:first-child`).textContent(), /^ID /);
+      }
+      assert.equal(await rowFor(multiSource, secondMultiId).evaluate((row) => row === window.__oldPartialNodes.row
+        && row.querySelector('details') === window.__oldPartialNodes.details && row.querySelector('details').open
+        && [...row.querySelectorAll('[data-receiver-id]')].every((node, i) => node === window.__oldPartialNodes.targets[i])), true);
+      const currentBytes = Buffer.from([11, 21, 31, 41]);
+      await choose(multiSource, currentBytes); await send(multiSource);
+      await Promise.all([multiB, newcomer].map((page) => offered(page).waitFor()));
+      const sourceId = await outgoing(multiSource).getAttribute('data-message-id');
+      for (const [i, page] of [multiB, newcomer].entries()) {
+        const receiverId = await offered(page).getAttribute('data-message-id');
+        await offered(page).getByRole('button', { name: '接收文件', exact: true }).click();
+        await saved(multiSource, page, sourceId, receiverId, currentBytes, i === 1);
+      }
+      await rowFor(multiSource, secondMultiId).getByRole('button', { name: '关闭文件', exact: true }).click();
+      assert.equal(await rowFor(multiSource, secondMultiId).count(), 0); assert.equal(await rowFor(multiSource, firstMultiId).count(), 1);
+      report.multitarget.newcomer = { oldMemberId: cMemberId, newMemberId: newcomerId, noHistory: true,
+        oldTargetNodesRetained: true, currentSourceId: sourceId, currentSavedTargets: 2, closedPartialSourceOnly: true };
+      await exit(newcomer); await exit(multiB); await exit(multiSource);
+    });
     a = await pageFor('file-product-a');
     await a.getByRole('button', { name: '创建房间', exact: true }).click();
     await a.waitForSelector('#transfer-app[data-screen=chat]');
@@ -393,7 +645,8 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     });
     assert.deepEqual(errors, []); report.passed = true; return report;
   } catch (error) {
-    report.passed = false; report.failure = { stage, name: error.name };
+    report.passed = false; report.failure = { stage, name: error.name,
+      assertionLine: Number(error.stack?.match(/transfer-file-product-browser\.mjs:(\d+)/)?.[1]) || undefined };
     throw new Error(`File product verification failed at ${stage} (${error.name})`);
   } finally {
     report.traffic = [];
