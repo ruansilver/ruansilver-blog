@@ -2,6 +2,7 @@ import { createMemberDialog, formatFileSize, memberLabel, renderMessages, render
 import { normalizeRoomCode } from './room-code.mjs';
 import { createRoomSession, type RoomMember, type RoomSession } from './room-session';
 import { createRtcSession, type TextSend } from './rtc-session';
+import { createFileDraft } from './file-draft';
 import type { ConnectionState } from './connection-view';
 export { normalizeRoomCode } from './room-code.mjs';
 
@@ -17,8 +18,6 @@ export function detectFileSaveCapabilities() {
   };
 }
 
-type PendingFile = { name: string; size: number; type: string };
-
 // The initial view is a display input for isolated UI tests and future service integration.
 // Production calls this without chat data and cannot fabricate room membership.
 export function mountTransferPage(root: HTMLElement, initialView?: TransferView): () => void {
@@ -28,7 +27,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const { signal } = lifetime;
   const sharedRoomCode = normalizeRoomCode(new URL(location.href).searchParams.get('room') ?? '');
   let view: TransferView = initialView ?? { screen: 'lobby', ...(sharedRoomCode ? { sharedRoomCode } : {}) };
-  let pendingFiles: PendingFile[] = [];
+  const fileDraft = createFileDraft();
   let dialog: HTMLDialogElement | null = null;
   let dialogLifetime: AbortController | null = null;
   let dialogTrigger: HTMLElement | null = null;
@@ -97,7 +96,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   function changeView(next: TransferView): void {
     closeDialog();
     clearFeedback();
-    pendingFiles = [];
+    fileDraft.clear();
     sentMessages.clear();
     view = next;
     renderTransferView(root, view);
@@ -110,7 +109,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   function updateSendButton(): void {
     const slot = root.querySelector<HTMLElement>('[data-send-slot]');
     if (!slot) return;
-    const canSend = pendingFiles.length || root.querySelector<HTMLTextAreaElement>('textarea')?.value.trim();
+    const canSend = fileDraft.size || root.querySelector<HTMLTextAreaElement>('textarea')?.value.trim();
     if (canSend && !slot.firstChild) {
       slot.innerHTML = '<button class="transfer-button transfer-primary" type="button" data-action="send">发送</button>';
     } else if (!canSend) slot.replaceChildren();
@@ -118,7 +117,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   function renderPendingFiles(): void {
     const list = root.querySelector<HTMLElement>('[data-pending-files]')!;
     list.replaceChildren();
-    for (const [index, file] of pendingFiles.entries()) {
+    for (const { sourceId, file } of fileDraft.entries()) {
       const row = document.createElement('li');
       const name = document.createElement('span');
       name.textContent = file.name;
@@ -128,7 +127,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'transfer-icon-button';
-      remove.dataset.removeFile = String(index);
+      remove.dataset.removeFile = sourceId;
       remove.setAttribute('aria-label', `移除 ${file.name}`);
       remove.textContent = '×';
       row.append(name, size, remove);
@@ -137,14 +136,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     updateSendButton();
   }
   function selectFiles(files: FileList | File[]): void {
-    // Preserve metadata behavior; no File/Blob contents, object URLs or permissions.
-    pendingFiles.push(...Array.from(files, (file) => ({ name: file.name, size: file.size, type: file.type })));
+    if (signal.aborted || view.screen !== 'chat') return;
+    fileDraft.add(files);
     renderPendingFiles();
     const input = root.querySelector<HTMLInputElement>('input[type="file"]');
     if (input) input.value = '';
   }
   function stopRoom(): void {
     operationGeneration++;
+    fileDraft.clear();
     rtcSession?.dispose();
     rtcSession = null;
     peerStates.clear();
@@ -230,7 +230,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function submitMessage(): void {
     const input = root.querySelector<HTMLTextAreaElement>('textarea');
-    if (!input?.value.trim()) { if (pendingFiles.length) showComposeNotice('附件尚未发送'); return; }
+    if (!input?.value.trim()) { if (fileDraft.size) showComposeNotice('附件尚未发送'); return; }
     const result = rtcSession?.sendText(input.value);
     if (!result?.message || view.screen !== 'chat') {
       showComposeNotice(result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
@@ -244,7 +244,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     input.value = '';
     input.style.height = 'auto';
     updateSendButton();
-    showComposeNotice(pendingFiles.length ? '文字已提交，附件尚未发送；逐端结果见消息下方' : '逐端接收结果见消息下方');
+    showComposeNotice(fileDraft.size ? '文字已提交，附件尚未发送；逐端结果见消息下方' : '逐端接收结果见消息下方');
   }
   async function copyText(text: string, button: HTMLButtonElement, share: boolean): Promise<void> {
     clearFeedback();
@@ -376,7 +376,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null;
     if (!target) return;
     if (target.dataset.removeFile !== undefined) {
-      pendingFiles.splice(Number(target.dataset.removeFile), 1);
+      fileDraft.remove(target.dataset.removeFile);
       renderPendingFiles();
       return;
     }
@@ -495,7 +495,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.style.removeProperty('--transfer-viewport-height');
     root.style.removeProperty('--transfer-viewport-top');
     closeDialog();
-    pendingFiles = [];
+    fileDraft.clear();
     sentMessages.clear();
     view = { screen: 'lobby' };
     root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea').forEach((input) => { input.value = ''; });
