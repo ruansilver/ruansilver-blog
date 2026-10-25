@@ -4,8 +4,12 @@ import { connectionLabels, renderConnectionState, type ConnectionState } from '.
 // message/file transport remains separate from isolated presentation fixtures.
 export interface MemberView { id: string; name: string; connection: ConnectionState; }
 export interface FileView {
-  name: string; size: number; progress: number; phase: 'transferring' | 'failed' | 'complete' | 'cancelled';
-  receivers?: { name: string; progress: number; complete: boolean }[];
+  name: string; size: number; progress: number;
+  // complete is retained for older isolated display fixtures; transport uses saved.
+  phase: 'offered' | 'opening' | 'transferring' | 'waiting-saved' | 'saving' | 'saved' | 'rejected' | 'failed' | 'complete' | 'cancelled';
+  memberId?: string; transferId?: string; direction?: 'send' | 'receive';
+  retryable?: boolean; committed?: boolean; cleanup?: 'pending' | 'failed';
+  receivers?: { id?: string; name: string; progress: number; complete: boolean }[];
   saveWarning?: string;
 }
 export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; }
@@ -39,141 +43,171 @@ export function memberLabel(member: MemberView, members: MemberView[]): string {
     ? `${member.name} · ${member.id.slice(-4)}` : member.name;
 }
 
+function setText(node: Element, text: string): void {
+  if (node.textContent === text) return;
+  if (node.childNodes.length === 1 && node.firstChild?.nodeType === Node.TEXT_NODE) node.firstChild.nodeValue = text;
+  else node.textContent = text;
+}
+
+function createFileContent(): HTMLElement {
+  const content = document.createElement('div');
+  content.className = 'transfer-file-content';
+  content.dataset.fileContent = '';
+  content.innerHTML = `<div class="transfer-file-line"><div class="transfer-file-identity"><strong></strong><span class="transfer-meta" data-file-size></span></div>
+    <div class="transfer-file-meter"><progress max="100"></progress><span class="transfer-meta" data-file-percent></span></div>
+    <span class="transfer-file-phase" data-file-status></span><div class="transfer-file-actions"></div></div>
+    <p class="transfer-file-hint" data-file-hint></p>`;
+  const actions = content.querySelector('.transfer-file-actions')!;
+  for (const [action, label, text] of [
+    ['accept-file', '接收文件', '接收'], ['reject-file', '拒绝文件', '拒绝'], ['cancel-file', '取消传输', '×'],
+    ['retry-file', '重试文件', '重试'], ['close-file', '关闭文件', '×'],
+  ]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = action === 'accept-file' || action === 'reject-file' ? 'transfer-text-button' : 'transfer-icon-button';
+    button.dataset.action = action;
+    button.setAttribute('aria-label', label);
+    button.textContent = text;
+    actions.append(button);
+  }
+  return content;
+}
+
+function updateFileRow(row: HTMLElement, file: FileView): void {
+  const focused = row.contains(document.activeElement) ? document.activeElement : null;
+  row.classList.add('transfer-file-message');
+  row.dataset.filePhase = file.phase;
+  for (const key of ['memberId', 'transferId', 'direction'] as const) {
+    if (file[key]) row.dataset[key] = file[key]; else delete row.dataset[key];
+  }
+  let content = row.querySelector<HTMLElement>('[data-file-content]');
+  if (!content) { content = createFileContent(); row.append(content); }
+  const name = content.querySelector('strong')!;
+  setText(name, file.name); name.title = file.name;
+  setText(content.querySelector('[data-file-size]')!, formatFileSize(file.size));
+  const progress = content.querySelector('progress')!;
+  if (Number.isFinite(file.progress)) progress.value = Math.max(0, Math.min(100, file.progress));
+  else progress.removeAttribute('value');
+  progress.setAttribute('aria-label', `${file.name}传输进度`);
+  setText(content.querySelector('[data-file-percent]')!, Number.isFinite(file.progress) ? `${Math.round(progress.value)}%` : '等待进度');
+  content.querySelector<HTMLElement>('.transfer-file-meter')!.hidden = file.phase !== 'transferring';
+  const status = content.querySelector<HTMLElement>('[data-file-status]')!;
+  status.hidden = file.phase === 'transferring';
+  setText(status, { offered: file.direction === 'send' ? '等待对方接收' : '等待接收', opening: '等待保存授权',
+    transferring: '传输中', 'waiting-saved': '等待对端保存确认', saving: '校验通过，正在保存',
+    saved: file.direction === 'send' ? '对端已保存' : '已保存', complete: '已完成', rejected: '已拒绝', failed: '传输失败', cancelled: '已取消' }[file.phase]);
+  const active = ['offered', 'opening', 'transferring', 'waiting-saved', 'saving'].includes(file.phase);
+  const receiveOffer = file.phase === 'offered' && file.direction === 'receive';
+  for (const button of content.querySelectorAll<HTMLButtonElement>('[data-action]')) {
+    const action = button.dataset.action;
+    button.hidden = action === 'accept-file' || action === 'reject-file' ? !receiveOffer
+      : action === 'cancel-file' ? !active || receiveOffer
+        : action === 'retry-file' ? !(file.direction === 'send' && file.retryable && ['failed', 'cancelled', 'rejected'].includes(file.phase))
+          : active;
+    button.disabled = Boolean(file.cleanup) && action !== 'close-file';
+  }
+  const hint = content.querySelector<HTMLElement>('[data-file-hint]')!;
+  const notes = [receiveOffer ? '请选择新文件名；选择已有文件会立即清空它，取消传输不能恢复原文件。' : active ? '传输中请保持此页面打开' : '',
+    file.committed && file.phase !== 'saved' && file.phase !== 'complete' ? '写入已提交到所选文件；本次传输仍未完成，取消不能恢复原文件。' : '',
+    file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? ''].filter(Boolean);
+  hint.hidden = !notes.length;
+  setText(hint, notes.join('；'));
+  let details = content.querySelector<HTMLDetailsElement>('details');
+  if (file.receivers?.length && !details) {
+    details = document.createElement('details'); details.className = 'transfer-receivers';
+    details.append(document.createElement('summary')); content.insertBefore(details, hint);
+  }
+  if (details) {
+    details.hidden = !file.receivers?.length;
+    const receivers = file.receivers ?? [];
+    setText(details.querySelector('summary')!, `接收详情 · ${receivers.filter(({ complete }) => complete).length}/${receivers.length} 完成`);
+    const existing = new Map(Array.from(details.querySelectorAll<HTMLElement>('[data-receiver-id]'), (item) => [item.dataset.receiverId, item]));
+    for (const [index, receiver] of receivers.entries()) {
+      // Legacy fixtures lack IDs; their stable position is unrelated to names.
+      const id = receiver.id ?? `fixture-${index}`;
+      let item = existing.get(id);
+      if (!item) {
+        item = document.createElement('div'); item.className = 'transfer-receiver'; item.dataset.receiverId = id;
+        item.innerHTML = '<span></span><span class="transfer-meta"></span><progress max="100"></progress>';
+      }
+      setText(item.firstElementChild!, receiver.name);
+      setText(item.querySelector('.transfer-meta')!, receiver.complete ? '已完成' : Number.isFinite(receiver.progress) ? `${Math.round(Math.max(0, Math.min(100, receiver.progress)))}%` : '等待进度');
+      const meter = item.querySelector('progress')!;
+      if (receiver.complete) meter.value = 100;
+      else if (Number.isFinite(receiver.progress)) meter.value = Math.max(0, Math.min(100, receiver.progress));
+      else meter.removeAttribute('value');
+      meter.setAttribute('aria-label', `${receiver.name}接收进度`);
+      if (details.children[index + 1] !== item) details.insertBefore(item, details.children[index + 1] ?? null);
+      existing.delete(id);
+    }
+    for (const item of existing.values()) item.remove();
+  }
+  if (focused instanceof HTMLButtonElement && (focused.hidden || focused.disabled)) {
+    const next = Array.from(content.querySelectorAll<HTMLButtonElement>('[data-action]')).find((button) => !button.hidden && !button.disabled);
+    if (next) next.focus({ preventScroll: true });
+    else { row.tabIndex = -1; row.focus({ preventScroll: true }); }
+  }
+}
+
+function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView): void {
+  row.classList.toggle('is-own', message.senderId === chat.selfId);
+  let sender = row.querySelector<HTMLElement>('.transfer-sender');
+  if (!sender) { sender = document.createElement('span'); sender.className = 'transfer-sender'; row.prepend(sender); }
+  const member = chat.members.find(({ id }) => id === message.senderId);
+  setText(sender, message.senderId === chat.selfId ? '我' : member ? memberLabel(member, chat.members) : message.senderName);
+  for (const [value, selector, className, dataKey] of [
+    [message.text, '.transfer-message-text', 'transfer-message-text', ''],
+    [message.delivery, '[data-message-delivery]', 'transfer-meta', 'messageDelivery'],
+  ]) {
+    let node = row.querySelector<HTMLElement>(selector!);
+    if (value) {
+      if (!node) { node = document.createElement('p'); node.className = className!; if (dataKey) node.dataset[dataKey] = ''; row.insertBefore(node, row.querySelector('[data-file-content]')); }
+      setText(node, value);
+    } else node?.remove();
+  }
+  if (message.file) updateFileRow(row, message.file);
+  else {
+    row.querySelector('[data-file-content]')?.remove(); row.classList.remove('transfer-file-message');
+    for (const key of ['filePhase', 'memberId', 'transferId', 'direction']) delete row.dataset[key];
+  }
+}
+
+// Progress updates touch only this message. Structural changes use renderMessages.
+export function updateFileMessage(root: HTMLElement, message: MessageView): void {
+  const stream = root.querySelector<HTMLElement>('[data-message-stream]');
+  if (!stream) return;
+  const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+  const previousScrollTop = stream.scrollTop;
+  const row = Array.from(root.querySelectorAll<HTMLElement>('[data-message-id]')).find((row) => row.dataset.messageId === message.id);
+  if (row && message.file) updateFileRow(row, message.file);
+  stream.scrollTop = nearBottom ? stream.scrollHeight : previousScrollTop;
+  const latest = root.querySelector<HTMLButtonElement>('[data-action="latest"]');
+  if (latest) latest.hidden = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+}
+
 export function renderMessages(root: HTMLElement, chat: ChatView): void {
   const stream = root.querySelector<HTMLElement>('[data-message-stream]')!;
   const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
   const previousScrollTop = stream.scrollTop;
-  const expanded = new Set(Array.from(stream.querySelectorAll<HTMLElement>('[data-message-id]'))
-    .filter((row) => row.querySelector('details')?.open).map((row) => row.dataset.messageId));
-  stream.replaceChildren();
-  for (const message of chat.messages) {
-    const row = document.createElement('article');
-    row.className = 'transfer-message';
-    row.dataset.messageId = message.id;
-    row.classList.toggle('is-own', message.senderId === chat.selfId);
-    const sender = document.createElement('span');
-    sender.className = 'transfer-sender';
-    const member = chat.members.find(({ id }) => id === message.senderId);
-    sender.textContent = message.senderId === chat.selfId ? '我' : member ? memberLabel(member, chat.members) : message.senderName;
-    row.append(sender);
-    if (message.text) {
-      const text = document.createElement('p');
-      text.className = 'transfer-message-text';
-      text.textContent = message.text;
-      row.append(text);
-    }
-    if (message.delivery) {
-      const delivery = document.createElement('p');
-      delivery.className = 'transfer-meta';
-      delivery.dataset.messageDelivery = '';
-      delivery.textContent = message.delivery;
-      row.append(delivery);
-    }
-    if (message.file) {
-      const file = message.file;
-      row.classList.add('transfer-file-message');
-      row.dataset.filePhase = file.phase;
-      const content = document.createElement('div');
-      content.className = 'transfer-file-content';
-      content.dataset.fileContent = '';
-      const line = document.createElement('div');
-      line.className = 'transfer-file-line';
-      const name = document.createElement('strong');
-      name.textContent = file.name;
-      const size = document.createElement('span');
-      size.className = 'transfer-meta';
-      size.textContent = formatFileSize(file.size);
-      const identity = document.createElement('div');
-      identity.className = 'transfer-file-identity';
-      name.title = file.name;
-      identity.append(name, size);
-      line.append(identity);
-      if (file.phase === 'transferring') {
-        const meter = document.createElement('div');
-        meter.className = 'transfer-file-meter';
-        const progress = document.createElement('progress');
-        progress.max = 100;
-        if (Number.isFinite(file.progress)) progress.value = Math.max(0, Math.min(100, file.progress));
-        progress.setAttribute('aria-label', `${file.name}传输进度`);
-        const summary = document.createElement('span');
-        summary.className = 'transfer-meta';
-        summary.textContent = Number.isFinite(file.progress) ? `${Math.round(progress.value)}%` : '等待进度';
-        meter.append(progress, summary);
-        line.append(meter);
-      } else {
-        const phase = document.createElement('span');
-        phase.className = 'transfer-file-phase';
-        phase.textContent = { failed: '传输失败', complete: '已完成', cancelled: '已取消' }[file.phase];
-        line.append(phase);
-      }
-      const action = document.createElement('button');
-      action.type = 'button';
-      action.className = 'transfer-icon-button';
-      action.dataset.action = file.phase === 'failed' ? 'retry-file' : file.phase === 'transferring' ? 'cancel-file' : 'close-file';
-      action.setAttribute('aria-label', file.phase === 'failed' ? '重试文件' : file.phase === 'transferring' ? '取消传输' : '关闭文件');
-      action.textContent = file.phase === 'failed' ? '重试' : '×';
-      const actions = document.createElement('div');
-      actions.className = 'transfer-file-actions';
-      actions.append(action);
-      if (file.phase === 'failed') {
-        const close = document.createElement('button');
-        close.type = 'button';
-        close.className = 'transfer-icon-button';
-        close.dataset.action = 'close-file';
-        close.setAttribute('aria-label', '关闭文件');
-        close.textContent = '×';
-        actions.append(close);
-      }
-      line.append(actions);
-      content.append(line);
-      if (file.receivers?.length) {
-        const details = document.createElement('details');
-        details.className = 'transfer-receivers';
-        const summary = document.createElement('summary');
-        summary.textContent = `接收详情 · ${file.receivers.filter(({ complete }) => complete).length}/${file.receivers.length} 完成`;
-        details.append(summary);
-        details.open = expanded.has(message.id);
-        for (const receiver of file.receivers) {
-          const item = document.createElement('div');
-          item.className = 'transfer-receiver';
-          const name = document.createElement('span');
-          name.textContent = receiver.name;
-          const status = document.createElement('span');
-          status.className = 'transfer-meta';
-          status.textContent = receiver.complete ? '已完成' : Number.isFinite(receiver.progress) ? `${Math.round(Math.max(0, Math.min(100, receiver.progress)))}%` : '等待进度';
-          const progress = document.createElement('progress');
-          progress.max = 100;
-          if (receiver.complete) progress.value = 100;
-          else if (Number.isFinite(receiver.progress)) progress.value = Math.max(0, Math.min(100, receiver.progress));
-          progress.setAttribute('aria-label', `${receiver.name}接收进度`);
-          item.append(name, status, progress);
-          details.append(item);
-        }
-        content.append(details);
-      }
-      if (file.phase === 'transferring' || file.saveWarning) {
-        const hint = document.createElement('p');
-        hint.className = 'transfer-file-hint';
-        hint.textContent = file.saveWarning ?? '传输中请保持此页面打开';
-        content.append(hint);
-      }
-      row.append(content);
-    }
-    stream.append(row);
+  const focused = stream.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+  const existing = new Map(Array.from(stream.querySelectorAll<HTMLElement>('[data-message-id]'), (row) => [row.dataset.messageId, row]));
+  const wanted = new Set(chat.messages.map(({ id }) => id));
+  for (const [id, row] of existing) if (!wanted.has(id!)) { row.remove(); existing.delete(id); }
+  if (chat.messages.length) stream.querySelector('[data-empty-messages]')?.remove();
+  for (const [index, message] of chat.messages.entries()) {
+    let row = existing.get(message.id);
+    if (!row) { row = document.createElement('article'); row.className = 'transfer-message'; row.dataset.messageId = message.id; }
+    updateMessageRow(row, message, chat);
+    if (stream.children[index] !== row) stream.insertBefore(row, stream.children[index] ?? null);
   }
   if (!chat.messages.length) {
-    const empty = document.createElement('p');
-    empty.dataset.emptyMessages = '';
-    empty.className = 'transfer-empty';
-    empty.textContent = chat.members.some(({ id }) => id !== chat.selfId)
-      ? '还没有消息' : '等待另一端加入';
-    if (!chat.members.some(({ id }) => id !== chat.selfId)) {
-      const hint = document.createElement('span');
-      hint.textContent = '分享房间链接，邀请其他成员加入。';
-      empty.append(hint);
-    }
-    stream.append(empty);
+    let empty = stream.querySelector<HTMLElement>('[data-empty-messages]');
+    if (!empty) { empty = document.createElement('p'); empty.dataset.emptyMessages = ''; empty.className = 'transfer-empty'; stream.append(empty); }
+    const alone = !chat.members.some(({ id }) => id !== chat.selfId);
+    setText(empty, alone ? '等待另一端加入' : '还没有消息');
+    if (alone) { const hint = document.createElement('span'); hint.textContent = '分享房间链接，邀请其他成员加入。'; empty.append(hint); }
   }
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
   if (nearBottom) stream.scrollTop = stream.scrollHeight;
   else stream.scrollTop = previousScrollTop;
   const latest = root.querySelector<HTMLButtonElement>('[data-action="latest"]')!;

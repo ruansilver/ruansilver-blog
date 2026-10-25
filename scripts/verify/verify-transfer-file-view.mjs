@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { extname, resolve, relative, join } from 'node:path';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+
+const output = resolve(`output/s045-file-view/run-${process.pid}`);
+const dist = resolve('dist');
+const baseline = process.argv.includes('--baseline');
+const report = { method: 'isolated production view/controller in real Chrome; no room, transport, picker or saved file',
+  baseline, checks: [], failures: [], screenshots: [], pageErrors: [], resources: {} };
+const bundle = await build({ stdin: { contents: `export { mountTransferPage } from './src/lib/transfer/transfer-controller.ts';
+export { renderMessages, updateRoomMembers${baseline ? '' : ', updateFileMessage'} } from './src/lib/transfer/transfer-view.ts';`,
+  resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
+let browser;
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp' };
+const server = createServer(async (req, res) => {
+  try {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path === '/fixture-module.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(bundle.outputFiles[0].text); return; }
+    const file = resolve(dist, '.' + (path.endsWith('/') ? path + 'index.html' : path));
+    if (relative(dist, file).startsWith('..')) throw new Error();
+    res.writeHead(200, { 'content-type': mime[extname(file)] ?? 'application/octet-stream' }); res.end(await readFile(file));
+  } catch { res.writeHead(404); res.end(); }
+});
+async function check(id, run) {
+  try { await run(); report.checks.push(id); console.log('PASS ' + id); }
+  catch (error) { report.failures.push({ stage: id, name: error.name }); console.log('FAIL ' + id + ' ' + error.name); }
+}
+try {
+  await mkdir(output, { recursive: true });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  report.resources.port = server.address().port;
+  browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
+  report.browser = browser.version();
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(() => {
+    window.__forbidden = 0;
+    const forbid = () => { window.__forbidden++; throw new DOMException('Forbidden in view test', 'NotSupportedError'); };
+    window.showSaveFilePicker = forbid;
+    File.prototype.arrayBuffer = forbid;
+    URL.createObjectURL = forbid;
+  });
+  const page = await context.newPage();
+  page.on('pageerror', (error) => report.pageErrors.push({ name: error.name }));
+  await page.goto(`http://127.0.0.1:${server.address().port}/transfer/`);
+  await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.controllerReady === 'true');
+  await page.evaluate(async () => {
+    document.dispatchEvent(new Event('astro:before-swap'));
+    window.api = await import('/fixture-module.js');
+    window.reset = (messages) => {
+      window.cleanup?.();
+      window.root = document.querySelector('#transfer-app');
+      window.chat = { screen: 'chat', roomCode: 'Room-000000000001', selfId: 'self', connection: 'connected',
+        members: [{ id: 'self', name: 'A', connection: 'connected' }, { id: 'peer', name: 'B', connection: 'connected' }], messages };
+      window.cleanup = window.api.mountTransferPage(window.root, window.chat);
+    };
+    window.fileMessage = (id = 'file-1', file = {}) => ({ id, senderId: 'peer', senderName: 'B',
+      file: { name: 'sample.bin', size: 1000, progress: 10, phase: 'transferring',
+        receivers: [{ id: 'peer', name: 'B', progress: 10, complete: false }], ...file } });
+  });
+  await check('stable-rows-on-progress-and-text', async () => {
+    assert.equal(await page.evaluate(() => {
+      reset([fileMessage()]);
+      const row = root.querySelector('[data-message-id]');
+      const refs = [row, row.querySelector('[data-file-content]'), row.querySelector('details'), row.querySelector('summary'), row.querySelector('[data-action="cancel-file"]'), row.querySelector('progress')];
+      refs[2].open = true; refs[4].focus();
+      chat.messages[0].file.progress = 90;
+      chat.messages[0].file.receivers[0].progress = 90;
+      api.renderMessages(root, chat);
+      chat.messages.push({ id: 'text-1', senderId: 'peer', senderName: 'B', text: 'fixture' });
+      api.renderMessages(root, chat);
+      const next = root.querySelector('[data-message-id]');
+      return refs.every((node) => node.isConnected) && next === row && refs[2].open && document.activeElement === refs[4]
+        && next.querySelector('progress') === refs[5] && refs[5].value === 90;
+    }), true);
+  });
+  await check('close-removes-model-and-stays-closed', async () => {
+    await page.evaluate(() => reset([fileMessage('file-1', { phase: 'saved' })]));
+    await page.locator('[data-action="close-file"]').click();
+    assert.equal(await page.evaluate(() => { api.renderMessages(root, chat); return chat.messages.length === 0 && !root.querySelector('[data-message-id]'); }), true);
+    await page.evaluate(() => { const message = fileMessage('combined', { phase: 'saved' }); message.text = 'fixture'; reset([message]); });
+    await page.locator('[data-action="close-file"]').click();
+    assert.equal(await page.evaluate(() => { api.renderMessages(root, chat); return chat.messages.length === 1 && !chat.messages[0].file && Boolean(root.querySelector('.transfer-message-text')) && !root.querySelector('[data-file-content]'); }), true);
+  });
+  if (!baseline) {
+    await check('all-states-zero-byte-and-confirmation', async () => {
+      assert.equal(await page.evaluate(() => {
+        const phases = ['offered', 'opening', 'transferring', 'waiting-saved', 'saving', 'saved', 'rejected', 'cancelled', 'failed'];
+        reset([fileMessage()]);
+        const row = root.querySelector('[data-message-id]');
+        for (const phase of phases) {
+          Object.assign(chat.messages[0].file, { phase, size: 0, progress: NaN, direction: 'receive', transferId: 'transfer-1', memberId: 'peer' });
+          api.updateFileMessage(root, chat.messages[0]);
+          const text = row.querySelector('[data-file-status]').textContent;
+          if (!text || /NaN|Infinity/.test(row.textContent) || row.dataset.filePhase !== phase) return false;
+          if ((phase === 'waiting-saved' || phase === 'saving' || phase === 'transferring') && /已完成|已保存$/.test(text)) return false;
+          if (phase === 'saved' && text !== '已保存') return false;
+        }
+        return row.dataset.transferId === 'transfer-1' && row.dataset.memberId === 'peer' && row.dataset.direction === 'receive';
+      }), true);
+    });
+    await check('offer-warning-and-action-permissions', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage('file-1', { phase: 'offered', direction: 'receive' })]);
+        const row = root.querySelector('[data-message-id]');
+        const visible = (action) => !row.querySelector(`[data-action="${action}"]`).hidden;
+        if (!visible('accept-file') || !visible('reject-file') || !row.textContent.includes('选择已有文件会立即清空它，取消传输不能恢复原文件')) return false;
+        Object.assign(chat.messages[0].file, { phase: 'failed', retryable: true }); api.updateFileMessage(root, chat.messages[0]);
+        if (visible('retry-file') || visible('accept-file')) return false;
+        chat.messages[0].file.direction = 'send'; api.updateFileMessage(root, chat.messages[0]);
+        if (!visible('retry-file')) return false;
+        chat.messages[0].file.cleanup = 'pending'; api.updateFileMessage(root, chat.messages[0]);
+        if (!row.querySelector('[data-action="retry-file"]').disabled) return false;
+        chat.messages[0].file.cleanup = 'failed'; api.updateFileMessage(root, chat.messages[0]);
+        return row.textContent.includes('清理失败') && row.querySelector('[data-action="retry-file"]').disabled;
+      }), true);
+    });
+    await check('late-committed-does-not-become-saved', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage('file-1', { phase: 'cancelled', direction: 'receive', committed: false })]);
+        const row = root.querySelector('[data-message-id]');
+        chat.messages[0].file.committed = true; api.updateFileMessage(root, chat.messages[0]);
+        return row.dataset.filePhase === 'cancelled' && row.querySelector('[data-file-status]').textContent === '已取消'
+          && row.querySelector('[data-file-hint]').textContent.includes('已提交到所选文件') && !row.textContent.includes('可以恢复');
+      }), true);
+    });
+    await check('terminal-cleanup-still-allows-model-close', async () => {
+      for (const cleanup of ['pending', 'failed']) {
+        await page.evaluate((cleanup) => reset([fileMessage('file-1', { phase: 'failed', direction: 'send', retryable: true, cleanup })]), cleanup);
+        await page.locator('[data-action="close-file"]').click();
+        assert.equal(await page.evaluate(() => { api.renderMessages(root, chat); return !chat.messages.length && !root.querySelector('[data-message-id]'); }), true);
+      }
+    });
+    await check('same-name-receiver-identity-and-removal', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage('one'), fileMessage('two')]);
+        const one = root.querySelector('[data-message-id="one"]'), two = root.querySelector('[data-message-id="two"]');
+        const details = one.querySelector('details'), summary = details.querySelector('summary'); details.open = true;
+        chat.messages[0].file.receivers.push({ id: 'other', name: 'B', progress: 1, complete: false }); api.updateFileMessage(root, chat.messages[0]);
+        const receiver = details.querySelector('[data-receiver-id="peer"]');
+        chat.messages[0].file.receivers.reverse(); api.updateFileMessage(root, chat.messages[0]);
+        if (receiver !== details.querySelector('[data-receiver-id="peer"]') || details.querySelector('summary') !== summary) return false;
+        chat.messages.splice(1, 1); api.renderMessages(root, chat);
+        return one.isConnected && !two.isConnected && details.open && root.querySelectorAll('[data-message-id]').length === 1;
+      }), true);
+    });
+    await check('focus-moves-when-current-action-expires', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage()]);
+        root.querySelector('[data-action="cancel-file"]').focus();
+        chat.messages[0].file.phase = 'saved'; api.updateFileMessage(root, chat.messages[0]);
+        return document.activeElement === root.querySelector('[data-action="close-file"]');
+      }), true);
+    });
+    await check('progress-has-no-child-list-mutations', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage()]);
+        const row = root.querySelector('[data-message-id]');
+        const observer = new MutationObserver(() => {}); observer.observe(row, { childList: true, subtree: true });
+        for (let i = 11; i <= 100; i++) { chat.messages[0].file.progress = i; chat.messages[0].file.receivers[0].progress = i; api.updateFileMessage(root, chat.messages[0]); }
+        const removedElements = observer.takeRecords().some((record) => [...record.removedNodes].some((node) => node.nodeType === Node.ELEMENT_NODE)); observer.disconnect();
+        return !removedElements && row.querySelector('progress').value === 100 && row.dataset.filePhase === 'transferring';
+      }), true);
+    });
+    await check('manual-scroll-draft-focus-and-latest', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage(), ...Array.from({ length: 40 }, (_, i) => ({ id: 't' + i, senderId: 'peer', senderName: 'B', text: 'fixture '.repeat(20) }))]);
+        const stream = root.querySelector('[data-message-stream]'), input = root.querySelector('textarea');
+        stream.scrollTop = 25; input.value = 'draft'; input.focus(); const scroll = stream.scrollTop;
+        chat.messages[0].file.progress = 70; api.updateFileMessage(root, chat.messages[0]);
+        chat.messages.push({ id: 'last', senderId: 'peer', senderName: 'B', text: 'fixture' }); api.renderMessages(root, chat);
+        return scroll > 0 && Math.abs(stream.scrollTop - scroll) < 1 && input.value === 'draft' && document.activeElement === input
+          && !root.querySelector('[data-action="latest"]').hidden;
+      }), true);
+    });
+    await check('local-height-changes-preserve-bottom-or-manual-scroll', async () => {
+      assert.equal(await page.evaluate(() => {
+        const text = Array.from({ length: 40 }, (_, i) => ({ id: 't' + i, senderId: 'peer', senderName: 'B', text: 'fixture '.repeat(20) }));
+        reset([...text, fileMessage('last', { phase: 'failed', direction: 'receive', receivers: [] })]);
+        const stream = root.querySelector('[data-message-stream]'); stream.scrollTop = stream.scrollHeight;
+        const last = chat.messages.at(-1); last.file.committed = true; api.updateFileMessage(root, last);
+        if (stream.scrollHeight - stream.scrollTop - stream.clientHeight >= 2 || !root.querySelector('[data-action="latest"]').hidden) return false;
+        stream.scrollTop = 25; const before = stream.scrollTop;
+        last.file.cleanup = 'failed'; api.updateFileMessage(root, last);
+        return Math.abs(stream.scrollTop - before) < 1 && !root.querySelector('[data-action="latest"]').hidden;
+      }), true);
+    });
+    await check('text-is-literal-and-order-is-reconciled', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage('one', { name: '<img src=x onerror=alert(1)>' }), fileMessage('two')]);
+        const one = root.querySelector('[data-message-id="one"]');
+        chat.messages.reverse(); api.renderMessages(root, chat);
+        return !root.querySelector('[data-message-stream] img') && root.querySelector('[data-message-stream]').lastElementChild === one;
+      }), true);
+    });
+    for (const theme of ['dark', 'light']) for (const width of [320, 390, 1440]) await check(`layout-${theme}-${width}`, async () => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate((theme) => {
+        document.documentElement.dataset.theme = theme;
+        reset([fileMessage('file-1', { name: 'fixture'.repeat(12), phase: 'offered', direction: 'receive' }), fileMessage('file-2', { phase: 'failed', direction: 'send', retryable: true, committed: true })]);
+        root.querySelector('[data-message-stream]').scrollTop = 0;
+      }, theme);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth
+        && [...root.querySelectorAll('[data-file-content]')].every((row) => row.scrollWidth <= row.clientWidth + 1)), true);
+      const path = join(output, `${theme}-${width}.png`); await page.screenshot({ path }); report.screenshots.push({ path, theme, width });
+    });
+    await check('no-file-api-or-page-errors', async () => {
+      assert.equal(await page.evaluate(() => window.__forbidden), 0); assert.equal(report.pageErrors.length, 0);
+    });
+  }
+  await page.evaluate(() => window.cleanup?.());
+} catch (error) { report.failures.push({ stage: 'setup-or-cleanup', name: error.name }); }
+finally {
+  await browser?.close();
+  report.resources.browserConnected = browser?.isConnected() ?? false;
+  await new Promise((done) => server.close(done)); report.resources.serverListening = server.listening;
+  await mkdir(output, { recursive: true }); await writeFile(join(output, 'report.json'), JSON.stringify(report, null, 2));
+}
+console.log(JSON.stringify({ checks: report.checks.length, failures: report.failures, output }));
+if (report.failures.length) process.exitCode = 1;

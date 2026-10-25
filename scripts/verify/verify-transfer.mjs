@@ -280,7 +280,7 @@ try {
   assert.ok(await page.locator('[data-message-stream]').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2));
   const aggregate = structuredClone(chatFixture);
   aggregate.messages[1].file.receivers = Array.from({ length: 5 }, (_, i) => ({ name: '接收者-' + i, complete: i < 3, progress: i < 3 ? 100 : 62 }));
-  aggregate.messages.push({ id: 'warning', senderId: 'peer-02', senderName: '访客-02', file: { name: 'large.bin', size: 25e9, progress: 0, phase: 'failed', saveWarning: '此浏览器尚不具备此文件的保存能力' } });
+  aggregate.messages.push({ id: 'warning', senderId: 'peer-02', senderName: '访客-02', file: { name: 'large.bin', size: 25e9, progress: 0, phase: 'failed', direction: 'send', retryable: true, saveWarning: '此浏览器尚不具备此文件的保存能力' } });
   await fixture(page, aggregate);
   assert.match(await page.locator('[data-message-stream]').textContent(), /3\/5 完成/);
   await page.locator('.transfer-receivers > summary').click();

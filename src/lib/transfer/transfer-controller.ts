@@ -444,12 +444,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     if (action === 'cancel-file' || action === 'retry-file') showComposeNotice('暂时无法操作此传输');
     if (action === 'close-file') {
-      const row = target.closest('[data-message-id]')!;
-      if (row.querySelector('.transfer-message-text')) {
-        row.querySelector('[data-file-content]')?.remove();
-        row.removeAttribute('data-file-phase');
-        row.classList.remove('transfer-file-message');
-      } else row.remove();
+      if (view.screen !== 'chat') return;
+      const id = target.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
+      const message = view.messages.find((message) => message.id === id);
+      if (!message) return;
+      if (message.text) delete message.file;
+      else view.messages = view.messages.filter((message) => message.id !== id);
+      renderMessages(root, view);
     }
   }, { signal });
   root.addEventListener('paste', (event) => {
