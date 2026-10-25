@@ -182,3 +182,12 @@ S030是本地正常通信证据；S031已拆为S033逐目标注入故障、S034 
 运行前先build，再用npm run verify:transfer-file-product（launcher --file-product）。真实签名JWT/JWKS、Pages、独立DO和实际产品双浏览器使用原生RTC；仅picker/handle被明确注入，测试句柄写本次PID目录小样本，host独立复读摘要。覆盖多块/反向零字节与双方saved、文字ACK、拒绝新ID重试/忙碌反馈、queued源保持草稿及移除撤销、取消关闭、缺保存能力和退出。点击栈探针包住产品的同步click listener，不能用捕获listener后排microtask的标记推断冒泡阶段。
 
 旧文字/成员回归需要断言附件保留时，使用transfer-file-test-helpers.mjs明确给文件DC单独注入高bufferedAmount（含未来替换通道），原文字getter/故障/预算/ACK不变；ACK32文字busy不能代替文件准入事实。room/rtc另验证真实submitted消费，所有文件binary观察仍按双通道身份筛选。S057保留完整产品尺寸/故障/gate/UI及容量/新人合计，S047保留原生GTK授权与host源目标hash，S039保留慢sink/总内存/原S005合计。
+
+
+### S058 产品双向尺寸与提交独立性
+
+`verify:transfer-file-product` 继续使用实际JWT/JWKS→Pages→独立DO→产品原生RTC，保存picker/handle仍为明确注入。产品专用被动探针只保留transferId、实际offer.chunkBytes、大小/偏移/累计ACK和摘要；两方向各测0/1/块前/等于块/块后/多块，并由host独立复读测试文件。双方写入gate同时held，分别释放，核对另一方向保存及文字原文/真实ACK；gate不代表原生磁盘阻塞。
+
+文字独立性检查明确丢弃32个实际ACK，在原10秒窗口内证明文字busy但File仍offer/消费/保存，然后通过同一原生通道显式重放这些ACK序列；后续保留文字的ACK为正常接收方自动生成。反向检查仅临时改文件DC的bufferedAmount getter，文字仍成功，原File草稿无读取/无offer；恢复getter后用文字往返作观察屏障，再显式重交，WeakMap身份探针验证仍读取原选中File。恢复条件本身不触发自动重发。
+
+S057已拆为S058～S062；多目标/容量、代表故障、started生命周期及完整UI合计由S059～S062继续，S047原生GTK与实际产品host源目标hash、S039完整故障/慢sink/总内存及20GB/移动/云门槛保持。本套件小样本、注入保存及gate不作为这些项目的验收结论。

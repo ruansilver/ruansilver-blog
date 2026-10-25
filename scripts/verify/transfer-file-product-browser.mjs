@@ -11,7 +11,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true,
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   const contexts = [], pages = [], errors = [], handles = new Map();
-  const report = { checks: [], samples: [], boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
+  const report = { checks: [], samples: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
   let stage = 'setup', sinkSequence = 0;
   const check = async (name, work) => { stage = name; await work(); report.checks.push(name); console.log(`PASS FILE PRODUCT: ${name}`); };
   const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -41,7 +41,45 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     });
     await page.exposeFunction('__productSinkSize', async (id) => (await stat(handles.get(id).filePath)).size);
     await context.addInitScript(() => {
-      window.__productSave = { calls: [], receiveClick: false };
+      window.__productSave = { calls: [], receiveClick: false, fileFrames: [], reads: [], selectedCount: 0,
+        holdWrites: false, writeStarted: 0, writeSettled: 0, writeReleases: [] };
+      const observed = window.__productSave, selected = new WeakMap();
+      document.addEventListener('change', (event) => {
+        if (event.target instanceof HTMLInputElement && event.target.type === 'file') {
+          for (const file of event.target.files ?? []) selected.set(file, ++observed.selectedCount);
+        }
+      }, true);
+      const slice = File.prototype.slice;
+      File.prototype.slice = function(start, end, ...rest) {
+        observed.reads.push({ selectedId: selected.get(this), start, end });
+        return slice.call(this, start, end, ...rest);
+      };
+      // Product-only passive metadata; never retain name, body, raw JSON or payload.
+      const fileFrame = (data) => {
+        if (typeof data === 'string') {
+          const frame = JSON.parse(data);
+          return Object.fromEntries(['type', 'transferId', 'chunkBytes', 'sizeBytes', 'writtenBytes', 'sha256']
+            .filter((key) => key in frame).map((key) => [key, frame[key]]));
+        }
+        const view = new DataView(data), hex = [...new Uint8Array(data, 4, 16)].map((v) => v.toString(16).padStart(2, '0')).join('');
+        return { type: 'file-binary', transferId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
+          offsetBytes: Number(view.getBigUint64(20)), payloadBytes: data.byteLength - 28 };
+      };
+      const observeFileChannel = (channel) => {
+        if (channel.label !== 'transfer-file-v1' || channel.protocol !== 'transfer-file-v1') return;
+        const send = channel.send.bind(channel);
+        channel.send = (data) => {
+          const frame = { ...fileFrame(data), direction: 'sent', atMs: Date.now() };
+          send(data); observed.fileFrames.push(frame);
+        };
+        channel.addEventListener('message', ({ data, isTrusted }) => observed.fileFrames.push({
+          ...fileFrame(data), direction: 'received', trusted: isTrusted, atMs: Date.now() }));
+      };
+      const ObservedPC = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends ObservedPC {
+        constructor(...args) { super(...args); this.addEventListener('datachannel', ({ channel }) => observeFileChannel(channel)); }
+        createDataChannel(...args) { const channel = super.createDataChannel(...args); observeFileChannel(channel); return channel; }
+      };
       const addEventListener = EventTarget.prototype.addEventListener;
       // A browser may checkpoint microtasks between capture and bubble
       // listeners. Scope the probe to the actual product click listener call.
@@ -63,7 +101,13 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         const id = call.sinkId = await window.__productSinkOpen();
         return {
           createWritable: async () => ({
-            write: async (bytes) => window.__productSinkWrite(id, Array.from(bytes)),
+            write: async (bytes) => {
+              observed.writeStarted++;
+              try {
+                if (observed.holdWrites) await new Promise((resolve) => observed.writeReleases.push(resolve));
+                await window.__productSinkWrite(id, Array.from(bytes));
+              } finally { observed.writeSettled++; }
+            },
             close: async () => window.__productSinkClose(id), abort: async () => window.__productSinkAbort(id),
           }),
           getFile: async () => ({ size: await window.__productSinkSize(id) }),
@@ -78,7 +122,10 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   const offered = (page) => page.locator('[data-direction=receive][data-file-phase=offered]').last();
   const waitPhase = (page, id, phase) => page.waitForFunction(({ id, phase }) =>
     document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase === phase, { id, phase });
-  const choose = (page, buffer = data) => page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'sample.bin', mimeType: 'application/octet-stream', buffer });
+  const choose = async (page, buffer = data) => {
+    await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'sample.bin', mimeType: 'application/octet-stream', buffer });
+    return page.evaluate(() => window.__productSave.selectedCount);
+  };
   const send = (page) => page.getByRole('button', { name: '发送', exact: true }).click();
   const exit = (page) => page.getByRole('button', { name: '退出房间', exact: true }).click();
   async function saved(source, target, sourceId, receiverId, expected) {
@@ -89,7 +136,28 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     assert.equal(sink.closeCount, 1); assert.equal(sink.abortCount, 0); assert.equal(sink.handle, null);
     const actual = await readFile(sink.filePath);
     assert.equal(actual.length, expected.length); assert.equal(hash(actual), hash(expected));
-    report.samples.push({ sourceId, receiverId, sizeBytes: expected.length, sha256: hash(actual),
+    const transferId = await target.locator(`[data-message-id="${receiverId}"]`).getAttribute('data-transfer-id');
+    const traffic = await source.evaluate((id) => window.__productSave.fileFrames.filter((frame) => frame.transferId === id), transferId);
+    const remote = await target.evaluate((id) => window.__productSave.fileFrames.filter((frame) => frame.transferId === id), transferId);
+    const sent = traffic.filter((f) => f.direction === 'sent'), received = traffic.filter((f) => f.direction === 'received');
+    const offer = sent.find((f) => f.type === 'file-offer');
+    assert.ok(offer && offer.chunkBytes > 0 && offer.chunkBytes <= 16356); assert.equal(offer.sizeBytes, expected.length);
+    const chunks = sent.filter((f) => f.type === 'file-binary');
+    const expectedChunks = Array.from({ length: Math.ceil(expected.length / offer.chunkBytes) }, (_, i) => ({
+      offsetBytes: i * offer.chunkBytes, payloadBytes: Math.min(offer.chunkBytes, expected.length - i * offer.chunkBytes) }));
+    const block = ({ offsetBytes, payloadBytes }) => ({ offsetBytes, payloadBytes });
+    assert.deepEqual(chunks.map(block), expectedChunks);
+    assert.deepEqual(remote.filter((f) => f.direction === 'received' && f.type === 'file-binary').map(block), expectedChunks);
+    assert.ok(remote.filter((f) => f.direction === 'received').every((f) => f.trusted));
+    assert.deepEqual(received.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), expectedChunks.map((f) => f.offsetBytes + f.payloadBytes));
+    for (const [frames, type] of [[sent, 'file-end'], [received, 'file-saved']]) {
+      const ends = frames.filter((f) => f.type === type); assert.equal(ends.length, 1);
+      assert.equal(ends[0].sizeBytes, expected.length); assert.equal(ends[0].sha256, hash(expected));
+    }
+    assert.equal(received.filter((f) => f.type === 'file-accept').length, 1);
+    assert.equal(sent.filter((f) => f.type === 'file-offer').length, 1);
+    report.samples.push({ sourceId, receiverId, transferId, chunkBytes: offer.chunkBytes, chunks: expectedChunks,
+      sizeBytes: expected.length, sha256: hash(actual),
       sinkId: call.sinkId, closeCount: sink.closeCount, injectedSave: true, synchronousClick: call.clickStack, warningVisible: call.warningVisible });
   }
   let a, b;
@@ -170,6 +238,128 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       await a.locator(`[data-message-id="${receiveId}"]`).getByRole('button', { name: '关闭文件', exact: true }).click();
       assert.equal(await a.locator(`[data-message-id="${receiveId}"]`).count(), 0);
     });
+    for (const [direction, source, target, chunkBytes] of [['a-to-b', a, b, report.samples[0].chunkBytes], ['b-to-a', b, a, report.samples[1].chunkBytes]]) {
+      for (const sizeBytes of [0, 1, chunkBytes - 1, chunkBytes, chunkBytes + 1, chunkBytes * 9 + 37]) {
+        await check(`${direction}: actual File ${sizeBytes} bytes matches native chunks, ACKs and independent hash`, async () => {
+          const bytes = Buffer.from(Array.from({ length: sizeBytes }, (_, i) => (i * 37 + sizeBytes) % 256));
+          await choose(source, bytes); await send(source); await offered(target).waitFor();
+          const sourceId = await outgoing(source).getAttribute('data-message-id'), receiverId = await offered(target).getAttribute('data-message-id');
+          await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+          await saved(source, target, sourceId, receiverId, bytes);
+          // These are the requested exact boundaries, verified against the offer,
+          // never inferred from a protocol constant in place of real negotiation.
+          assert.equal(report.samples.at(-1).chunkBytes, chunkBytes);
+          report.samples.at(-1).direction = direction;
+        });
+      }
+    }
+    await check('both directions held in native transfer; text ACK and opposite save remain independent', async () => {
+      const ab = Buffer.alloc(16356 * 2 + 3, 21), ba = Buffer.alloc(16356 * 2 + 5, 89);
+      for (const page of [a, b]) await page.evaluate(() => { window.__productSave.holdWrites = true; });
+      await choose(a, ab); await send(a); await choose(b, ba); await send(b);
+      const aId = await outgoing(a).getAttribute('data-message-id'), bId = await outgoing(b).getAttribute('data-message-id');
+      const aReceive = await offered(a).getAttribute('data-message-id'), bReceive = await offered(b).getAttribute('data-message-id');
+      await offered(a).getByRole('button', { name: '接收文件', exact: true }).click();
+      await offered(b).getByRole('button', { name: '接收文件', exact: true }).click();
+      for (const page of [a, b]) await page.waitForFunction(() => window.__productSave.writeReleases.length === 1);
+      const held = await Promise.all([a, b].map((page) => page.evaluate(() => ({
+        started: window.__productSave.writeStarted, settled: window.__productSave.writeSettled,
+        phases: [...document.querySelectorAll('[data-file-phase=transferring]')].map((row) => row.dataset.direction), atMs: Date.now() }))));
+      assert.ok(held.every((h) => h.started - h.settled === 1 && h.phases.includes('send') && h.phases.includes('receive')));
+      const original = '  file write paused 🌏\n  exact original  ';
+      await a.getByLabel('输入消息').fill(original); await send(a); await b.waitForFunction((text) => [...document.querySelectorAll('.transfer-message-text')].some((node) => node.textContent === text), original);
+      await a.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.includes('已确认接收'));
+      await a.evaluate(() => { const s = window.__productSave; s.holdWrites = false; s.writeReleases.splice(0).forEach((release) => release()); });
+      await saved(b, a, bId, aReceive, ba);
+      assert.equal(await b.locator(`[data-message-id="${bReceive}"]`).getAttribute('data-file-phase'), 'transferring');
+      assert.equal(await a.locator(`[data-message-id="${aId}"]`).getAttribute('data-file-phase'), 'transferring');
+      const releasedOneAtMs = Date.now();
+      await b.evaluate(() => { const s = window.__productSave; s.holdWrites = false; s.writeReleases.splice(0).forEach((release) => release()); });
+      await saved(a, b, aId, bReceive, ab);
+      report.concurrency = { injectedWriteGate: true, held, textConfirmedWhileBothHeld: true,
+        oppositeSavedWhileWriteStillHeld: true, releasedOneAtMs, allSavedAtMs: Date.now() };
+    });
+    await check('32 pending texts make text busy while file still offers, consumes and saves once', async () => {
+      await b.evaluate(() => { window.__rtc.dropAcks = true; });
+      const beforeFileOffers = await a.evaluate(() => window.__productSave.fileFrames.filter((f) => f.direction === 'sent' && f.type === 'file-offer').length);
+      const before = await a.evaluate(() => window.__rtc.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent' && f.outcome === 'native-send').length);
+      const burst = await a.evaluate(() => {
+        const input = document.querySelector('textarea'), rows = [];
+        for (let i = 0; i < 32; i++) {
+          input.value = `pending ${i}`; input.dispatchEvent(new Event('input', { bubbles: true }));
+          const submittedAtMs = Date.now(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+          rows.push({ submittedAtMs, cleared: input.value === '', id: [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.closest('[data-message-id]').dataset.messageId });
+        }
+        return rows;
+      });
+      assert.ok(burst.every((item) => item.cleared && item.id)); assert.equal(new Set(burst.map((item) => item.id)).size, 32);
+      const ids = burst.map((item) => item.id);
+      await a.waitForFunction((ids) => ids.every((id) => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.endsWith('：等待确认')), ids);
+      await b.waitForFunction((count) => window.__rtc.frames.filter((f) => f.channelKind === 'text' && f.type === 'text-ack' && f.outcome === 'injected-drop').length === count, 32);
+      const bytes = Buffer.from([1, 8, 9]), selectedId = await choose(a, bytes), draft = '  busy exact 🌏\n  ';
+      await a.getByLabel('输入消息').fill(draft); await send(a); const busyAtMs = Date.now();
+      assert.ok(busyAtMs - burst[0].submittedAtMs < 10000);
+      assert.equal(await a.getByLabel('输入消息').inputValue(), draft);
+      assert.equal(await a.locator('[data-pending-files] li').count(), 0);
+      assert.equal(await a.locator('[data-compose-notice]').textContent(), '等待中的消息较多，请稍后重试；附件已提交，逐端结果见文件行');
+      assert.equal(await a.evaluate(() => window.__rtc.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent' && f.outcome === 'native-send').length), before + 32);
+      await offered(b).waitFor(); const sourceId = await outgoing(a).getAttribute('data-message-id'), receiverId = await offered(b).getAttribute('data-message-id');
+      await offered(b).getByRole('button', { name: '接收文件', exact: true }).click(); await saved(a, b, sourceId, receiverId, bytes);
+      // Explicitly replay the 32 dropped ACK sequences on the same native channel.
+      // No timer mocking; normal ACKs for the subsequent text remain automatic.
+      const sequences = await a.evaluate(() => window.__rtc.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent' && f.outcome === 'native-send').slice(-32).map((f) => f.sequence));
+      await b.evaluate((sequences) => {
+        window.__rtc.dropAcks = false;
+        const channel = window.__rtc.channels.find((dc) => dc.label === 'transfer-text-v1');
+        for (const sequence of sequences) channel.send(JSON.stringify({ type: 'text-ack', sequence }));
+      }, sequences);
+      await a.waitForFunction((ids) => ids.every((id) => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.endsWith('：已确认接收')), ids);
+      await send(a); await b.waitForFunction((text) => [...document.querySelectorAll('.transfer-message-text')].some((node) => node.textContent === text), draft);
+      await a.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
+      const lastSequence = await a.evaluate(() => window.__rtc.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent' && f.outcome === 'native-send').at(-1).sequence);
+      assert.equal(lastSequence, sequences.at(-1) + 1);
+      assert.equal(await a.evaluate((id) => window.__productSave.reads.filter((r) => r.selectedId === id).length, selectedId), 1);
+      assert.equal(await a.evaluate(() => window.__productSave.fileFrames.filter((f) => f.direction === 'sent' && f.type === 'file-offer').length), beforeFileOffers + 1);
+      assert.ok(Date.now() - burst[0].submittedAtMs < 10000);
+      report.independence.textBusy = { burst, busyAtMs, allConfirmedAtMs: Date.now(), sequences, lastSequence,
+        fileTransferId: report.samples.at(-1).transferId, selectedId, originalFileReadOnce: true, ackRelease: 'explicit replay of 32 dropped real ACK sequences; next text ACK automatic' };
+    });
+    await check('file-only admission blocked: text succeeds, same unsubmitted File remains until explicit resubmit', async () => {
+      await b.evaluate(() => {
+        const descriptor = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, 'bufferedAmount');
+        window.__productSave.restoreBufferedAmount = () => Object.defineProperty(RTCDataChannel.prototype, 'bufferedAmount', descriptor);
+        Object.defineProperty(RTCDataChannel.prototype, 'bufferedAmount', { ...descriptor, get() {
+          return this.label === 'transfer-file-v1' && this.protocol === 'transfer-file-v1' ? 999999 : descriptor.get.call(this);
+        } });
+      });
+      const countOffers = () => b.evaluate(() => window.__productSave.fileFrames.filter((f) => f.direction === 'sent' && f.type === 'file-offer').length);
+      const beforeOffers = await countOffers(), beforeRows = await a.locator('[data-direction=receive]').count();
+      const bytes = Buffer.from([74, 5, 63, 10]), selectedId = await choose(b, bytes);
+      const original = '  text sent with file blocked 🌏\n  ';
+      await b.getByLabel('输入消息').fill(original); await send(b); await a.waitForFunction((text) => [...document.querySelectorAll('.transfer-message-text')].some((node) => node.textContent === text), original);
+      await b.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
+      assert.equal(await b.getByLabel('输入消息').inputValue(), '');
+      assert.equal(await b.locator('[data-pending-files] li').count(), 1);
+      assert.equal(await countOffers(), beforeOffers); assert.equal(await a.locator('[data-direction=receive]').count(), beforeRows);
+      assert.equal(await b.evaluate((id) => window.__productSave.reads.filter((r) => r.selectedId === id).length, selectedId), 0);
+      assert.equal(await b.locator('[data-compose-notice]').textContent(), '逐端接收结果见消息下方；附件尚未提交，已保留，可稍后重试或移除');
+      await b.locator('[data-pending-files] li').evaluate((node) => { window.__retainedPendingNode = node; });
+      await b.evaluate(() => window.__productSave.restoreBufferedAmount());
+      // A real round trip is a causal barrier after restoring the getter. It
+      // changes no draft/dispatch state and cannot trigger a second file offer.
+      await a.getByLabel('输入消息').fill('restored file admission barrier'); await send(a);
+      await b.getByText('restored file admission barrier', { exact: true }).waitFor();
+      assert.equal(await countOffers(), beforeOffers);
+      assert.equal(await b.locator('[data-pending-files] li').evaluate((node) => node === window.__retainedPendingNode), true);
+      await send(b); await offered(a).waitFor();
+      const sourceId = await outgoing(b).getAttribute('data-message-id'), receiverId = await offered(a).getAttribute('data-message-id');
+      await offered(a).getByRole('button', { name: '接收文件', exact: true }).click(); await saved(b, a, sourceId, receiverId, bytes);
+      assert.equal(await countOffers(), beforeOffers + 1);
+      assert.equal(await b.evaluate((id) => window.__productSave.reads.filter((r) => r.selectedId === id).length, selectedId), 1);
+      assert.equal(await b.locator('[data-pending-files] li').count(), 0);
+      report.independence.fileBlocked = { method: 'reversible file-only bufferedAmount getter', selectedId,
+        noReadBeforeExplicitResubmit: true, sameOriginalFileReadOnce: true, noAutomaticOffer: true };
+    });
     await check('missing picker is an explicit product failure without automatic fallback', async () => {
       await b.evaluate(() => { delete window.showSaveFilePicker; });
       await choose(a, Buffer.from([8])); await send(a); await offered(b).waitFor();
@@ -185,6 +375,21 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       for (const page of [a, b]) await page.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
         && window.__rtc.channels.every((dc) => dc.readyState === 'closed'));
       assert.ok([...handles.values()].every((sink) => !sink.handle));
+      for (const page of [a, b]) {
+        const channels = await page.evaluate(() => window.__rtc.channels.map((dc) => ({ label: dc.label, protocol: dc.protocol })));
+        assert.deepEqual(channels.map(({ label }) => label).sort(), ['transfer-file-v1', 'transfer-text-v1']);
+        assert.ok(channels.every((dc) => dc.protocol === dc.label));
+        const counts = await page.evaluate(() => ({
+          nativeSent: window.__rtc.frames.filter((f) => f.channelKind === 'file' && f.direction === 'sent' && f.outcome === 'native-send').length,
+          nativeReceived: window.__rtc.frames.filter((f) => f.channelKind === 'file' && f.direction === 'received').length,
+          productSent: window.__productSave.fileFrames.filter((f) => f.direction === 'sent').length,
+          productReceived: window.__productSave.fileFrames.filter((f) => f.direction === 'received').length,
+          held: window.__productSave.writeReleases.length,
+          unsettled: window.__productSave.writeStarted - window.__productSave.writeSettled,
+        }));
+        assert.equal(counts.nativeSent, counts.productSent); assert.equal(counts.nativeReceived, counts.productReceived);
+        assert.equal(counts.held, 0); assert.equal(counts.unsettled, 0);
+      }
     });
     assert.deepEqual(errors, []); report.passed = true; return report;
   } catch (error) {
@@ -193,7 +398,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   } finally {
     report.traffic = [];
     for (const page of pages) if (!page.isClosed()) report.traffic.push(await page.evaluate(() => ({
-      frames: window.__rtc.frames, calls: window.__productSave.calls, channelCount: window.__rtc.channels.length,
+      frames: window.__rtc.frames, fileFrames: window.__productSave.fileFrames, reads: window.__productSave.reads, calls: window.__productSave.calls, channelCount: window.__rtc.channels.length,
     })).catch(() => ({ observationUnavailable: true })));
     await Promise.allSettled(contexts.map((context) => context.close()));
     for (const sink of handles.values()) if (sink.handle) await sink.handle.close();
