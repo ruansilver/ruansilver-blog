@@ -36,7 +36,8 @@
     "verify:zoom": "node scripts/verify/verify-zoom.mjs",
     "verify:mnav": "node scripts/verify/verify-mnav.mjs",
     "astro": "astro",
-    "verify:transfer-file-session": "node scripts/verify/verify-file-session.mjs"
+    "verify:transfer-file-session": "node scripts/verify/verify-file-session.mjs",
+    "verify:transfer-file-dispatch": "node scripts/verify/verify-file-dispatch.mjs"
   },
   "dependencies": {
     "@astrojs/markdoc": "^0.15.11",
