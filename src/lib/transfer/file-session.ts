@@ -273,12 +273,20 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   function dispose(): Promise<void> {
     if (disposePromise) return disposePromise;
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    // Native close listeners may synchronously reenter dispose().
+    disposePromise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    observe(disposePromise);
     const transfers = [incoming, outgoing].filter((t): t is Transfer => t !== null);
     disposed = true; listening.abort();
     const cleanups = transfers.map((t) => retire(t, 'cancelled'));
     channel.close();
-    disposePromise = Promise.all([...cleanups, cleanupFailure]).then(() => {});
-    observe(disposePromise);
+    // One failed direction must not release this owner while another still
+    // holds started native work or a late sink awaiting abort.
+    void Promise.allSettled([...cleanups, cleanupFailure]).then((results) => {
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    }).then(resolve, reject);
     return disposePromise;
   }
   channel.binaryType = 'arraybuffer';

@@ -8,6 +8,7 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { verifyFileSessionLifecycle } from './file-session-lifecycle.mjs';
 import { verifyRtcFileAdmission } from './rtc-file-admission.mjs';
+import { verifyFileDisposalLifecycle } from './file-disposal-lifecycle.mjs';
 
 const out = `output/s043-file-session/run-${process.pid}`;
 await mkdir(out, { recursive: true });
@@ -165,6 +166,8 @@ async function saved(source, id, sizeBytes) {
 try {
   const lifecycle = await verifyFileSessionLifecycle(); results.push(...lifecycle);
   results.push(...await verifyRtcFileAdmission());
+  const disposal = await verifyFileDisposalLifecycle(); results.push(...disposal);
+  assert.ok(disposal.every(({ passed }) => passed));
   const compiled = await build({ stdin: { contents: "export {createRtcSession} from './src/lib/transfer/rtc-session.ts'; export {openFileSave} from './src/lib/transfer/file-save.ts';", resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
   server = createServer((req, res) => { res.setHeader('content-type', req.url === '/module.js' ? 'text/javascript' : 'text/html'); res.end(req.url === '/module.js' ? compiled.outputFiles[0].text : '<script type="module">import * as m from "/module.js"; window.module=m;</script>'); });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve)); port = server.address().port;

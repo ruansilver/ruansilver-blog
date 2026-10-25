@@ -259,14 +259,21 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   };
   function dispose(): Promise<void> {
     if (disposal) return disposal;
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    disposal = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    void disposal.catch(() => { /* File cleanup callback and await dispose() expose failure. */ });
     disposed = true;
     for (const message of pending.values()) clearTimeout(message.timer);
     pending.clear();
     for (const peer of peers.values()) closePeer(peer);
     peers.clear();
     memberIds.clear();
-    disposal = Promise.all([...fileCleanups, fileCleanupFailure]).then(() => {});
-    void disposal.catch(() => { /* File cleanup callback and await dispose() expose failure. */ });
+    // Keep current and retired owners until every cleanup settles, including
+    // when an earlier owner's cleanup has already failed.
+    void Promise.allSettled([...fileCleanups, fileCleanupFailure]).then((results) => {
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    }).then(resolve, reject);
     return disposal;
   }
   return { members, receive, signalFailed, sendText, files, dispose };
