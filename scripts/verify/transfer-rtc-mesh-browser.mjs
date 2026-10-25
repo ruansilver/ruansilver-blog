@@ -1,3 +1,4 @@
+import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -171,6 +172,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
       if (!concurrent) {
         await check('six members: duplicate names update old signatures without rebuilding editor or message nodes', async () => {
           const watcher = group[0], renamed = group[1];
+          report.fileAdmissionInjection = await blockProductFileOffers(watcher);
           await watcher.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
           await watcher.getByLabel('输入消息').fill('keep exact draft 🌏');
           await watcher.getByRole('button', { name: '成员，6/6', exact: true }).click();

@@ -35,7 +35,8 @@ const sessionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/tra
 const rtcBundle = await build({ entryPoints: ['src/lib/transfer/rtc-session.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
 const rtcModule = moduleUrl(rtcBundle.outputFiles[0].text);
 const fileDraftModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/file-draft.ts', 'utf8')));
-const controllerModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-controller.ts', 'utf8')).replace("'./transfer-view'", JSON.stringify(viewModule)).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replace("'./room-session'", JSON.stringify(sessionModule)).replace("'./rtc-session'", JSON.stringify(rtcModule)).replace("'./file-draft'", JSON.stringify(fileDraftModule)));
+const fileDispatchModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/file-dispatch.ts', 'utf8')));
+const controllerModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-controller.ts', 'utf8')).replace("'./transfer-view'", JSON.stringify(viewModule)).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replace("'./room-session'", JSON.stringify(sessionModule)).replace("'./rtc-session'", JSON.stringify(rtcModule)).replace("'./file-draft'", JSON.stringify(fileDraftModule)).replace("'./file-dispatch'", JSON.stringify(fileDispatchModule)));
 const chatFixture = {
   screen: 'chat', roomCode: 'Room-000000583921', selfId: 'self-01', connection: 'connected',
   members: [

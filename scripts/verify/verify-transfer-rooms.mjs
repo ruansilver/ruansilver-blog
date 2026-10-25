@@ -18,6 +18,7 @@ import { verifyRtcLimitsBrowser } from './transfer-rtc-limits-browser.mjs';
 import { verifyRtcAcksBrowser } from './transfer-rtc-acks-browser.mjs';
 import { verifyRtcLifecycleBrowser } from './transfer-rtc-lifecycle-browser.mjs';
 import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
+import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
@@ -30,6 +31,7 @@ const withLimits = process.argv.includes('--limits');
 const withAcks = process.argv.includes('--acks');
 const withRtcLifecycle = process.argv.includes('--rtc-lifecycle');
 const withRtcUi = process.argv.includes('--rtc-ui');
+const withFileProduct = process.argv.includes('--file-product');
 const out = path.resolve('output/transfer-rooms', `run-${process.pid}`);
 const reportPath = path.join(out, 'report.json');
 console.log(`TRANSFER_RUN ${JSON.stringify({ launcherPid: process.pid, outputRoot: out, reportPath })}`);
@@ -231,6 +233,7 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
+  if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
   if (withRtcUi) { stage = 'rtcUi'; report.rtcUi = await verifyRtcUiBrowser({ base, signed, out }); }
   if (withRtcLifecycle) { stage = 'lifecycle'; report.lifecycle = await verifyRtcLifecycleBrowser({ base, signed, out }); }
   if (withLimits) { stage = 'limits'; report.limits = await verifyRtcLimitsBrowser({ base, signed, out }); }

@@ -1,3 +1,4 @@
+import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -172,6 +173,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     });
     // Enough actual traffic to make the message stream scrollable at all widths.
     for (let i = 0; i < 8; i++) await broadcast(sender, group, `scroll-${i}\n${'原文 English 🌏\n'.repeat(5)}`);
+    report.fileAdmissionInjection = await blockProductFileOffers(watcher);
     await watcher.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
     await watcher.getByLabel('输入消息').fill('  retained draft\n🌏  ');
     await watcher.getByRole('button', { name: /^成员，/ }).click(); await watcher.getByRole('button', { name: '修改我的昵称', exact: true }).click();

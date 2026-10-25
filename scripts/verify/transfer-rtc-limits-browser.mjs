@@ -1,3 +1,4 @@
+import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import { build } from 'esbuild';
 import { verifyRtcQueueLimits } from './transfer-rtc-queue-limits.mjs';
 import assert from 'node:assert/strict';
@@ -140,7 +141,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
       rows: document.querySelectorAll('[data-message-id].is-own').length }));
     await source.getByLabel('输入消息').fill(text); await source.getByLabel('输入消息').press('Enter');
     assert.equal(await source.getByLabel('输入消息').inputValue(), text);
-    assert.equal(await source.locator('[data-compose-notice]').textContent(), notice);
+    assert.equal(await source.locator('[data-compose-notice]').textContent(), notice + '；附件尚未提交，已保留，可稍后重试或移除');
     assert.equal(await source.locator('[data-pending-files] li').count(), 1);
     assert.deepEqual(await source.evaluate(() => ({ sends: window.__mesh.frames.filter((f) => f.channelKind === 'text').length, attempts: window.__mesh.attempts.filter((f) => f.channelKind === 'text').length,
       rows: document.querySelectorAll('[data-message-id].is-own').length })), before);
@@ -186,6 +187,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     {
       const { group } = await fresh('send-boundaries'), [source, victim] = group, victimId = await selfId(victim);
       await save(group);
+      report.fileAdmissionInjection = await blockProductFileOffers(source);
       await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
       await check('8192 UTF-8 bytes preserve multibyte and whitespace; 8193 retain draft and attachment', async () => {
         const text = ' \n' + '界'.repeat(2730); assert.equal(Buffer.byteLength(text), 8192);

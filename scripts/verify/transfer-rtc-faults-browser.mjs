@@ -1,3 +1,4 @@
+import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -174,6 +175,7 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
       const healthy = group.slice(0, 5), recipients = healthy.slice(1);
       let objectGroup = kind === 'bad-sdp' ? healthy : group;
       await rememberHealthy(objectGroup, sourceId, originalVictimId);
+      report.fileAdmissionInjection = await blockProductFileOffers(source);
       await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
       scenario.sourceId = sourceId;
       await check(`${kind}: injection selects the authoritative target and retains native outcomes`, async () => {

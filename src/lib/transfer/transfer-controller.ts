@@ -1,8 +1,10 @@
-import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateMessageDelivery, updateRoomMembers, type ChatView, type TransferView } from './transfer-view';
+import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode } from './room-code.mjs';
 import { createRoomSession, type RoomMember, type RoomSession } from './room-session';
 import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
+import { createFileDispatch, FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
+import type { FileTransfer } from './file-session';
 import type { ConnectionState } from './connection-view';
 export { normalizeRoomCode } from './room-code.mjs';
 
@@ -36,6 +38,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let viewportFrame: number | null = null;
   let roomSession: RoomSession | null = null;
   let rtcSession: ReturnType<typeof createRtcSession> | null = null;
+  let fileDispatch: ReturnType<typeof createFileDispatch> | null = null;
+  const fileSources = new Map<string, { name: string; size: number; snapshot?: FileDispatchSnapshot }>();
+  const incomingCleanups = new Map<string, Promise<void>>();
   let peerStates = new Map<string, ConnectionState>();
   const sentMessages = new Map<string, TextSend>();
   let operationGeneration = 0;
@@ -142,14 +147,110 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const input = root.querySelector<HTMLInputElement>('input[type="file"]');
     if (input) input.value = '';
   }
+  const terminalFile = (state: string) => ['saved', 'rejected', 'cancelled', 'failed', 'unavailable'].includes(state);
+  const fileProgress = (written: number, size: number, saved: boolean) => saved ? 100 : size ? written / size * 100 : 0;
+  const sourceMessageId = (sourceId: string) => `file-source:${sourceId}`;
+  const incomingMessageId = (event: Pick<FileTransfer, 'memberId' | 'transferId'>) => `file-receive:${event.memberId}:${event.transferId}`;
+  function observeFileWork(stage: string, work: () => Promise<unknown>, failed?: (error: unknown) => void): void {
+    const report = (error: unknown) => {
+      // Errors never log messages, filenames, payloads or credentials.
+      const name = error instanceof Error && ['AbortError', 'NotSupportedError', 'InvalidStateError', 'DataError',
+        'NotAllowedError', 'QuotaExceededError', 'NotFoundError', 'SecurityError', 'AggregateError', 'TypeError', 'Error'].includes(error.name) ? error.name : 'Error';
+      console.error('Transfer file operation failed', { stage, name });
+      failed?.(error);
+    };
+    try { void work().then(undefined, report); } catch (error) { report(error); }
+  }
+  function fileMemberLabel(memberId: string): string {
+    if (view.screen !== 'chat') return `ID ${memberId.slice(-8)}`;
+    const member = view.members.find(({ id }) => id === memberId);
+    return member ? memberLabel(member, view.members) : `ID ${memberId.slice(-8)}`;
+  }
+  function updateSource(snapshot: FileDispatchSnapshot): void {
+    if (view.screen !== 'chat') return;
+    const source = fileSources.get(snapshot.sourceId);
+    if (!source) return; // Closed sources cannot be revived by late cleanup.
+    source.snapshot = snapshot;
+    if (snapshot.submitted) {
+      const size = fileDraft.size;
+      fileDraft.remove(snapshot.sourceId);
+      if (fileDraft.size !== size) renderPendingFiles();
+    }
+    if (!snapshot.submitted) {
+      if (!snapshot.hasSource) fileSources.delete(snapshot.sourceId);
+      return;
+    }
+    const targets = snapshot.targets;
+    const active = targets.filter(({ state }) => !terminalFile(state));
+    const saved = targets.filter(({ state }) => state === 'saved').length;
+    const phase = active.length ? active.some(({ state }) => state === 'transferring') ? 'transferring'
+      : active.some(({ state }) => state === 'waiting-saved') ? 'waiting-saved' : 'offered'
+      : saved === targets.length ? 'saved' : targets.every(({ state }) => state === 'rejected') ? 'rejected'
+        : targets.every(({ state }) => state === 'cancelled') ? 'cancelled' : 'failed';
+    const id = sourceMessageId(snapshot.sourceId);
+    let message = view.messages.find((message) => message.id === id);
+    const isNew = !message;
+    message ??= { id, senderId: view.selfId, senderName: '我' };
+    message.file = { name: source.name, size: source.size, direction: 'send', phase,
+      progress: targets.reduce((sum, t) => sum + fileProgress(t.writtenBytes, source.size, t.state === 'saved'), 0) / targets.length,
+      retryable: snapshot.hasSource && targets.some((t) => terminalFile(t.state) && t.state !== 'saved'
+        && t.cleanup === 'complete' && view.screen === 'chat' && view.members.some(({ id }) => id === t.memberId)),
+      committed: targets.some(({ committed }) => committed),
+      ...(!active.length && targets.some(({ cleanup }) => cleanup === 'failed') ? { cleanup: 'failed' as const }
+        : !active.length && targets.some(({ cleanup }) => cleanup === 'pending') ? { cleanup: 'pending' as const } : {}),
+      saveWarning: saved && saved !== targets.length ? `${saved}/${targets.length} 个接收方已保存；其余结果见接收详情` : undefined,
+      receivers: targets.map((target) => ({ id: target.memberId, transferId: target.transferId,
+        name: fileMemberLabel(target.memberId), phase: target.state, cleanup: target.cleanup,
+        progress: fileProgress(target.writtenBytes, source.size, target.state === 'saved'), complete: target.state === 'saved' })) };
+    if (isNew) { view.messages.push(message); renderMessages(root, view); }
+    else updateFileMessage(root, message);
+  }
+  function receiveFile(event: FileTransfer): void {
+    if (view.screen !== 'chat') return;
+    if (event.direction === 'send') { fileDispatch?.transfer(event); return; }
+    const id = incomingMessageId(event);
+    let message = view.messages.find((message) => message.id === id);
+    const isNew = !message;
+    if (message && !message.file) return; // A mixed row may retain text after its file is closed.
+    if (!message) {
+      if (event.state !== 'offered' || !view.members.some(({ id }) => id === event.memberId)) return;
+      message = { id, senderId: event.memberId, senderName: fileMemberLabel(event.memberId) };
+      view.messages.push(message);
+    }
+    message.file = { ...message.file, name: event.name, size: event.sizeBytes, memberId: event.memberId,
+      transferId: event.transferId, direction: 'receive', phase: event.state, committed: event.committed,
+      progress: fileProgress(event.writtenBytes, event.sizeBytes, event.state === 'saved'),
+      ...(event.errorName === 'NotSupportedError' ? { saveWarning: '当前浏览器不支持直接保存文件' } : {}) };
+    if (terminalFile(event.state) && !incomingCleanups.has(id)) {
+      const generation = operationGeneration;
+      const currentMessage = message;
+      message.file.cleanup = 'pending';
+      // Capture in the terminal callback, before RTC removes this peer.
+      const cleanup = rtcSession!.files.cancel(event.memberId, event.transferId);
+      incomingCleanups.set(id, cleanup);
+      const settled = (failed: boolean) => {
+        if (generation !== operationGeneration || signal.aborted) return;
+        incomingCleanups.delete(id);
+        if (view.screen !== 'chat' || !view.messages.includes(currentMessage) || !currentMessage.file) return;
+        currentMessage.file!.cleanup = failed ? 'failed' : undefined;
+        updateFileMessage(root, currentMessage);
+      };
+      observeFileWork('receive-cleanup', () => cleanup.then(() => settled(false)), () => settled(true));
+    }
+    if (isNew) renderMessages(root, view); else updateFileMessage(root, message);
+  }
   function stopRoom(): void {
     operationGeneration++;
+    const dispatch = fileDispatch, rtc = rtcSession, room = roomSession;
+    fileDispatch = null; rtcSession = null; roomSession = null;
+    fileSources.clear(); incomingCleanups.clear();
     fileDraft.clear();
-    rtcSession?.dispose();
-    rtcSession = null;
     peerStates.clear();
-    roomSession?.dispose();
-    roomSession = null;
+    // Revoke callbacks first, capture outbound cancellation while peers exist,
+    // then observe the root barrier including retired incoming owners.
+    if (dispatch) observeFileWork('dispatch-dispose', () => dispatch.dispose());
+    if (rtc) observeFileWork('rtc-dispose', () => rtc.dispose());
+    room?.dispose();
   }
   function requestRoom(roomCode?: string): void {
     if (roomSession || signal.aborted) return;
@@ -190,17 +291,31 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             item.delivery = deliveryText(message, view);
             updateMessageDelivery(root, message.id, item.delivery);
           },
+          file: (event) => { if (current()) receiveFile(event); },
+          fileCleanupError: (event) => {
+            if (!current() || view.screen !== 'chat') return;
+            const message = view.messages.find((message) => message.id === incomingMessageId(event));
+            if (message?.file) { message.file.cleanup = 'failed'; updateFileMessage(root, message); }
+          },
+        });
+        fileDispatch = createFileDispatch(rtcSession.files, {
+          changed: (snapshot) => { if (current()) updateSource(snapshot); },
+          cleanupError: () => { if (current()) showComposeNotice('传输资源清理失败，请退出房间后重试'); },
         });
         rtcSession.members(room.members);
       },
       members: (members) => {
         if (!current() || view.screen !== 'chat') return;
+        const selfId = view.selfId;
+        const departed = view.members.filter(({ id }) => id !== selfId && !members.some(({ memberId }) => memberId === id));
         view.members = memberViews(members);
         for (const message of view.messages) {
           const member = view.members.find(({ id }) => id === message.senderId);
           if (member) message.senderName = memberLabel(member, view.members);
         }
-        rtcSession?.members(members);
+        for (const { id } of departed) if (fileDispatch) observeFileWork('member-remove', () => fileDispatch!.removeMember(id));
+        rtcSession?.members(members); // Do not await old cleanup before deleting peers.
+        for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
         for (const message of view.messages) {
           const sent = sentMessages.get(message.id);
           if (!sent) continue;
@@ -211,10 +326,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       },
       failed: (reason) => {
         if (!current()) return;
-        rtcSession?.dispose();
-        rtcSession = null;
-        peerStates.clear();
-        roomSession = null;
+        stopRoom();
         changeView({ screen: 'error', reason });
       },
       signal: (data) => { if (current()) rtcSession?.receive(data); },
@@ -229,22 +341,93 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }).join('；');
   }
   function submitMessage(): void {
+    if (view.screen !== 'chat') return;
     const input = root.querySelector<HTMLTextAreaElement>('textarea');
-    if (!input?.value.trim()) { if (fileDraft.size) showComposeNotice('附件尚未发送'); return; }
-    const result = rtcSession?.sendText(input.value);
-    if (!result?.message || view.screen !== 'chat') {
-      showComposeNotice(result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
-        ? '等待中的消息较多，请稍后重试' : '暂时无法发送，请稍后重试');
+    if (!input) return;
+    let notice = '';
+    if (input.value.trim()) {
+      const result = rtcSession?.sendText(input.value);
+      if (result?.message) {
+        sentMessages.set(result.message.id, result.message);
+        view.messages.push({ id: result.message.id, senderId: view.selfId, senderName: '我', text: input.value,
+          delivery: deliveryText(result.message, view) });
+        renderMessages(root, view);
+        input.value = ''; input.style.height = 'auto';
+        notice = '逐端接收结果见消息下方';
+      } else notice = result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
+        ? '等待中的消息较多，请稍后重试' : '暂时无法发送，请稍后重试';
+    }
+    if (fileDraft.size) {
+      const entries = fileDraft.entries();
+      for (const { sourceId, file } of entries) if (!fileSources.has(sourceId)) fileSources.set(sourceId, { name: file.name, size: file.size });
+      const selfId = view.selfId;
+      fileDispatch?.submit(entries, view.members.filter(({ id }) => id !== selfId).map(({ id }) => id));
+      for (const { sourceId } of entries) if (!fileDispatch?.get(sourceId)) fileSources.delete(sourceId);
+      if (fileDraft.size) notice += `${notice ? '；' : ''}${fileDispatch && fileDispatch.size >= FILE_DISPATCH_SOURCES_MAX
+        ? '文件记录已达32份，请关闭旧文件记录后重试' : '附件尚未提交，已保留，可稍后重试或移除'}`;
+      else notice += `${notice ? '；' : ''}附件已提交，逐端结果见文件行`;
+    }
+    updateSendButton();
+    showComposeNotice(notice);
+  }
+  function actOnFile(action: string, target: HTMLElement): void {
+    if (view.screen !== 'chat') return;
+    const id = target.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
+    const message = view.messages.find((message) => message.id === id);
+    if (!message?.file) return;
+    const file = message.file;
+    const sourceId = id?.startsWith('file-source:') ? id.slice('file-source:'.length) : undefined;
+    if (action === 'close-file') {
+      // Revoke the model before cleanup callbacks. No historical tombstone Set.
+      if (message.text) delete message.file;
+      else view.messages = view.messages.filter((item) => item !== message);
+      if (sourceId) {
+        fileSources.delete(sourceId);
+        fileDraft.remove(sourceId);
+        if (fileDispatch) observeFileWork('source-close', () => fileDispatch!.close(sourceId));
+      } else if (file.memberId && file.transferId && rtcSession) {
+        observeFileWork('receive-close', () => rtcSession!.files.cancel(file.memberId!, file.transferId!));
+      }
+      renderMessages(root, view);
       return;
     }
-    sentMessages.set(result.message.id, result.message);
-    view.messages.push({ id: result.message.id, senderId: view.selfId, senderName: '我', text: input.value,
-      delivery: deliveryText(result.message, view) });
-    renderMessages(root, view);
-    input.value = '';
-    input.style.height = 'auto';
-    updateSendButton();
-    showComposeNotice(fileDraft.size ? '文字已提交，附件尚未发送；逐端结果见消息下方' : '逐端接收结果见消息下方');
+    if (sourceId && fileDispatch) {
+      const snapshot = fileSources.get(sourceId)?.snapshot;
+      if (!snapshot) return;
+      let retryBlocked = false;
+      for (const member of snapshot.targets) {
+        if (!view.members.some(({ id }) => id === member.memberId)) continue;
+        if (action === 'cancel-file' && !terminalFile(member.state)) {
+          observeFileWork('source-cancel', () => fileDispatch!.cancel(sourceId, member.memberId));
+        }
+        if (action === 'retry-file' && terminalFile(member.state) && member.state !== 'saved' && member.cleanup === 'complete') {
+          // Explicit new IDs; never re-send saved targets. Another source may
+          // have acquired this peer's slot since this row became retryable.
+          if (!fileDispatch.retry(sourceId, member.memberId)) retryBlocked = true;
+        }
+      }
+      if (retryBlocked) showComposeNotice('此接收方仍有文件待处理，请稍后重试');
+      return;
+    }
+    if (!file.memberId || !file.transferId || !rtcSession || !view.members.some(({ id }) => id === file.memberId)) return;
+    const rtc = rtcSession, generation = operationGeneration;
+    const failed = (error: unknown) => {
+      if (operationGeneration !== generation || signal.aborted || view.screen !== 'chat' || !view.messages.includes(message)) return;
+      message.file!.saveWarning = error instanceof Error && error.name === 'NotSupportedError'
+        ? '当前浏览器不支持直接保存文件' : '此次文件操作未完成，请查看传输状态';
+      updateFileMessage(root, message);
+    };
+    // The final click calls accept directly, retaining native user activation.
+    // Its default factory is the production openFileSave; the warning is already visible.
+    if (action === 'accept-file' && file.phase === 'offered') {
+      observeFileWork('receive-accept', () => rtc.files.accept(file.memberId!, file.transferId!), failed);
+    }
+    if (action === 'reject-file' && file.phase === 'offered') {
+      observeFileWork('receive-reject', () => rtc.files.reject(file.memberId!, file.transferId!), failed);
+    }
+    if (action === 'cancel-file' && !terminalFile(file.phase)) {
+      observeFileWork('receive-cancel', () => rtc.files.cancel(file.memberId!, file.transferId!), failed);
+    }
   }
   async function copyText(text: string, button: HTMLButtonElement, share: boolean): Promise<void> {
     clearFeedback();
@@ -376,7 +559,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null;
     if (!target) return;
     if (target.dataset.removeFile !== undefined) {
-      fileDraft.remove(target.dataset.removeFile);
+      const sourceId = target.dataset.removeFile;
+      fileSources.delete(sourceId);
+      // An admitted but not submitted source still belongs to the draft.
+      // Removing it must also revoke its queued dispatch responsibility.
+      if (fileDispatch) observeFileWork('draft-remove', () => fileDispatch!.close(sourceId));
+      fileDraft.remove(sourceId);
       renderPendingFiles();
       return;
     }
@@ -442,16 +630,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       stream.scrollTop = stream.scrollHeight;
       target.hidden = true;
     }
-    if (action === 'cancel-file' || action === 'retry-file') showComposeNotice('暂时无法操作此传输');
-    if (action === 'close-file') {
-      if (view.screen !== 'chat') return;
-      const id = target.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
-      const message = view.messages.find((message) => message.id === id);
-      if (!message) return;
-      if (message.text) delete message.file;
-      else view.messages = view.messages.filter((message) => message.id !== id);
-      renderMessages(root, view);
-    }
+    if (action && ['accept-file', 'reject-file', 'cancel-file', 'retry-file', 'close-file'].includes(action)) actOnFile(action, target);
   }, { signal });
   root.addEventListener('paste', (event) => {
     if (view.screen !== 'chat' || !event.clipboardData?.files.length) return;

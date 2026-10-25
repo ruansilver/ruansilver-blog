@@ -147,14 +147,16 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await first.getByRole('button', { name: '关闭成员', exact: true }).click();
       const shot = path.join(out, 'real-three-members.png'); await first.screenshot({ path: shot }); report.screenshots.push(shot);
     });
-    await check('real RTC text sends while unsent attachment metadata remains', async () => {
+    await check('unified product submit sends text and offers the actual attachment to current peers', async () => {
       await first.waitForSelector('#transfer-app[data-connection="connected"]');
       await first.getByLabel('输入消息').press('Enter');
       await second.getByText('local draft', { exact: true }).waitFor();
-      assert.match(await first.locator('[data-compose-notice]').textContent(), /附件尚未发送/);
+      assert.match(await first.locator('[data-compose-notice]').textContent(), /附件已提交/);
       assert.equal(await first.getByLabel('输入消息').inputValue(), '');
-      assert.match(await first.locator('[data-pending-files]').textContent(), /metadata-only/);
-      assert.equal(await first.locator('[data-message-id]').count(), 1);
+      assert.equal(await first.locator('[data-pending-files] li').count(), 0);
+      assert.equal(await first.locator('.transfer-message-text').count(), 1);
+      assert.equal(await first.locator('[data-direction=send]').count(), 1);
+      await second.locator('[data-direction=receive][data-file-phase=offered]').waitFor();
     });
     await check('explicit exit updates peers; last exit expires old code and re-create sends POST', async () => {
       await exit(third); await screen(third, 'lobby'); await count(first, 2);

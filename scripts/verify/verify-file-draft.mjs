@@ -151,7 +151,7 @@ try {
   await check('unsubmitted-file-and-text-failure-preserve-original-source', async () => {
     await page.evaluate(() => { reset(); window.original = new File([], 'same.bin'); select([original]); });
     await page.locator('[data-action="send"]').click();
-    assert.match(await page.locator('[data-compose-notice]').textContent(), /附件尚未发送/);
+    assert.match(await page.locator('[data-compose-notice]').textContent(), /附件尚未提交/);
     await page.locator('textarea').fill('fixture');
     await page.locator('[data-action="send"]').click();
     assert.equal(await page.locator('textarea').inputValue(), 'fixture');

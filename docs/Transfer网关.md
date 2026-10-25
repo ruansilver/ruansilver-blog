@@ -4,7 +4,7 @@ S017提供鉴权探针；S023增加自动房间与六人成员服务端（创建
 
 修改 `functions/api/transfer/`、`server/transfer/` 或独立Worker前读取[项目开发规范](开发规范.md)，名称/绑定对照[资源名称清单](资源名称清单.md)。`http-response.mjs`负责通用JSON响应策略，`access.mjs`负责鉴权和鉴权错误映射。
 
-S040新增独立桌面保存模块与真实原生picker验证，尚未接入产品文件发送；生命周期、选择已有文件会立即清空的边界和验证命令见[文件保存验证](文件保存验证.md)。S041已拆为S042[有界文件帧/增量校验](文件协议与校验.md)→S043双端RTC文件会话→S044产品接入/真实落盘；不能把模块或保存夹具当作产品文件传输完成。
+S040新增独立桌面保存模块与真实原生picker验证，S056已接入产品文件收发和基本操作，S057/S047继续扩展与原生产品验收；生命周期、选择已有文件会立即清空的边界和验证命令见[文件保存验证](文件保存验证.md)。S041已拆为S042[有界文件帧/增量校验](文件协议与校验.md)→S043双端RTC文件会话→S044产品接入/真实落盘；不能把模块或保存夹具当作产品文件传输完成。
 
 ## 配置与信任边界
 
@@ -41,7 +41,7 @@ npm run verify:immersive-entry-seo-performance -- --entry-only
 
 S054的独立RTC与共享Mesh观察器复用 `transfer-rtc-frame-metadata.mjs`，严格以label+protocol区分文字/文件/其它通道；只解析字符串，文件binary保留大小和方向，故障/文字预算按文字业务过滤。两种初始化脚本各把元数据函数与observer放在同一脚本中，避免依赖独立init script的执行顺序；文字/文件各唯一、可靠有序及权威targetWasMember断言保留。`verify:transfer-rtc-observers` 为确定性API形状夹具，检查跨通道误注入、binary/view/Blob、错误protocol及安全元数据；`verify:transfer-launcher-evidence` 给所有CLI模式明确注入早期断言失败，检查安全失败、PID路径和准确mtime，不冒称实际五端口/产品运行。
 
-实际 `--rtc` 和 `--mesh` 另用生产文件编码器在已建立的产品原生文件DC双向发送过期cancel与无当前transfer的binary/view/Blob，核对可信接收、精确大小、文字计数/消息行不变及健康通道，然后继续原真实文字ACK回归。此为明确注入的原生观察专项，没有发起产品文件offer或保存；完整产品接入/附件成功语义由S055、原生授权落盘由S047继续。
+实际 `--rtc` 和 `--mesh` 另用生产文件编码器在已建立的产品原生文件DC双向发送过期cancel与无当前transfer的binary/view/Blob，核对可信接收、精确大小、文字计数/消息行不变及健康通道，然后继续原真实文字ACK回归。此为明确注入的原生观察专项，没有发起产品文件offer或保存；S056已接入产品基本收发并验证实际submitted消费；S057扩展产品矩阵、原生授权落盘由S047继续。
 
 依赖已安装时跳过 npm ci。网关脚本启动回环随机端口的 JWKS、`wrangler dev` 独立 Worker、`wrangler pages dev dist`，通过 `--do TRANSFER_ROOM=TransferRoom@<隔离worker名>` 连接真实 workerd。结束关闭全部临时服务和 socket；报告与日志在 `output/s017-gateway/`。此测试无需云登录，不能证明云端 Access 或云 WS101 已通过。
 
@@ -105,7 +105,7 @@ S054的独立RTC与共享Mesh观察器复用 `transfer-rtc-frame-metadata.mjs`�
 
 426应用响应补Upgrade: websocket；本地真实Pages→DO路径的外部HTTP响应未保留该头，浏览器和普通网络客户端均读到null，应用级Node夹具可读到websocket。分类不依赖此头，不把本地观测当作云端HTTP行为保证。云端Access可能在应用前跳转，前端不跟随诊断/创建重定向，不保证未经验证的云环境都能直接返回本地JSON错误。
 
-退出/取消/卸载先撤销回调、abort请求，再尝试leave并关闭socket。迟到201不会继续开WS，留下的新空房由服务端有限TTL清理；不自动重连或实现resume。S025时消息/附件均不可用，文字由S028接通，S048把附件改为[实际File草稿](附件草稿.md)与独立源身份，尚未启用发送；不读取文件正文、不存浏览器JWT。verify:transfer-room-browser复用真实JWT/JWKS及独立Pages/DO启动方式，并随后运行原16组房间回归；withheld ack和503为明确标注的网络控制观察，主创建/加入/退出使用实际服务。
+退出/取消/卸载先撤销回调、abort请求，再尝试leave并关闭socket。迟到201不会继续开WS，留下的新空房由服务端有限TTL清理；不自动重连或实现resume。S025时消息/附件均不可用，文字由S028接通，S048把附件改为[实际File草稿](附件草稿.md)与独立源身份，S056已通过dispatch接统一提交、聚合逐端文件行与真实保存操作；只按片读取当前传输源，不存浏览器JWT。verify:transfer-room-browser复用真实JWT/JWKS及独立Pages/DO启动方式，并随后运行原16组房间回归；withheld ack和503为明确标注的网络控制观察，主创建/加入/退出使用实际服务。
 
 
 ## 本人改名与完整本地浏览器验收（S026）
@@ -140,7 +140,7 @@ verify:transfer-room-browser保留原11组产品检查，增加六个独立Brows
 
 文字帧精确为`{type:"text",sequence,text}`，确认帧为`{type:"text-ack",sequence}`。来源从绑定peer取得，消息ID为`memberId:sequence`；同来源有序，序号允许空洞，新成员不补历史，重复/倒退不重复显示。未知字段（含自报senderId）拒绝。原文保持空白/Unicode，不转换HTML，textContent展示。原文最多8KiB UTF-8，wire最多52KiB（覆盖JSON转义），还检查协商maxMessageSize；发送队列256KiB，无应用正文重试队列。每peer接收固定秒窗128帧/256KiB、最多32条待确认广播。这些文本保护不限制未来文件大小。
 
-发送目标取当时所有权威其他成员，逐端显示未发送/等待确认/已确认接收/未确认接收；ACK代表接收应用接受，不代表已读。10秒未确认或端点离开/关闭转未确认。至少一端排队才写本地消息并清空文字；完全失败保留草稿，部分成功不自动重发。附件始终保留并提示尚未发送。所有正文/ACK只走DataChannel和当前页内存/DOM，不进入信令、日志或持久化。翻译尚未接服务，显示语言选择不改变发送原文。
+发送目标取当时所有权威其他成员，逐端显示未发送/等待确认/已确认接收/未确认接收；ACK代表接收应用接受，不代表已读。10秒未确认或端点离开/关闭转未确认。至少一端排队才写本地消息并清空文字；完全失败保留草稿，部分成功不自动重发。S056起附件独立提交；只有实际successful offer的submitted才消费草稿，完全未提交保留，文字busy不代表文件busy。所有正文/ACK只走DataChannel和当前页内存/DOM，不进入信令、日志或持久化。翻译尚未接服务，显示语言选择不改变发送原文。
 
 `verify:transfer-rtc`在实际JWT/JWKS→Pages→DO上运行两个独立BrowserContext的产品原生RTC和双向文字，并用第三端观察部分故障；故意拦ACK、重排ICE、发送异常/坏帧及迟到Promise分别标记。原产品26组和信令9组的旧“无RTC”消费者同步更新；六人正常广播由S030补证，完整故障与生命周期矩阵由S033/S034/S035及S032继续承接，本地直连不代表受限公网/中继/真机通过。可一次复用运行时运行`npm run verify:transfer-rooms -- --browser --rtc --signaling`。
 
@@ -175,3 +175,10 @@ S030是本地正常通信证据；S031已拆为S033逐目标注入故障、S034 
 `verify:transfer-rtc-limits`（或 `verify:transfer-rooms -- --limits`）使用独立 `output/transfer-rooms/run-<PID>/`。每个原生场景从六个独立Context、三十端侧活PC/DC开始，覆盖8KiB原文、JSON转义、逐目标协商尺寸/发送缓冲，以及52KiB单帧、每peer秒窗128帧/256KiB。getter注入只证明guard及其后的native发送；对抗帧通过实际DC发送，以可信原生事件和实际接收时刻检查精确窗口，不伪造连通或ACK。正常8KiB原文的最坏JSON转义仍低于52KiB，正常发送wire超限分支据此记录不可达，不以原文超限冒充。
 
 早到ICE缓存与含在途项的处理队列分别验证64允许/65拒绝：stripTypeScriptTypes直接导入当前生产模块，在独立Context保留原生PC，仅为处理队列悬停已完成native setRemoteDescription的方法Promise。逐项排空后缓存64个真实候选的重复输入，随后合法SDP须令64次native addIceCandidate成功；它不表示64个不同网络地址。夹具不经服务，服务预算保持开启，不能把夹具结论称作真实WS突发验收。报告只保留ID、序号、字节、时刻与状态，资源在Context销毁前检查closed；S032生命周期和原合计验收仍单独执行。
+
+
+## S056产品文件基本闭环
+
+运行前先build，再用npm run verify:transfer-file-product（launcher --file-product）。真实签名JWT/JWKS、Pages、独立DO和实际产品双浏览器使用原生RTC；仅picker/handle被明确注入，测试句柄写本次PID目录小样本，host独立复读摘要。覆盖多块/反向零字节与双方saved、文字ACK、拒绝新ID重试/忙碌反馈、queued源保持草稿及移除撤销、取消关闭、缺保存能力和退出。点击栈探针包住产品的同步click listener，不能用捕获listener后排microtask的标记推断冒泡阶段。
+
+旧文字/成员回归需要断言附件保留时，使用transfer-file-test-helpers.mjs明确给文件DC单独注入高bufferedAmount（含未来替换通道），原文字getter/故障/预算/ACK不变；ACK32文字busy不能代替文件准入事实。room/rtc另验证真实submitted消费，所有文件binary观察仍按双通道身份筛选。S057保留完整产品尺寸/故障/gate/UI及容量/新人合计，S047保留原生GTK授权与host源目标hash，S039保留慢sink/总内存/原S005合计。

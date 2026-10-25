@@ -1,3 +1,4 @@
+import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -187,6 +188,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
       const reverse = await send(victim, group.slice(0, 5), 'sender original 🌏', { '已确认接收': 5 });
       await drop(victim, sourceId);
       const pending = await send(source, group.slice(1), 'waiting original 🌏', { '已确认接收': 4, '等待确认': 1 });
+      report.fileAdmissionInjection = await blockProductFileOffers(source);
       await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
       await source.getByLabel('输入消息').fill('  retained draft\n🌏  ');
       await source.evaluate(() => {
@@ -282,6 +284,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
       const { group } = await fresh('pending-capacity');
       const source = group[0], victim = group[5], sourceId = await selfId(source), victimId = await selfId(victim);
       await drop(victim, sourceId);
+      report.fileAdmissionInjection = await blockProductFileOffers(source);
       await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
       await check('32 simultaneous pending broadcasts establish before first ten-second timeout', async () => {
         await source.evaluate(() => {
@@ -308,13 +311,13 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         assert.ok(scenario.capacity.allPendingObservedAtMs - scenario.capacity.firstSubmitAtMs < 10000);
         for (const item of burst) await delivery(source, item.messageId, { '已确认接收': 4, '等待确认': 1 });
       });
-      await check('33rd is busy with exact draft/attachment retained and zero native sends to all five', async () => {
+      await check('33rd text is busy with exact draft and explicitly blocked File retained; zero text sends to all five', async () => {
         const before = await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text').length);
         const draft = '  busy draft\n🌏  '; await source.getByLabel('输入消息').fill(draft); await source.getByLabel('输入消息').press('Enter');
         scenario.capacity.busyAtMs = Date.now();
         assert.ok(scenario.capacity.busyAtMs - scenario.capacity.firstSubmitAtMs < 10000);
         assert.equal(await source.getByLabel('输入消息').inputValue(), draft);
-        assert.equal(await source.locator('[data-compose-notice]').textContent(), '等待中的消息较多，请稍后重试');
+        assert.equal(await source.locator('[data-compose-notice]').textContent(), '等待中的消息较多，请稍后重试；附件尚未提交，已保留，可稍后重试或移除');
         assert.equal(await source.locator('[data-message-id].is-own').count(), 32);
         assert.equal(await source.locator('[data-pending-files] li').count(), 1);
         assert.equal(await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text').length), before);

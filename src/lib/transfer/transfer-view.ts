@@ -9,7 +9,8 @@ export interface FileView {
   phase: 'offered' | 'opening' | 'transferring' | 'waiting-saved' | 'saving' | 'saved' | 'rejected' | 'failed' | 'complete' | 'cancelled';
   memberId?: string; transferId?: string; direction?: 'send' | 'receive';
   retryable?: boolean; committed?: boolean; cleanup?: 'pending' | 'failed';
-  receivers?: { id?: string; name: string; progress: number; complete: boolean }[];
+  receivers?: { id?: string; transferId?: string; name: string; progress: number; complete: boolean;
+    phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed' }[];
   saveWarning?: string;
 }
 export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; }
@@ -131,7 +132,13 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
         item.innerHTML = '<span></span><span class="transfer-meta"></span><progress max="100"></progress>';
       }
       setText(item.firstElementChild!, receiver.name);
-      setText(item.querySelector('.transfer-meta')!, receiver.complete ? '已完成' : Number.isFinite(receiver.progress) ? `${Math.round(Math.max(0, Math.min(100, receiver.progress)))}%` : '等待进度');
+      if (receiver.transferId) item.dataset.transferId = receiver.transferId; else delete item.dataset.transferId;
+      const state = receiver.phase && ({ queued: '等待发送', unavailable: '未发送', offered: '等待接收', opening: '等待保存授权',
+        transferring: `${Math.round(receiver.progress)}%`, 'waiting-saved': '等待保存确认', saving: '正在保存',
+        saved: '已保存', rejected: '已拒绝', cancelled: '已取消', failed: '传输失败' } as Record<string, string>)[receiver.phase];
+      setText(item.querySelector('.transfer-meta')!, (state ?? (receiver.complete ? '已完成' : Number.isFinite(receiver.progress)
+        ? `${Math.round(Math.max(0, Math.min(100, receiver.progress)))}%` : '等待进度'))
+        + (receiver.cleanup === 'pending' ? ' · 正在清理' : receiver.cleanup === 'failed' ? ' · 清理失败' : ''));
       const meter = item.querySelector('progress')!;
       if (receiver.complete) meter.value = 100;
       else if (Number.isFinite(receiver.progress)) meter.value = Math.max(0, Math.min(100, receiver.progress));
