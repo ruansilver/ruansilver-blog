@@ -4,7 +4,8 @@ import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
-import { observeMesh } from './transfer-rtc-mesh-observer.mjs';
+import { verifyFileChannelObservation } from './transfer-rtc-file-observation.mjs';
+import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 export async function verifyRtcMeshBrowser({ base, signed, out }) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true,
@@ -18,7 +19,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context); context.setDefaultTimeout(25000);
-    await context.addInitScript(observeMesh);
+    await context.addInitScript({ content: meshObserverScript });
     const page = await context.newPage(); pages.push({ page, alias });
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
@@ -150,6 +151,10 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
         else for (const [i, page] of group.slice(1).entries()) { await join(page, code); await count(page, i + 2); }
         await mesh(group, `${mode}-initial`);
       });
+      await check(`${mode}: native file control/binary observation preserves all healthy Mesh channels`, async () => {
+        (report.fileObservations ??= []).push(await verifyFileChannelObservation(group[0], group[1], 'mesh'));
+        await mesh(group, `${mode}-after-file-observation`);
+      });
       const originals = ['  你好 English 🌏 é\n多行  ', 'const x = `https://example.org/a?x=1&y=2`;',
         '<img src=x onerror="window.__injected=1">', '日本語 العربية 🙂', 'line1\n\nline3', '实际粘贴\n🌏 clipboard'];
       await check(`${mode}: every source broadcasts exact original to all five recipients with five ACKs`, async () => {
@@ -237,7 +242,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
             const remoteMemberId = sourceId === id ? targetId : sourceId;
             for (const type of ['text', 'text-ack']) {
               const direction = (type === 'text') === (sourceId === id) ? 'sent' : 'received';
-              assert.equal(frames.filter((frame) => frame.remoteMemberId === remoteMemberId && frame.type === type
+              assert.equal(frames.filter((frame) => frame.remoteMemberId === remoteMemberId && frame.channelKind === 'text' && frame.type === type
                 && frame.sequence === sequence && frame.direction === direction).length, 1);
             }
           }

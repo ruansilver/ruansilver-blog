@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
 import WebSocket from 'ws';
@@ -19,6 +19,8 @@ import { verifyRtcAcksBrowser } from './transfer-rtc-acks-browser.mjs';
 import { verifyRtcLifecycleBrowser } from './transfer-rtc-lifecycle-browser.mjs';
 import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
 
+let stage = 'setup';
+async function runLauncher() {
 const withBrowser = process.argv.includes('--browser');
 const withSignaling = process.argv.includes('--signaling');
 const withRtc = process.argv.includes('--rtc');
@@ -28,14 +30,18 @@ const withLimits = process.argv.includes('--limits');
 const withAcks = process.argv.includes('--acks');
 const withRtcLifecycle = process.argv.includes('--rtc-lifecycle');
 const withRtcUi = process.argv.includes('--rtc-ui');
-const out = path.resolve(withRtcUi ? 'output/s037-rtc-ui' : withRtcLifecycle ? 'output/s036-rtc-lifecycle' : withLimits ? 'output/s035-rtc-limits' : withAcks ? 'output/s034-rtc-acks' : withFaults ? 'output/s033-rtc-faults' : withMesh ? 'output/s030-rtc-mesh' : withRtc ? 'output/s028-rtc' : withSignaling ? 'output/s027-signaling' : withBrowser ? 'output/s026-room-browser' : 'output/s023-rooms');
-await mkdir(out, { recursive: true });
+const out = path.resolve('output/transfer-rooms', `run-${process.pid}`);
+const reportPath = path.join(out, 'report.json');
+console.log(`TRANSFER_RUN ${JSON.stringify({ launcherPid: process.pid, outputRoot: out, reportPath })}`);
+await mkdir(path.dirname(out), { recursive: true });
+await mkdir(out); // A reused OS PID must not inherit reports from an older run.
 const results = [];
 const processes = [];
 const sockets = new Set();
 const report = { results, cloud: { status: 'not-verified', reason: 'Local suite does not exercise Cloudflare Access or a cloud deployment.' } };
 const event = (target, name, timeout = 10000) => once(target, name, { signal: AbortSignal.timeout(timeout) }).catch(() => { throw new Error(`Timed out awaiting ${name}; readyState=${target.readyState}; releaseStage=${report.releaseStage}`); });
 const check = async (name, work) => {
+  stage = name;
   await work();
   results.push({ name, passed: true });
   console.log(`PASS ${name}`);
@@ -49,7 +55,8 @@ const jwks = createServer((request, response) => {
   response.writeHead(jwksStatus, { 'content-type': 'application/json' });
   response.end(JSON.stringify(jwksBody));
 });
-await new Promise((resolve) => jwks.listen(0, '127.0.0.1', resolve));
+await new Promise((resolve, reject) => { jwks.once('error', reject); jwks.listen(0, '127.0.0.1', resolve); });
+report.runtime = { launcherPid: process.pid, outputRoot: out, reportPath, ports: [jwks.address().port] };
 const issuer = `http://127.0.0.1:${jwks.address().port}`;
 const env = { ACCESS_ISSUER: issuer, ACCESS_AUD: 's023-isolated-fixture' };
 const signed = (claims = {}, options = {}) => new SignJWT({
@@ -75,7 +82,7 @@ function start(name, args) {
 async function ready(url, child) {
   const deadline = Date.now() + 45000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`Runtime exited before ready (${child.exitCode})`);
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error('Runtime exited before ready');
     try { await fetch(url, { signal: AbortSignal.timeout(1000) }); return; } catch {}
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
@@ -201,7 +208,7 @@ try {
   });
   const workerPort = await freePort(), pagesPort = await freePort();
   const workerInspectorPort = await freePort(), pagesInspectorPort = await freePort();
-  if (withAcks || withLimits || withRtcLifecycle || withRtcUi) report.runtime = { launcherPid: process.pid, ports: [jwks.address().port, workerPort, pagesPort, workerInspectorPort, pagesInspectorPort] };
+  report.runtime.ports.push(workerPort, pagesPort, workerInspectorPort, pagesInspectorPort);
   const name = `s023-rooms-${process.pid}`;
   const config = JSON.parse(await readFile('workers/transfer-room/wrangler.jsonc', 'utf8'));
   config.name = name; config.main = path.resolve('workers/transfer-room/index.mjs'); config.vars = env;
@@ -224,15 +231,15 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
-  if (withRtcUi) report.rtcUi = await verifyRtcUiBrowser({ base, signed, out });
-  if (withRtcLifecycle) report.lifecycle = await verifyRtcLifecycleBrowser({ base, signed, out });
-  if (withLimits) report.limits = await verifyRtcLimitsBrowser({ base, signed, out });
-  if (withBrowser) report.browser = await verifyRoomBrowser({ base, signed, out });
-  if (withRtc) report.rtc = await verifyRtcBrowser({ base, signed, out });
-  if (withMesh) report.mesh = await verifyRtcMeshBrowser({ base, signed, out });
-  if (withFaults) report.faults = await verifyRtcFaultsBrowser({ base, signed, out });
-  if (withAcks) report.acks = await verifyRtcAcksBrowser({ base, signed, out });
-  if (withSignaling) report.signaling = await verifySignaling({ base, signed, out, connect, frame, send, join, leave, createRoom, check });
+  if (withRtcUi) { stage = 'rtcUi'; report.rtcUi = await verifyRtcUiBrowser({ base, signed, out }); }
+  if (withRtcLifecycle) { stage = 'lifecycle'; report.lifecycle = await verifyRtcLifecycleBrowser({ base, signed, out }); }
+  if (withLimits) { stage = 'limits'; report.limits = await verifyRtcLimitsBrowser({ base, signed, out }); }
+  if (withBrowser) { stage = 'browser'; report.browser = await verifyRoomBrowser({ base, signed, out }); }
+  if (withRtc) { stage = 'rtc'; report.rtc = await verifyRtcBrowser({ base, signed, out }); }
+  if (withMesh) { stage = 'mesh'; report.mesh = await verifyRtcMeshBrowser({ base, signed, out }); }
+  if (withFaults) { stage = 'faults'; report.faults = await verifyRtcFaultsBrowser({ base, signed, out }); }
+  if (withAcks) { stage = 'acks'; report.acks = await verifyRtcAcksBrowser({ base, signed, out }); }
+  if (withSignaling) { stage = 'signaling'; report.signaling = await verifySignaling({ base, signed, out, connect, frame, send, join, leave, createRoom, check }); }
   const token = await signed();
   let roomCode;
   let abandonedRoom;
@@ -410,13 +417,26 @@ try {
   report.passed = true;
 } catch (error) {
   report.passed = false;
-  report.failure = (withAcks || withLimits || withRtcLifecycle || withRtcUi) ? { name: error.name } : { name: error.name, message: error.message, stack: error.stack };
-  console.error((withAcks || withLimits || withRtcLifecycle || withRtcUi) ? `RTC launcher failed (${error.name}); see metadata report` : error); process.exitCode = 1;
+  report.failure = { stage, name: error.name };
+  console.error(`RTC launcher failed at ${stage} (${error.name}); see metadata report`); process.exitCode = 1;
 } finally {
+  stage = 'launcher-cleanup';
   for (const socket of sockets) socket.terminate();
   for (const { child } of processes) { try { process.kill(-child.pid, 'SIGTERM'); } catch {} }
-  await Promise.all(processes.map(({ child }) => child.exitCode === null ? once(child, 'exit') : undefined));
-  for (const item of processes) await writeFile(path.join(out, `${item.name}.log`), item.log());
+  await Promise.all(processes.map(({ child }) => child.exitCode === null && child.signalCode === null ? once(child, 'exit') : undefined));
   await new Promise((resolve) => jwks.close(resolve));
-  await writeFile(path.join(out, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
+  stage = 'write-reports';
+  for (const item of processes) await writeFile(path.join(out, `${item.name}.log`), item.log());
+  await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  const reports = await Promise.all((await readdir(out)).filter((name) => name === 'report.json' || name.endsWith('-report.json')).sort().map(async (name) => {
+    const filePath = path.join(out, name), info = await stat(filePath);
+    return { path: filePath, mtimeUtc: info.mtime.toISOString(), sizeBytes: info.size };
+  }));
+  const result = { ...report.runtime, passed: report.passed, reports };
+  await writeFile(path.join(out, 'run-result.json'), `${JSON.stringify(result, null, 2)}\n`);
+  console.log(`TRANSFER_RESULT ${JSON.stringify(result)}`);
 }
+
+}
+try { await runLauncher(); }
+catch (error) { console.error(`RTC launcher failed at ${stage} (${error.name})`); process.exitCode = 1; }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { observeMesh } from './transfer-rtc-mesh-observer.mjs';
+import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
 // Native product transport; getters and adversarial raw sends are test-only.
@@ -25,7 +25,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context); context.setDefaultTimeout(20000);
-    await context.addInitScript(observeMesh);
+    await context.addInitScript({ content: meshObserverScript });
     const page = await context.newPage(); scenario.pages.push({ page, alias });
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
@@ -123,7 +123,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
   async function finish(group) {
     await check(`${scenario.kind}: each native text is sent once per target and sequence`, async () => {
       for (const { page } of scenario.pages) assert.equal(await page.evaluate(() => {
-        const sent = window.__mesh.frames.filter((f) => f.type === 'text' && f.direction === 'sent' && !f.injected);
+        const sent = window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent' && !f.injected);
         return sent.length === new Set(sent.map((f) => `${f.remoteMemberId}:${f.sequence}`)).size;
       }), true);
     });
@@ -136,13 +136,13 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     await Promise.all(closing.map((context) => context.close()));
   }
   async function reject(source, text, notice) {
-    const before = await source.evaluate(() => ({ sends: window.__mesh.frames.length, attempts: window.__mesh.attempts.length,
+    const before = await source.evaluate(() => ({ sends: window.__mesh.frames.filter((f) => f.channelKind === 'text').length, attempts: window.__mesh.attempts.filter((f) => f.channelKind === 'text').length,
       rows: document.querySelectorAll('[data-message-id].is-own').length }));
     await source.getByLabel('输入消息').fill(text); await source.getByLabel('输入消息').press('Enter');
     assert.equal(await source.getByLabel('输入消息').inputValue(), text);
     assert.equal(await source.locator('[data-compose-notice]').textContent(), notice);
     assert.equal(await source.locator('[data-pending-files] li').count(), 1);
-    assert.deepEqual(await source.evaluate(() => ({ sends: window.__mesh.frames.length, attempts: window.__mesh.attempts.length,
+    assert.deepEqual(await source.evaluate(() => ({ sends: window.__mesh.frames.filter((f) => f.channelKind === 'text').length, attempts: window.__mesh.attempts.filter((f) => f.channelKind === 'text').length,
       rows: document.querySelectorAll('[data-message-id].is-own').length })), before);
     (scenario.rejections ??= []).push({ textBytes: Buffer.byteLength(text), atMs: Date.now(),
       nativeSendDelta: 0, attemptDelta: 0, draftAndAttachmentRetained: true });
@@ -203,7 +203,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
       for (const kind of ['maxMessageSize', 'bufferedAmount']) {
         for (const extra of [0, 1]) await check(kind + (extra ? ': one beyond refused only for target' : ': equality allowed'), async () => {
           const text = 'precise boundary';
-          const next = await source.evaluate(() => Math.max(...window.__mesh.frames.filter((f) => f.direction === 'sent' && f.type === 'text').map((f) => f.sequence)) + 1);
+          const next = await source.evaluate(() => Math.max(...window.__mesh.frames.filter((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text').map((f) => f.sequence)) + 1);
           const wire = Buffer.byteLength(JSON.stringify({ type: 'text', sequence: next, text }));
           await source.evaluate(({ victimId, kind, wire, extra }) => {
             const s = window.__mesh, p = s.pairs.find((p) => p.remoteMemberId === victimId && p.pc.connectionState === 'connected');
@@ -214,7 +214,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
           const id = await send(source, extra ? group.slice(2) : group.slice(1), text,
             extra ? { '已确认接收': 4, '未发送': 1 } : { '已确认接收': 5 });
           assert.ok(scenario.sends.at(-1).messageId === id);
-          const frames = await source.evaluate((n) => window.__mesh.frames.filter((f) => f.type === 'text' && f.direction === 'sent' && f.sequence === n), sequence(id));
+          const frames = await source.evaluate((n) => window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent' && f.sequence === n), sequence(id));
           assert.ok(frames.every((f) => f.bytes === wire));
           assert.equal(frames.some((f) => f.remoteMemberId === victimId), !extra);
           await source.evaluate(({ victimId, kind }) => {

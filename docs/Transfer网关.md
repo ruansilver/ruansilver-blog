@@ -31,15 +31,23 @@ npm run verify:transfer-rtc-limits
 npm run verify:transfer-rtc-lifecycle
 npm run verify:transfer-rtc-ui
 npm run verify:transfer-file-session
+npm run verify:transfer-rtc-observers
+npm run verify:transfer-launcher-evidence
 npm run verify:transfer
 npm run verify:immersive-entry-seo-performance -- --entry-only
 ```
 
+房间 launcher（含以上全部房间/信令/RTC入口）统一为每次创建独占 `output/transfer-rooms/run-<PID>/`；目录已存在就失败，不复用旧PID结果。启动行 `TRANSFER_RUN` 直接给出launcherPid/outputRoot/reportPath，结束行 `TRANSFER_RESULT` 及同目录 `run-result.json` 给出五个回环端口和本次全部报告的绝对路径、mtimeUtc、sizeBytes。不要猜旧固定目录或把早期失败当完整结果；进入运行时前失败可能只分配JWKS端口。所有阶段错误只输出stage/name；正常运行仍完整等待真实122秒空房TTL，串行组合flags可避免重复启动运行时。持久目录也绑定本次PID，只按本次记录核查和回收。
+
+S054的独立RTC与共享Mesh观察器复用 `transfer-rtc-frame-metadata.mjs`，严格以label+protocol区分文字/文件/其它通道；只解析字符串，文件binary保留大小和方向，故障/文字预算按文字业务过滤。两种初始化脚本各把元数据函数与observer放在同一脚本中，避免依赖独立init script的执行顺序；文字/文件各唯一、可靠有序及权威targetWasMember断言保留。`verify:transfer-rtc-observers` 为确定性API形状夹具，检查跨通道误注入、binary/view/Blob、错误protocol及安全元数据；`verify:transfer-launcher-evidence` 给所有CLI模式明确注入早期断言失败，检查安全失败、PID路径和准确mtime，不冒称实际五端口/产品运行。
+
+实际 `--rtc` 和 `--mesh` 另用生产文件编码器在已建立的产品原生文件DC双向发送过期cancel与无当前transfer的binary/view/Blob，核对可信接收、精确大小、文字计数/消息行不变及健康通道，然后继续原真实文字ACK回归。此为明确注入的原生观察专项，没有发起产品文件offer或保存；完整产品接入/附件成功语义由S055、原生授权落盘由S047继续。
+
 依赖已安装时跳过 npm ci。网关脚本启动回环随机端口的 JWKS、`wrangler dev` 独立 Worker、`wrangler pages dev dist`，通过 `--do TRANSFER_ROOM=TransferRoom@<隔离worker名>` 连接真实 workerd。结束关闭全部临时服务和 socket；报告与日志在 `output/s017-gateway/`。此测试无需云登录，不能证明云端 Access 或云 WS101 已通过。
 
-`verify:transfer-rtc-ui`（`--rtc-ui`）将真实六人综合UI与替换新人主动广播报告保存到 `output/s037-rtc-ui/`。本人行显示“本机”，其他成员按实际通道状态显示；聊天网格使用可收缩列，避免320宽输入区撑出视口。检查菜单/昵称编辑/焦点/滚动、390和320宽两主题、合法长昵称逐端结果及新人五收五ACK；模拟visualViewport与真实原生流量分列，ACK gate只暂缓实际send。失败报告仅stage/name及资源/帧元数据，截图为合成测试内容；不代表真机键盘、文件或云接入。
+`verify:transfer-rtc-ui`（`--rtc-ui`）将真实六人综合UI与替换新人主动广播报告保存到 `output/transfer-rooms/run-<PID>/`。本人行显示“本机”，其他成员按实际通道状态显示；聊天网格使用可收缩列，避免320宽输入区撑出视口。检查菜单/昵称编辑/焦点/滚动、390和320宽两主题、合法长昵称逐端结果及新人五收五ACK；模拟visualViewport与真实原生流量分列，ACK gate只暂缓实际send。失败报告仅stage/name及资源/帧元数据，截图为合成测试内容；不代表真机键盘、文件或云接入。
 
-`verify:transfer-rtc-lifecycle`（房间 launcher 的 `--rtc-lifecycle`）在 `output/s036-rtc-lifecycle/` 保存六人生命周期报告：首次协商原生结果的定向方法 gate、真实签名 JWT 到期、实际 Astro 软导航/reload、明确标注的合成 pagehide/pageshow、幸存对象保持与末人退出旧码失效。gate 不替代原生 API，释放后等待实际 settle；SDP 仅内存，报告区分 native 流量与合成事件；合成场景先等当前文档的真实 pageshow，避免混入 reload 尚未结束的系统事件。reload 记录真实 pagehide 时旧 realm 的 PC 关闭及 DC 关闭发起状态，并另查幸存端关闭；不声称真实 bfcache/真机前后台。S032 已拆为 S036 生命周期和 S037 综合 UI/完整合计验收；后者完成前不细化文件步骤。
+`verify:transfer-rtc-lifecycle`（房间 launcher 的 `--rtc-lifecycle`）在 `output/transfer-rooms/run-<PID>/` 保存六人生命周期报告：首次协商原生结果的定向方法 gate、真实签名 JWT 到期、实际 Astro 软导航/reload、明确标注的合成 pagehide/pageshow、幸存对象保持与末人退出旧码失效。gate 不替代原生 API，释放后等待实际 settle；SDP 仅内存，报告区分 native 流量与合成事件；合成场景先等当前文档的真实 pageshow，避免混入 reload 尚未结束的系统事件。reload 记录真实 pagehide 时旧 realm 的 PC 关闭及 DC 关闭发起状态，并另查幸存端关闭；不声称真实 bfcache/真机前后台。S032 已拆为 S036 生命周期和 S037 综合 UI/完整合计验收；后者完成前不细化文件步骤。
 
 构建先保留静态 Astro/Pagefind 产物，再生成仅含 API 父/子路径的 `_routes.json`。`functions/` 为根源码，不放入 public，不引入 Astro adapter。Wrangler 单独编译 Functions；DO 的 SQLite migration 仅是待部署声明，本地运行或 dry-run 不代表云端 namespace 已创建。
 
@@ -141,14 +149,14 @@ verify:transfer-room-browser保留原11组产品检查，增加六个独立Brows
 
 `verify:transfer-rtc-mesh`复用真实RS256/JWKS→Pages→独立DO，在六个独立BrowserContext分别完成顺序入房、五人并发加入两种场景；核对每端五条活PC、各一文字/文件DC、十五对连接、UUID唯一offer/answer角色。每场景六个来源轮流及并发发送，原文/权威messageId/来源内顺序与每目标ACK均核对；另验证同名改名、满员拒绝、成员替换后的无历史和幸存连接对象保持、跨房隔离及退出清理。
 
-独立观察器在测试Context临时包装native API，以权威信令关联remoteMemberId→PC→DC，调用原生方法，不伪造连通/ACK。SDP仅内存匹配，报告只保留ID、序号、大小、时刻、角色和状态；失败不输出正文assert diff。输出为`output/s030-rtc-mesh/`，可用`npm run verify:transfer-rooms -- --mesh --rtc`联合运行原双端回归和房间检查；原`--rtc`入口保留。配额检查在全新运行时首次创建时执行并记录小于60秒的批次耗时，以保证六次成功/一次限流的同窗口前提；不把跨固定窗的合法新配额误判为超发。
+独立观察器在测试Context临时包装native API，以权威信令关联remoteMemberId→PC→DC，调用原生方法，不伪造连通/ACK。SDP仅内存匹配，报告只保留ID、序号、大小、时刻、角色和状态；失败不输出正文assert diff。输出为`output/transfer-rooms/run-<PID>/`，可用`npm run verify:transfer-rooms -- --mesh --rtc`联合运行原双端回归和房间检查；原`--rtc`入口保留。配额检查在全新运行时首次创建时执行并记录小于60秒的批次耗时，以保证六次成功/一次限流的同窗口前提；不把跨固定窗的合法新配额误判为超发。
 
 S030是本地正常通信证据；S031已拆为S033逐目标注入故障、S034 ACK等待/身份及S035精确限额边界，S032负责六人复杂生命周期、综合交互和原S004/S029合计验收。云端Access/绑定/WS101、中继、真机跨网络与20GB、性能/soak仍由原步骤补齐。
 
 
 ## 六人逐目标故障验证（S033）
 
-`verify:transfer-rtc-faults`（或`verify:transfer-rooms -- --faults`）在独立的`output/s033-rtc-faults/`运行六人故障矩阵，可与`--mesh --rtc`共用实际受鉴权运行时。每场景先核对六个独立Context、十五对原生连接和三十端侧PC/DC，再按权威remoteMemberId定位当前活对象。共享观察器在`transfer-rtc-mesh-observer.mjs`，正常入口保持；非JSON与未知帧仅记录类型/大小，观察失败不替代原生方法的结果。发送尝试、故意丢ACK/抛错、实际native发送和API拒绝分别记录，不输出正文/SDP/ICE/凭据。
+`verify:transfer-rtc-faults`（或`verify:transfer-rooms -- --faults`）在独立的`output/transfer-rooms/run-<PID>/`运行六人故障矩阵，可与`--mesh --rtc`共用实际受鉴权运行时。每场景先核对六个独立Context、十五对原生连接和三十端侧PC/DC，再按权威remoteMemberId定位当前活对象。共享观察器在`transfer-rtc-mesh-observer.mjs`，正常入口保持；非JSON与未知帧仅记录类型/大小，观察失败不替代原生方法的结果。发送尝试、故意丢ACK/抛错、实际native发送和API拒绝分别记录，不输出正文/SDP/ICE/凭据。
 
 覆盖首次协商的形状合法坏SDP（去除ICE必需属性，经真实服务转发后由native拒绝）、形状合法但native拒绝的ICE、关闭一个DC、定向背压/协商尺寸getter、定向send异常及ACK丢失；另用非JSON/未知帧检查观察器不会替产品制造异常。坏SDP通过旧目标退出和新ID补位进入首次协商；其它破坏场景各自重建六人，不假定failed同ID自动恢复。
 
@@ -156,7 +164,7 @@ S030是本地正常通信证据；S031已拆为S033逐目标注入故障、S034 
 
 ## ACK身份与待确认验证（S034）
 
-`verify:transfer-rtc-acks`（或`verify:transfer-rooms -- --acks`）输出到`output/s034-rtc-acks/`，复用真实验签、Pages→DO和原生RTC。三组场景各从六个独立Context与每端五个活连接开始；改名/同名/退出/同名新人、等待期间换人、十秒超时、不同peer或sequence的合成ACK与迟到ACK分别观察。合成native ACK和旧关闭通道的DOM事件明确标记，报告只保留ID、序号、字节、时刻和状态。
+`verify:transfer-rtc-acks`（或`verify:transfer-rooms -- --acks`）输出到`output/transfer-rooms/run-<PID>/`，复用真实验签、Pages→DO和原生RTC。三组场景各从六个独立Context与每端五个活连接开始；改名/同名/退出/同名新人、等待期间换人、十秒超时、不同peer或sequence的合成ACK与迟到ACK分别观察。合成native ACK和旧关闭通道的DOM事件明确标记，报告只保留ID、序号、字节、时刻和状态。
 
 已确认和等待中的旧消息都按原memberId刷新结果标签。控制器保存RTC提供的最新TextSend快照，名单变化先由RTC结算离开目标，再局部刷新结果；离开目标沿用ID末8位回退，同名新人不能继承旧目标。消息节点、草稿、附件、焦点和滚动在名单变化时保持，快照随房间视图结束清理。ACK绑定peer.id/sequence、十秒结算和保护参数均未改。
 
@@ -164,6 +172,6 @@ S030是本地正常通信证据；S031已拆为S033逐目标注入故障、S034 
 
 ## 精确保护边界验证（S035）
 
-`verify:transfer-rtc-limits`（或 `verify:transfer-rooms -- --limits`）使用独立 `output/s035-rtc-limits/`。每个原生场景从六个独立Context、三十端侧活PC/DC开始，覆盖8KiB原文、JSON转义、逐目标协商尺寸/发送缓冲，以及52KiB单帧、每peer秒窗128帧/256KiB。getter注入只证明guard及其后的native发送；对抗帧通过实际DC发送，以可信原生事件和实际接收时刻检查精确窗口，不伪造连通或ACK。正常8KiB原文的最坏JSON转义仍低于52KiB，正常发送wire超限分支据此记录不可达，不以原文超限冒充。
+`verify:transfer-rtc-limits`（或 `verify:transfer-rooms -- --limits`）使用独立 `output/transfer-rooms/run-<PID>/`。每个原生场景从六个独立Context、三十端侧活PC/DC开始，覆盖8KiB原文、JSON转义、逐目标协商尺寸/发送缓冲，以及52KiB单帧、每peer秒窗128帧/256KiB。getter注入只证明guard及其后的native发送；对抗帧通过实际DC发送，以可信原生事件和实际接收时刻检查精确窗口，不伪造连通或ACK。正常8KiB原文的最坏JSON转义仍低于52KiB，正常发送wire超限分支据此记录不可达，不以原文超限冒充。
 
 早到ICE缓存与含在途项的处理队列分别验证64允许/65拒绝：stripTypeScriptTypes直接导入当前生产模块，在独立Context保留原生PC，仅为处理队列悬停已完成native setRemoteDescription的方法Promise。逐项排空后缓存64个真实候选的重复输入，随后合法SDP须令64次native addIceCandidate成功；它不表示64个不同网络地址。夹具不经服务，服务预算保持开启，不能把夹具结论称作真实WS突发验收。报告只保留ID、序号、字节、时刻与状态，资源在Context销毁前检查closed；S032生命周期和原合计验收仍单独执行。

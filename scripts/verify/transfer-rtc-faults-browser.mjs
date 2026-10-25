@@ -3,7 +3,7 @@ import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
-import { observeMesh } from './transfer-rtc-mesh-observer.mjs';
+import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 // Faults exist only in isolated test contexts. Production has no test hook.
 export async function verifyRtcFaultsBrowser({ base, signed, out }) {
@@ -22,7 +22,7 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context); context.setDefaultTimeout(25000);
-    await context.addInitScript(observeMesh);
+    await context.addInitScript({ content: meshObserverScript });
     const page = await context.newPage(); scenario.pages.push({ page, alias });
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
@@ -139,7 +139,7 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
   }
   async function nativeCount(page, messageId, remoteId, type, direction) {
     return page.evaluate(({ number, remoteId, type, direction }) => window.__mesh.frames.filter((frame) =>
-      frame.sequence === number && frame.remoteMemberId === remoteId && frame.type === type && frame.direction === direction).length,
+      frame.sequence === number && frame.remoteMemberId === remoteId && frame.channelKind === 'text' && frame.type === type && frame.direction === direction).length,
     { number: Number(messageId.split(':')[1]), remoteId, type, direction });
   }
   async function confirmDirections(source, recipients, id) {
@@ -247,14 +247,14 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
       if (kind === 'all-unavailable') {
         await check('all-unavailable: no native send or fake local success; exact draft and attachment survive; restored explicit send reaches five', async () => {
           const before = await Promise.all(group.map((page) => page.locator('[data-message-id]').count()));
-          const sentBefore = await source.evaluate(() => window.__mesh.frames.filter(({ direction }) => direction === 'sent').length);
+          const sentBefore = await source.evaluate(() => window.__mesh.frames.filter(({ direction, channelKind }) => channelKind === 'text' && direction === 'sent').length);
           const draft = '  exact draft 🌏\nconst code = 1;  ';
           const input = source.getByLabel('输入消息'); await input.fill(draft); await input.press('Enter');
           assert.equal(await input.inputValue(), draft);
           assert.match(await source.locator('[data-compose-notice]').textContent(), /暂时无法发送/);
           assert.match(await source.locator('[data-pending-files]').textContent(), /unsent.txt/);
           assert.deepEqual(await Promise.all(group.map((page) => page.locator('[data-message-id]').count())), before);
-          assert.equal(await source.evaluate(() => window.__mesh.frames.filter(({ direction }) => direction === 'sent').length), sentBefore);
+          assert.equal(await source.evaluate(() => window.__mesh.frames.filter(({ direction, channelKind }) => channelKind === 'text' && direction === 'sent').length), sentBefore);
           scenario.completeFailure = { draftRetained: true, attachmentRetained: true, addedLocalMessages: 0, nativeSends: 0 };
           await source.evaluate(() => { for (const { pc } of window.__mesh.pairs) delete pc.sctp.maxMessageSize; });
           const id = await broadcast(source, group.slice(1), draft, { '已确认接收': 5 });

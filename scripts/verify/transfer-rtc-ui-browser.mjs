@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { observeMesh } from './transfer-rtc-mesh-observer.mjs';
+import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
 // Actual service/native RTC and product UI. Only one ACK's native send is
@@ -21,7 +21,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: keyboard ? 390 : 1440, height: keyboard ? 844 : 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context); context.setDefaultTimeout(20000);
-    await context.addInitScript(observeMesh);
+    await context.addInitScript({ content: meshObserverScript });
     if (keyboard) await context.addInitScript(() => {
       const viewport = new EventTarget(); Object.assign(viewport, { height: 844, offsetTop: 0, scale: 1 });
       Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport }); window.__testViewport = viewport;
@@ -193,7 +193,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
       await exit(victim); await closed(victim); await Promise.all(survivors.map((p) => count(p, 5))); await retained(watcher);
       newcomer = await pageFor('ui-newcomer'); await join(newcomer, code); group = [...survivors, newcomer]; await mesh(group);
       await retained(watcher); assert.notEqual(await selfId(newcomer), victimId); assert.equal(await newcomer.locator('[data-message-id]').count(), 0);
-      assert.equal(await newcomer.evaluate(() => window.__mesh.frames.filter((f) => f.type === 'text').length), 0);
+      assert.equal(await newcomer.evaluate(() => window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text').length), 0);
       for (const p of survivors) assert.equal(await p.evaluate(() => window.__mesh.healthy.length === 4 && window.__mesh.healthy.every(({ pair, pc, dc }) =>
         pair.pc === pc && pair.textChannel === dc && pc.connectionState === 'connected' && dc.readyState === 'open')), true);
       await watcher.getByLabel('我的昵称', { exact: true }).press('Escape'); await watcher.getByRole('button', { name: '关闭成员', exact: true }).click();
@@ -284,7 +284,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
           for (const [page, remoteId, own] of [[sourcePage, targetId, true], [targetPage, item.sourceId, false]]) {
             const frames = await page.evaluate(() => window.__mesh.frames);
             for (const type of ['text', 'text-ack']) assert.equal(frames.filter((f) => f.remoteMemberId === remoteId && f.sequence === sequence
-              && f.type === type && f.direction === ((type === 'text') === own ? 'sent' : 'received')).length, 1);
+              && f.channelKind === 'text' && f.type === type && f.direction === ((type === 'text') === own ? 'sent' : 'received')).length, 1);
           }
         }
       }
@@ -293,12 +293,12 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
       for (const row of newcomerRows) assert.equal(row.text, expected.get(newcomer).get(row.id));
       for (const { page } of pages) {
         const id = await selfId(page);
-        const received = await page.evaluate(() => window.__mesh.frames.filter((f) => f.type === 'text' && f.direction === 'received').map((f) => `${f.remoteMemberId}:${f.sequence}`));
+        const received = await page.evaluate(() => window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'received').map((f) => `${f.remoteMemberId}:${f.sequence}`));
         assert.deepEqual(received.sort(), [...expected.get(page).keys()].filter((messageId) => !messageId.startsWith(`${id}:`)).sort());
       }
       report.exactReceivedSets = true;
       for (const { page } of pages) assert.equal(await page.evaluate(() => {
-        const sent = window.__mesh.frames.filter((f) => f.type === 'text' && f.direction === 'sent');
+        const sent = window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent');
         return sent.length === new Set(sent.map((f) => `${f.remoteMemberId}:${f.sequence}`)).size;
       }), true);
     });

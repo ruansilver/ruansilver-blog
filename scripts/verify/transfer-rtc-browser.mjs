@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
+import { rtcObserverScript } from './transfer-rtc-observer.mjs';
+import { verifyFileChannelObservation } from './transfer-rtc-file-observation.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
 // All happy-path traffic uses the actual product and native browser RTC. The
@@ -12,50 +14,15 @@ export async function verifyRtcBrowser({ base, signed, out }) {
   const contexts = [], pages = [], errors = [], signals = [];
   const report = { browser: browser.version(), checks: [], screenshots: [],
     boundary: 'Local real signed JWT/JWKS -> Pages -> independent DO; native direct RTC in independent BrowserContexts. Three-member partial-failure probe is not the complete six-member S029 matrix. No cloud/TURN/physical-device claim.' };
-  async function check(name, work) { await work(); report.checks.push(name); console.log(`PASS RTC: ${name}`); }
+  let stage;
+  async function check(name, work) { stage = name; await work(); report.checks.push(name); console.log(`PASS RTC: ${name}`); }
   async function pageFor(sub, lifetimeSeconds = 900) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + lifetimeSeconds }) } });
     contexts.push(context); context.setDefaultTimeout(20000);
-    await context.addInitScript(() => {
-      const observed = window.__rtc = { pcs: [], channels: [], sockets: [], frames: [], states: [], dropAcks: false, throwText: false, holdRemote: false, releases: [], remoteStarted: 0, remoteSettled: 0, wsSends: 0 };
-      function channel(channel) {
-        observed.channels.push(channel);
-        const send = channel.send.bind(channel);
-        channel.__nativeSend = send;
-        channel.send = (data) => {
-          const frame = JSON.parse(data);
-          observed.frames.push({ type: frame.type, sequence: frame.sequence, bytes: new TextEncoder().encode(data).byteLength, atMs: Date.now(),
-            outcome: observed.dropAcks && frame.type === 'text-ack' ? 'injected-drop' : observed.throwText && frame.type === 'text' ? 'injected-throw' : 'native-send' });
-          if (observed.dropAcks && frame.type === 'text-ack') return;
-          if (observed.throwText && frame.type === 'text') throw new DOMException('Injected send failure', 'OperationError');
-          send(data);
-        };
-      }
-      const NativePC = window.RTCPeerConnection;
-      window.RTCPeerConnection = class extends NativePC {
-        constructor(...args) {
-          super(...args); observed.pcs.push(this);
-          this.addEventListener('datachannel', (event) => channel(event.channel));
-          this.addEventListener('connectionstatechange', () => observed.states.push({ state: this.connectionState, atMs: Date.now() }));
-        }
-        createDataChannel(...args) { const result = super.createDataChannel(...args); channel(result); return result; }
-        async setRemoteDescription(...args) {
-          observed.remoteStarted++;
-          try {
-            if (observed.holdRemote) await new Promise((resolve) => observed.releases.push(resolve));
-            return await super.setRemoteDescription(...args);
-          } finally { observed.remoteSettled++; }
-        }
-      };
-      const NativeWS = window.WebSocket;
-      window.WebSocket = class extends NativeWS {
-        constructor(...args) { super(...args); observed.sockets.push(this); }
-        send(data) { observed.wsSends++; return super.send(data); }
-      };
-    });
+    await context.addInitScript({ content: rtcObserverScript });
     const page = await context.newPage(); pages.push(page);
-    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('pageerror', (error) => errors.push(error.name));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
       const frame = JSON.parse(payload);
       if (frame.type === 'rtc-signal') {
@@ -110,6 +77,9 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       }
       assert.equal(await a.getByLabel('输入消息').inputValue(), '  原文草稿 🌏\ncode();  ');
       assert.match(await a.locator('[data-pending-files]').textContent(), /unsent.txt/);
+    });
+    await check('native file control and binary observation preserve the text channel', async () => {
+      report.fileObservation = await verifyFileChannelObservation(a, b, 'rtc');
     });
     await check('bidirectional exact Unicode/multiline/code/URL/literal HTML; receiver ACK is distinct from send', async () => {
       await a.getByLabel('输入消息').press('Enter'); await messageCount(b, 1);
@@ -336,7 +306,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
     report.traffic = await Promise.all([a, b, c].map((page) => page.evaluate(() => ({ frames: window.__rtc.frames, states: window.__rtc.states }))));
     report.passed = true;
     return report;
-  } catch (error) { report.passed = false; report.failure = { message: error.message, stack: error.stack }; throw error; }
+  } catch (error) { report.passed = false; report.failure = { stage, name: error.name }; throw new Error(`RTC verification failed (${error.name}); see metadata report`); }
   finally {
     await Promise.all(contexts.map((context) => context.close())); await browser.close();
     await writeFile(path.join(out, 'rtc-browser-report.json'), JSON.stringify(report, null, 2));

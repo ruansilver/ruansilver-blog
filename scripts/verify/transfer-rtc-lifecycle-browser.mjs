@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { observeMesh } from './transfer-rtc-mesh-observer.mjs';
+import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
 // Extra observation belongs only to this suite. Native results and SDP remain
@@ -73,7 +73,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: expiresAtMs / 1000 }) } });
     contexts.push(context); context.setDefaultTimeout(25000);
-    await context.addInitScript(observeMesh); await context.addInitScript(observeLifecycle);
+    await context.addInitScript({ content: meshObserverScript }); await context.addInitScript(observeLifecycle);
     const page = await context.newPage(), entry = { page, alias, expiresAtMs, unloads: [] };
     scenario.pages.push(entry);
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
@@ -168,7 +168,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         [target, sourceId, 'text-ack', 'sent'], [source, targetId, 'text-ack', 'received']]) {
         assert.equal(await page.evaluate(({ remoteMemberId, type, direction, sequence }) => window.__mesh.frames
           .filter((frame, index) => !window.__life.syntheticFrameIndexes.includes(index) && frame.remoteMemberId === remoteMemberId
-            && frame.type === type && frame.direction === direction && frame.sequence === sequence).length,
+            && frame.channelKind === 'text' && frame.type === type && frame.direction === direction && frame.sequence === sequence).length,
         { remoteMemberId, type, direction, sequence }), 1);
       }
       scenario.broadcasts.push({ sourceId, targetId, messageId: id, sequence, originalBytes: Buffer.byteLength(text), confirmed: true });

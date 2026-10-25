@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { observeMesh } from './transfer-rtc-mesh-observer.mjs';
+import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
 // Real service/native RTC; ACK loss and synthetic late ACKs are test-only.
@@ -23,7 +23,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context); context.setDefaultTimeout(20000);
-    await context.addInitScript(observeMesh);
+    await context.addInitScript({ content: meshObserverScript });
     const page = await context.newPage(); scenario.pages.push({ page, alias });
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
@@ -80,7 +80,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
   }
   async function ack(page, remoteId, number) {
     const receiver = pagesById.get(remoteId), senderId = await selfId(page);
-    const before = await receiver.evaluate(({ senderId, number }) => window.__mesh.frames.filter((f) => f.type === 'text-ack'
+    const before = await receiver.evaluate(({ senderId, number }) => window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text-ack'
       && f.direction === 'received' && f.remoteMemberId === senderId && f.sequence === number).length, { senderId, number });
     await page.evaluate(({ remoteId, number }) => {
       const state = window.__mesh, pairs = state.pairs.filter(({ remoteMemberId, pc, channels }) => remoteMemberId === remoteId
@@ -92,7 +92,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         state.frames.at(-1).injected = true; state.attempts.at(-1).injected = true;
       } finally { state.faults[remoteId] = saved; }
     }, { remoteId, number });
-    await receiver.waitForFunction(({ senderId, number, before }) => window.__mesh.frames.filter((f) => f.type === 'text-ack'
+    await receiver.waitForFunction(({ senderId, number, before }) => window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text-ack'
       && f.direction === 'received' && f.remoteMemberId === senderId && f.sequence === number).length > before, { senderId, number, before });
   }
   async function delivery(page, id, statuses) {
@@ -167,7 +167,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
   async function finish(group) {
     await check(`${scenario.kind}: each native text is sent once per target and sequence`, async () => {
       for (const { page } of scenario.pages) assert.equal(await page.evaluate(() => {
-        const sent = window.__mesh.frames.filter((f) => f.type === 'text' && f.direction === 'sent' && !f.injected);
+        const sent = window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent' && !f.injected);
         return sent.length === new Set(sent.map((f) => `${f.remoteMemberId}:${f.sequence}`)).size;
       }), true);
     });
@@ -212,7 +212,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
             .map((pair) => ({ pair, pc: pair.pc, dc: pair.textChannel }));
         }, survivorIds)));
         await target(source, pending, victimId, '等待确认');
-        const sentAtMs = await source.evaluate((n) => window.__mesh.frames.find((f) => f.direction === 'sent' && f.type === 'text' && f.sequence === n).atMs, sequence(pending));
+        const sentAtMs = await source.evaluate((n) => window.__mesh.frames.find((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text' && f.sequence === n).atMs, sequence(pending));
         const exitAtMs = Date.now(); assert.ok(exitAtMs - sentAtMs < 10000);
         await exit(victim); await closed(victim); await Promise.all(survivors.map((p) => count(p, 5)));
         await delivery(source, pending, { '已确认接收': 4, '未确认接收': 1 });
@@ -263,7 +263,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         await target(source, id, victimId, '等待确认');
         await delivery(source, id, { '已确认接收': 4, '未确认接收': 1 });
         const timeoutAtMs = Date.now();
-        const sentAtMs = await source.evaluate((number) => window.__mesh.frames.find((f) => f.type === 'text' && f.direction === 'sent' && f.sequence === number).atMs, sequence(id));
+        const sentAtMs = await source.evaluate((number) => window.__mesh.frames.find((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent' && f.sequence === number).atMs, sequence(id));
         assert.ok(timeoutAtMs - sentAtMs >= 10000); assert.ok(timeoutAtMs - sentAtMs < 16000);
         scenario.timeout = { messageId: id, sentAtMs, timeoutAtMs };
       });
@@ -309,7 +309,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         for (const item of burst) await delivery(source, item.messageId, { '已确认接收': 4, '等待确认': 1 });
       });
       await check('33rd is busy with exact draft/attachment retained and zero native sends to all five', async () => {
-        const before = await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.type === 'text').length);
+        const before = await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text').length);
         const draft = '  busy draft\n🌏  '; await source.getByLabel('输入消息').fill(draft); await source.getByLabel('输入消息').press('Enter');
         scenario.capacity.busyAtMs = Date.now();
         assert.ok(scenario.capacity.busyAtMs - scenario.capacity.firstSubmitAtMs < 10000);
@@ -317,10 +317,10 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         assert.equal(await source.locator('[data-compose-notice]').textContent(), '等待中的消息较多，请稍后重试');
         assert.equal(await source.locator('[data-message-id].is-own').count(), 32);
         assert.equal(await source.locator('[data-pending-files] li').count(), 1);
-        assert.equal(await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.type === 'text').length), before);
+        assert.equal(await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text').length), before);
         for (const page of group.slice(1)) {
           await page.waitForFunction(() => document.querySelectorAll('[data-message-id]').length === 32);
-          assert.equal(await page.evaluate((sourceId) => window.__mesh.frames.filter((f) => f.remoteMemberId === sourceId && f.type === 'text' && f.direction === 'received').length, sourceId), 32);
+          assert.equal(await page.evaluate((sourceId) => window.__mesh.frames.filter((f) => f.remoteMemberId === sourceId && f.channelKind === 'text' && f.type === 'text' && f.direction === 'received').length, sourceId), 32);
         }
         scenario.capacity.nativeSendCountAtBusy = before; assert.equal(before, 160);
       });
@@ -335,7 +335,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
           .every((r) => r.textContent.split('；').every((p) => p.endsWith('：已确认接收'))));
         scenario.capacity.allConfirmedAtMs = Date.now(); assert.ok(scenario.capacity.allConfirmedAtMs - scenario.capacity.firstSubmitAtMs < 10000);
         for (const page of group.slice(1)) assert.equal(await page.locator('[data-message-id]').count(), 33);
-        const frames = await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.type === 'text'));
+        const frames = await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text'));
         assert.equal(frames.length, 165);
         for (let n = 1; n <= 33; n++) assert.equal(new Set(frames.filter((f) => f.sequence === n).map((f) => f.remoteMemberId)).size, 5);
       });

@@ -14,7 +14,9 @@ export async function verifyRoomBrowser({ base, signed, out }) {
   const report = { browser: browser.version(), checks: [], screenshots: [], boundary: 'Local real Pages/DO and independent BrowserContexts, including six-member membership. RTC semantics updated; complete six-member text matrix belongs to S029. No cloud/physical-device acceptance.' };
   const errors = [];
   const sentFrames = [];
+  let stage;
   async function check(name, run) {
+    stage = name;
     await run(); report.checks.push(name); console.log(`PASS browser: ${name}`);
   }
   async function pageFor(sub, token) {
@@ -238,7 +240,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     report.passed = true;
     return report;
   } catch (error) {
-    report.passed = false; report.failure = { message: error.message, stack: error.stack }; throw error;
+    report.passed = false; report.failure = { stage, name: error.name }; throw new Error(`Room browser verification failed (${error.name}); see metadata report`);
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
     await browser.close();

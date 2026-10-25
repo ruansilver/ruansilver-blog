@@ -1,3 +1,5 @@
+import { rtcFrameMetadata } from './transfer-rtc-frame-metadata.mjs';
+
 // Installed only in isolated test contexts. SDP is used for identity matching
 // in memory; snapshots contain no SDP, candidate, token, address or text.
 export function observeMesh() {
@@ -8,12 +10,6 @@ export function observeMesh() {
     && channels.every((dc) => dc.readyState === 'open' && dc.ordered && dc.maxRetransmits === null && dc.maxPacketLifeTime === null);
   const descriptions = new Map();
   const parse = (data) => { try { return JSON.parse(data); } catch { return null; } };
-  const bytes = (data) => typeof data === 'string' ? new TextEncoder().encode(data).byteLength : data.byteLength ?? data.size;
-  function metadata(data) {
-    const frame = parse(data);
-    return { type: ['text', 'text-ack'].includes(frame?.type) ? frame.type : frame ? 'unknown' : 'non-json',
-      sequence: Number.isSafeInteger(frame?.sequence) ? frame.sequence : null, bytes: bytes(data), atMs: Date.now() };
-  }
   function bind(pair, id) {
     if (pair.remoteMemberId && pair.remoteMemberId !== id) { state.errors.push({ type: 'ambiguous-peer' }); return; }
     pair.remoteMemberId = id;
@@ -35,19 +31,19 @@ export function observeMesh() {
     pair.createdChannels += Number(created);
     const send = dc.send.bind(dc);
     dc.send = (data) => {
-      const frame = { ...metadata(data), channelLabel: dc.label, channelProtocol: dc.protocol }, fault = state.faults[pair.remoteMemberId];
+      const frame = rtcFrameMetadata(dc, data), fault = state.faults[pair.remoteMemberId];
       const attempt = { ...frame, remoteMemberId: pair.remoteMemberId };
       state.attempts.push(attempt);
-      if (fault?.dropAcks && frame.type === 'text-ack') { attempt.outcome = 'injected-drop'; return; }
-      if (fault?.throwText && frame.type === 'text') {
+      if (frame.channelKind === 'text' && fault?.dropAcks && frame.type === 'text-ack') { attempt.outcome = 'injected-drop'; return; }
+      if (frame.channelKind === 'text' && fault?.throwText && frame.type === 'text') {
         attempt.outcome = 'injected-throw'; throw new DOMException('Injected send failure', 'OperationError');
       }
       try { send(data); } catch (error) { attempt.outcome = 'native-error'; throw error; }
       attempt.outcome = 'native-send';
       state.frames.push({ ...frame, direction: 'sent', remoteMemberId: pair.remoteMemberId });
     };
-    dc.addEventListener('message', ({ data }) => {
-      state.frames.push({ ...metadata(data), channelLabel: dc.label, channelProtocol: dc.protocol, direction: 'received', remoteMemberId: pair.remoteMemberId });
+    dc.addEventListener('message', ({ data, isTrusted }) => {
+      state.frames.push({ ...rtcFrameMetadata(dc, data), direction: 'received', remoteMemberId: pair.remoteMemberId, trusted: isTrusted });
     });
   }
   const NativePC = window.RTCPeerConnection;
@@ -112,3 +108,5 @@ export function observeMesh() {
     }
   };
 }
+
+export const meshObserverScript = `${rtcFrameMetadata}\n(${observeMesh})();`;
