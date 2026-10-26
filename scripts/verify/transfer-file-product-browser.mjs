@@ -12,7 +12,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   const contexts = [], pages = [], errors = [], handles = new Map();
   const expectedHostFallback = new Set();
-  const report = { checks: [], samples: [], faults: [], lateClose: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
+  const report = { checks: [], samples: [], faults: [], lateClose: [], lateSaveOpen: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
   let stage = 'setup', sinkSequence = 0;
   const check = async (name, work) => { stage = name; await work(); report.checks.push(name); console.log(`PASS FILE PRODUCT: ${name}`); };
   const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -43,6 +43,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     await page.exposeFunction('__productSinkSize', async (id) => (await stat(handles.get(id).filePath)).size);
     await context.addInitScript(() => {
       window.__productSave = { calls: [], receiveClick: false, clickedTransferId: null, fileFrames: [], reads: [], selectedCount: 0,
+        holdSaveOperations: {}, saveOperationReleases: {}, rtcEvents: [],
         holdWrites: false, writeStarted: 0, writeSettled: 0, writeReleases: [], holdCloses: {}, closeReleases: {}, faults: {}, readFaults: {}, diagnostics: [], unexpectedDiagnostics: 0, unhandled: [] };
       const observed = window.__productSave, selected = new WeakMap();
       const consoleError = console.error;
@@ -100,6 +101,8 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           offsetBytes: Number(view.getBigUint64(20)), payloadBytes: data.byteLength - 28 };
       };
       const observeFileChannel = (channel) => {
+        for (const type of ['open', 'close', 'error']) channel.addEventListener(type, (event) => observed.rtcEvents.push({
+          kind: 'channel', label: channel.label, type, trusted: event.isTrusted, readyState: channel.readyState, atMs: Date.now() }));
         if (channel.label !== 'transfer-file-v1' || channel.protocol !== 'transfer-file-v1') return;
         const send = channel.send.bind(channel);
         channel.send = (data) => {
@@ -117,7 +120,12 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       };
       const ObservedPC = window.RTCPeerConnection;
       window.RTCPeerConnection = class extends ObservedPC {
-        constructor(...args) { super(...args); this.addEventListener('datachannel', ({ channel }) => observeFileChannel(channel)); }
+        constructor(...args) {
+          super(...args);
+          for (const type of ['connectionstatechange', 'iceconnectionstatechange']) this.addEventListener(type, (event) => observed.rtcEvents.push({
+            kind: 'pc', type, trusted: event.isTrusted, connectionState: this.connectionState, iceConnectionState: this.iceConnectionState, atMs: Date.now() }));
+          this.addEventListener('datachannel', ({ channel }) => observeFileChannel(channel));
+        }
         createDataChannel(...args) { const channel = super.createDataChannel(...args); observeFileChannel(channel); return channel; }
       };
       const addEventListener = EventTarget.prototype.addEventListener;
@@ -147,13 +155,15 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           counts.startedAtMs = Date.now();
           try {
             if (fault[stage]) throw new DOMException('private save diagnostic sentinel', fault[stage]);
-            return await work();
+            const value = await work(), key = `${transferId}:${stage}`;
+            if (observed.holdSaveOperations[key]) await new Promise((resolve) => { observed.saveOperationReleases[key] = resolve; });
+            return value;
           } catch (error) { counts.rejected++; throw error; }
           finally { counts.settled++; counts.settledAtMs = Date.now(); }
         };
-        await operation('picker', async () => {});
-        const id = call.sinkId = await window.__productSinkOpen();
-        return {
+        return operation('picker', async () => {
+          const id = call.sinkId = await window.__productSinkOpen();
+          return {
           createWritable: async () => operation('createWritable', async () => ({
             write: async (bytes) => operation('write', async () => {
               observed.writeStarted++;
@@ -169,7 +179,8 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
             abort: async () => operation('abort', () => window.__productSinkAbort(id)),
           })),
           getFile: async () => operation('getFile', async () => ({ size: await window.__productSinkSize(id) + (fault.sizeMismatch ? 1 : 0) })),
-        };
+          };
+        });
       };
     });
     await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
@@ -232,6 +243,117 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   }
   let a, b;
   try {
+    const nativeState = () => ({
+      pcs: window.__rtc.pcs.map((pc) => ({ connectionState: pc.connectionState, iceConnectionState: pc.iceConnectionState })),
+      channels: window.__rtc.channels.map((dc) => ({ label: dc.label, readyState: dc.readyState })),
+      events: window.__productSave.rtcEvents, atMs: Date.now(),
+    });
+    for (const heldStage of ['picker', 'createWritable']) for (const action of ['peer-exit', 'peer-pc-close', 'peer-reload', 'peer-close']) {
+      await check(`late save open: ${heldStage} / ${action}`, async () => {
+        const source = await pageFor(`late-open-source-${heldStage}-${action}`), target = await pageFor(`late-open-target-${heldStage}-${action}`);
+        await source.getByRole('button', { name: '创建房间', exact: true }).click();
+        await source.waitForSelector('#transfer-app[data-screen=chat]');
+        await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
+        await target.getByRole('button', { name: '加入', exact: true }).click();
+        await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+        const selectedId = await choose(source, Buffer.from([13, 27, 43]));
+        await send(source); await offered(target).waitFor();
+        const sourceId = await outgoing(source).getAttribute('data-message-id'), receiverId = await offered(target).getAttribute('data-message-id');
+        const transferId = await offered(target).getAttribute('data-transfer-id'), key = `${transferId}:${heldStage}`;
+        await target.evaluate((key) => { window.__productSave.holdSaveOperations[key] = true; }, key);
+        await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+        await target.waitForFunction(({ transferId, heldStage, key }) => {
+          const s = window.__productSave, call = s.calls.find((c) => c.transferId === transferId);
+          return call?.operations[heldStage]?.started === 1 && call.operations[heldStage].settled === 0 && Boolean(s.saveOperationReleases[key]);
+        }, { transferId, heldStage, key });
+        const before = await target.evaluate((id) => ({ call: window.__productSave.calls.find((c) => c.transferId === id),
+          memberId: window.__productSave.selfId, atMs: Date.now() }), transferId);
+        const original = await source.evaluate(() => ({ memberId: window.__productSave.selfId, reads: window.__productSave.reads,
+          selectedCount: window.__productSave.selectedCount }));
+        assert.equal(selectedId, 1); assert.equal(original.selectedCount, 1); assert.deepEqual(original.reads, []);
+        assert.ok(before.call.clickStack && before.call.active && before.call.warningVisible);
+        assert.ok(handles.get(before.call.sinkId).handle);
+        const nativeBefore = { source: await source.evaluate(nativeState), owner: await target.evaluate(nativeState) };
+        for (const state of Object.values(nativeBefore)) {
+          assert.equal(state.pcs.length, 1); assert.equal(state.pcs[0].connectionState, 'connected');
+          assert.equal(state.channels.length, 2); assert.ok(state.channels.every((dc) => dc.readyState === 'open'));
+        }
+        const triggerAtMs = await target.evaluate(() => Date.now());
+        let nativeClose;
+        if (action === 'peer-exit') await exit(source);
+        if (action === 'peer-reload') await source.reload({ waitUntil: 'domcontentloaded' });
+        if (action === 'peer-close') await source.close({ runBeforeUnload: true });
+        if (action === 'peer-pc-close') nativeClose = await source.evaluate(() => {
+          const pc = window.__rtc.pcs[0], before = pc.connectionState, invokedAtMs = Date.now(); pc.close();
+          return { before, after: pc.connectionState, invokedAtMs, returnedAtMs: Date.now() };
+        });
+        if (action !== 'peer-pc-close') await target.waitForFunction(() => document.querySelector('[data-member-count]')?.textContent === '1/6');
+        await target.waitForFunction((id) => ['failed', 'cancelled'].includes(document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase), receiverId);
+        await target.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
+          && window.__rtc.channels.every((dc) => dc.readyState === 'closed'));
+        const terminalPhase = await rowFor(target, receiverId).getAttribute('data-file-phase');
+        assert.equal(await target.locator('[data-member-count]').textContent(), action === 'peer-pc-close' ? '2/6' : '1/6');
+        const held = await target.evaluate(({ transferId, heldStage }) => window.__productSave.calls.find((c) => c.transferId === transferId).operations[heldStage], { transferId, heldStage });
+        assert.equal(held.started, 1); assert.equal(held.settled, 0);
+        const releaseAtMs = await target.evaluate((key) => {
+          const s = window.__productSave, releaseAtMs = Date.now(), release = s.saveOperationReleases[key];
+          delete s.saveOperationReleases[key]; delete s.holdSaveOperations[key]; release(); return releaseAtMs;
+        }, key);
+        await target.waitForFunction(({ transferId, receiverId }) => {
+          const s = window.__productSave, call = s.calls.find((c) => c.transferId === transferId);
+          const row = document.querySelector(`[data-message-id="${receiverId}"]`);
+          return Object.values(call.operations).every((op) => op.started === op.settled)
+            && s.diagnostics.length === 1 && !row?.querySelector('[data-file-hint]')?.textContent.includes('正在清理');
+        }, { transferId, receiverId });
+        const result = await target.evaluate(({ transferId, receiverId }) => {
+          const s = window.__productSave, row = document.querySelector(`[data-message-id="${receiverId}"]`);
+          return { call: s.calls.find((c) => c.transferId === transferId), callCount: s.calls.length,
+            rowCount: document.querySelectorAll(`[data-message-id="${receiverId}"]`).length, phase: row?.dataset.filePhase,
+            committedHint: Boolean(row?.querySelector('[data-file-hint]')?.textContent.includes('写入已提交')),
+            frames: s.fileFrames.filter((f) => f.transferId === transferId), heldCount: Object.keys(s.saveOperationReleases).length,
+            diagnostics: s.diagnostics, unhandled: s.unhandled, unexpectedDiagnostics: s.unexpectedDiagnostics, observedAtMs: Date.now() };
+        }, { transferId, receiverId });
+        const sourceAfter = ['peer-reload', 'peer-close'].includes(action) ? { oldRealmUnavailable: true } : await source.evaluate((id) => ({
+          frames: window.__productSave.fileFrames.filter((f) => f.transferId === id), reads: window.__productSave.reads,
+          diagnostics: window.__productSave.diagnostics, unhandled: window.__productSave.unhandled,
+          unexpectedDiagnostics: window.__productSave.unexpectedDiagnostics }), transferId);
+        const nativeAfter = { owner: await target.evaluate(nativeState), source: sourceAfter.oldRealmUnavailable
+          ? { oldRealmUnavailable: true } : await source.evaluate(nativeState) };
+        const sink = handles.get(result.call.sinkId), actual = await readFile(sink.filePath);
+        report.lateSaveOpen.push({ heldStage, action, selectedId, sourceId, receiverId, transferId, sourceMemberId: original.memberId,
+          receiverMemberId: before.memberId, sinkId: result.call.sinkId, before: before.call.operations, operations: result.call.operations,
+          triggerAtMs, releaseAtMs, observedAtMs: result.observedAtMs, terminalPhase, ...result,
+          nativeBefore, nativeAfter, nativeClose, sourceAfter, fixtureFallbackExpected: heldStage === 'picker',
+          closeCount: sink.closeCount, abortCount: sink.abortCount, hostHandleClosed: sink.handle === null, sizeBytes: actual.length, sha256: hash(actual) });
+        assert.equal(result.callCount, 1); assert.equal(result.rowCount, 1); assert.equal(result.phase, terminalPhase);
+        assert.equal(result.committedHint, false); assert.equal(result.heldCount, 0);
+        assert.deepEqual(result.diagnostics, [{ stage: 'receive-accept', name: 'AbortError' }]);
+        assert.equal(result.unexpectedDiagnostics, 0); assert.deepEqual(result.unhandled, []);
+        assert.equal(result.call.operations.picker.started, 1);
+        for (const op of Object.values(result.call.operations)) assert.ok(op.started === op.settled && !op.rejected);
+        assert.ok(before.call.operations[heldStage].startedAtMs <= triggerAtMs && triggerAtMs <= releaseAtMs
+          && releaseAtMs <= result.call.operations[heldStage].settledAtMs && result.call.operations[heldStage].settledAtMs <= result.observedAtMs);
+        assert.equal(result.call.operations.createWritable?.started ?? 0, heldStage === 'picker' ? 0 : 1);
+        assert.equal(result.call.operations.abort?.started ?? 0, heldStage === 'picker' ? 0 : 1);
+        for (const operation of ['write', 'close', 'getFile']) assert.equal(result.call.operations[operation]?.started ?? 0, 0);
+        assert.equal(sink.closeCount, 0); assert.equal(sink.abortCount, heldStage === 'picker' ? 0 : 1);
+        assert.equal(sink.handle === null, heldStage !== 'picker'); assert.equal(actual.length, 0);
+        assert.equal(result.frames.filter((f) => ['file-accept', 'file-binary', 'file-ack', 'file-end', 'file-saved'].includes(f.type)).length, 0);
+        if (!sourceAfter.oldRealmUnavailable) {
+          assert.deepEqual(sourceAfter.reads, []); assert.deepEqual(sourceAfter.diagnostics, []);
+          assert.equal(sourceAfter.unexpectedDiagnostics, 0); assert.deepEqual(sourceAfter.unhandled, []);
+          assert.equal(sourceAfter.frames.filter((f) => ['file-binary', 'file-ack', 'file-end', 'file-saved'].includes(f.type)).length, 0);
+        }
+        assert.ok(nativeAfter.owner.events.some((event) => event.kind === 'channel' && event.type === 'close' && event.trusted && event.atMs >= triggerAtMs));
+        assert.ok(nativeAfter.owner.events.every((event) => event.trusted));
+        if (nativeClose) { assert.equal(nativeClose.before, 'connected'); assert.equal(nativeClose.after, 'closed'); }
+        if (heldStage === 'picker') expectedHostFallback.add(result.call.sinkId);
+        // Whole-PC close keeps both members joined; release their room slots explicitly.
+        if (action === 'peer-pc-close') await exit(source);
+        await exit(target);
+        await Promise.all([source, target].map((page) => page.context().close()));
+      });
+    }
     for (const action of ['peer-exit', 'cancel-retained', 'cancel-closed', 'peer-reload', 'peer-close', 'file-channel-close']) {
       await check(`late close: ${action}`, async () => {
         const source = await pageFor(`late-close-source-${action}`), target = await pageFor(`late-close-target-${action}`);
