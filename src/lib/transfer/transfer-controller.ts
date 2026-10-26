@@ -151,12 +151,18 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const fileProgress = (written: number, size: number, saved: boolean) => saved ? 100 : size ? written / size * 100 : 0;
   const sourceMessageId = (sourceId: string) => `file-source:${sourceId}`;
   const incomingMessageId = (event: Pick<FileTransfer, 'memberId' | 'transferId'>) => `file-receive:${event.memberId}:${event.transferId}`;
+  function reportFileFailure(stage: string, errorName: string): void {
+    // Both fields are closed categories, never messages, filenames or payloads.
+    stage = ['source-read', 'source-transfer', 'receive-write', 'receive-verify', 'receive-close', 'receive-get-file',
+      'receive-size-check', 'receive-transfer', 'file-cleanup', 'receive-cleanup', 'dispatch-dispose', 'rtc-dispose',
+      'member-remove', 'source-close', 'source-cancel', 'receive-accept', 'receive-reject', 'receive-cancel', 'draft-remove'].includes(stage) ? stage : 'file-transfer';
+    const name = ['AbortError', 'NotSupportedError', 'InvalidStateError', 'DataError', 'NotAllowedError',
+      'QuotaExceededError', 'NotFoundError', 'SecurityError', 'AggregateError', 'TypeError', 'Error'].includes(errorName) ? errorName : 'Error';
+    console.error('Transfer file operation failed', { stage, name });
+  }
   function observeFileWork(stage: string, work: () => Promise<unknown>, failed?: (error: unknown) => void): void {
     const report = (error: unknown) => {
-      // Errors never log messages, filenames, payloads or credentials.
-      const name = error instanceof Error && ['AbortError', 'NotSupportedError', 'InvalidStateError', 'DataError',
-        'NotAllowedError', 'QuotaExceededError', 'NotFoundError', 'SecurityError', 'AggregateError', 'TypeError', 'Error'].includes(error.name) ? error.name : 'Error';
-      console.error('Transfer file operation failed', { stage, name });
+      reportFileFailure(stage, error instanceof Error ? error.name : 'Error');
       failed?.(error);
     };
     try { void work().then(undefined, report); } catch (error) { report(error); }
@@ -207,6 +213,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function receiveFile(event: FileTransfer): void {
     if (view.screen !== 'chat') return;
+    if (event.errorStage && event.errorName) reportFileFailure(event.errorStage, event.errorName);
     if (event.direction === 'send') { fileDispatch?.transfer(event); return; }
     const id = incomingMessageId(event);
     let message = view.messages.find((message) => message.id === id);
@@ -294,6 +301,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           file: (event) => { if (current()) receiveFile(event); },
           fileCleanupError: (event) => {
             if (!current() || view.screen !== 'chat') return;
+            reportFileFailure('file-cleanup', event.name);
             const message = view.messages.find((message) => message.id === incomingMessageId(event));
             if (message?.file) { message.file.cleanup = 'failed'; updateFileMessage(root, message); }
           },

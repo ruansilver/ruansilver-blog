@@ -6,9 +6,11 @@ export const FILE_BUFFER_BYTES_MAX = 64 * 1024;
 export const FILE_PROGRESS_TIMEOUT_MS = 120_000;
 export type FileTransferState = 'offered' | 'opening' | 'transferring' | 'waiting-saved' | 'saving'
   | 'saved' | 'rejected' | 'cancelled' | 'failed';
+type FileErrorStage = 'source-read' | 'source-transfer' | 'receive-write' | 'receive-verify'
+  | 'receive-close' | 'receive-get-file' | 'receive-size-check' | 'receive-transfer';
 export type FileTransfer = {
   memberId: string; transferId: string; direction: 'send' | 'receive'; state: FileTransferState;
-  name: string; sizeBytes: number; writtenBytes: number; committed: boolean; errorName?: string;
+  name: string; sizeBytes: number; writtenBytes: number; committed: boolean; errorName?: string; errorStage?: FileErrorStage;
 };
 export type FileSaveFactory = (offer: Readonly<FileOffer>, signal: AbortSignal) => Promise<FileSave>;
 type Transfer = {
@@ -41,10 +43,10 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (limit < FILE_CONTROL_BYTES_MAX) throw unavailable();
     return Math.floor(limit);
   };
-  function publish(t: Transfer, errorName?: string): void {
+  function publish(t: Transfer, errorName?: string, errorStage?: FileErrorStage): void {
     if (!disposed) callbacks.transfer({ memberId, transferId: t.offer.transferId, direction: t.direction,
       state: t.state, name: t.offer.name, sizeBytes: t.offer.sizeBytes, writtenBytes: t.writtenBytes,
-      committed: t.sink?.committed ?? false, ...(errorName ? { errorName } : {}) });
+      committed: t.sink?.committed ?? false, ...(errorName ? { errorName } : {}), ...(errorStage ? { errorStage } : {}) });
   }
   function send(data: string | ArrayBuffer): void {
     const bytes = typeof data === 'string' ? encoder.encode(data).byteLength : data.byteLength;
@@ -54,7 +56,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   const control = (frame: FileControl) => send(encodeFileControl(frame));
   function observe(promise: Promise<unknown>): void { void promise.catch(() => { /* Explicit API promise and cleanupError retain the failure. */ }); }
-  function retire(t: Transfer, state: FileTransferState, notify = false, errorName?: string): Promise<void> {
+  function retire(t: Transfer, state: FileTransferState, notify = false, errorName?: string, errorStage?: FileErrorStage): Promise<void> {
     if (t.cleanup) return t.cleanup;
     t.live = false;
     t.state = state;
@@ -68,7 +70,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       }
       try {
         await t.sink?.abort();
-        if ((t.sink?.committed ?? false) !== committedAtRetirement) publish(t, errorName);
+        if ((t.sink?.committed ?? false) !== committedAtRetirement) publish(t, errorName, errorStage);
         if (factoryCleanupError) throw factoryCleanupError;
       } finally {
         t.source = null; t.sink = null;
@@ -90,11 +92,11 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       try { control({ version: 1, type: 'file-cancel', transferId: t.offer.transferId,
         reason: state === 'cancelled' ? 'cancelled' : 'failed' }); } catch { /* Disconnected peer cannot be notified. */ }
     }
-    publish(t, errorName);
+    publish(t, errorName, errorStage);
     return t.cleanup;
   }
-  function failed(t: Transfer, error: unknown): void {
-    if (active(t)) observe(retire(t, 'failed', true, error instanceof Error ? error.name : 'Error'));
+  function failed(t: Transfer, error: unknown, stage?: FileErrorStage): void {
+    if (active(t)) observe(retire(t, 'failed', true, error instanceof Error ? error.name : 'Error', stage));
   }
   function watch(t: Transfer): void {
     if (t.timer !== null) clearTimeout(t.timer);
@@ -140,12 +142,15 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     });
   }
   async function pump(t: Transfer): Promise<void> {
+    let stage: FileErrorStage = 'source-transfer';
     try {
       while (active(t) && t.writtenBytes < t.offer.sizeBytes) {
         const offset = t.writtenBytes;
         const length = Math.min(t.offer.chunkBytes, t.offer.sizeBytes - offset);
+        stage = 'source-read';
         const buffer = await track(t, () => t.source!.slice(offset, offset + length).arrayBuffer());
         if (!active(t)) return;
+        stage = 'source-transfer';
         if (buffer.byteLength !== length) throw invalid();
         const bytes = new Uint8Array(buffer);
         t.hash.update(offset, bytes);
@@ -164,7 +169,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       t.state = 'waiting-saved';
       control({ version: 1, type: 'file-end', transferId: t.offer.transferId, sizeBytes: t.offer.sizeBytes, sha256: t.digest });
       watch(t); publish(t);
-    } catch (error) { failed(t, error); }
+    } catch (error) { failed(t, error, stage); }
   }
   function offer(file: File): string {
     if (disposed || cleanupFailure || outgoing || channel.readyState !== 'open') throw unavailable();
@@ -206,26 +211,36 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     return t ? retire(t, 'cancelled', true) : Promise.resolve();
   }
   async function write(t: Transfer, offsetBytes: number, bytes: Uint8Array): Promise<void> {
+    let stage: FileErrorStage = 'receive-write';
     try {
       await track(t, () => t.sink!.write(offsetBytes, bytes));
       if (!active(t)) return;
+      stage = 'receive-verify';
       t.hash.update(offsetBytes, bytes);
       t.writtenBytes += bytes.byteLength;
+      stage = 'receive-transfer';
       control({ version: 1, type: 'file-ack', transferId: t.offer.transferId, writtenBytes: t.writtenBytes });
       watch(t); publish(t);
-    } catch (error) { failed(t, error); }
+    } catch (error) { failed(t, error, stage); }
   }
   async function finish(t: Transfer, frame: Extract<FileControl, { type: 'file-end' | 'file-saved' }>): Promise<void> {
+    let stage: FileErrorStage = 'receive-verify';
     try {
       t.digest = t.hash.finish(frame.sha256);
       t.state = 'saving'; publish(t);
       if (!active(t)) return;
+      stage = 'receive-close';
       const saved = await track(t, () => t.sink!.close());
       if (!active(t)) return;
+      stage = 'receive-size-check';
       if (saved.sizeBytes !== t.offer.sizeBytes) throw invalid();
+      stage = 'receive-transfer';
       control({ version: 1, type: 'file-saved', transferId: t.offer.transferId, sizeBytes: saved.sizeBytes, sha256: t.digest });
       observe(retire(t, 'saved'));
-    } catch (error) { failed(t, error); }
+    } catch (error) {
+      const saveStage = stage === 'receive-close' ? t.sink?.failureStage : undefined;
+      failed(t, error, saveStage ? `receive-${saveStage}` : stage);
+    }
   }
   function receive(data: unknown): void {
     if (disposed) return;

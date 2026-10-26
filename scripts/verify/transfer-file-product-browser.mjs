@@ -11,7 +11,8 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true,
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   const contexts = [], pages = [], errors = [], handles = new Map();
-  const report = { checks: [], samples: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
+  const expectedHostFallback = new Set();
+  const report = { checks: [], samples: [], faults: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
   let stage = 'setup', sinkSequence = 0;
   const check = async (name, work) => { stage = name; await work(); report.checks.push(name); console.log(`PASS FILE PRODUCT: ${name}`); };
   const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -42,8 +43,19 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     await page.exposeFunction('__productSinkSize', async (id) => (await stat(handles.get(id).filePath)).size);
     await context.addInitScript(() => {
       window.__productSave = { calls: [], receiveClick: false, clickedTransferId: null, fileFrames: [], reads: [], selectedCount: 0,
-        holdWrites: false, writeStarted: 0, writeSettled: 0, writeReleases: [] };
+        holdWrites: false, writeStarted: 0, writeSettled: 0, writeReleases: [], faults: {}, readFaults: {}, diagnostics: [], unexpectedDiagnostics: 0, unhandled: [] };
       const observed = window.__productSave, selected = new WeakMap();
+      const consoleError = console.error;
+      console.error = (...args) => {
+        if (args[0] === 'Transfer file operation failed') {
+          const value = args[1];
+          const valid = args.length === 2 && value && Object.keys(value).sort().join(',') === 'name,stage'
+            && typeof value.stage === 'string' && typeof value.name === 'string';
+          observed.diagnostics.push(valid ? { stage: value.stage, name: value.name } : { invalidShape: true });
+        } else observed.unexpectedDiagnostics++;
+        consoleError(...args);
+      };
+      window.addEventListener('unhandledrejection', () => observed.unhandled.push('unhandledrejection'));
       const ObservedWS = window.WebSocket;
       window.WebSocket = class extends ObservedWS {
         constructor(...args) {
@@ -62,8 +74,19 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       }, true);
       const slice = File.prototype.slice;
       File.prototype.slice = function(start, end, ...rest) {
-        observed.reads.push({ selectedId: selected.get(this), start, end });
-        return slice.call(this, start, end, ...rest);
+        const selectedId = selected.get(this), blob = slice.call(this, start, end, ...rest);
+        const read = { selectedId, start, end, started: 0, settled: 0, rejected: 0 };
+        observed.reads.push(read);
+        const arrayBuffer = blob.arrayBuffer.bind(blob);
+        blob.arrayBuffer = async () => {
+          read.started++;
+          try {
+            if (observed.readFaults[selectedId]) throw new DOMException('private read diagnostic sentinel', observed.readFaults[selectedId]);
+            return await arrayBuffer();
+          } catch (error) { read.rejected++; throw error; }
+          finally { read.settled++; }
+        };
+        return blob;
       };
       // Product-only passive metadata; never retain name, body, raw JSON or payload.
       const fileFrame = (data) => {
@@ -80,6 +103,12 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         if (channel.label !== 'transfer-file-v1' || channel.protocol !== 'transfer-file-v1') return;
         const send = channel.send.bind(channel);
         channel.send = (data) => {
+          if (typeof data === 'string') {
+            const frame = JSON.parse(data);
+            if (frame.type === 'file-end' && observed.corruptEnd === frame.transferId) {
+              frame.sha256 = '0'.repeat(64); data = JSON.stringify(frame);
+            }
+          }
           const frame = { ...fileFrame(data), direction: 'sent', atMs: Date.now() };
           send(data); observed.fileFrames.push(frame);
         };
@@ -109,21 +138,33 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         const transferId = observed.clickedTransferId;
         const offered = document.querySelector(`[data-direction=receive][data-transfer-id="${transferId}"]`);
         const call = { transferId, clickStack: window.__productSave.receiveClick, active: navigator.userActivation.isActive,
-          warningVisible: Boolean(offered?.querySelector('[data-file-hint]')?.textContent.includes('立即清空')) };
+          warningVisible: Boolean(offered?.querySelector('[data-file-hint]')?.textContent.includes('立即清空')), operations: {} };
         window.__productSave.calls.push(call);
+        const fault = observed.faults[transferId] ?? {};
+        const operation = async (stage, work) => {
+          const counts = call.operations[stage] ??= { started: 0, settled: 0, rejected: 0 };
+          counts.started++;
+          try {
+            if (fault[stage]) throw new DOMException('private save diagnostic sentinel', fault[stage]);
+            return await work();
+          } catch (error) { counts.rejected++; throw error; }
+          finally { counts.settled++; }
+        };
+        await operation('picker', async () => {});
         const id = call.sinkId = await window.__productSinkOpen();
         return {
-          createWritable: async () => ({
-            write: async (bytes) => {
+          createWritable: async () => operation('createWritable', async () => ({
+            write: async (bytes) => operation('write', async () => {
               observed.writeStarted++;
               try {
                 if (observed.holdWrites) await new Promise((resolve) => observed.writeReleases.push(resolve));
                 await window.__productSinkWrite(id, Array.from(bytes));
               } finally { observed.writeSettled++; }
-            },
-            close: async () => window.__productSinkClose(id), abort: async () => window.__productSinkAbort(id),
-          }),
-          getFile: async () => ({ size: await window.__productSinkSize(id) }),
+            }),
+            close: async () => operation('close', () => window.__productSinkClose(id)),
+            abort: async () => operation('abort', () => window.__productSinkAbort(id)),
+          })),
+          getFile: async () => operation('getFile', async () => ({ size: await window.__productSinkSize(id) + (fault.sizeMismatch ? 1 : 0) })),
         };
       };
     });
@@ -612,6 +653,149 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       report.independence.fileBlocked = { method: 'reversible file-only bufferedAmount getter', selectedId,
         noReadBeforeExplicitResubmit: true, sameOriginalFileReadOnce: true, noAutomaticOffer: true };
     });
+    const faultCases = [
+      { kind: 'picker-cancel', fault: { picker: 'AbortError' }, stage: 'receive-accept', name: 'AbortError' },
+      { kind: 'picker-denied', fault: { picker: 'NotAllowedError' }, stage: 'receive-accept', name: 'NotAllowedError' },
+      { kind: 'create-writable', fault: { createWritable: 'NotAllowedError' }, stage: 'receive-accept', name: 'NotAllowedError' },
+      { kind: 'source-read', read: 'NotFoundError', stage: 'source-read', name: 'NotFoundError' },
+      { kind: 'unknown-read-name', read: 'private-name-sentinel', stage: 'source-read', name: 'Error' },
+      { kind: 'sink-write', fault: { write: 'QuotaExceededError' }, stage: 'receive-write', name: 'QuotaExceededError' },
+      { kind: 'sink-close', fault: { close: 'InvalidStateError' }, stage: 'receive-close', name: 'InvalidStateError' },
+      { kind: 'get-file', fault: { getFile: 'NotFoundError' }, stage: 'receive-get-file', name: 'NotFoundError', committed: true },
+      { kind: 'saved-size', fault: { sizeMismatch: true }, stage: 'receive-size-check', name: 'DataError', committed: true },
+      { kind: 'hash-mismatch', corruptEnd: true, stage: 'receive-verify', name: 'DataError' },
+      { kind: 'write-and-abort', fault: { write: 'QuotaExceededError', abort: 'SecurityError' }, stage: 'receive-write', name: 'AggregateError', cleanup: true },
+      { kind: 'cancel-and-abort', fault: { abort: 'SecurityError' }, cleanup: true, cancel: true },
+    ];
+    for (const scenario of faultCases) await check(`product fault: ${scenario.kind}`, async () => {
+      const source = await pageFor(`fault-source-${scenario.kind}`), target = await pageFor(`fault-target-${scenario.kind}`);
+      await source.getByRole('button', { name: '创建房间', exact: true }).click();
+      await source.waitForSelector('#transfer-app[data-screen=chat]');
+      await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
+      await target.getByRole('button', { name: '加入', exact: true }).click();
+      await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+      const bytes = Buffer.alloc(16356 + 5, 53), selectedId = await choose(source, bytes);
+      if (scenario.read) await source.evaluate(({ selectedId, name }) => { window.__productSave.readFaults[selectedId] = name; }, { selectedId, name: scenario.read });
+      await send(source); await offered(target).waitFor();
+      const sourceId = await outgoing(source).getAttribute('data-message-id'), receiverId = await offered(target).getAttribute('data-message-id');
+      const transferId = await offered(target).getAttribute('data-transfer-id');
+      if (scenario.corruptEnd) await source.evaluate((id) => { window.__productSave.corruptEnd = id; }, transferId);
+      await target.evaluate(({ id, fault, cancel }) => {
+        window.__productSave.faults[id] = fault ?? {};
+        window.__productSave.holdWrites = Boolean(cancel);
+      }, { id: transferId, fault: scenario.fault, cancel: scenario.cancel });
+      await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+      if (scenario.cancel) {
+        await target.waitForFunction(() => window.__productSave.writeReleases.length === 1);
+        await rowFor(target, receiverId).getByRole('button', { name: '取消传输', exact: true }).click();
+        await target.evaluate(() => { const s = window.__productSave; s.holdWrites = false; s.writeReleases.splice(0).forEach((release) => release()); });
+      }
+      await waitPhase(source, sourceId, scenario.cancel ? 'cancelled' : 'failed');
+      await waitPhase(target, receiverId, scenario.cancel ? 'cancelled' : 'failed');
+      if (scenario.cleanup) await target.waitForFunction((id) => document.querySelector(`[data-message-id="${id}"] [data-file-hint]`)?.textContent.includes('清理失败'), receiverId);
+      // A real text ACK proves the failure has been observed without breaking text.
+      await barrier(source, target); await barrier(target, source);
+      const observations = await Promise.all([source, target].map((page) => page.evaluate((id) => ({
+        frames: window.__productSave.fileFrames.filter((frame) => frame.transferId === id),
+        reads: window.__productSave.reads, calls: window.__productSave.calls.filter((call) => call.transferId === id),
+        diagnostics: window.__productSave.diagnostics, unexpectedDiagnostics: window.__productSave.unexpectedDiagnostics, unhandled: window.__productSave.unhandled,
+      }), transferId)));
+      const [local, remote] = observations, call = remote.calls[0];
+      assert.equal(remote.calls.length, 1); assert.equal(call.transferId, transferId);
+      assert.equal(call.clickStack, true); assert.equal(call.active, true);
+      for (const observation of observations) {
+        assert.deepEqual(observation.unhandled, []);
+        assert.equal(observation.unexpectedDiagnostics, 0);
+        assert.ok(observation.frames.filter((f) => f.direction === 'received').every((f) => f.trusted));
+        assert.equal(observation.frames.filter((f) => f.type === 'file-saved').length, 0);
+        assert.ok(observation.diagnostics.every((d) => !d.invalidShape && !JSON.stringify(d).includes('private')));
+        assert.ok(observation.reads.every((read) => read.started === read.settled));
+      }
+      for (const counts of Object.values(call.operations)) assert.equal(counts.started, counts.settled);
+      for (const [page, id] of [[source, sourceId], [target, receiverId]]) {
+        assert.equal(await rowFor(page, id).getAttribute('data-file-phase'), scenario.cancel ? 'cancelled' : 'failed');
+      }
+      const count = (operation) => call.operations[operation]?.started ?? 0;
+      const sink = handles.get(call.sinkId);
+      const fallbackExpected = Boolean(scenario.fault?.createWritable || scenario.cleanup);
+      assert.equal(Boolean(sink?.handle), fallbackExpected);
+      if (fallbackExpected) expectedHostFallback.add(call.sinkId);
+      assert.equal(count('picker'), 1);
+      assert.equal(count('createWritable'), scenario.fault?.picker ? 0 : 1);
+      for (const operation of ['picker', 'createWritable', 'write', 'close', 'getFile', 'abort']) {
+        assert.equal(call.operations[operation]?.rejected ?? 0, scenario.fault?.[operation] ? 1 : 0);
+      }
+      if (scenario.fault?.picker || scenario.fault?.createWritable) {
+        assert.equal(local.reads.length, 0); assert.equal(count('write'), 0); assert.equal(count('close'), 0); assert.equal(count('getFile'), 0); assert.equal(count('abort'), 0);
+        assert.equal(remote.frames.filter((f) => f.type === 'file-accept').length, 0);
+      } else {
+        assert.equal(local.reads[0].selectedId, selectedId);
+        if (scenario.read) {
+          assert.equal(local.reads.length, 1); assert.equal(local.reads[0].rejected, 1);
+          assert.equal(local.frames.filter((f) => ['file-binary', 'file-end', 'file-ack'].includes(f.type)).length, 0);
+          assert.equal(count('write'), 0);
+        }
+        if (scenario.fault?.write) {
+          assert.equal(count('write'), 1); assert.equal(sink.writtenBytes, 0);
+          assert.equal(await rowFor(target, receiverId).locator('progress').getAttribute('value'), '0');
+          assert.equal(remote.frames.filter((f) => f.type === 'file-ack').length, 0);
+          assert.equal(local.frames.filter((f) => f.type === 'file-end').length, 0);
+        }
+        const finishAttempt = scenario.fault?.close || scenario.committed;
+        assert.equal(count('close'), finishAttempt ? 1 : 0);
+        assert.equal(count('getFile'), scenario.committed ? 1 : 0);
+        assert.equal(count('abort'), scenario.committed ? 0 : 1);
+        assert.equal(sink.closeCount, scenario.committed ? 1 : 0);
+        assert.equal(sink.abortCount, scenario.committed || scenario.cleanup ? 0 : 1);
+        if (finishAttempt || scenario.corruptEnd) {
+          assert.equal(sink.writtenBytes, bytes.length);
+          assert.equal(remote.frames.filter((f) => f.direction === 'sent' && f.type === 'file-ack').at(-1).writtenBytes, bytes.length);
+          const end = remote.frames.find((f) => f.direction === 'received' && f.type === 'file-end');
+          assert.equal(end.sha256, scenario.corruptEnd ? '0'.repeat(64) : hash(bytes));
+        }
+      }
+      const committedHint = (await rowFor(target, receiverId).locator('[data-file-hint]').textContent()).includes('写入已提交');
+      assert.equal(committedHint, Boolean(scenario.committed));
+      if (scenario.committed) {
+        assert.match(await rowFor(target, receiverId).locator('[data-file-hint]').textContent(), /已提交.*不能/);
+        assert.equal((await stat(sink.filePath)).size, bytes.length);
+      }
+      const diagnostics = observations.flatMap((o) => o.diagnostics);
+      report.faults.push({ kind: scenario.kind, selectedId, sourceId, receiverId, transferId, sinkId: call.sinkId,
+        operations: call.operations, diagnostics, reads: local.reads, sourceFrames: local.frames, targetFrames: remote.frames,
+        expectedCommitted: Boolean(scenario.committed), committedHint, textAckBothDirections: true,
+        hostWrittenBytes: sink?.writtenBytes ?? 0, hostCloseCount: sink?.closeCount ?? 0, hostAbortCount: sink?.abortCount ?? 0,
+        hostFallbackRequired: Boolean(sink?.handle) });
+      if (scenario.stage) assert.ok((scenario.read ? local : remote).diagnostics.some((d) => d.stage === scenario.stage && d.name === scenario.name), 'actual product stage/name diagnostic is missing');
+      if (scenario.cleanup) assert.ok(remote.diagnostics.some((d) => d.stage === 'file-cleanup' && d.name === 'SecurityError'));
+      if (!scenario.cleanup) {
+        await source.evaluate(() => { window.__productSave.readFaults = {}; window.__productSave.corruptEnd = null; });
+        await choose(source, Buffer.from([67, 79])); await send(source); await offered(target).waitFor();
+        const healthyId = await outgoing(source).getAttribute('data-message-id'), healthyReceiveId = await offered(target).getAttribute('data-message-id');
+        await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+        await saved(source, target, healthyId, healthyReceiveId, Buffer.from([67, 79]));
+        report.faults.at(-1).normalSaveRecovered = true;
+      }
+      await exit(target); await exit(source);
+      await Promise.all([source, target].map((page) => page.context().close()));
+    });
+    await check('cleanup failure recovery uses a new room; new native transfer saves normally', async () => {
+      // Fresh room/peer ownership is required after a cleanup failure closes file admission.
+      const source = await pageFor('fault-recovery-source'), target = await pageFor('fault-recovery-target');
+      await source.getByRole('button', { name: '创建房间', exact: true }).click();
+      await source.waitForSelector('#transfer-app[data-screen=chat]');
+      await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
+      await target.getByRole('button', { name: '加入', exact: true }).click();
+      await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+      const bytes = Buffer.from([83, 96, 117]);
+      await choose(source, bytes); await send(source); await offered(target).waitFor();
+      const sourceId = await outgoing(source).getAttribute('data-message-id'), receiverId = await offered(target).getAttribute('data-message-id');
+      await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+      await saved(source, target, sourceId, receiverId, bytes);
+      report.cleanupFailureRecovery = { newRoomAndPeer: true, transferId: report.samples.at(-1).transferId };
+      await exit(target); await exit(source);
+      await Promise.all([source, target].map((page) => page.context().close()));
+    });
     await check('missing picker is an explicit product failure without automatic fallback', async () => {
       await b.evaluate(() => { delete window.showSaveFilePicker; });
       await choose(a, Buffer.from([8])); await send(a); await offered(b).waitFor();
@@ -626,7 +810,9 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       await exit(a);
       for (const page of [a, b]) await page.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
         && window.__rtc.channels.every((dc) => dc.readyState === 'closed'));
-      assert.ok([...handles.values()].every((sink) => !sink.handle));
+      // Injected abort/createWritable failures can leave test-owned host handles.
+      // The finalizer reports and closes these separately from product cleanup.
+      assert.deepEqual([...handles].filter(([, sink]) => sink.handle).map(([id]) => id), [...expectedHostFallback]);
       for (const page of [a, b]) {
         const channels = await page.evaluate(() => window.__rtc.channels.map((dc) => ({ label: dc.label, protocol: dc.protocol })));
         assert.deepEqual(channels.map(({ label }) => label).sort(), ['transfer-file-v1', 'transfer-text-v1']);
@@ -654,7 +840,10 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       frames: window.__rtc.frames, fileFrames: window.__productSave.fileFrames, reads: window.__productSave.reads, calls: window.__productSave.calls, channelCount: window.__rtc.channels.length,
     })).catch(() => ({ observationUnavailable: true })));
     await Promise.allSettled(contexts.map((context) => context.close()));
-    for (const sink of handles.values()) if (sink.handle) await sink.handle.close();
+    report.hostFallback = [];
+    for (const [sinkId, sink] of handles) if (sink.handle) {
+      await sink.handle.close(); sink.handle = null; report.hostFallback.push({ sinkId, closedByTestFinally: true });
+    }
     await browser.close();
     await writeFile(path.join(out, 'file-product-report.json'), `${JSON.stringify(report, null, 2)}\n`);
   }

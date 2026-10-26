@@ -11,6 +11,7 @@ export type FileSave = {
   readonly writtenBytes: number;
   // A successful native close cannot be undone, even if later verification fails.
   readonly committed: boolean;
+  readonly failureStage?: 'write' | 'close' | 'get-file' | 'size-check';
   write(offsetBytes: number, bytes: Uint8Array): Promise<void>;
   close(): Promise<{ sizeBytes: number }>;
   abort(): Promise<void>;
@@ -54,6 +55,7 @@ function ownFileSave(initialHandle: SaveHandle, initialWritable: FileSystemWrita
   let state: SaveState = 'open';
   let writtenBytes = 0;
   let committed = false;
+  let failureStage: FileSave['failureStage'];
   let busy = false;
   let pendingNative: Promise<unknown> | null = null;
   let cleanupPromise: Promise<void> | null = null;
@@ -101,23 +103,26 @@ function ownFileSave(initialHandle: SaveHandle, initialWritable: FileSystemWrita
       await track(writable!.write(bytes));
       active();
       writtenBytes += bytes.byteLength;
-    } catch (error) { return fail(error); }
+    } catch (error) { failureStage = 'write'; return fail(error); }
     finally { busy = false; }
   }
   async function finish(): Promise<{ sizeBytes: number }> {
     busy = true;
+    let stage: FileSave['failureStage'] = 'close';
     try {
       // Mark the irreversible commit before cleanup waiting on close can resume.
       await track(writable!.close().then(() => { committed = true; writable = null; }));
       active();
+      stage = 'get-file';
       const file = await track(handle!.getFile());
       active();
+      stage = 'size-check';
       if (file.size !== sizeBytes) throw new DOMException('Saved file size differs', 'DataError');
       state = 'saved';
       detach();
       handle = null;
       return { sizeBytes: file.size };
-    } catch (error) { return fail(error); }
+    } catch (error) { failureStage = stage; return fail(error); }
     finally { busy = false; }
   }
   signal.addEventListener('abort', onAbort, { once: true });
@@ -125,6 +130,7 @@ function ownFileSave(initialHandle: SaveHandle, initialWritable: FileSystemWrita
     get state() { return state; },
     get writtenBytes() { return writtenBytes; },
     get committed() { return committed; },
+    get failureStage() { return failureStage; },
     write(offsetBytes, bytes) {
       try {
         active();
