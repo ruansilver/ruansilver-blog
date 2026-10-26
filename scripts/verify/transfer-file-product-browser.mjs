@@ -12,7 +12,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   const contexts = [], pages = [], errors = [], handles = new Map();
   const expectedHostFallback = new Set();
-  const report = { checks: [], samples: [], faults: [], lateClose: [], lateSaveOpen: [], lateRead: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
+  const report = { checks: [], samples: [], faults: [], lateClose: [], lateSaveOpen: [], lateRead: [], lateWrite: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
   let stage = 'setup', sinkSequence = 0;
   const check = async (name, work) => { stage = name; await work(); report.checks.push(name); console.log(`PASS FILE PRODUCT: ${name}`); };
   const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -45,7 +45,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       window.__productSave = { calls: [], receiveClick: false, clickedTransferId: null, fileFrames: [], reads: [], selectedCount: 0,
         holdReads: {}, readReleases: {},
         holdSaveOperations: {}, saveOperationReleases: {}, rtcEvents: [],
-        holdWrites: false, writeStarted: 0, writeSettled: 0, writeReleases: [], holdCloses: {}, closeReleases: {}, faults: {}, readFaults: {}, diagnostics: [], unexpectedDiagnostics: 0, unhandled: [] };
+        holdWrites: {}, writeStarted: 0, writeSettled: 0, writeReleases: {}, holdCloses: {}, closeReleases: {}, faults: {}, readFaults: {}, diagnostics: [], unexpectedDiagnostics: 0, unhandled: [] };
       const observed = window.__productSave, selected = new WeakMap();
       const consoleError = console.error;
       console.error = (...args) => {
@@ -171,7 +171,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
             write: async (bytes) => operation('write', async () => {
               observed.writeStarted++;
               try {
-                if (observed.holdWrites) await new Promise((resolve) => observed.writeReleases.push(resolve));
+                if (observed.holdWrites[transferId]) await new Promise((resolve) => { observed.writeReleases[transferId] = resolve; });
                 await window.__productSinkWrite(id, Array.from(bytes));
               } finally { observed.writeSettled++; }
             }),
@@ -491,7 +491,115 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       });
     }
 
-    for (const action of ['peer-exit', 'cancel-retained', 'cancel-closed', 'peer-reload', 'peer-close', 'file-channel-close']) {
+    for (const action of ['peer-exit', 'peer-pc-close', 'peer-reload', 'peer-close']) {
+      await check(`late sink write: ${action}`, async () => {
+        const source = await pageFor(`late-write-source-${action}`), target = await pageFor(`late-write-target-${action}`);
+        await source.getByRole('button', { name: '创建房间', exact: true }).click();
+        await source.waitForSelector('#transfer-app[data-screen=chat]');
+        await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
+        await target.getByRole('button', { name: '加入', exact: true }).click();
+        await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+        const bytes = Buffer.from([23, 47, 71]), selectedId = await choose(source, bytes);
+        await send(source); await offered(target).waitFor();
+        const sourceId = await outgoing(source).getAttribute('data-message-id'), receiverId = await offered(target).getAttribute('data-message-id');
+        const transferId = await offered(target).getAttribute('data-transfer-id');
+        await target.evaluate((id) => { window.__productSave.holdWrites[id] = true; }, transferId);
+        await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+        await target.waitForFunction((id) => {
+          const s = window.__productSave, call = s.calls.find((c) => c.transferId === id);
+          return call?.operations.write?.started === 1 && call.operations.write.settled === 0 && Boolean(s.writeReleases[id]);
+        }, transferId);
+        const ownerState = ({ transferId, receiverId }) => {
+          const s = window.__productSave, row = document.querySelector(`[data-message-id="${receiverId}"]`);
+          return { memberId: s.selfId, call: s.calls.find((c) => c.transferId === transferId), callCount: s.calls.length,
+            rowCount: document.querySelectorAll(`[data-message-id="${receiverId}"]`).length, phase: row?.dataset.filePhase,
+            progress: row?.querySelector('progress')?.value, cleaning: Boolean(row?.textContent.includes('正在清理')),
+            committedHint: Boolean(row?.textContent.includes('写入已提交')), heldIds: Object.keys(s.writeReleases),
+            started: s.writeStarted, settled: s.writeSettled, frames: s.fileFrames.filter((f) => f.transferId === transferId),
+            diagnostics: s.diagnostics, unhandled: s.unhandled, unexpectedDiagnostics: s.unexpectedDiagnostics, observedAtMs: Date.now() };
+        };
+        const ids = { transferId, receiverId }, before = await target.evaluate(ownerState, ids);
+        const original = await source.evaluate(() => ({ memberId: window.__productSave.selfId,
+          selectedCount: window.__productSave.selectedCount, reads: window.__productSave.reads }));
+        assert.equal(selectedId, 1); assert.equal(original.selectedCount, 1); assert.equal(original.reads.length, 1);
+        assert.deepEqual([original.reads[0].selectedId, original.reads[0].start, original.reads[0].end,
+          original.reads[0].started, original.reads[0].settled, original.reads[0].rejected], [selectedId, 0, bytes.length, 1, 1, 0]);
+        assert.ok(before.call.clickStack && before.call.active && before.call.warningVisible);
+        const sink = handles.get(before.call.sinkId);
+        assert.ok(sink.handle); assert.equal(sink.writtenBytes, 0); assert.equal((await readFile(sink.filePath)).length, 0);
+        assert.equal(before.progress, 0); assert.deepEqual(before.heldIds, [transferId]);
+        const nativeBefore = { source: await source.evaluate(nativeState), owner: await target.evaluate(nativeState) };
+        for (const state of Object.values(nativeBefore)) {
+          assert.equal(state.pcs.length, 1); assert.equal(state.pcs[0].connectionState, 'connected');
+          assert.equal(state.channels.length, 2); assert.ok(state.channels.every((dc) => dc.readyState === 'open'));
+        }
+        const triggerAtMs = await target.evaluate(() => Date.now());
+        let nativeClose;
+        if (action === 'peer-exit') await exit(source);
+        if (action === 'peer-reload') await source.reload({ waitUntil: 'domcontentloaded' });
+        if (action === 'peer-close') await source.close({ runBeforeUnload: true });
+        if (action === 'peer-pc-close') nativeClose = await source.evaluate(() => {
+          const pc = window.__rtc.pcs[0], before = pc.connectionState, invokedAtMs = Date.now(); pc.close();
+          return { before, after: pc.connectionState, invokedAtMs, returnedAtMs: Date.now() };
+        });
+        if (action !== 'peer-pc-close') await target.waitForFunction(() => document.querySelector('[data-member-count]')?.textContent === '1/6');
+        await target.waitForFunction((id) => ['failed', 'cancelled'].includes(document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase), receiverId);
+        await target.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
+          && window.__rtc.channels.every((dc) => dc.readyState === 'closed'));
+        const terminal = await target.evaluate(ownerState, ids);
+        assert.equal(terminal.call.operations.write.started, 1); assert.equal(terminal.call.operations.write.settled, 0);
+        assert.equal(terminal.cleaning, true); assert.equal(terminal.progress, 0); assert.equal(sink.writtenBytes, 0);
+        const memberCount = await target.locator('[data-member-count]').textContent();
+        assert.equal(memberCount, action === 'peer-pc-close' ? '2/6' : '1/6');
+        const releaseAtMs = await target.evaluate((id) => {
+          const s = window.__productSave, release = s.writeReleases[id], atMs = Date.now();
+          delete s.holdWrites[id]; delete s.writeReleases[id]; release(); return atMs;
+        }, transferId);
+        await target.waitForFunction(({ transferId, receiverId }) => {
+          const s = window.__productSave, call = s.calls.find((c) => c.transferId === transferId);
+          return call.operations.abort?.settled === 1 && Object.values(call.operations).every((op) => op.started === op.settled)
+            && !document.querySelector(`[data-message-id="${receiverId}"]`)?.textContent.includes('正在清理');
+        }, ids);
+        const result = await target.evaluate(ownerState, ids);
+        const sourceAfter = ['peer-reload', 'peer-close'].includes(action) ? { oldRealmUnavailable: true } : await source.evaluate((id) => ({
+          reads: window.__productSave.reads, frames: window.__productSave.fileFrames.filter((f) => f.transferId === id),
+          diagnostics: window.__productSave.diagnostics, unhandled: window.__productSave.unhandled,
+          unexpectedDiagnostics: window.__productSave.unexpectedDiagnostics }), transferId);
+        const nativeAfter = { owner: await target.evaluate(nativeState), source: sourceAfter.oldRealmUnavailable
+          ? { oldRealmUnavailable: true } : await source.evaluate(nativeState) };
+        const actual = await readFile(sink.filePath);
+        report.lateWrite.push({ action, selectedId, sourceId, receiverId, transferId, sourceMemberId: original.memberId,
+          receiverMemberId: before.memberId, sinkId: before.call.sinkId, before, terminal, result, original, sourceAfter,
+          triggerAtMs, releaseAtMs, observedAtMs: result.observedAtMs, memberCount, nativeBefore, nativeAfter, nativeClose,
+          fixtureFallbackExpected: false, hostHandleClosed: sink.handle === null, closeCount: sink.closeCount, abortCount: sink.abortCount,
+          sizeBytes: actual.length, sha256: hash(actual) });
+        assert.equal(result.callCount, 1); assert.equal(result.rowCount, 1); assert.equal(result.phase, terminal.phase);
+        assert.equal(result.progress, terminal.progress); assert.equal(result.progress, 0); assert.equal(result.cleaning, false);
+        assert.equal(result.committedHint, false); assert.deepEqual(result.heldIds, []);
+        assert.deepEqual([result.started, result.settled], [1, 1]);
+        for (const op of Object.values(result.call.operations)) assert.ok(op.started === op.settled && !op.rejected);
+        assert.equal(result.call.operations.write.started, 1); assert.equal(result.call.operations.abort.started, 1);
+        for (const operation of ['close', 'getFile']) assert.equal(result.call.operations[operation]?.started ?? 0, 0);
+        assert.ok(before.call.operations.write.startedAtMs <= triggerAtMs && triggerAtMs <= releaseAtMs
+          && releaseAtMs <= result.call.operations.write.settledAtMs && result.call.operations.write.settledAtMs <= result.observedAtMs);
+        assert.equal(sink.closeCount, 0); assert.equal(sink.abortCount, 1); assert.equal(sink.handle, null);
+        assert.equal(actual.length, bytes.length); assert.equal(hash(actual), hash(bytes));
+        assert.equal(result.frames.filter((f) => f.type === 'file-binary' && f.direction === 'received' && f.trusted).length, 1);
+        for (const state of [result, ...(!sourceAfter.oldRealmUnavailable ? [sourceAfter] : [])]) {
+          assert.deepEqual(state.diagnostics, []); assert.deepEqual(state.unhandled, []); assert.equal(state.unexpectedDiagnostics, 0);
+          assert.equal(state.frames.filter((f) => ['file-ack', 'file-end', 'file-saved'].includes(f.type)).length, 0);
+          assert.equal(state.frames.filter((f) => f.atMs >= triggerAtMs && f.direction === 'sent' && f.type === 'file-binary').length, 0);
+        }
+        assert.ok(nativeAfter.owner.events.some((event) => event.kind === 'channel' && event.type === 'close' && event.trusted && event.atMs >= triggerAtMs));
+        assert.ok(nativeAfter.owner.events.every((event) => event.trusted));
+        if (nativeClose) { assert.equal(nativeClose.before, 'connected'); assert.equal(nativeClose.after, 'closed'); }
+        if (action === 'peer-pc-close') await exit(source);
+        await exit(target);
+        await Promise.all([source, target].map((page) => page.context().close()));
+      });
+    }
+
+    for (const action of ['peer-exit', 'cancel-retained', 'cancel-closed', 'peer-reload', 'peer-close', 'file-channel-close', 'peer-pc-close']) {
       await check(`late close: ${action}`, async () => {
         const source = await pageFor(`late-close-source-${action}`), target = await pageFor(`late-close-target-${action}`);
         await source.getByRole('button', { name: '创建房间', exact: true }).click();
@@ -516,7 +624,13 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         assert.ok(original.reads.every((r) => r.selectedId === selectedId && r.started === 1 && r.settled === 1 && !r.rejected));
         assert.ok(before.call.clickStack && before.call.active && before.call.warningVisible);
         assert.equal(handles.get(before.call.sinkId).closeCount, 0);
+        const nativeBefore = action === 'peer-pc-close' ? { source: await source.evaluate(nativeState), owner: await target.evaluate(nativeState) } : undefined;
+        if (nativeBefore) for (const state of Object.values(nativeBefore)) {
+          assert.equal(state.pcs.length, 1); assert.equal(state.pcs[0].connectionState, 'connected');
+          assert.equal(state.channels.length, 2); assert.ok(state.channels.every((dc) => dc.readyState === 'open'));
+        }
         const triggerAtMs = await target.evaluate(() => Date.now());
+        let nativeClose;
         if (action.startsWith('cancel-')) {
           await rowFor(target, receiverId).getByRole('button', { name: '取消传输', exact: true }).click();
           await waitPhase(target, receiverId, 'cancelled'); await waitPhase(source, sourceId, 'cancelled');
@@ -524,6 +638,16 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         } else if (action === 'file-channel-close') {
           await source.evaluate(() => window.__rtc.channels.find((dc) => dc.label === 'transfer-file-v1').close());
           await waitPhase(target, receiverId, 'failed');
+        } else if (action === 'peer-pc-close') {
+          nativeClose = await source.evaluate(() => {
+            const pc = window.__rtc.pcs[0], before = pc.connectionState, invokedAtMs = Date.now(); pc.close();
+            return { before, after: pc.connectionState, invokedAtMs, returnedAtMs: Date.now() };
+          });
+          await waitPhase(target, receiverId, 'failed');
+          await target.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
+            && window.__rtc.channels.every((dc) => dc.readyState === 'closed'));
+          assert.equal(await target.locator('[data-member-count]').textContent(), '2/6');
+          assert.match(await rowFor(target, receiverId).textContent(), /正在清理/);
         } else {
           if (action === 'peer-exit') await exit(source);
           if (action === 'peer-reload') await source.reload({ waitUntil: 'domcontentloaded' });
@@ -554,9 +678,11 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           frames: window.__productSave.fileFrames.filter((f) => f.transferId === id), diagnostics: window.__productSave.diagnostics,
           unhandled: window.__productSave.unhandled, unexpectedDiagnostics: window.__productSave.unexpectedDiagnostics }), transferId);
         const sink = handles.get(result.call.sinkId), actual = await readFile(sink.filePath);
+        const nativeAfter = nativeBefore ? { source: await source.evaluate(nativeState), owner: await target.evaluate(nativeState) } : undefined;
         report.lateClose.push({ action, selectedId, sourceId, receiverId, transferId, sourceMemberId: original.memberId,
           receiverMemberId: before.memberId, sinkId: result.call.sinkId, before: before.call.operations,
           operations: result.call.operations, triggerAtMs, releaseAtMs, observedAtMs: result.observedAtMs,
+          nativeBefore, nativeAfter, nativeClose,
           terminalPhase, phase: result.phase, rowCount: result.rowCount, committedHint: result.committedHint, cleanupPending: result.cleanupPending,
           closeCount: sink.closeCount, abortCount: sink.abortCount, hostHandleClosed: sink.handle === null,
           sizeBytes: actual.length, sha256: hash(actual), reads: original.reads, sourceAfter,
@@ -582,6 +708,12 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         assert.equal(result.rowCount, action === 'cancel-closed' ? 0 : 1);
         assert.equal(result.committedHint, action !== 'cancel-closed');
         if (action !== 'cancel-closed') { assert.ok(['cancelled', 'failed'].includes(terminalPhase)); assert.equal(result.phase, terminalPhase); }
+        if (nativeClose) {
+          assert.equal(nativeClose.before, 'connected'); assert.equal(nativeClose.after, 'closed');
+          assert.ok(nativeAfter.owner.events.some((event) => event.kind === 'channel' && event.type === 'close' && event.trusted && event.atMs >= triggerAtMs));
+          assert.ok(nativeAfter.owner.events.every((event) => event.trusted));
+          await exit(source);
+        }
         await exit(target);
         await Promise.all([source, target].map((page) => page.context().close()));
       });
@@ -733,18 +865,18 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       await row.getByRole('button', { name: '重试文件', exact: true }).click(); await offered(multiC).waitFor();
       const retryId = await offered(multiC).getAttribute('data-transfer-id'); assert.notEqual(retryId, cOldTransferId);
       cCancelledId = await offered(multiC).getAttribute('data-message-id');
-      await multiC.evaluate(() => { window.__productSave.holdWrites = true; });
+      await multiC.evaluate((id) => { window.__productSave.holdWrites[id] = true; }, retryId);
       await offered(multiC).getByRole('button', { name: '接收文件', exact: true }).click();
-      await multiC.waitForFunction(() => window.__productSave.writeReleases.length === 1);
-      await multiC.evaluate(() => window.__productSave.writeReleases.shift()());
-      await multiC.waitForFunction(() => window.__productSave.writeStarted === 2 && window.__productSave.writeReleases.length === 1);
+      await multiC.waitForFunction((id) => Boolean(window.__productSave.writeReleases[id]), retryId);
+      await multiC.evaluate((id) => { const s = window.__productSave, release = s.writeReleases[id]; delete s.writeReleases[id]; release(); }, retryId);
+      await multiC.waitForFunction((id) => window.__productSave.writeStarted === 2 && Boolean(window.__productSave.writeReleases[id]), retryId);
       await multiSource.waitForFunction(({ id, memberId }) => {
         const row = document.querySelector(`[data-message-id="${id}"] [data-receiver-id="${memberId}"]`);
         return row?.querySelector('progress')?.value > 0 && row.querySelector('progress').value < 100;
       }, { id: firstMultiId, memberId: cMemberId });
       assert.equal(await row.locator('summary').textContent(), '接收详情 · 1/2 完成');
       await row.getByRole('button', { name: '取消传输', exact: true }).click();
-      await multiC.evaluate(() => { const s = window.__productSave; s.holdWrites = false; s.writeReleases.splice(0).forEach((release) => release()); });
+      await multiC.evaluate((id) => { const s = window.__productSave, release = s.writeReleases[id]; delete s.holdWrites[id]; delete s.writeReleases[id]; release(); }, retryId);
       await waitPhase(multiC, cCancelledId, 'cancelled'); await waitPhase(multiSource, firstMultiId, 'failed');
       await row.getByRole('button', { name: '重试文件', exact: true }).click(); await offered(multiC).waitFor();
       const finalId = await offered(multiC).getAttribute('data-transfer-id'); assert.notEqual(finalId, retryId);
@@ -906,13 +1038,14 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     }
     await check('both directions held in native transfer; text ACK and opposite save remain independent', async () => {
       const ab = Buffer.alloc(16356 * 2 + 3, 21), ba = Buffer.alloc(16356 * 2 + 5, 89);
-      for (const page of [a, b]) await page.evaluate(() => { window.__productSave.holdWrites = true; });
       await choose(a, ab); await send(a); await choose(b, ba); await send(b);
       const aId = await outgoing(a).getAttribute('data-message-id'), bId = await outgoing(b).getAttribute('data-message-id');
       const aReceive = await offered(a).getAttribute('data-message-id'), bReceive = await offered(b).getAttribute('data-message-id');
+      const aTransfer = await offered(a).getAttribute('data-transfer-id'), bTransfer = await offered(b).getAttribute('data-transfer-id');
+      for (const [page, id] of [[a, aTransfer], [b, bTransfer]]) await page.evaluate((id) => { window.__productSave.holdWrites[id] = true; }, id);
       await offered(a).getByRole('button', { name: '接收文件', exact: true }).click();
       await offered(b).getByRole('button', { name: '接收文件', exact: true }).click();
-      for (const page of [a, b]) await page.waitForFunction(() => window.__productSave.writeReleases.length === 1);
+      for (const [page, id] of [[a, aTransfer], [b, bTransfer]]) await page.waitForFunction((id) => Boolean(window.__productSave.writeReleases[id]), id);
       const held = await Promise.all([a, b].map((page) => page.evaluate(() => ({
         started: window.__productSave.writeStarted, settled: window.__productSave.writeSettled,
         phases: [...document.querySelectorAll('[data-file-phase=transferring]')].map((row) => row.dataset.direction), atMs: Date.now() }))));
@@ -920,12 +1053,12 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       const original = '  file write paused 🌏\n  exact original  ';
       await a.getByLabel('输入消息').fill(original); await send(a); await b.waitForFunction((text) => [...document.querySelectorAll('.transfer-message-text')].some((node) => node.textContent === text), original);
       await a.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.includes('已确认接收'));
-      await a.evaluate(() => { const s = window.__productSave; s.holdWrites = false; s.writeReleases.splice(0).forEach((release) => release()); });
+      await a.evaluate((id) => { const s = window.__productSave, release = s.writeReleases[id]; delete s.holdWrites[id]; delete s.writeReleases[id]; release(); }, aTransfer);
       await saved(b, a, bId, aReceive, ba);
       assert.equal(await b.locator(`[data-message-id="${bReceive}"]`).getAttribute('data-file-phase'), 'transferring');
       assert.equal(await a.locator(`[data-message-id="${aId}"]`).getAttribute('data-file-phase'), 'transferring');
       const releasedOneAtMs = Date.now();
-      await b.evaluate(() => { const s = window.__productSave; s.holdWrites = false; s.writeReleases.splice(0).forEach((release) => release()); });
+      await b.evaluate((id) => { const s = window.__productSave, release = s.writeReleases[id]; delete s.holdWrites[id]; delete s.writeReleases[id]; release(); }, bTransfer);
       await saved(a, b, aId, bReceive, ab);
       report.concurrency = { injectedWriteGate: true, held, textConfirmedWhileBothHeld: true,
         oppositeSavedWhileWriteStillHeld: true, releasedOneAtMs, allSavedAtMs: Date.now() };
@@ -1040,13 +1173,13 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       if (scenario.corruptEnd) await source.evaluate((id) => { window.__productSave.corruptEnd = id; }, transferId);
       await target.evaluate(({ id, fault, cancel }) => {
         window.__productSave.faults[id] = fault ?? {};
-        window.__productSave.holdWrites = Boolean(cancel);
+        if (cancel) window.__productSave.holdWrites[id] = true;
       }, { id: transferId, fault: scenario.fault, cancel: scenario.cancel });
       await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
       if (scenario.cancel) {
-        await target.waitForFunction(() => window.__productSave.writeReleases.length === 1);
+        await target.waitForFunction((id) => Boolean(window.__productSave.writeReleases[id]), transferId);
         await rowFor(target, receiverId).getByRole('button', { name: '取消传输', exact: true }).click();
-        await target.evaluate(() => { const s = window.__productSave; s.holdWrites = false; s.writeReleases.splice(0).forEach((release) => release()); });
+        await target.evaluate((id) => { const s = window.__productSave, release = s.writeReleases[id]; delete s.holdWrites[id]; delete s.writeReleases[id]; release(); }, transferId);
       }
       await waitPhase(source, sourceId, scenario.cancel ? 'cancelled' : 'failed');
       await waitPhase(target, receiverId, scenario.cancel ? 'cancelled' : 'failed');
@@ -1180,7 +1313,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           nativeReceived: window.__rtc.frames.filter((f) => f.channelKind === 'file' && f.direction === 'received').length,
           productSent: window.__productSave.fileFrames.filter((f) => f.direction === 'sent').length,
           productReceived: window.__productSave.fileFrames.filter((f) => f.direction === 'received').length,
-          held: window.__productSave.writeReleases.length,
+          held: Object.keys(window.__productSave.writeReleases).length,
           unsettled: window.__productSave.writeStarted - window.__productSave.writeSettled,
         }));
         assert.equal(counts.nativeSent, counts.productSent); assert.equal(counts.nativeReceived, counts.productReceived);
