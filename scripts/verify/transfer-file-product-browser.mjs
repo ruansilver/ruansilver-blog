@@ -378,6 +378,158 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await Promise.all([source, owner, newcomer].map((page) => page.context().close()));
       });
     }
+    for (const heldStage of ['read', 'write', 'close']) {
+      await check(`cross room started: ${heldStage}`, async () => {
+        const source = await pageFor(`cross-source-${heldStage}`), target = await pageFor(`cross-target-${heldStage}`);
+        const owner = heldStage === 'read' ? source : target, oldPeer = heldStage === 'read' ? target : source;
+        await source.getByRole('button', { name: '创建房间', exact: true }).click();
+        await source.waitForSelector('#transfer-app[data-screen=chat]');
+        const oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
+        await target.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
+        await target.getByRole('button', { name: '加入', exact: true }).click();
+        await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+        const bytes = Buffer.from([31, 53, 73]), selectedId = await choose(source, bytes);
+        if (heldStage === 'read') await source.evaluate((id) => { window.__productSave.holdReads[id] = true; }, selectedId);
+        await send(source); await offered(target).waitFor();
+        const sourceId = await outgoing(source).getAttribute('data-message-id'), receiverId = await offered(target).getAttribute('data-message-id');
+        const transferId = await offered(target).getAttribute('data-transfer-id');
+        if (heldStage !== 'read') await target.evaluate(({ heldStage, transferId }) => {
+          window.__productSave[heldStage === 'write' ? 'holdWrites' : 'holdCloses'][transferId] = true;
+        }, { heldStage, transferId });
+        await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+        const ids = { heldStage, selectedId, sourceId, receiverId, transferId };
+        await owner.waitForFunction(({ heldStage, selectedId, transferId }) => {
+          const s = window.__productSave;
+          if (heldStage === 'read') {
+            const reads = s.reads.filter((r) => r.selectedId === selectedId);
+            return reads.length === 1 && reads[0].started === 1 && reads[0].settled === 0 && Boolean(s.readReleases[selectedId]);
+          }
+          const op = s.calls.find((c) => c.transferId === transferId)?.operations[heldStage];
+          return op?.started === 1 && op.settled === 0 && Boolean(s[heldStage === 'write' ? 'writeReleases' : 'closeReleases'][transferId]);
+        }, ids);
+        const snapshot = ({ heldStage, selectedId, sourceId, receiverId, transferId }) => {
+          const s = window.__productSave;
+          return { realmId: s.realmId, memberId: s.selfId, selectedCount: s.selectedCount,
+            selectedReads: s.reads.filter((r) => r.selectedId === selectedId), reads: s.reads,
+            call: s.calls.find((c) => c.transferId === transferId), matchingCalls: s.calls.filter((c) => c.transferId === transferId).length,
+            heldKeys: Object.keys(s[heldStage === 'read' ? 'readReleases' : heldStage === 'write' ? 'writeReleases' : 'closeReleases']),
+            oldRows: document.querySelectorAll(`[data-message-id="${sourceId}"], [data-message-id="${receiverId}"], [data-transfer-id="${transferId}"]`).length,
+            rows: [...document.querySelectorAll('[data-direction]')].map((row) => ({ messageId: row.dataset.messageId,
+              transferId: row.dataset.transferId, phase: row.dataset.filePhase, progress: row.querySelector('progress')?.value })),
+            notice: document.querySelector('[data-compose-notice]')?.textContent,
+            frames: s.fileFrames.filter((f) => f.transferId === transferId), diagnostics: s.diagnostics,
+            unhandled: s.unhandled, unexpectedDiagnostics: s.unexpectedDiagnostics, atMs: Date.now() };
+        };
+        const before = await owner.evaluate(snapshot, ids), sourceBefore = await source.evaluate(snapshot, ids), receiverBefore = await target.evaluate(snapshot, ids);
+        const call = receiverBefore.call, sink = handles.get(call.sinkId);
+        const nativeBefore = { owner: await owner.evaluate(nativeState), oldPeer: await oldPeer.evaluate(nativeState) };
+        assert.equal(selectedId, 1); assert.equal(sourceBefore.selectedCount, 1); assert.equal(sourceBefore.selectedReads.length, 1);
+        assert.deepEqual([sourceBefore.selectedReads[0].start, sourceBefore.selectedReads[0].end,
+          sourceBefore.selectedReads[0].started, sourceBefore.selectedReads[0].settled], [0, bytes.length, 1, heldStage === 'read' ? 0 : 1]);
+        assert.equal(receiverBefore.matchingCalls, 1); assert.ok(call.clickStack && call.active && call.warningVisible && sink.handle);
+        assert.equal(sink.writtenBytes, heldStage === 'close' ? bytes.length : 0); assert.equal(sink.closeCount, 0);
+        for (const state of Object.values(nativeBefore)) {
+          assert.equal(state.pcs.length, 1); assert.equal(state.pcs[0].connectionState, 'connected');
+          assert.equal(state.channels.length, 2); assert.ok(state.channels.every((dc) => dc.readyState === 'open'));
+        }
+        const triggerAtMs = await owner.evaluate(() => Date.now());
+        await exit(owner); await owner.waitForSelector('#transfer-app[data-screen=lobby]');
+        await oldPeer.waitForFunction(() => document.querySelector('[data-member-count]')?.textContent === '1/6');
+        await Promise.all([owner, oldPeer].map((page) => page.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
+          && window.__rtc.channels.every((dc) => dc.readyState === 'closed'))));
+        if (heldStage === 'read') await target.waitForFunction((id) => {
+          const call = window.__productSave.calls.find((c) => c.transferId === id);
+          return call.operations.abort?.settled === 1 && Object.values(call.operations).every((op) => op.started === op.settled);
+        }, transferId);
+        const exited = await owner.evaluate(snapshot, ids);
+        const newcomer = await pageFor(`cross-newcomer-${heldStage}`);
+        await owner.getByRole('button', { name: '创建房间', exact: true }).click();
+        await owner.waitForSelector('#transfer-app[data-screen=chat]');
+        const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
+        await newcomer.getByLabel('房间码', { exact: true }).fill(newRoomCode);
+        await newcomer.getByRole('button', { name: '加入', exact: true }).click();
+        await Promise.all([owner, newcomer].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+        const joined = await owner.evaluate(snapshot, ids), newPeerMemberId = await newcomer.evaluate(() => window.__productSave.selfId);
+        assert.equal(new Set([sourceBefore.memberId, receiverBefore.memberId, joined.memberId, newPeerMemberId]).size, 4);
+        assert.deepEqual(joined.rows, []); assert.equal(joined.notice, '');
+        const newSamples = [];
+        async function healthyNewRoom(from, to, bytes, phase) {
+          const selectedId = await choose(from, bytes); await send(from); await offered(to).waitFor();
+          const sourceId = await outgoing(from).getAttribute('data-message-id'), receiverId = await offered(to).getAttribute('data-message-id');
+          await offered(to).getByRole('button', { name: '接收文件', exact: true }).click();
+          await saved(from, to, sourceId, receiverId, bytes);
+          const sample = report.samples.at(-1);
+          assert.notEqual(sample.transferId, transferId); assert.notEqual(sample.sourceId, ids.sourceId); assert.notEqual(sample.sinkId, call.sinkId);
+          await barrier(from, to); await barrier(to, from);
+          newSamples.push({ ...sample, selectedId, phase, sourceMemberId: await from.evaluate(() => window.__productSave.selfId),
+            receiverMemberId: await to.evaluate(() => window.__productSave.selfId), textAckBothDirections: true });
+        }
+        await healthyNewRoom(owner, newcomer, Buffer.from([83, 101, 127]), 'before-release');
+        const held = await owner.evaluate(snapshot, ids), peerHeld = await newcomer.evaluate(snapshot, ids);
+        const operation = (state) => heldStage === 'read' ? state.selectedReads[0] : state.call.operations[heldStage];
+        for (const state of [before, exited, joined, held]) {
+          assert.equal(state.realmId, before.realmId); assert.deepEqual([operation(state).started, operation(state).settled], [1, 0]);
+          assert.deepEqual(state.heldKeys, [String(heldStage === 'read' ? selectedId : transferId)]);
+        }
+        for (const state of [exited, joined, held, peerHeld]) assert.equal(state.oldRows, 0);
+        const releaseAtMs = await owner.evaluate(({ heldStage, selectedId, transferId }) => {
+          const s = window.__productSave, id = heldStage === 'read' ? selectedId : transferId;
+          const releases = s[heldStage === 'read' ? 'readReleases' : heldStage === 'write' ? 'writeReleases' : 'closeReleases'];
+          const holds = s[heldStage === 'read' ? 'holdReads' : heldStage === 'write' ? 'holdWrites' : 'holdCloses'];
+          const release = releases[id], atMs = Date.now(); delete releases[id]; delete holds[id]; release(); return atMs;
+        }, ids);
+        await owner.waitForFunction(({ heldStage, selectedId, transferId }) => {
+          const s = window.__productSave;
+          if (heldStage === 'read') return s.reads.filter((r) => r.selectedId === selectedId).every((r) => r.started === r.settled);
+          const call = s.calls.find((c) => c.transferId === transferId);
+          return call.operations[heldStage].settled === 1 && Object.values(call.operations).every((op) => op.started === op.settled)
+            && (heldStage === 'close' || call.operations.abort?.settled === 1);
+        }, ids);
+        const settled = await owner.evaluate(snapshot, ids), peerSettled = await newcomer.evaluate(snapshot, ids);
+        assert.deepEqual(settled.rows, held.rows); assert.equal(settled.notice, held.notice);
+        assert.deepEqual(peerSettled.rows, peerHeld.rows); assert.equal(peerSettled.notice, peerHeld.notice);
+        await healthyNewRoom(newcomer, owner, Buffer.from([139, 157]), 'after-release');
+        const result = await owner.evaluate(snapshot, ids), sourceAfter = await source.evaluate(snapshot, ids), receiverAfter = await target.evaluate(snapshot, ids);
+        const peerAfter = await newcomer.evaluate(snapshot, ids), operations = receiverAfter.call.operations, actual = await readFile(sink.filePath);
+        const nativeAfter = { owner: await owner.evaluate(nativeState), oldPeer: await oldPeer.evaluate(nativeState), newcomer: await newcomer.evaluate(nativeState) };
+        report.crossRoom.push({ heldStage, ownerDirection: heldStage === 'read' ? 'send' : 'receive', selectedId, sourceId, receiverId, transferId,
+          sourceMemberId: sourceBefore.memberId, receiverMemberId: receiverBefore.memberId, sinkId: call.sinkId, newMemberId: joined.memberId, newPeerMemberId,
+          before, sourceBefore, receiverBefore, exited, joined, held, peerHeld, settled, peerSettled, result, sourceAfter, receiverAfter, peerAfter,
+          newSamples, triggerAtMs, releaseAtMs, observedAtMs: result.atMs, nativeBefore, nativeAfter, operations,
+          roomChanged: true, sameRealm: true, fixtureFallbackExpected: false, closeCount: sink.closeCount, abortCount: sink.abortCount,
+          hostHandleClosed: sink.handle === null, sizeBytes: actual.length, sha256: hash(actual) });
+        assert.equal(result.realmId, before.realmId); assert.equal(result.memberId, joined.memberId); assert.deepEqual(result.heldKeys, []);
+        assert.deepEqual([operation(result).started, operation(result).settled, operation(result).rejected], [1, 1, 0]);
+        assert.ok(operation(before).startedAtMs <= triggerAtMs && triggerAtMs <= exited.atMs && exited.atMs <= joined.atMs
+          && joined.atMs <= held.atMs && held.atMs <= releaseAtMs && releaseAtMs <= operation(result).settledAtMs && operation(result).settledAtMs <= result.atMs);
+        assert.equal(sourceAfter.selectedReads.length, 1); assert.deepEqual([sourceAfter.selectedReads[0].started, sourceAfter.selectedReads[0].settled], [1, 1]);
+        for (const state of [result, sourceAfter, receiverAfter, peerAfter]) {
+          if (state !== (heldStage === 'read' ? receiverAfter : sourceAfter)) assert.equal(state.oldRows, 0);
+          assert.deepEqual(state.diagnostics, []); assert.deepEqual(state.unhandled, []); assert.equal(state.unexpectedDiagnostics, 0);
+          assert.equal(state.frames.filter((f) => f.atMs >= triggerAtMs && f.direction === 'sent'
+            && ['file-accept', 'file-binary', 'file-ack', 'file-end', 'file-saved'].includes(f.type)).length, 0);
+          assert.equal(state.frames.filter((f) => f.type === 'file-saved').length, 0);
+          if (heldStage !== 'close') assert.equal(state.frames.filter((f) => ['file-ack', 'file-end'].includes(f.type)).length, 0);
+          if (heldStage === 'read') assert.equal(state.frames.filter((f) => f.type === 'file-binary').length, 0);
+        }
+        for (const op of Object.values(operations)) assert.ok(op.started === op.settled && !op.rejected);
+        for (const op of ['picker', 'createWritable']) assert.equal(operations[op].started, 1);
+        assert.equal(operations.write?.started ?? 0, heldStage === 'read' ? 0 : 1);
+        assert.equal(operations.close?.started ?? 0, heldStage === 'close' ? 1 : 0);
+        assert.equal(operations.abort?.started ?? 0, heldStage === 'close' ? 0 : 1); assert.equal(operations.getFile?.started ?? 0, 0);
+        assert.equal(sink.closeCount, heldStage === 'close' ? 1 : 0); assert.equal(sink.abortCount, heldStage === 'close' ? 0 : 1); assert.equal(sink.handle, null);
+        assert.equal(actual.length, heldStage === 'read' ? 0 : bytes.length); assert.equal(hash(actual), hash(heldStage === 'read' ? Buffer.alloc(0) : bytes));
+        assert.equal(nativeAfter.owner.pcs.length, 2); assert.deepEqual(nativeAfter.owner.pcs.map((pc) => pc.connectionState), ['closed', 'connected']);
+        assert.equal(nativeAfter.owner.channels.length, 4); assert.ok(nativeAfter.owner.channels.slice(0, 2).every((dc) => dc.readyState === 'closed'));
+        assert.ok(nativeAfter.owner.channels.slice(2).every((dc) => dc.readyState === 'open'));
+        assert.ok(nativeAfter.oldPeer.pcs.every((pc) => pc.connectionState === 'closed'));
+        assert.deepEqual(nativeAfter.newcomer.pcs.map((pc) => pc.connectionState), ['connected']);
+        assert.ok(nativeAfter.owner.events.every((event) => event.trusted));
+        assert.ok(nativeAfter.owner.events.some((event) => event.kind === 'channel' && event.type === 'close' && event.atMs >= triggerAtMs && event.atMs <= joined.atMs));
+        await exit(oldPeer); await exit(newcomer); await exit(owner);
+        await Promise.all([source, target, newcomer].map((page) => page.context().close()));
+      });
+    }
     for (const heldStage of ['picker', 'createWritable']) for (const action of ['peer-exit', 'peer-pc-close', 'peer-reload', 'peer-close']) {
       await check(`late save open: ${heldStage} / ${action}`, async () => {
         const source = await pageFor(`late-open-source-${heldStage}-${action}`), target = await pageFor(`late-open-target-${heldStage}-${action}`);
