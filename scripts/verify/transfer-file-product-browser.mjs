@@ -12,7 +12,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   const contexts = [], pages = [], errors = [], handles = new Map();
   const expectedHostFallback = new Set();
-  const report = { checks: [], samples: [], faults: [], lateClose: [], lateSaveOpen: [], lateRead: [], lateWrite: [], crossRoom: [], closedRowCleanup: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
+  const report = { checks: [], samples: [], faults: [], lateClose: [], lateSaveOpen: [], lateRead: [], lateWrite: [], crossRoom: [], softNavigation: [], closedRowCleanup: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
   let stage = 'setup', sinkSequence = 0;
   const check = async (name, work) => { stage = name; await work(); report.checks.push(name); console.log(`PASS FILE PRODUCT: ${name}`); };
   const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -245,6 +245,37 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       sizeBytes: expected.length, sha256: hash(actual),
       sinkId: call.sinkId, closeCount: sink.closeCount, injectedSave: true, synchronousClick: call.clickStack, warningVisible: call.warningVisible });
   }
+  async function navigate(page, url) {
+    await page.evaluate((url) => {
+      const s = window.__productSave;
+      if (!window.__softNavigation) {
+        window.__softNavigation = { product: s, rtc: window.__rtc, pcs: [...window.__rtc.pcs],
+          channels: [...window.__rtc.channels], events: [] };
+        for (const type of ['astro:before-swap', 'astro:after-swap', 'astro:page-load']) {
+          document.addEventListener(type, () => window.__softNavigation.events.push({ type, path: location.pathname, atMs: Date.now() }));
+        }
+      }
+      window.__navigationSentinel = s.realmId;
+      const link = document.createElement('a'); link.href = url; document.body.append(link); link.click();
+    }, url);
+    await page.waitForURL(`**${url}`);
+    await page.waitForFunction((url) => location.pathname === url
+      && window.__softNavigation?.events.some((event) => event.type === 'astro:page-load' && event.path === url)
+      && (url === '/about/' ? !document.querySelector('#transfer-app')
+        : document.querySelector('#transfer-app[data-controller-ready=true][data-screen=lobby]')), url);
+    const result = await page.evaluate(() => {
+      const n = window.__softNavigation, s = window.__productSave;
+      return { path: location.pathname, realmId: s.realmId, sentinel: window.__navigationSentinel,
+        sameProductObserver: n.product === s, sameRtcObserver: n.rtc === window.__rtc,
+        sameOldPcs: n.pcs.every((pc, i) => pc === window.__rtc.pcs[i]),
+        sameOldChannels: n.channels.every((dc, i) => dc === window.__rtc.channels[i]),
+        originalPcCount: n.pcs.length, originalChannelCount: n.channels.length, events: n.events, atMs: Date.now() };
+    });
+    assert.equal(result.realmId, result.sentinel);
+    for (const key of ['sameProductObserver', 'sameRtcObserver', 'sameOldPcs', 'sameOldChannels']) assert.equal(result[key], true);
+    assert.equal(result.originalPcCount, 1); assert.equal(result.originalChannelCount, 2);
+    return result;
+  }
   let a, b;
   try {
     const nativeState = () => ({
@@ -405,15 +436,16 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await Promise.all([source, owner, ...(newcomer ? [newcomer] : [])].map((page) => page.context().close()));
       });
     }
-    for (const heldStage of ['picker', 'createWritable']) {
-      await check(`cross room save open: ${heldStage}`, async () => {
-        const source = await pageFor(`cross-open-source-${heldStage}`), owner = await pageFor(`cross-open-owner-${heldStage}`);
+    for (const action of ['exit', 'soft-navigation']) for (const heldStage of ['picker', 'createWritable']) {
+      await check(`${action === 'exit' ? 'cross room save open' : 'soft navigation started'}: ${heldStage}`, async () => {
+        const source = await pageFor(`cross-open-source-${action}-${heldStage}`), owner = await pageFor(`cross-open-owner-${action}-${heldStage}`);
         await source.getByRole('button', { name: '创建房间', exact: true }).click();
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         const oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
         await owner.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
         await owner.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, owner].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+        if (action === 'soft-navigation') { await barrier(source, owner); await barrier(owner, source); }
         const selectedId = await choose(source, Buffer.from([31, 53, 73]));
         await send(source); await offered(owner).waitFor();
         const sourceId = await outgoing(source).getAttribute('data-message-id'), receiverId = await offered(owner).getAttribute('data-message-id');
@@ -426,7 +458,8 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         }, { transferId, heldStage, key });
         const snapshot = ({ sourceId, receiverId, transferId }) => {
           const s = window.__productSave;
-          return { realmId: s.realmId, memberId: s.selfId, call: s.calls.find((c) => c.transferId === transferId),
+          return { realmId: s.realmId, memberId: s.selfId, path: location.pathname, appPresent: Boolean(document.querySelector('#transfer-app')),
+            messageCount: document.querySelectorAll('[data-message-id]').length, call: s.calls.find((c) => c.transferId === transferId),
             reads: s.reads, selectedCount: s.selectedCount, heldKeys: Object.keys(s.saveOperationReleases),
             oldRows: document.querySelectorAll(`[data-message-id="${sourceId}"], [data-message-id="${receiverId}"], [data-transfer-id="${transferId}"]`).length,
             rows: [...document.querySelectorAll('[data-direction]')].map((row) => ({ messageId: row.dataset.messageId,
@@ -445,14 +478,28 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           assert.equal(state.channels.length, 2); assert.ok(state.channels.every((dc) => dc.readyState === 'open'));
         }
         const triggerAtMs = await owner.evaluate(() => Date.now());
-        await exit(owner); await owner.waitForSelector('#transfer-app[data-screen=lobby]');
+        const navigation = [];
+        if (action === 'exit') { await exit(owner); await owner.waitForSelector('#transfer-app[data-screen=lobby]'); }
+        else navigation.push(await navigate(owner, '/about/'));
         await source.waitForFunction(() => document.querySelector('[data-member-count]')?.textContent === '1/6');
         await owner.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
           && window.__rtc.channels.every((dc) => dc.readyState === 'closed'));
+        await source.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
+          && window.__rtc.channels.every((dc) => dc.readyState === 'closed'));
+        const survivor = await source.evaluate(() => ({ memberIds: window.__productSave.members.map((m) => m.memberId),
+          memberCount: document.querySelector('[data-member-count]')?.textContent, atMs: Date.now() }));
+        assert.equal(survivor.memberCount, '1/6'); assert.ok(!survivor.memberIds.includes(before.memberId));
         const exited = await owner.evaluate(snapshot, ids);
         assert.equal(exited.realmId, before.realmId); assert.equal(exited.oldRows, 0);
         assert.equal(exited.call.operations[heldStage].settled, 0);
-        const newcomer = await pageFor(`cross-open-newcomer-${heldStage}`);
+        const newcomer = await pageFor(`cross-open-newcomer-${action}-${heldStage}`);
+        if (action === 'soft-navigation') {
+          assert.equal(exited.path, '/about/'); assert.equal(exited.appPresent, false);
+          navigation.push(await navigate(owner, '/transfer/'));
+          const returned = navigation.at(-1).returned = await owner.evaluate(snapshot, ids);
+          assert.equal(returned.path, '/transfer/'); assert.equal(returned.appPresent, true);
+          assert.deepEqual(returned.rows, []); assert.equal(returned.messageCount, 0); assert.equal(returned.oldRows, 0);
+        }
         await owner.getByRole('button', { name: '创建房间', exact: true }).click();
         await owner.waitForSelector('#transfer-app[data-screen=chat]');
         const newRoomCode = await owner.locator('[data-action=copy-code]').textContent();
@@ -463,7 +510,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         const joined = await owner.evaluate(snapshot, ids), newPeerMemberId = await newcomer.evaluate(() => window.__productSave.selfId);
         assert.equal(joined.realmId, before.realmId); assert.notEqual(joined.memberId, before.memberId);
         assert.notEqual(joined.memberId, sourceBefore.memberId); assert.notEqual(newPeerMemberId, sourceBefore.memberId);
-        assert.equal(joined.oldRows, 0); assert.deepEqual(joined.rows, []); assert.equal(joined.notice, '');
+        assert.equal(joined.oldRows, 0); assert.equal(joined.messageCount, 0); assert.deepEqual(joined.rows, []); assert.equal(joined.notice, '');
         const newSamples = [];
         async function healthyNewRoom(from, to, bytes, phase) {
           const selectedId = await choose(from, bytes);
@@ -492,17 +539,18 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
             && s.diagnostics.some((d) => d.stage === 'receive-accept' && d.name === 'AbortError');
         }, { transferId, heldStage });
         const settled = await owner.evaluate(snapshot, ids), peerSettled = await newcomer.evaluate(snapshot, ids);
+        assert.equal(settled.messageCount, held.messageCount); assert.equal(peerSettled.messageCount, peerHeld.messageCount);
         assert.equal(settled.notice, held.notice); assert.deepEqual(settled.rows, held.rows);
         assert.equal(peerSettled.notice, peerHeld.notice); assert.deepEqual(peerSettled.rows, peerHeld.rows);
         await healthyNewRoom(newcomer, owner, Buffer.from([139, 157]), 'after-release');
         const result = await owner.evaluate(snapshot, ids), sourceAfter = await source.evaluate(snapshot, ids), peerAfter = await newcomer.evaluate(snapshot, ids);
         const nativeAfter = { owner: await owner.evaluate(nativeState), source: await source.evaluate(nativeState), newcomer: await newcomer.evaluate(nativeState) };
         const actual = await readFile(sink.filePath), operations = result.call.operations;
-        report.crossRoom.push({ heldStage, selectedId, sourceId, receiverId, transferId, sourceMemberId: sourceBefore.memberId,
+        report[action === 'exit' ? 'crossRoom' : 'softNavigation'].push({ heldStage, navigation, survivor, selectedId, sourceId, receiverId, transferId, sourceMemberId: sourceBefore.memberId,
           receiverMemberId: before.memberId, sinkId: before.call.sinkId, newMemberId: joined.memberId, newPeerMemberId,
           before, sourceBefore, exited, joined, held, peerHeld, settled, peerSettled, result, sourceAfter, peerAfter, newSamples,
           triggerAtMs, releaseAtMs, observedAtMs: result.atMs, nativeBefore, nativeAfter, operations,
-          roomChanged: true, sameRealm: true, fixtureFallbackExpected: heldStage === 'picker',
+          roomChanged: true, sameRealm: true, action, fixtureFallbackExpected: heldStage === 'picker',
           closeCount: sink.closeCount, abortCount: sink.abortCount, hostHandleClosed: sink.handle === null, sizeBytes: actual.length, sha256: hash(actual) });
         assert.equal(result.realmId, before.realmId); assert.equal(result.memberId, joined.memberId);
         assert.equal(result.oldRows, 0); assert.equal(peerAfter.oldRows, 0); assert.deepEqual(result.heldKeys, []);
@@ -532,9 +580,9 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await Promise.all([source, owner, newcomer].map((page) => page.context().close()));
       });
     }
-    for (const heldStage of ['read', 'write', 'close']) {
-      await check(`cross room started: ${heldStage}`, async () => {
-        const source = await pageFor(`cross-source-${heldStage}`), target = await pageFor(`cross-target-${heldStage}`);
+    for (const action of ['exit', 'soft-navigation']) for (const heldStage of ['read', 'write', 'close']) {
+      await check(`${action === 'exit' ? 'cross room started' : 'soft navigation started'}: ${heldStage}`, async () => {
+        const source = await pageFor(`cross-source-${action}-${heldStage}`), target = await pageFor(`cross-target-${action}-${heldStage}`);
         const owner = heldStage === 'read' ? source : target, oldPeer = heldStage === 'read' ? target : source;
         await source.getByRole('button', { name: '创建房间', exact: true }).click();
         await source.waitForSelector('#transfer-app[data-screen=chat]');
@@ -542,6 +590,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await target.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
         await target.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+        if (action === 'soft-navigation') { await barrier(source, target); await barrier(target, source); }
         const bytes = Buffer.from([31, 53, 73]), selectedId = await choose(source, bytes);
         if (heldStage === 'read') await source.evaluate((id) => { window.__productSave.holdReads[id] = true; }, selectedId);
         await send(source); await offered(target).waitFor();
@@ -563,7 +612,8 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         }, ids);
         const snapshot = ({ heldStage, selectedId, sourceId, receiverId, transferId }) => {
           const s = window.__productSave;
-          return { realmId: s.realmId, memberId: s.selfId, selectedCount: s.selectedCount,
+          return { realmId: s.realmId, memberId: s.selfId, path: location.pathname, appPresent: Boolean(document.querySelector('#transfer-app')),
+            messageCount: document.querySelectorAll('[data-message-id]').length, selectedCount: s.selectedCount,
             selectedReads: s.reads.filter((r) => r.selectedId === selectedId), reads: s.reads,
             call: s.calls.find((c) => c.transferId === transferId), matchingCalls: s.calls.filter((c) => c.transferId === transferId).length,
             heldKeys: Object.keys(s[heldStage === 'read' ? 'readReleases' : heldStage === 'write' ? 'writeReleases' : 'closeReleases']),
@@ -587,7 +637,9 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           assert.equal(state.channels.length, 2); assert.ok(state.channels.every((dc) => dc.readyState === 'open'));
         }
         const triggerAtMs = await owner.evaluate(() => Date.now());
-        await exit(owner); await owner.waitForSelector('#transfer-app[data-screen=lobby]');
+        const navigation = [];
+        if (action === 'exit') { await exit(owner); await owner.waitForSelector('#transfer-app[data-screen=lobby]'); }
+        else navigation.push(await navigate(owner, '/about/'));
         await oldPeer.waitForFunction(() => document.querySelector('[data-member-count]')?.textContent === '1/6');
         await Promise.all([owner, oldPeer].map((page) => page.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
           && window.__rtc.channels.every((dc) => dc.readyState === 'closed'))));
@@ -595,8 +647,18 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           const call = window.__productSave.calls.find((c) => c.transferId === id);
           return call.operations.abort?.settled === 1 && Object.values(call.operations).every((op) => op.started === op.settled);
         }, transferId);
+        const survivor = await oldPeer.evaluate(() => ({ memberIds: window.__productSave.members.map((m) => m.memberId),
+          memberCount: document.querySelector('[data-member-count]')?.textContent, atMs: Date.now() }));
+        assert.equal(survivor.memberCount, '1/6'); assert.ok(!survivor.memberIds.includes(before.memberId));
         const exited = await owner.evaluate(snapshot, ids);
-        const newcomer = await pageFor(`cross-newcomer-${heldStage}`);
+        const newcomer = await pageFor(`cross-newcomer-${action}-${heldStage}`);
+        if (action === 'soft-navigation') {
+          assert.equal(exited.path, '/about/'); assert.equal(exited.appPresent, false);
+          navigation.push(await navigate(owner, '/transfer/'));
+          const returned = navigation.at(-1).returned = await owner.evaluate(snapshot, ids);
+          assert.equal(returned.path, '/transfer/'); assert.equal(returned.appPresent, true);
+          assert.deepEqual(returned.rows, []); assert.equal(returned.messageCount, 0); assert.equal(returned.oldRows, 0);
+        }
         await owner.getByRole('button', { name: '创建房间', exact: true }).click();
         await owner.waitForSelector('#transfer-app[data-screen=chat]');
         const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
@@ -605,7 +667,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await Promise.all([owner, newcomer].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         const joined = await owner.evaluate(snapshot, ids), newPeerMemberId = await newcomer.evaluate(() => window.__productSave.selfId);
         assert.equal(new Set([sourceBefore.memberId, receiverBefore.memberId, joined.memberId, newPeerMemberId]).size, 4);
-        assert.deepEqual(joined.rows, []); assert.equal(joined.notice, '');
+        assert.equal(joined.messageCount, 0); assert.deepEqual(joined.rows, []); assert.equal(joined.notice, '');
         const newSamples = [];
         async function healthyNewRoom(from, to, bytes, phase) {
           const selectedId = await choose(from, bytes); await send(from); await offered(to).waitFor();
@@ -640,17 +702,18 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
             && (heldStage === 'close' || call.operations.abort?.settled === 1);
         }, ids);
         const settled = await owner.evaluate(snapshot, ids), peerSettled = await newcomer.evaluate(snapshot, ids);
+        assert.equal(settled.messageCount, held.messageCount); assert.equal(peerSettled.messageCount, peerHeld.messageCount);
         assert.deepEqual(settled.rows, held.rows); assert.equal(settled.notice, held.notice);
         assert.deepEqual(peerSettled.rows, peerHeld.rows); assert.equal(peerSettled.notice, peerHeld.notice);
         await healthyNewRoom(newcomer, owner, Buffer.from([139, 157]), 'after-release');
         const result = await owner.evaluate(snapshot, ids), sourceAfter = await source.evaluate(snapshot, ids), receiverAfter = await target.evaluate(snapshot, ids);
         const peerAfter = await newcomer.evaluate(snapshot, ids), operations = receiverAfter.call.operations, actual = await readFile(sink.filePath);
         const nativeAfter = { owner: await owner.evaluate(nativeState), oldPeer: await oldPeer.evaluate(nativeState), newcomer: await newcomer.evaluate(nativeState) };
-        report.crossRoom.push({ heldStage, ownerDirection: heldStage === 'read' ? 'send' : 'receive', selectedId, sourceId, receiverId, transferId,
+        report[action === 'exit' ? 'crossRoom' : 'softNavigation'].push({ heldStage, navigation, survivor, ownerDirection: heldStage === 'read' ? 'send' : 'receive', selectedId, sourceId, receiverId, transferId,
           sourceMemberId: sourceBefore.memberId, receiverMemberId: receiverBefore.memberId, sinkId: call.sinkId, newMemberId: joined.memberId, newPeerMemberId,
           before, sourceBefore, receiverBefore, exited, joined, held, peerHeld, settled, peerSettled, result, sourceAfter, receiverAfter, peerAfter,
           newSamples, triggerAtMs, releaseAtMs, observedAtMs: result.atMs, nativeBefore, nativeAfter, operations,
-          roomChanged: true, sameRealm: true, fixtureFallbackExpected: false, closeCount: sink.closeCount, abortCount: sink.abortCount,
+          roomChanged: true, sameRealm: true, action, fixtureFallbackExpected: false, closeCount: sink.closeCount, abortCount: sink.abortCount,
           hostHandleClosed: sink.handle === null, sizeBytes: actual.length, sha256: hash(actual) });
         assert.equal(result.realmId, before.realmId); assert.equal(result.memberId, joined.memberId); assert.deepEqual(result.heldKeys, []);
         assert.deepEqual([operation(result).started, operation(result).settled, operation(result).rejected], [1, 1, 0]);
