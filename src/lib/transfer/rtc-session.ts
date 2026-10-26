@@ -109,7 +109,13 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     if (isFile) {
       peer.fileChannel = channel;
       peer.files = createFileSession(peer.id, channel, () => peer.pc.sctp?.maxMessageSize, {
-        transfer: (event) => { if (alive(peer)) callbacks.file?.(event); },
+        transfer: (event) => {
+          // Retired peers may only correct an existing terminal receive's
+          // irreversible commit. Root disposal still revokes every file event.
+          const retiredCommit = event.direction === 'receive' && event.committed
+            && (event.state === 'failed' || event.state === 'cancelled');
+          if (!disposed && (alive(peer) || retiredCommit)) callbacks.file?.(event);
+        },
         cleanupError: (event) => {
           fileCleanupFailed = true; // Close admission before external callbacks can reenter.
           callbacks.fileCleanupError?.(event);

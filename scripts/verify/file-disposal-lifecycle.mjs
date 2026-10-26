@@ -127,6 +127,33 @@ export async function verifyFileDisposalLifecycle() {
   }
   globalThis.RTCPeerConnection = PeerConnection;
   try {
+    await check('RTC-retired-late-commit-corrects-terminal-metadata-only-while-root-alive', async () => {
+      for (const revokeRoot of [false, true]) {
+        const s = rtcOwner(), held = gate(); let committed = false, closeStarted = 0;
+        try {
+          s.rtc.members([{ memberId: 'a' }, { memberId: 'z-peer' }]); await tick();
+          const channel = pcs.at(-1).channels[1]; channel.receive(offer);
+          await s.rtc.files.accept('z-peer', id, async () => ({
+            get committed() { return committed; }, abort: async () => {},
+            close: async () => { closeStarted++; await held.promise; committed = true; return { sizeBytes: 0 }; },
+          }));
+          channel.receive({ version: 1, type: 'file-end', transferId: id, sizeBytes: 0,
+            sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' });
+          await tick(); assert.equal(closeStarted, 1); assert.equal(committed, false);
+          s.rtc.members([{ memberId: 'a' }]);
+          const events = s.events.length, sent = channel.sent.length;
+          assert.equal(s.events.at(-1).state, 'failed'); assert.equal(s.events.at(-1).committed, false);
+          const disposal = revokeRoot ? observe(s.rtc.dispose()) : null;
+          await tick(); if (disposal) assert.equal(disposal.settled, false);
+          held.resolve(); await tick(); await tick();
+          if (disposal) await disposal.done;
+          assert.equal(committed, true); assert.equal(channel.sent.length, sent);
+          assert.equal(s.events.length, events + (revokeRoot ? 0 : 1));
+          if (!revokeRoot) { assert.equal(s.events.at(-1).state, 'failed'); assert.equal(s.events.at(-1).committed, true); }
+          assert.deepEqual(s.errors, []);
+        } finally { held.resolve(); await s.rtc.dispose(); }
+      }
+    });
     await check('RTC-dispose-waits-for-other-peer-held-read-after-cleanup-fails', async () => {
       const s = rtcOwner(), held = gate(), stats = { started: 0, finished: 0 };
       const failure = new DOMException('fixture', 'OperationError');

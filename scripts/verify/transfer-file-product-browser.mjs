@@ -12,7 +12,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   const contexts = [], pages = [], errors = [], handles = new Map();
   const expectedHostFallback = new Set();
-  const report = { checks: [], samples: [], faults: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
+  const report = { checks: [], samples: [], faults: [], lateClose: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
   let stage = 'setup', sinkSequence = 0;
   const check = async (name, work) => { stage = name; await work(); report.checks.push(name); console.log(`PASS FILE PRODUCT: ${name}`); };
   const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -43,7 +43,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     await page.exposeFunction('__productSinkSize', async (id) => (await stat(handles.get(id).filePath)).size);
     await context.addInitScript(() => {
       window.__productSave = { calls: [], receiveClick: false, clickedTransferId: null, fileFrames: [], reads: [], selectedCount: 0,
-        holdWrites: false, writeStarted: 0, writeSettled: 0, writeReleases: [], faults: {}, readFaults: {}, diagnostics: [], unexpectedDiagnostics: 0, unhandled: [] };
+        holdWrites: false, writeStarted: 0, writeSettled: 0, writeReleases: [], holdCloses: {}, closeReleases: {}, faults: {}, readFaults: {}, diagnostics: [], unexpectedDiagnostics: 0, unhandled: [] };
       const observed = window.__productSave, selected = new WeakMap();
       const consoleError = console.error;
       console.error = (...args) => {
@@ -144,11 +144,12 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         const operation = async (stage, work) => {
           const counts = call.operations[stage] ??= { started: 0, settled: 0, rejected: 0 };
           counts.started++;
+          counts.startedAtMs = Date.now();
           try {
             if (fault[stage]) throw new DOMException('private save diagnostic sentinel', fault[stage]);
             return await work();
           } catch (error) { counts.rejected++; throw error; }
-          finally { counts.settled++; }
+          finally { counts.settled++; counts.settledAtMs = Date.now(); }
         };
         await operation('picker', async () => {});
         const id = call.sinkId = await window.__productSinkOpen();
@@ -161,7 +162,10 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
                 await window.__productSinkWrite(id, Array.from(bytes));
               } finally { observed.writeSettled++; }
             }),
-            close: async () => operation('close', () => window.__productSinkClose(id)),
+            close: async () => operation('close', async () => {
+              if (observed.holdCloses[transferId]) await new Promise((resolve) => { observed.closeReleases[transferId] = resolve; });
+              await window.__productSinkClose(id);
+            }),
             abort: async () => operation('abort', () => window.__productSinkAbort(id)),
           })),
           getFile: async () => operation('getFile', async () => ({ size: await window.__productSinkSize(id) + (fault.sizeMismatch ? 1 : 0) })),
@@ -228,6 +232,101 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   }
   let a, b;
   try {
+    for (const action of ['peer-exit', 'cancel-retained', 'cancel-closed', 'peer-reload', 'peer-close', 'file-channel-close']) {
+      await check(`late close: ${action}`, async () => {
+        const source = await pageFor(`late-close-source-${action}`), target = await pageFor(`late-close-target-${action}`);
+        await source.getByRole('button', { name: '创建房间', exact: true }).click();
+        await source.waitForSelector('#transfer-app[data-screen=chat]');
+        await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
+        await target.getByRole('button', { name: '加入', exact: true }).click();
+        await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+        const bytes = Buffer.from([17, 29, 41]), selectedId = await choose(source, bytes);
+        await send(source); await offered(target).waitFor();
+        const sourceId = await outgoing(source).getAttribute('data-message-id'), receiverId = await offered(target).getAttribute('data-message-id');
+        const transferId = await offered(target).getAttribute('data-transfer-id');
+        await target.evaluate((id) => { window.__productSave.holdCloses[id] = true; }, transferId);
+        await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+        await target.waitForFunction((id) => {
+          const call = window.__productSave.calls.find((c) => c.transferId === id);
+          return call?.operations.close?.started === 1 && call.operations.close.settled === 0 && Boolean(window.__productSave.closeReleases[id]);
+        }, transferId);
+        const before = await target.evaluate((id) => ({ call: window.__productSave.calls.find((c) => c.transferId === id),
+          memberId: window.__productSave.selfId, atMs: Date.now() }), transferId);
+        const original = await source.evaluate(() => ({ memberId: window.__productSave.selfId, reads: window.__productSave.reads }));
+        assert.equal(original.reads.length, 1);
+        assert.ok(original.reads.every((r) => r.selectedId === selectedId && r.started === 1 && r.settled === 1 && !r.rejected));
+        assert.ok(before.call.clickStack && before.call.active && before.call.warningVisible);
+        assert.equal(handles.get(before.call.sinkId).closeCount, 0);
+        const triggerAtMs = await target.evaluate(() => Date.now());
+        if (action.startsWith('cancel-')) {
+          await rowFor(target, receiverId).getByRole('button', { name: '取消传输', exact: true }).click();
+          await waitPhase(target, receiverId, 'cancelled'); await waitPhase(source, sourceId, 'cancelled');
+          if (action === 'cancel-closed') await rowFor(target, receiverId).getByRole('button', { name: '关闭文件', exact: true }).click();
+        } else if (action === 'file-channel-close') {
+          await source.evaluate(() => window.__rtc.channels.find((dc) => dc.label === 'transfer-file-v1').close());
+          await waitPhase(target, receiverId, 'failed');
+        } else {
+          if (action === 'peer-exit') await exit(source);
+          if (action === 'peer-reload') await source.reload({ waitUntil: 'domcontentloaded' });
+          if (action === 'peer-close') await source.close({ runBeforeUnload: true });
+          await target.waitForFunction(() => document.querySelector('[data-member-count]')?.textContent === '1/6');
+          await target.waitForFunction((id) => ['failed', 'cancelled'].includes(document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase), receiverId);
+        }
+        const terminalPhase = action === 'cancel-closed' ? null : await rowFor(target, receiverId).getAttribute('data-file-phase');
+        const releaseAtMs = await target.evaluate((id) => {
+          const observed = window.__productSave, release = observed.closeReleases[id];
+          delete observed.closeReleases[id]; release(); return Date.now();
+        }, transferId);
+        await target.waitForFunction((id) => window.__productSave.calls.find((c) => c.transferId === id)?.operations.close?.settled === 1, transferId);
+        if (action.startsWith('cancel-') || action === 'file-channel-close') {
+          await barrier(source, target); await barrier(target, source);
+        }
+        // A following browser task observes the product continuations after the native close microtasks.
+        const result = await target.evaluate(({ transferId, receiverId }) => {
+          const s = window.__productSave, row = document.querySelector(`[data-message-id="${receiverId}"]`);
+          return { call: s.calls.find((c) => c.transferId === transferId), callCount: s.calls.filter((c) => c.transferId === transferId).length, phase: row?.dataset.filePhase,
+            rowCount: document.querySelectorAll(`[data-message-id="${receiverId}"]`).length,
+            committedHint: Boolean(row?.querySelector('[data-file-hint]')?.textContent.includes('写入已提交')),
+            cleanupPending: Boolean(row?.querySelector('[data-file-hint]')?.textContent.includes('正在清理')),
+            frames: s.fileFrames.filter((f) => f.transferId === transferId), diagnostics: s.diagnostics, unhandled: s.unhandled, unexpectedDiagnostics: s.unexpectedDiagnostics,
+            heldCloses: Object.keys(s.closeReleases).length, observedAtMs: Date.now() };
+        }, { transferId, receiverId });
+        const sourceAfter = ['peer-reload', 'peer-close'].includes(action) ? { oldRealmUnavailable: true } : await source.evaluate((id) => ({
+          frames: window.__productSave.fileFrames.filter((f) => f.transferId === id), diagnostics: window.__productSave.diagnostics,
+          unhandled: window.__productSave.unhandled, unexpectedDiagnostics: window.__productSave.unexpectedDiagnostics }), transferId);
+        const sink = handles.get(result.call.sinkId), actual = await readFile(sink.filePath);
+        report.lateClose.push({ action, selectedId, sourceId, receiverId, transferId, sourceMemberId: original.memberId,
+          receiverMemberId: before.memberId, sinkId: result.call.sinkId, before: before.call.operations,
+          operations: result.call.operations, triggerAtMs, releaseAtMs, observedAtMs: result.observedAtMs,
+          terminalPhase, phase: result.phase, rowCount: result.rowCount, committedHint: result.committedHint, cleanupPending: result.cleanupPending,
+          closeCount: sink.closeCount, abortCount: sink.abortCount, hostHandleClosed: sink.handle === null,
+          sizeBytes: actual.length, sha256: hash(actual), reads: original.reads, sourceAfter,
+          framesAfterTrigger: result.frames.filter((f) => f.atMs >= triggerAtMs) });
+        assert.equal(sink.closeCount, 1); assert.equal(sink.abortCount, 0); assert.equal(sink.handle, null);
+        assert.equal(hash(actual), hash(bytes)); assert.equal(actual.length, bytes.length);
+        assert.equal(result.call.operations.close.started, 1); assert.equal(result.call.operations.close.rejected, 0);
+        assert.equal(result.call.operations.getFile?.started ?? 0, 0); assert.equal(result.call.operations.abort?.started ?? 0, 0);
+        assert.ok(Object.values(result.call.operations).every((op) => op.started === op.settled && !op.rejected));
+        assert.ok(before.call.operations.close.startedAtMs <= triggerAtMs && triggerAtMs <= releaseAtMs
+          && releaseAtMs <= result.call.operations.close.settledAtMs && result.call.operations.close.settledAtMs <= result.observedAtMs);
+        assert.equal(result.heldCloses, 0); assert.equal(result.callCount, 1); assert.equal(result.unexpectedDiagnostics, 0);
+        assert.deepEqual(result.unhandled, []); assert.deepEqual(result.diagnostics, []);
+        if (!sourceAfter.oldRealmUnavailable) {
+          assert.deepEqual(sourceAfter.unhandled, []); assert.deepEqual(sourceAfter.diagnostics, []); assert.equal(sourceAfter.unexpectedDiagnostics, 0);
+          assert.equal(sourceAfter.frames.filter((f) => f.atMs >= triggerAtMs && f.direction === 'sent'
+            && ['file-binary', 'file-ack', 'file-end', 'file-saved'].includes(f.type)).length, 0);
+        }
+        assert.equal(result.frames.filter((f) => f.atMs >= triggerAtMs && f.direction === 'sent'
+          && ['file-binary', 'file-ack', 'file-end', 'file-saved'].includes(f.type)).length, 0);
+        assert.equal(result.frames.filter((f) => f.type === 'file-saved').length, 0);
+        assert.equal(result.cleanupPending, false);
+        assert.equal(result.rowCount, action === 'cancel-closed' ? 0 : 1);
+        assert.equal(result.committedHint, action !== 'cancel-closed');
+        if (action !== 'cancel-closed') { assert.ok(['cancelled', 'failed'].includes(terminalPhase)); assert.equal(result.phase, terminalPhase); }
+        await exit(target);
+        await Promise.all([source, target].map((page) => page.context().close()));
+      });
+    }
     const capacitySource = await pageFor('capacity-source'), capacityTarget = await pageFor('capacity-target');
     await capacitySource.getByRole('button', { name: '创建房间', exact: true }).click();
     await capacitySource.waitForSelector('#transfer-app[data-screen=chat]');

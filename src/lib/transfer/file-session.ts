@@ -43,8 +43,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (limit < FILE_CONTROL_BYTES_MAX) throw unavailable();
     return Math.floor(limit);
   };
-  function publish(t: Transfer, errorName?: string, errorStage?: FileErrorStage): void {
-    if (!disposed) callbacks.transfer({ memberId, transferId: t.offer.transferId, direction: t.direction,
+  function publish(t: Transfer, errorName?: string, errorStage?: FileErrorStage, retiredCommit = false): void {
+    if (!disposed || retiredCommit) callbacks.transfer({ memberId, transferId: t.offer.transferId, direction: t.direction,
       state: t.state, name: t.offer.name, sizeBytes: t.offer.sizeBytes, writtenBytes: t.writtenBytes,
       committed: t.sink?.committed ?? false, ...(errorName ? { errorName } : {}), ...(errorStage ? { errorStage } : {}) });
   }
@@ -70,7 +70,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       }
       try {
         await t.sink?.abort();
-        if ((t.sink?.committed ?? false) !== committedAtRetirement) publish(t, errorName, errorStage);
+        // A late native commit remains a fact after this peer owner retires.
+        if (!committedAtRetirement && t.sink?.committed) publish(t, errorName, errorStage, true);
         if (factoryCleanupError) throw factoryCleanupError;
       } finally {
         t.source = null; t.sink = null;
