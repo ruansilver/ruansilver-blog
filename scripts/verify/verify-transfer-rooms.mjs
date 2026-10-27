@@ -33,6 +33,10 @@ const withRtcLifecycle = process.argv.includes('--rtc-lifecycle');
 const withRtcUi = process.argv.includes('--rtc-ui');
 const withFileProduct = process.argv.includes('--file-product');
 const out = path.resolve('output/transfer-rooms', `run-${process.pid}`);
+// A command may place this run's disposable SQLite state on a local test disk.
+// Reports keep their PID-owned output directory; production bindings are unchanged.
+const stateRoot = process.env.TRANSFER_VERIFY_STATE_ROOT ? path.resolve(process.env.TRANSFER_VERIFY_STATE_ROOT) : out;
+const stateDirectories = ['worker', 'pages'].map((mode) => path.join(stateRoot, `${mode}-state-${process.pid}`));
 const reportPath = path.join(out, 'report.json');
 console.log(`TRANSFER_RUN ${JSON.stringify({ launcherPid: process.pid, outputRoot: out, reportPath })}`);
 await mkdir(path.dirname(out), { recursive: true });
@@ -58,7 +62,7 @@ const jwks = createServer((request, response) => {
   response.end(JSON.stringify(jwksBody));
 });
 await new Promise((resolve, reject) => { jwks.once('error', reject); jwks.listen(0, '127.0.0.1', resolve); });
-report.runtime = { launcherPid: process.pid, outputRoot: out, reportPath, ports: [jwks.address().port] };
+report.runtime = { launcherPid: process.pid, outputRoot: out, reportPath, stateDirectories, ports: [jwks.address().port] };
 const issuer = `http://127.0.0.1:${jwks.address().port}`;
 const env = { ACCESS_ISSUER: issuer, ACCESS_AUD: 's023-isolated-fixture' };
 const signed = (claims = {}, options = {}) => new SignJWT({
@@ -226,14 +230,16 @@ try {
   const workerInspectorPort = await freePort(), pagesInspectorPort = await freePort();
   report.runtime.ports.push(workerPort, pagesPort, workerInspectorPort, pagesInspectorPort);
   const name = `s023-rooms-${process.pid}`;
+  stage = 'prepare-runtime-state';
+  for (const directory of stateDirectories) await mkdir(directory);
   const config = JSON.parse(await readFile('workers/transfer-room/wrangler.jsonc', 'utf8'));
   config.name = name; config.main = path.resolve('workers/transfer-room/index.mjs'); config.vars = env;
   const configPath = path.join(out, 'worker.local.json');
   await writeFile(configPath, JSON.stringify(config));
-  const worker = start('worker', ['dev', '--config', configPath, '--ip', '127.0.0.1', '--port', String(workerPort), '--inspector-port', String(workerInspectorPort), '--persist-to', path.join(out, `worker-state-${process.pid}`)]);
+  const worker = start('worker', ['dev', '--config', configPath, '--ip', '127.0.0.1', '--port', String(workerPort), '--inspector-port', String(workerInspectorPort), '--persist-to', stateDirectories[0]]);
   const workerBase = `http://127.0.0.1:${workerPort}`;
   await ready(workerBase, worker);
-  const pages = start('pages', ['pages', 'dev', 'dist', '--ip', '127.0.0.1', '--port', String(pagesPort), '--inspector-port', String(pagesInspectorPort), '--do', `TRANSFER_ROOM=TransferRoom@${name}`, '--binding', `ACCESS_ISSUER=${issuer}`, '--binding', `ACCESS_AUD=${env.ACCESS_AUD}`, '--persist-to', path.join(out, `pages-state-${process.pid}`)]);
+  const pages = start('pages', ['pages', 'dev', 'dist', '--ip', '127.0.0.1', '--port', String(pagesPort), '--inspector-port', String(pagesInspectorPort), '--do', `TRANSFER_ROOM=TransferRoom@${name}`, '--binding', `ACCESS_ISSUER=${issuer}`, '--binding', `ACCESS_AUD=${env.ACCESS_AUD}`, '--persist-to', stateDirectories[1]]);
   const base = `http://127.0.0.1:${pagesPort}`;
   await ready(base, pages);
   // Run against the fresh allocator before optional browser suites. A burst at

@@ -5,14 +5,14 @@ import { open, readFile, stat, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { rtcObserverScript } from './transfer-rtc-observer.mjs';
 
-// Actual product, signed server path and native RTC. Only the picker/handle I/O
-// is injected; small deterministic samples are independently read on the host.
+// Actual product, signed server path and native RTC. Picker/handle I/O and
+// CDP file drag are explicit injections; small samples have independent host hashes.
 export async function verifyFileProductBrowser({ base, signed, out }) {
   const browser = await chromium.launch({ channel: 'chrome', headless: true,
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
-  const contexts = [], pages = [], errors = [], handles = new Map();
+  const contexts = [], pages = [], errors = [], handles = new Map(), roomRequests = [];
   const expectedHostFallback = new Set();
-  const report = { checks: [], samples: [], faults: [], lateClose: [], lateSaveOpen: [], lateRead: [], lateWrite: [], crossRoom: [], softNavigation: [], reload: [], realClose: [], closedRowCleanup: [], rootBarriers: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
+  const report = { checks: [], samples: [], entries: [], faults: [], lateClose: [], lateSaveOpen: [], lateRead: [], lateWrite: [], crossRoom: [], softNavigation: [], reload: [], realClose: [], closedRowCleanup: [], rootBarriers: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
   let stage = 'setup', sinkSequence = 0;
   const check = async (name, work) => { stage = name; await work(); report.checks.push(name); console.log(`PASS FILE PRODUCT: ${name}`); };
   const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -59,14 +59,28 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     contexts.push(context); context.setDefaultTimeout(20000);
     await context.addInitScript({ content: rtcObserverScript });
     const page = await context.newPage(); pages.push(page);
+    const requests = new WeakMap(), pageIndex = pages.length - 1;
+    page.on('request', (request) => {
+      if (request.method() !== 'POST' || new URL(request.url()).pathname !== '/api/transfer/rooms') return;
+      const event = { pageIndex, startedAtMs: Date.now() }; roomRequests.push(event); requests.set(request, event);
+    });
+    page.on('response', (response) => {
+      const event = requests.get(response.request());
+      if (event) Object.assign(event, { status: response.status(), responseAtMs: Date.now() });
+    });
+    page.on('requestfinished', (request) => { const event = requests.get(request); if (event) event.finishedAtMs = Date.now(); });
+    page.on('requestfailed', (request) => { const event = requests.get(request); if (event) event.failedAtMs = Date.now(); });
     page.on('pageerror', (error) => errors.push(error.name));
     await registerHostBindings(page);
     await context.addInitScript(() => {
-      window.__productSave = { realmId: crypto.randomUUID(), calls: [], receiveClick: false, clickedTransferId: null, fileFrames: [], reads: [], selectedCount: 0,
+      window.__productSave = { realmId: crypto.randomUUID(), calls: [], receiveClick: false, clickedTransferId: null, fileFrames: [], reads: [], selectedCount: 0, entries: [],
         holdReads: {}, readReleases: {},
-        holdSaveOperations: {}, saveOperationReleases: {}, holdBeforeSaveOperations: {}, beforeSaveOperationReleases: {}, rtcEvents: [],
+        holdSaveOperations: {}, saveOperationReleases: {}, holdBeforeSaveOperations: {}, beforeSaveOperationReleases: {}, rtcEvents: [], roomEvents: [], beforeUnload: [],
         holdWrites: {}, writeStarted: 0, writeSettled: 0, writeReleases: {}, holdCloses: {}, closeReleases: {}, faults: {}, readFaults: {}, diagnostics: [], diagnosticEvents: [], unexpectedDiagnostics: 0, unhandled: [] };
       const observed = window.__productSave, selected = new WeakMap();
+      // Observe the native path requested by Page.close(runBeforeUnload).
+      // This listener records metadata; product cleanup still runs on pagehide.
+      window.addEventListener('beforeunload', (event) => { observed.beforeUnload.push({ trusted: event.isTrusted, atMs: Date.now() }); });
       const consoleError = console.error;
       console.error = (...args) => {
         if (args[0] === 'Transfer file operation failed') {
@@ -83,18 +97,31 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       window.WebSocket = class extends ObservedWS {
         constructor(...args) {
           super(...args);
+          for (const type of ['open', 'error', 'close']) this.addEventListener(type, (event) => observed.roomEvents.push({
+            type, readyState: this.readyState, code: event.code, trusted: event.isTrusted, atMs: Date.now() }));
           this.addEventListener('message', ({ data }) => {
             const frame = JSON.parse(data);
+            observed.roomEvents.push({ type: frame.type, memberCount: frame.members?.length, atMs: Date.now() });
             if (frame.type === 'join-accepted') observed.selfId = frame.memberId;
             if (frame.type === 'join-accepted' || frame.type === 'peer-list') observed.members = frame.members;
           });
         }
       };
-      document.addEventListener('change', (event) => {
-        if (event.target instanceof HTMLInputElement && event.target.type === 'file') {
-          for (const file of event.target.files ?? []) selected.set(file, ++observed.selectedCount);
+      const registerFiles = (files, entry, event) => {
+        if (!event.target.closest?.('#transfer-app')) return;
+        for (const file of files ?? []) {
+          let selectedId = selected.get(file);
+          if (!selectedId) selected.set(file, selectedId = ++observed.selectedCount);
+          observed.entries.push({ selectedId, entry, trusted: event.isTrusted, type: file.type, sizeBytes: file.size, atMs: Date.now() });
+          // Only the current small entry sample needs a temporary strong reference.
+          if (observed.captureEntryFile) observed.entryFile = file;
         }
+      };
+      document.addEventListener('change', (event) => {
+        if (event.target instanceof HTMLInputElement && event.target.type === 'file') registerFiles(event.target.files, 'select', event);
       }, true);
+      document.addEventListener('paste', (event) => registerFiles(event.clipboardData?.files, 'paste', event), true);
+      document.addEventListener('drop', (event) => registerFiles(event.dataTransfer?.files, 'drop', event), true);
       const slice = File.prototype.slice;
       File.prototype.slice = function(start, end, ...rest) {
         const selectedId = selected.get(this), blob = slice.call(this, start, end, ...rest);
@@ -858,7 +885,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           storage.removeItem(storageKey);
           window.addEventListener('pagehide', (event) => {
             const { selectedId, transferId } = identity;
-            const state = { identity, realmId: observed.realmId, memberId: observed.selfId, trusted: event.isTrusted,
+            const state = { identity, realmId: observed.realmId, memberId: observed.selfId, trusted: event.isTrusted, beforeUnload: observed.beforeUnload,
               persisted: event.persisted, atMs: Date.now(), call: observed.calls.find((c) => c.transferId === transferId) ?? null,
               selectedReads: observed.reads.filter((r) => r.selectedId === selectedId),
               frames: observed.fileFrames.filter((f) => f.transferId === transferId), diagnostics: observed.diagnostics,
@@ -891,6 +918,8 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           (action === 'reload' ? sessionStorage : localStorage).getItem(storageKey) === null, { storageKey, action }));
         if (action === 'close') {
           assert.ok(pagehide.atMs <= closeObservation.atMs);
+          assert.equal(pagehide.beforeUnload.length, 1); assert.ok(pagehide.beforeUnload[0].trusted);
+          assert.ok(triggerAtMs <= pagehide.beforeUnload[0].atMs && pagehide.beforeUnload[0].atMs <= pagehide.atMs);
           // Exposed functions belong to a Page; explicitly register them on the replacement tab.
           owner = metadataPage;
           await registerHostBindings(owner);
@@ -1147,7 +1176,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         }
         if (realmLost) await target.evaluate(({ transferId, action }) => {
           window.addEventListener('pagehide', (event) => {
-            const s = window.__productSave, snapshot = { trusted: event.isTrusted, persisted: event.persisted, atMs: Date.now(),
+            const s = window.__productSave, snapshot = { trusted: event.isTrusted, persisted: event.persisted, atMs: Date.now(), beforeUnload: s.beforeUnload,
               memberId: s.selfId, call: s.calls.find((c) => c.transferId === transferId),
               frames: s.fileFrames.filter((f) => f.transferId === transferId), diagnostics: s.diagnostics,
               unhandled: s.unhandled, unexpectedDiagnostics: s.unexpectedDiagnostics,
@@ -1187,6 +1216,10 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
             storage.removeItem('s072-read-pagehide'); return text ? JSON.parse(text) : null;
           }, action);
           assert.ok(pagehide?.trusted); assert.equal(pagehide.memberId, receiverBefore.memberId);
+          if (action === 'peer-close') {
+            assert.equal(pagehide.beforeUnload.length, 1); assert.ok(pagehide.beforeUnload[0].trusted);
+            assert.ok(triggerAtMs <= pagehide.beforeUnload[0].atMs && pagehide.beforeUnload[0].atMs <= pagehide.atMs);
+          }
           assert.ok(pagehide.pcs.every((pc) => pc.connectionState === 'closed'));
           assert.ok(pagehide.channels.every((dc) => ['closing', 'closed'].includes(dc.readyState)));
           receiverAfter = { oldRealmUnavailable: true, pagehide, asyncSettlementUnobservable: true };
@@ -2291,13 +2324,117 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await Promise.all([owner, peer, newcomer, ...(third ? [third] : [])].map((page) => page.context().close()));
       });
     }
+    for (const entry of ['select', 'paste', 'drop']) {
+      await check(`file entry ${entry}: original event File through explicit submit and native saved`, async () => {
+        const source = await pageFor(`entry-source-${entry}`), target = await pageFor(`entry-target-${entry}`);
+        await source.getByRole('button', { name: '创建房间', exact: true }).click();
+        await source.waitForSelector('#transfer-app[data-screen=chat]');
+        const code = await source.locator('[data-action=copy-code]').textContent();
+        await target.getByLabel('房间码', { exact: true }).fill(code);
+        await target.getByRole('button', { name: '加入', exact: true }).click();
+        await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+        await source.bringToFront();
+        await source.evaluate(() => { window.__productSave.captureEntryFile = true; });
+        let expected, mechanism, staging;
+        if (entry === 'select') {
+          expected = data;
+          const filePath = path.join(out, 'product-entry-select.bin'); await writeFile(filePath, expected, { flag: 'wx' });
+          const chooserReady = source.waitForEvent('filechooser');
+          await source.getByRole('button', { name: '添加附件', exact: true }).click();
+          const chooser = await chooserReady; await chooser.setFiles(filePath);
+          mechanism = 'Product attach click -> Playwright intercepted filechooser.setFiles(owned host path); no OS dialog interaction.';
+        } else if (entry === 'paste') {
+          // A valid small PNG; Chromium may re-encode it on the clipboard.
+          const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+          await source.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+          staging = await source.evaluate(async (bytes) => {
+            try {
+              await navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(bytes)], { type: 'image/png' }) })]);
+              return { asyncClipboardWrite: true, inputSizeBytes: bytes.length, secureContext: isSecureContext };
+            } catch (error) { return { asyncClipboardWrite: false, errorName: error.name, secureContext: isSecureContext }; }
+          }, [...png]);
+          staging.inputSha256 = hash(png); staging.inputType = 'image/png';
+          assert.equal(staging.asyncClipboardWrite, true, `Clipboard PNG write: ${staging.errorName ?? 'supported'}`);
+          await source.getByLabel('输入消息').focus(); await source.keyboard.press('Control+V');
+          mechanism = 'Headless Chromium Async Clipboard PNG -> actual Control+V -> browser paste File; no desktop file-manager copy or physical OS clipboard claim.';
+        } else {
+          expected = data.subarray(0, 16356 + 5);
+          const filePath = path.join(out, 'product-entry-drop.bin'); await writeFile(filePath, expected, { flag: 'wx' });
+          const session = await source.context().newCDPSession(source);
+          try {
+            const box = await source.getByLabel('输入消息').boundingBox(); assert.ok(box);
+            const params = { x: box.x + box.width / 2, y: box.y + box.height / 2,
+              data: { items: [], files: [filePath], dragOperationsMask: 1 } };
+            await session.send('Input.dispatchDragEvent', { type: 'dragEnter', ...params });
+            await source.locator('[data-drop-overlay]').waitFor();
+            await session.send('Input.dispatchDragEvent', { type: 'dragOver', ...params });
+            await session.send('Input.dispatchDragEvent', { type: 'drop', ...params });
+          } finally { await session.detach(); }
+          await source.locator('[data-drop-overlay]').waitFor({ state: 'detached' });
+          mechanism = 'CDP Input.dispatchDragEvent dragEnter/dragOver/drop with owned host path; browser protocol injection, no OS file-manager gesture.';
+        }
+        await source.waitForFunction(() => window.__productSave.entries.length === 1 && Boolean(window.__productSave.entryFile)
+          && document.querySelectorAll('[data-remove-file]').length === 1);
+        // This separate observation read establishes the actual event File's
+        // bytes, including clipboard normalization. It does not use slice().
+        const eventBytes = Buffer.from(await source.evaluate(async () => {
+          const s = window.__productSave, bytes = Array.from(new Uint8Array(await s.entryFile.arrayBuffer()));
+          s.captureEntryFile = false; delete s.entryFile; return bytes;
+        }));
+        if (expected) assert.deepEqual(eventBytes, expected); else expected = eventBytes;
+        await barrier(target, source); // A real native ACK/task barrier before submit.
+        const before = await source.evaluate(() => ({ entries: window.__productSave.entries, reads: window.__productSave.reads,
+          frames: window.__productSave.fileFrames, calls: window.__productSave.calls.length,
+          pending: document.querySelectorAll('[data-remove-file]').length,
+          inputCleared: document.querySelector('input[type=file]').value === '',
+          temporaryFileReleased: !window.__productSave.entryFile && !window.__productSave.captureEntryFile }));
+        assert.equal(before.entries.length, 1); assert.equal(before.entries[0].entry, entry);
+        assert.equal(before.entries[0].selectedId, 1); assert.equal(before.entries[0].sizeBytes, expected.length);
+        if (entry === 'paste') assert.equal(before.entries[0].type, 'image/png');
+        assert.equal(before.entries[0].trusted, true); assert.ok(expected.length > 0);
+        assert.deepEqual(before.reads, []); assert.deepEqual(before.frames, []); assert.equal(before.calls, 0);
+        assert.equal(before.pending, 1); assert.ok(before.inputCleared && before.temporaryFileReleased);
+        assert.equal(await target.locator('[data-direction=receive]').count(), 0);
+        await send(source); await offered(target).waitFor();
+        assert.equal(await source.locator('[data-remove-file]').count(), 0);
+        const sourceId = await outgoing(source).getAttribute('data-message-id'), receiverId = await offered(target).getAttribute('data-message-id');
+        await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+        await saved(source, target, sourceId, receiverId, expected);
+        const sample = report.samples.at(-1);
+        const reads = await source.evaluate(() => window.__productSave.reads);
+        assert.deepEqual(reads.map(({ selectedId, start, end, started, settled, rejected }) => ({ selectedId, start, end, started, settled, rejected })),
+          sample.chunks.map(({ offsetBytes, payloadBytes }) => ({ selectedId: 1, start: offsetBytes, end: offsetBytes + payloadBytes, started: 1, settled: 1, rejected: 0 })));
+        await barrier(source, target);
+        assert.equal((await offers(source)).length, 1);
+        assert.equal(await source.evaluate(() => window.__productSave.reads.length), reads.length);
+        assert.equal(await target.evaluate(() => window.__productSave.calls.length), 1);
+        report.entries.push({ entry, mechanism, staging, event: before.entries[0], sourceId, receiverId, transferId: sample.transferId,
+          sizeBytes: expected.length, eventFileSha256: hash(eventBytes), hostSha256: sample.sha256, selectedId: 1, reads,
+          observationRead: 'One separate arrayBuffer read of the exact event File before submit, never slice; released before product submit.',
+          originalFileIdentity: 'Every production File.slice receiver resolves to the same event-registered WeakMap ID.',
+          before, submittedDraftConsumed: true, noAutomaticResendAfterNativeTextAck: true });
+        await exit(target); await exit(source);
+        await Promise.all([source, target].map((page) => page.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
+          && window.__rtc.channels.every((dc) => dc.readyState === 'closed'))));
+        await Promise.all([source, target].map((page) => page.context().close()));
+      });
+    }
     assert.deepEqual([...handles].filter(([, sink]) => sink.handle).map(([id]) => id), [...expectedHostFallback]);
     assert.deepEqual(errors, []); report.passed = true; return report;
   } catch (error) {
     report.passed = false; report.failure = { stage, name: error.name,
       assertionLine: Number(error.stack?.match(/transfer-file-product-browser\.mjs:(\d+)/)?.[1]) || undefined };
+    report.failureObservations = await Promise.all(pages.filter((page) => !page.isClosed()).map((page) => page.evaluate(() => ({
+      screen: document.querySelector('#transfer-app')?.dataset.screen, connection: document.querySelector('#transfer-app')?.dataset.connection,
+      memberCount: document.querySelector('[data-member-count]')?.textContent,
+      pcs: window.__rtc.pcs.map((pc) => ({ connection: pc.connectionState, ice: pc.iceConnectionState, signaling: pc.signalingState })),
+      channels: window.__rtc.channels.map((dc) => ({ label: dc.label, readyState: dc.readyState })),
+      sockets: window.__rtc.sockets.map((ws) => ({ readyState: ws.readyState })),
+      roomEvents: window.__productSave.roomEvents, observedAtMs: Date.now(),
+    })).catch(() => ({ observationUnavailable: true }))));
     throw new Error(`File product verification failed at ${stage} (${error.name})`);
   } finally {
+    report.roomRequests = roomRequests;
     report.traffic = [];
     for (const page of pages) if (!page.isClosed()) report.traffic.push(await page.evaluate(() => ({
       frames: window.__rtc.frames, fileFrames: window.__productSave.fileFrames, reads: window.__productSave.reads, calls: window.__productSave.calls, channelCount: window.__rtc.channels.length,
