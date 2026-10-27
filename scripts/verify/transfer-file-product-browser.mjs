@@ -12,7 +12,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   const contexts = [], pages = [], errors = [], handles = new Map();
   const expectedHostFallback = new Set();
-  const report = { checks: [], samples: [], faults: [], lateClose: [], lateSaveOpen: [], lateRead: [], lateWrite: [], crossRoom: [], softNavigation: [], reload: [], closedRowCleanup: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
+  const report = { checks: [], samples: [], faults: [], lateClose: [], lateSaveOpen: [], lateRead: [], lateWrite: [], crossRoom: [], softNavigation: [], reload: [], realClose: [], closedRowCleanup: [], independence: {}, concurrency: {}, boundary: 'Real JWT/JWKS -> Pages -> independent DO -> actual product pages/native RTC. Injected picker/handle writing host test files; no native GTK authorization, physical device, 20GB or total-memory claim.' };
   let stage = 'setup', sinkSequence = 0;
   const check = async (name, work) => { stage = name; await work(); report.checks.push(name); console.log(`PASS FILE PRODUCT: ${name}`); };
   const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -26,13 +26,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   }
   const hostState = (sink) => ({ operations: structuredClone(sink.operations), writtenBytes: sink.writtenBytes,
     closeCount: sink.closeCount, abortCount: sink.abortCount, handleClosed: sink.handle === null, atMs: Date.now() });
-  async function pageFor(sub) {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
-      extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
-    contexts.push(context); context.setDefaultTimeout(20000);
-    await context.addInitScript({ content: rtcObserverScript });
-    const page = await context.newPage(); pages.push(page);
-    page.on('pageerror', (error) => errors.push(error.name));
+  async function registerHostBindings(page) {
     await page.exposeFunction('__productSinkOpen', async () => {
       const id = ++sinkSequence, filePath = path.join(out, `product-sink-${id}.bin`);
       const sink = { handle: null, filePath, writtenBytes: 0, closeCount: 0, abortCount: 0, operations: {} };
@@ -58,6 +52,15 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     await page.exposeFunction('__productSinkSize', async (id) => {
       const sink = handles.get(id); return hostOperation(sink, 'size', async () => (await stat(sink.filePath)).size);
     });
+  }
+  async function pageFor(sub) {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
+      extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
+    contexts.push(context); context.setDefaultTimeout(20000);
+    await context.addInitScript({ content: rtcObserverScript });
+    const page = await context.newPage(); pages.push(page);
+    page.on('pageerror', (error) => errors.push(error.name));
+    await registerHostBindings(page);
     await context.addInitScript(() => {
       window.__productSave = { realmId: crypto.randomUUID(), calls: [], receiveClick: false, clickedTransferId: null, fileFrames: [], reads: [], selectedCount: 0,
         holdReads: {}, readReleases: {},
@@ -764,10 +767,11 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await Promise.all([source, target, newcomer].map((page) => page.context().close()));
       });
     }
-    for (const heldStage of ['picker', 'createWritable', 'read', 'write', 'close']) {
-      await check(`reload started: ${heldStage}`, async () => {
-        const source = await pageFor(`reload-source-${heldStage}`), target = await pageFor(`reload-target-${heldStage}`);
-        const owner = heldStage === 'read' ? source : target, oldPeer = heldStage === 'read' ? target : source;
+    for (const action of ['reload', 'close']) for (const heldStage of ['picker', 'createWritable', 'read', 'write', 'close']) {
+      await check(`${action} started: ${heldStage}`, async () => {
+        const source = await pageFor(`${action}-source-${heldStage}`), target = await pageFor(`${action}-target-${heldStage}`);
+        let owner = heldStage === 'read' ? source : target;
+        const oldPeer = heldStage === 'read' ? target : source;
         await source.getByRole('button', { name: '创建房间', exact: true }).click();
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         const oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
@@ -831,10 +835,20 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         const hostBefore = hostState(sink);
         assert.equal(hostBefore.operations.open.settled, 1);
         assert.equal(hostBefore.writtenBytes, heldStage === 'close' ? bytes.length : 0);
-        // Registered after the product cleanup listener. Only synchronous safe metadata survives reload.
-        await owner.evaluate((identity) => {
+        const storageKey = action === 'reload' ? 's078-pagehide' : 's079-close-pagehide';
+        let metadataPage, closeObservation;
+        if (action === 'close') {
+          metadataPage = await owner.context().newPage(); pages.push(metadataPage);
+          metadataPage.on('pageerror', (error) => errors.push(error.name));
+          assert.equal(metadataPage.context(), owner.context());
+          await metadataPage.goto(`${base}/404.html`, { waitUntil: 'domcontentloaded' });
+          await metadataPage.evaluate((key) => localStorage.removeItem(key), storageKey);
+        }
+        // Registered after product cleanup; only synchronous safe metadata survives realm loss.
+        await owner.evaluate(({ identity, storageKey, action }) => {
           const observed = window.__productSave, pcs = [...window.__rtc.pcs], channels = [...window.__rtc.channels];
-          sessionStorage.removeItem('s078-pagehide');
+          const storage = action === 'reload' ? sessionStorage : localStorage;
+          storage.removeItem(storageKey);
           window.addEventListener('pagehide', (event) => {
             const { selectedId, transferId } = identity;
             const state = { identity, realmId: observed.realmId, memberId: observed.selfId, trusted: event.isTrusted,
@@ -844,32 +858,49 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
               unhandled: observed.unhandled, unexpectedDiagnostics: observed.unexpectedDiagnostics,
               pcs: pcs.map((pc) => ({ connectionState: pc.connectionState })),
               channels: channels.map((dc) => ({ label: dc.label, readyState: dc.readyState })) };
-            sessionStorage.setItem('s078-pagehide', JSON.stringify(state));
+            storage.setItem(storageKey, JSON.stringify(state));
           }, { once: true });
-        }, identity);
+        }, { identity, storageKey, action });
         const triggerAtMs = await owner.evaluate(() => Date.now());
         assert.ok(hostBefore.operations.open.settledAtMs <= triggerAtMs);
-        await owner.reload({ waitUntil: 'domcontentloaded' });
-        await owner.waitForSelector('#transfer-app[data-controller-ready=true][data-screen=lobby]');
-        await owner.waitForFunction((identity) => {
-          const text = sessionStorage.getItem('s078-pagehide'), state = text ? JSON.parse(text) : null;
+        if (action === 'reload') await owner.reload({ waitUntil: 'domcontentloaded' });
+        else {
+          await Promise.all([owner.waitForEvent('close'), owner.close({ runBeforeUnload: true })]);
+          closeObservation = { eventObserved: true, pageClosed: owner.isClosed(), sameContext: metadataPage.context() === owner.context(), atMs: Date.now() };
+          assert.ok(closeObservation.pageClosed && closeObservation.sameContext);
+        }
+        const metadataOwner = metadataPage ?? owner;
+        await metadataOwner.waitForFunction(({ identity, storageKey, action }) => {
+          const storage = action === 'reload' ? sessionStorage : localStorage;
+          const text = storage.getItem(storageKey), state = text ? JSON.parse(text) : null;
           return state?.trusted && Object.entries(identity).every(([key, value]) => state.identity[key] === value)
             && state.memberId === identity.ownerMemberId && state.realmId === identity.oldRealmId;
-        }, identity);
-        const pagehide = await owner.evaluate(() => {
-          const value = JSON.parse(sessionStorage.getItem('s078-pagehide')); sessionStorage.removeItem('s078-pagehide'); return value;
-        });
+        }, { identity, storageKey, action });
+        const pagehide = await metadataOwner.evaluate(({ storageKey, action }) => {
+          const storage = action === 'reload' ? sessionStorage : localStorage;
+          const value = JSON.parse(storage.getItem(storageKey)); storage.removeItem(storageKey); return value;
+        }, { storageKey, action });
+        assert.ok(await metadataOwner.evaluate(({ storageKey, action }) =>
+          (action === 'reload' ? sessionStorage : localStorage).getItem(storageKey) === null, { storageKey, action }));
+        if (action === 'close') {
+          assert.ok(pagehide.atMs <= closeObservation.atMs);
+          // Exposed functions belong to a Page; explicitly register them on the replacement tab.
+          owner = metadataPage;
+          await registerHostBindings(owner);
+          await owner.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
+        }
+        await owner.waitForSelector('#transfer-app[data-controller-ready=true][data-screen=lobby]');
         assert.ok(pagehide.trusted && !pagehide.persisted); assert.deepEqual(pagehide.identity, identity);
         assert.deepEqual([operation(pagehide).started, operation(pagehide).settled, operation(pagehide).rejected], [1, 0, 0]);
         assert.ok(operation(before).startedAtMs <= triggerAtMs && triggerAtMs <= pagehide.atMs);
         assert.equal(pagehide.pcs.length, 1); assert.ok(pagehide.pcs.every((pc) => pc.connectionState === 'closed'));
         assert.equal(pagehide.channels.length, 2); assert.ok(pagehide.channels.every((dc) => ['closing', 'closed'].includes(dc.readyState)));
-        const fresh = await owner.evaluate(() => ({ realmId: window.__productSave.realmId, calls: window.__productSave.calls,
+        const fresh = await owner.evaluate(({ storageKey, action }) => ({ realmId: window.__productSave.realmId, calls: window.__productSave.calls,
           reads: window.__productSave.reads, frames: window.__productSave.fileFrames, selectedCount: window.__productSave.selectedCount,
           pcs: window.__rtc.pcs.length, channels: window.__rtc.channels.length,
           held: [window.__productSave.readReleases, window.__productSave.saveOperationReleases,
             window.__productSave.writeReleases, window.__productSave.closeReleases].map((value) => Object.keys(value)),
-          snapshotRemoved: sessionStorage.getItem('s078-pagehide') === null }));
+          snapshotRemoved: (action === 'reload' ? sessionStorage : localStorage).getItem(storageKey) === null }), { storageKey, action });
         assert.notEqual(fresh.realmId, before.realmId); assert.ok(fresh.snapshotRemoved);
         for (const field of ['calls', 'reads', 'frames']) assert.deepEqual(fresh[field], []);
         assert.deepEqual(fresh.held, [[], [], [], []]); assert.equal(fresh.selectedCount, 0); assert.equal(fresh.pcs, 0); assert.equal(fresh.channels, 0);
@@ -890,10 +921,10 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           memberIds: window.__productSave.members.map((member) => member.memberId),
           memberCount: document.querySelector('[data-member-count]')?.textContent, atMs: Date.now() }));
         assert.equal(survivor.memberCount, '1/6'); assert.ok(!survivor.memberIds.includes(before.memberId));
-        const hostAfterReload = hostState(sink);
-        if (heldStage === 'read') assert.ok(triggerAtMs <= hostAfterReload.operations.abort.startedAtMs
-          && hostAfterReload.operations.abort.settledAtMs <= hostAfterReload.atMs);
-        const newcomer = await pageFor(`reload-newcomer-${heldStage}`);
+        const hostAfterUnload = hostState(sink);
+        if (heldStage === 'read') assert.ok(triggerAtMs <= hostAfterUnload.operations.abort.startedAtMs
+          && hostAfterUnload.operations.abort.settledAtMs <= hostAfterUnload.atMs);
+        const newcomer = await pageFor(`${action}-newcomer-${heldStage}`);
         await owner.getByRole('button', { name: '创建房间', exact: true }).click();
         await owner.waitForSelector('#transfer-app[data-screen=chat]');
         const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
@@ -905,8 +936,8 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         assert.equal(joined.realmId, fresh.realmId); assert.equal(joined.messageCount, 0); assert.equal(joined.oldRows, 0);
         assert.deepEqual(joined.rows, []); assert.equal(joined.notice, '');
         const newSamples = [];
-        for (const [from, to, expected, phase] of [[owner, newcomer, Buffer.from([83, 101, 127]), 'reload-new-owner-send'],
-          [newcomer, owner, Buffer.from([139, 157]), 'reload-new-owner-receive']]) {
+        for (const [from, to, expected, phase] of [[owner, newcomer, Buffer.from([83, 101, 127]), `${action}-new-owner-send`],
+          [newcomer, owner, Buffer.from([139, 157]), `${action}-new-owner-receive`]]) {
           const selectedId = await choose(from, expected); await send(from); await offered(to).waitFor();
           const sourceId = await outgoing(from).getAttribute('data-message-id'), receiverId = await offered(to).getAttribute('data-message-id');
           await offered(to).getByRole('button', { name: '接收文件', exact: true }).click(); await saved(from, to, sourceId, receiverId, expected);
@@ -919,7 +950,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         const result = await owner.evaluate(snapshot, ids), peerAfter = await oldPeer.evaluate(snapshot, ids), newPeerAfter = await newcomer.evaluate(snapshot, ids);
         const hostAfter = hostState(sink), actual = await readFile(sink.filePath), nativeAfter = { oldPeer: await oldPeer.evaluate(nativeState),
           owner: await owner.evaluate(nativeState), newcomer: await newcomer.evaluate(nativeState) };
-        assert.deepEqual(hostAfter.operations, hostAfterReload.operations); assert.equal(hostAfter.closeCount, 0);
+        assert.deepEqual(hostAfter.operations, hostAfterUnload.operations); assert.equal(hostAfter.closeCount, 0);
         assert.equal(hostAfter.abortCount, heldStage === 'read' ? 1 : 0); assert.equal(hostAfter.handleClosed, heldStage === 'read');
         assert.equal(actual.length, heldStage === 'close' ? bytes.length : 0); assert.equal(hash(actual), hash(heldStage === 'close' ? bytes : Buffer.alloc(0)));
         for (const op of Object.values(hostAfter.operations)) assert.ok(op.started === op.settled && op.rejected === 0);
@@ -945,9 +976,9 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         assert.ok(nativeAfter.oldPeer.events.some((event) => event.kind === 'channel' && event.type === 'close' && event.atMs >= triggerAtMs));
         const fixtureFallbackExpected = heldStage !== 'read';
         if (fixtureFallbackExpected) expectedHostFallback.add(call.sinkId);
-        report.reload.push({ ...identity, action: 'reload', ownerDirection: heldStage === 'read' ? 'send' : 'receive',
+        report[action === 'reload' ? 'reload' : 'realClose'].push({ ...identity, action, closeObservation, ownerDirection: heldStage === 'read' ? 'send' : 'receive',
           before, sourceBefore, receiverBefore, pagehide, fresh, lobby, survivor, peerTerminal, peerAfter, joined, result, newPeerAfter,
-          newMemberId: joined.memberId, newPeerMemberId, newSamples, nativeAfter, hostBefore, hostAfterReload, hostAfter,
+          newMemberId: joined.memberId, newPeerMemberId, newSamples, nativeAfter, hostBefore, hostAfterUnload, ...(action === 'reload' ? { hostAfterReload: hostAfterUnload } : { hostAfterClose: hostAfterUnload }), hostAfter,
           triggerAtMs, observedAtMs: result.atMs, oldRealmUnavailable: true, asyncSettlementUnobservable: true,
           fixtureFallbackExpected, sizeBytes: actual.length, sha256: hash(actual) });
         await exit(oldPeer); await exit(newcomer); await exit(owner);
