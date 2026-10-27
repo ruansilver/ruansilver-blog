@@ -90,8 +90,9 @@ async function ready(url, child) {
   }
   throw new Error('Runtime readiness timeout');
 }
-function connect(base, token, roomCode, extra = {}) {
+function connect(base, token, roomCode, extra = {}, observation) {
   return new Promise((resolve, reject) => {
+    if (observation) observation.connectStartedAtMs = Date.now();
     const timeout = setTimeout(() => { socket.terminate(); reject(new Error('WebSocket first-frame timeout')); }, 10000);
     const socket = new WebSocket(`${base.replace('http:', 'ws:')}/api/transfer/rooms/${roomCode}/ws`, {
       headers: { ...(token ? { 'Cf-Access-Jwt-Assertion': token } : {}), ...extra }, handshakeTimeout: 10000,
@@ -100,9 +101,20 @@ function connect(base, token, roomCode, extra = {}) {
     socket.frames = [];
     socket.on('message', (data) => socket.frames.push(JSON.parse(data.toString())));
     socket.on('error', () => { clearTimeout(timeout); reject(new Error('WebSocket connection failed')); });
-    socket.on('close', () => sockets.delete(socket));
+    socket.on('close', (code, reason) => {
+      sockets.delete(socket);
+      if (observation) {
+        observation.closedAtMs = Date.now(); observation.closeCode = code;
+        const category = reason.toString();
+        observation.closeCategory = ['join-timeout', 'authorization-expired', 'room-expired', 'left', 'connection-closed'].includes(category) ? category : 'other';
+      }
+    });
     socket.on('unexpected-response', (_, response) => { clearTimeout(timeout); response.resume(); resolve({ status: response.statusCode }); socket.terminate(); });
-    socket.once('message', (data) => { clearTimeout(timeout); resolve({ status: 101, socket, message: JSON.parse(data.toString()) }); });
+    socket.once('message', (data) => {
+      clearTimeout(timeout);
+      if (observation) observation.firstFrameAtMs = Date.now();
+      resolve({ status: 101, socket, message: JSON.parse(data.toString()) });
+    });
   });
 }
 async function frame(socket, type, predicate = () => true, timeoutMs = 10000) {
@@ -116,12 +128,14 @@ async function frame(socket, type, predicate = () => true, timeoutMs = 10000) {
   throw new Error(`Frame timeout: ${type}`);
 }
 function send(socket, data) { socket.send(JSON.stringify(data)); }
-async function join(base, token, code) {
-  const result = await connect(base, token, code);
+async function join(base, token, code, observation) {
+  const result = await connect(base, token, code, {}, observation);
   assert.equal(result.status, 101);
   assert.equal(result.message.type, 'join-required');
   send(result.socket, { type: 'join' });
+  if (observation) observation.joinSentAtMs = Date.now();
   const accepted = await frame(result.socket, 'join-accepted');
+  if (observation) observation.joinAcceptedAtMs = Date.now();
   return { socket: result.socket, accepted };
 }
 async function leave(socket) {
@@ -404,18 +418,24 @@ try {
     assert.equal((await connect(base, credential, code)).status, 410);
   });
   await check('new empty room expires after finite real TTL; first join prevents stale empty-room alarm', async () => {
+    const observation = report.emptyRoomTtl = { phase: 'create', startedAtMs: Date.now() };
     const credential = await signed({ sub: 'active-past-empty-ttl' });
     const created = await createRoom(base, credential);
-    const active = await join(base, credential, created.body.roomCode);
+    observation.createdAtMs = Date.now(); observation.createStatus = created.status; observation.phase = 'join';
+    const active = await join(base, credential, created.body.roomCode, observation);
     const createdAtMs = Date.now();
+    observation.phase = 'real-ttl-wait'; observation.waitStartedAtMs = createdAtMs;
     // Wait in short intervals so the test records actual runtime behavior.
     while (Date.now() < createdAtMs + 122000) await new Promise((resolve) => setTimeout(resolve, 500));
+    observation.phase = 'active-ping'; observation.waitFinishedAtMs = Date.now();
     send(active.socket, { type: 'ping' });
     await frame(active.socket, 'pong');
+    observation.phase = 'abandoned-room'; observation.activePongAtMs = Date.now();
     assert.equal((await connect(base, token, abandonedRoom)).status, 410);
     assert.equal((await connect(base, token, abandonedRoom)).status, 410);
     report.emptyRoomCheckedAtMs = Date.now();
     await leave(active.socket);
+    observation.phase = 'complete';
   });
   report.passed = true;
 } catch (error) {
