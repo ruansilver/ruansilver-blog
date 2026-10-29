@@ -117,10 +117,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const canSend = fileDraft.size || root.querySelector<HTMLTextAreaElement>('textarea')?.value.trim();
     if (canSend && !slot.firstChild) {
       slot.innerHTML = '<button class="transfer-button transfer-primary" type="button" data-action="send">发送</button>';
-    } else if (!canSend) slot.replaceChildren();
+    } else if (!canSend) {
+      const hadFocus = slot.contains(document.activeElement);
+      slot.replaceChildren();
+      if (hadFocus) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
+    }
   }
   function renderPendingFiles(): void {
     const list = root.querySelector<HTMLElement>('[data-pending-files]')!;
+    const hadFocus = list.contains(document.activeElement);
     list.replaceChildren();
     for (const { sourceId, file } of fileDraft.entries()) {
       const row = document.createElement('li');
@@ -139,6 +144,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       list.append(row);
     }
     updateSendButton();
+    if (hadFocus) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
   }
   function selectFiles(files: FileList | File[]): void {
     if (signal.aborted || view.screen !== 'chat') return;
@@ -392,6 +398,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const file = message.file;
     const sourceId = id?.startsWith('file-source:') ? id.slice('file-source:'.length) : undefined;
     if (action === 'close-file') {
+      const hadFocus = Boolean(target.closest('[data-message-id]')?.contains(document.activeElement));
       // Revoke the model before cleanup callbacks. No historical tombstone Set.
       if (message.text) delete message.file;
       else view.messages = view.messages.filter((item) => item !== message);
@@ -403,6 +410,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         observeFileWork('receive-close', () => rtcSession!.files.cancel(file.memberId!, file.transferId!));
       }
       renderMessages(root, view);
+      if (hadFocus) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
       return;
     }
     if (sourceId && fileDispatch) {
@@ -641,8 +649,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     if (action === 'latest') {
       const stream = root.querySelector<HTMLElement>('[data-message-stream]')!;
+      const hadFocus = document.activeElement === target;
       stream.scrollTop = stream.scrollHeight;
       target.hidden = true;
+      if (hadFocus) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
     }
     if (action && ['accept-file', 'reject-file', 'cancel-file', 'retry-file', 'close-file'].includes(action)) actOnFile(action, target);
   }, { signal });

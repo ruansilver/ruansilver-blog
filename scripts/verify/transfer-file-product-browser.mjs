@@ -294,6 +294,58 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       sizeBytes: expected.length, sha256: hash(actual),
       sinkId: call.sinkId, closeCount: sink.closeCount, injectedSave: true, synchronousClick: call.clickStack, warningVisible: call.warningVisible });
   }
+  // Keep exact DOM references in the page; serialized records contain only the
+  // comparisons, identities and measurements needed to audit the UI behavior.
+  async function retainFileUi(page, id, key, scrollUp = false) {
+    await page.evaluate(({ id, key, scrollUp }) => {
+      const row = document.querySelector(`[data-message-id="${id}"]`), stream = document.querySelector('[data-message-stream]');
+      const input = document.querySelector('textarea');
+      input.focus({ preventScroll: true }); input.setSelectionRange(2, 9, 'backward');
+      if (scrollUp) stream.scrollTop = 0;
+      const targets = [...row.querySelectorAll('[data-receiver-id]')];
+      (window.__fileUi ??= {})[key] = { row, content: row.querySelector('[data-file-content]'), progress: row.querySelector('progress'),
+        details: row.querySelector('details'), summary: row.querySelector('summary'), targets,
+        targetProgress: targets.map((node) => node.querySelector('progress')), stream, input,
+        pending: [...document.querySelectorAll('[data-pending-files] li')],
+        pendingText: [...document.querySelectorAll('[data-pending-files] li')].map((node) => node.textContent),
+        value: input.value, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection,
+        scrollTop: stream.scrollTop, detailsOpen: row.querySelector('details')?.open };
+    }, { id, key, scrollUp });
+  }
+  async function fileUi(page, id, key) {
+    return page.evaluate(({ id, key }) => {
+      const r = window.__fileUi[key], row = document.querySelector(`[data-message-id="${id}"]`);
+      const stream = document.querySelector('[data-message-stream]'), input = document.querySelector('textarea');
+      const targets = [...row.querySelectorAll('[data-receiver-id]')], active = document.activeElement;
+      const pending = [...document.querySelectorAll('[data-pending-files] li')];
+      const actionableFocus = active instanceof HTMLElement && active.isConnected && active !== document.body
+        && !active.closest('[hidden]') && !active.matches(':disabled') && active.getClientRects().length > 0;
+      return { id, key, phase: row.dataset.filePhase, progress: row.querySelector('progress').value,
+        nodes: { row: row === r.row, content: row.querySelector('[data-file-content]') === r.content,
+          progress: row.querySelector('progress') === r.progress, details: row.querySelector('details') === r.details,
+          summary: row.querySelector('summary') === r.summary, stream: stream === r.stream, textarea: input === r.input,
+          targets: targets.length === r.targets.length && targets.every((node, i) => node === r.targets[i]
+            && node.querySelector('progress') === r.targetProgress[i]),
+          pending: pending.length === r.pending.length && pending.every((node, i) => node === r.pending[i]) },
+        detailsOpen: row.querySelector('details')?.open, originalDetailsOpen: r.detailsOpen,
+        draftRetained: input.value === r.value, pendingRetained: pending.every((node, i) => node.textContent === r.pendingText[i]),
+        selectionRetained: input.selectionStart === r.start && input.selectionEnd === r.end && input.selectionDirection === r.direction,
+        textareaFocused: active === input, actionableFocus, focusAction: active?.dataset?.action ?? active?.tagName,
+        scrollTop: stream.scrollTop, originalScrollTop: r.scrollTop, scrollHeight: stream.scrollHeight, clientHeight: stream.clientHeight,
+        latestHidden: document.querySelector('[data-action=latest]').hidden, summary: row.querySelector('summary')?.textContent,
+        hint: row.querySelector('[data-file-hint]').textContent,
+        targets: targets.map((node) => ({ memberId: node.dataset.receiverId, transferId: node.dataset.transferId,
+          status: node.querySelector('.transfer-meta').textContent, progress: node.querySelector('progress').value })),
+        buttons: [...row.querySelectorAll('[data-action]')].filter((node) => !node.hidden).map((node) => ({ action: node.dataset.action, disabled: node.disabled })), atMs: Date.now() };
+    }, { id, key });
+  }
+  function assertFileUi(state, { focus = true, scroll = true } = {}) {
+    assert.ok(Object.values(state.nodes).every(Boolean), JSON.stringify(state.nodes));
+    assert.equal(state.detailsOpen, state.originalDetailsOpen);
+    assert.equal(state.draftRetained, true); assert.equal(state.pendingRetained, true); assert.equal(state.selectionRetained, true);
+    if (focus) assert.equal(state.textareaFocused, true);
+    if (scroll) assert.equal(state.scrollTop, state.originalScrollTop);
+  }
   async function navigate(page, url) {
     await page.evaluate((url) => {
       const s = window.__productSave;
@@ -1616,6 +1668,17 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       offers: window.__productSave.fileFrames.filter((f) => f.direction === 'received' && f.type === 'file-offer').length,
       sinks: window.__productSave.calls.length, rows: document.querySelectorAll('[data-direction=receive]').length,
     }));
+    report.fileUi = { observations: [], focus: [], scroll: [] };
+    await check('file UI: real acknowledged messages make a scrollable stream', async () => {
+      for (let i = 0; i < 8; i++) {
+        const text = `file-ui-scroll-${i}\n${'实际原文 English 🌏\n'.repeat(5)}`;
+        await multiB.getByLabel('输入消息').fill(text); await send(multiB);
+        await multiSource.getByText(text, { exact: true }).waitFor();
+        await multiB.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent
+          .split('；').every((part) => part.endsWith('：已确认接收')));
+      }
+      assert.equal(await multiSource.locator('[data-message-stream]').evaluate((s) => s.scrollHeight - s.clientHeight > 48), true);
+    });
     await check('three members: saved count stays 1/2 when the other same-name member rejects', async () => {
       await choose(multiSource, multiBytes); await send(multiSource);
       await Promise.all([multiB, multiC].map((page) => offered(page).waitFor()));
@@ -1630,13 +1693,25 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       assert.notEqual(bTransferId, cOldTransferId);
       const labels = await row.locator('[data-receiver-id] > span:first-child').allTextContents();
       assert.equal(new Set(labels).size, 2); assert.ok(labels.every((name) => name.includes('same-target')));
+      await multiSource.getByLabel('选择文件', { exact: true }).setInputFiles([
+        { name: 'unsent-ui.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([97, 98]) },
+        { name: 'remove-ui.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([101]) },
+      ]);
+      report.fileUi.unsent = await multiSource.evaluate(() => ({ selectedIds: window.__productSave.entries.slice(-2).map((e) => e.selectedId),
+        sourceIds: [...document.querySelectorAll('[data-pending-files] button')].map((b) => b.dataset.removeFile) }));
+      await multiSource.getByLabel('输入消息').fill('  未发送 draft 🌏\n keep exact  ');
+      await retainFileUi(multiSource, firstMultiId, 'mixed', true);
       await offered(multiB).getByRole('button', { name: '接收文件', exact: true }).click();
       await saved(multiSource, multiB, firstMultiId, bReceiveId, multiBytes, false);
+      const mixed = await fileUi(multiSource, firstMultiId, 'mixed'); assertFileUi(mixed);
+      assert.equal(mixed.latestHidden, false); report.fileUi.observations.push(mixed);
       bSavedBaseline = await targetCounts(multiB); assert.deepEqual(bSavedBaseline, { offers: 1, sinks: 1, rows: 1 });
       assert.equal(await row.locator('summary').textContent(), '接收详情 · 1/2 完成');
       assert.equal(await row.getAttribute('data-file-phase'), 'offered');
       await offered(multiC).getByRole('button', { name: '拒绝文件', exact: true }).click();
       await waitPhase(multiSource, firstMultiId, 'failed');
+      const rejected = await fileUi(multiSource, firstMultiId, 'mixed'); assertFileUi(rejected);
+      assert.ok(rejected.buttons.some((b) => b.action === 'retry-file' && !b.disabled)); report.fileUi.observations.push(rejected);
       assert.match(await row.locator('[data-file-hint]').textContent(), /1\/2 个接收方已保存/);
       report.multitarget.first = { sourceId: firstMultiId, bTransferId, rejectedTransferId: cOldTransferId, savedCount: 1, total: 2 };
     });
@@ -1648,21 +1723,49 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       await multiC.evaluate((id) => { window.__productSave.holdWrites[id] = true; }, retryId);
       await offered(multiC).getByRole('button', { name: '接收文件', exact: true }).click();
       await multiC.waitForFunction((id) => Boolean(window.__productSave.writeReleases[id]), retryId);
+      await multiC.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'receiver-unsent.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([99]) });
+      await multiC.getByLabel('输入消息').fill('  receiver 未发送 🌏\n keep  ');
+      await retainFileUi(multiC, cCancelledId, 'receive-progress', true);
+      await retainFileUi(multiSource, firstMultiId, 'first-ack', true);
       await multiC.evaluate((id) => { const s = window.__productSave, release = s.writeReleases[id]; delete s.writeReleases[id]; release(); }, retryId);
       await multiC.waitForFunction((id) => window.__productSave.writeStarted === 2 && Boolean(window.__productSave.writeReleases[id]), retryId);
       await multiSource.waitForFunction(({ id, memberId }) => {
         const row = document.querySelector(`[data-message-id="${id}"] [data-receiver-id="${memberId}"]`);
         return row?.querySelector('progress')?.value > 0 && row.querySelector('progress').value < 100;
       }, { id: firstMultiId, memberId: cMemberId });
+      for (const [page, id, key] of [[multiSource, firstMultiId, 'first-ack'], [multiC, cCancelledId, 'receive-progress']]) {
+        const state = await fileUi(page, id, key); assertFileUi(state); report.fileUi.observations.push(state);
+      }
+      const ack = await multiSource.evaluate((id) => window.__productSave.fileFrames.filter((f) => f.transferId === id && f.direction === 'received' && f.type === 'file-ack'), retryId);
+      const actualOffer = (await offers(multiSource)).find((f) => f.transferId === retryId);
+      assert.deepEqual(ack.map((f) => f.writtenBytes), [actualOffer.chunkBytes]); report.fileUi.firstAck = { actualOffer, ack };
       assert.equal(await row.locator('summary').textContent(), '接收详情 · 1/2 完成');
       await row.getByRole('button', { name: '取消传输', exact: true }).click();
       await multiC.evaluate((id) => { const s = window.__productSave, release = s.writeReleases[id]; delete s.holdWrites[id]; delete s.writeReleases[id]; release(); }, retryId);
       await waitPhase(multiC, cCancelledId, 'cancelled'); await waitPhase(multiSource, firstMultiId, 'failed');
+      const cancelled = await fileUi(multiSource, firstMultiId, 'first-ack'); assertFileUi(cancelled, { focus: false, scroll: false });
+      assert.equal(cancelled.actionableFocus, true); assert.ok(['retry-file', 'close-file'].includes(cancelled.focusAction)); report.fileUi.focus.push(cancelled);
       await row.getByRole('button', { name: '重试文件', exact: true }).click(); await offered(multiC).waitFor();
       const finalId = await offered(multiC).getAttribute('data-transfer-id'); assert.notEqual(finalId, retryId);
       const receiverId = await offered(multiC).getAttribute('data-message-id');
+      await multiC.evaluate((id) => { window.__productSave.holdCloses[id] = true; }, finalId);
       await offered(multiC).getByRole('button', { name: '接收文件', exact: true }).click();
+      await multiC.waitForFunction((id) => Boolean(window.__productSave.closeReleases[id]), finalId);
+      const waiting = await fileUi(multiSource, firstMultiId, 'first-ack');
+      assert.equal(waiting.phase, 'waiting-saved'); assert.equal(waiting.summary, '接收详情 · 1/2 完成');
+      assertFileUi(waiting, { focus: false, scroll: false }); report.fileUi.observations.push(waiting);
+      await multiSource.locator('[data-message-stream]').evaluate((stream) => { stream.scrollTop = 0; });
+      await multiSource.getByRole('button', { name: /^回到最新/ }).waitFor();
+      report.fileUi.scroll.push(await fileUi(multiSource, firstMultiId, 'first-ack'));
+      await multiSource.getByRole('button', { name: /^回到最新/ }).click();
+      const latest = await fileUi(multiSource, firstMultiId, 'first-ack');
+      report.fileUi.scroll.push(latest); assert.equal(latest.actionableFocus, true);
+      assert.ok(latest.scrollHeight - latest.scrollTop - latest.clientHeight < 2); assert.equal(latest.latestHidden, true);
+      await multiC.evaluate((id) => { const s = window.__productSave; delete s.holdCloses[id]; const release = s.closeReleases[id]; delete s.closeReleases[id]; release(); }, finalId);
       await saved(multiSource, multiC, firstMultiId, receiverId, multiBytes);
+      const complete = await fileUi(multiSource, firstMultiId, 'first-ack'); assertFileUi(complete, { focus: false, scroll: false });
+      assert.equal(complete.actionableFocus, true); assert.ok(complete.scrollHeight - complete.scrollTop - complete.clientHeight < 2);
+      report.fileUi.observations.push(complete);
       assert.equal(await row.locator(`[data-receiver-id="${bMemberId}"]`).getAttribute('data-transfer-id'), bTransferId);
       assert.equal((await offers(multiSource)).filter((frame) => frame.transferId === bTransferId).length, 1);
       assert.equal(await multiB.evaluate((id) => window.__productSave.calls.filter((c) => c.transferId === id).length, bTransferId), 1);
@@ -1674,6 +1777,31 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       assert.equal(handles.get(cancelledCall.sinkId).abortCount, 1); assert.equal(handles.get(cancelledCall.sinkId).closeCount, 0);
       report.multitarget.first = { ...report.multitarget.first, cancelledRetryId: retryId, finalRetryId: finalId,
         savedTargetUnchanged: true, rowDetailsAndTargetsRetained: true, progressBeforeCancelNotSaved: true };
+    });
+    await check('file UI: submitted and removed composer buttons keep an actionable focus', async () => {
+      // Remove only the independent unsent draft, then send a real text using
+      // the button whose last content is consumed by the product.
+      const unsubmitted = await multiSource.evaluate((ids) => ({ reads: window.__productSave.reads.filter((r) => ids.includes(r.selectedId)),
+        offeredSources: [...document.querySelectorAll('[data-direction=send]')].map((row) => row.dataset.messageId) }), report.fileUi.unsent.selectedIds);
+      assert.deepEqual(unsubmitted.reads, []);
+      assert.ok(report.fileUi.unsent.sourceIds.every((id) => !unsubmitted.offeredSources.includes(`file-source:${id}`)));
+      await multiSource.getByRole('button', { name: '移除 remove-ui.bin', exact: true }).click();
+      const removed = await multiSource.evaluate(() => ({ action: document.activeElement?.dataset.action, tag: document.activeElement?.tagName }));
+      report.fileUi.focus.push({ operation: 'remove-pending', ...removed });
+      assert.equal(removed.tag, 'TEXTAREA');
+      await multiSource.getByLabel('输入消息').fill('file-ui-send-focus'); await send(multiSource);
+      await multiB.getByText('file-ui-send-focus', { exact: true }).waitFor();
+      const submitted = await multiSource.evaluate(() => ({ tag: document.activeElement?.tagName, sendCount: document.querySelectorAll('[data-action=send]').length }));
+      report.fileUi.focus.push({ operation: 'send', ...submitted }); assert.equal(submitted.tag, 'TEXTAREA'); assert.equal(submitted.sendCount, 0);
+      const sourceId = `file-source:${report.fileUi.unsent.sourceIds[0]}`;
+      for (const [i, page] of [multiB, multiC].entries()) {
+        await offered(page).waitFor(); const receiverId = await offered(page).getAttribute('data-message-id');
+        await offered(page).getByRole('button', { name: '接收文件', exact: true }).click();
+        await saved(multiSource, page, sourceId, receiverId, Buffer.from([97, 98]), i === 1); report.samples.at(-1).s081UiOnly = true;
+      }
+      const reads = await multiSource.evaluate((id) => window.__productSave.reads.filter((r) => r.selectedId === id), report.fileUi.unsent.selectedIds[0]);
+      assert.equal(reads.length, 2); assert.ok(reads.every((r) => r.start === 0 && r.end === 2 && r.settled === 1));
+      report.fileUi.unsent = { ...report.fileUi.unsent, unsubmitted, reads, explicitSubmitSourceId: sourceId, originalBytesSavedToBoth: true };
     });
     await check('same-name different-content Files keep separate source, transfer, sink and hash identities', async () => {
       await choose(multiSource, sameNameBytes); await send(multiSource);
@@ -1721,10 +1849,70 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       }
       await rowFor(multiSource, secondMultiId).getByRole('button', { name: '关闭文件', exact: true }).click();
       assert.equal(await rowFor(multiSource, secondMultiId).count(), 0); assert.equal(await rowFor(multiSource, firstMultiId).count(), 1);
+      const closedFocus = await multiSource.evaluate(() => ({ tag: document.activeElement?.tagName, connected: document.activeElement?.isConnected }));
+      report.fileUi.focus.push({ operation: 'close-file', ...closedFocus }); assert.equal(closedFocus.tag, 'TEXTAREA');
       report.multitarget.newcomer = { oldMemberId: cMemberId, newMemberId: newcomerId, noHistory: true,
         oldTargetNodesRetained: true, currentSourceId: sourceId, currentSavedTargets: 2, closedPartialSourceOnly: true };
       await exit(newcomer); await exit(multiB); await exit(multiSource);
     });
+    for (const abortFails of [false, true]) {
+      await check(`file UI: three members retain mixed saved result during cleanup ${abortFails ? 'failure' : 'completion'}`, async () => {
+        const source = await pageFor(`ui-cleanup-source-${abortFails}`), good = await pageFor(`ui-cleanup-good-${abortFails}`), target = await pageFor(`ui-cleanup-target-${abortFails}`);
+        await source.getByRole('button', { name: '创建房间', exact: true }).click(); await source.waitForSelector('#transfer-app[data-screen=chat]');
+        const code = await source.locator('[data-action=copy-code]').textContent();
+        for (const page of [good, target]) {
+          await page.getByLabel('房间码', { exact: true }).fill(code); await page.getByRole('button', { name: '加入', exact: true }).click();
+        }
+        await connected([source, good, target]);
+        await choose(source, multiBytes); await send(source);
+        await Promise.all([good, target].map((page) => offered(page).waitFor()));
+        const sourceId = await outgoing(source).getAttribute('data-message-id'), goodId = await offered(good).getAttribute('data-message-id');
+        const receiverId = await offered(target).getAttribute('data-message-id'), transferId = await offered(target).getAttribute('data-transfer-id');
+        await rowFor(source, sourceId).locator('summary').click();
+        await offered(good).getByRole('button', { name: '接收文件', exact: true }).click(); await saved(source, good, sourceId, goodId, multiBytes, false);
+        report.samples.at(-1).s081UiOnly = true;
+        const goodCounts = await targetCounts(good);
+        await target.evaluate(({ transferId, abortFails }) => {
+          const s = window.__productSave; s.holdWrites[transferId] = true; s.holdBeforeSaveOperations[`${transferId}:abort`] = true;
+          if (abortFails) s.faults[transferId] = { abort: 'SecurityError' };
+        }, { transferId, abortFails });
+        await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+        await target.waitForFunction((id) => Boolean(window.__productSave.writeReleases[id]), transferId);
+        await target.getByLabel('输入消息').fill('  cleanup draft 🌏\n retained  ');
+        await target.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'cleanup-unsent.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([7]) });
+        await retainFileUi(target, receiverId, 'cleanup'); await retainFileUi(source, sourceId, 'cleanup');
+        await target.evaluate((id) => { const s = window.__productSave; const release = s.writeReleases[id]; delete s.writeReleases[id]; release(); }, transferId);
+        await target.waitForFunction((id) => window.__productSave.writeStarted === 2 && Boolean(window.__productSave.writeReleases[id]), transferId);
+        await source.waitForFunction((id) => document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase === 'transferring', sourceId);
+        const progressing = await fileUi(source, sourceId, 'cleanup'); assertFileUi(progressing); assert.equal(progressing.summary, '接收详情 · 1/2 完成');
+        await rowFor(target, receiverId).getByRole('button', { name: '取消传输', exact: true }).click();
+        await waitPhase(source, sourceId, 'failed');
+        const pending = await fileUi(target, receiverId, 'cleanup'); assertFileUi(pending, { focus: false, scroll: false });
+        assert.match(pending.hint, /正在清理传输资源/); assert.equal(pending.actionableFocus, true); assert.equal(pending.focusAction, 'close-file');
+        assert.deepEqual(pending.buttons, [{ action: 'close-file', disabled: false }]);
+        await target.evaluate((id) => { const s = window.__productSave, release = s.writeReleases[id]; delete s.holdWrites[id]; delete s.writeReleases[id]; release(); }, transferId);
+        await target.waitForFunction((id) => Boolean(window.__productSave.beforeSaveOperationReleases[`${id}:abort`]), transferId);
+        const abortPending = await fileUi(target, receiverId, 'cleanup'); assert.match(abortPending.hint, /正在清理传输资源/);
+        await target.evaluate((id) => { const s = window.__productSave, key = `${id}:abort`, release = s.beforeSaveOperationReleases[key]; delete s.holdBeforeSaveOperations[key]; delete s.beforeSaveOperationReleases[key]; release(); }, transferId);
+        await target.waitForFunction(({ id, abortFails }) => {
+          const hint = document.querySelector(`[data-message-id="${id}"] [data-file-hint]`)?.textContent;
+          return abortFails ? hint?.includes('清理失败') : !hint?.includes('正在清理');
+        }, { id: receiverId, abortFails });
+        const settled = await fileUi(target, receiverId, 'cleanup'); assertFileUi(settled, { focus: false, scroll: false }); assert.equal(settled.actionableFocus, true);
+        assert.equal(settled.phase, 'cancelled'); assert.equal(settled.focusAction, 'close-file');
+        assert.deepEqual(settled.buttons, [{ action: 'close-file', disabled: false }]);
+        const mixed = await fileUi(source, sourceId, 'cleanup'); assertFileUi(mixed); assert.equal(mixed.summary, '接收详情 · 1/2 完成'); assert.match(mixed.hint, /1\/2 个接收方已保存/);
+        assert.deepEqual(await targetCounts(good), goodCounts);
+        const call = await target.evaluate((id) => window.__productSave.calls.find((c) => c.transferId === id), transferId), sink = handles.get(call.sinkId);
+        assert.equal(sink.closeCount, 0);
+        if (abortFails) { expectedHostFallback.add(call.sinkId); assert.equal(sink.abortCount, 0); assert.match(settled.hint, /清理失败，请退出房间后重试/); }
+        else { assert.equal(sink.abortCount, 1); assert.equal(sink.handle, null); }
+        report.fileUi.observations.push({ operation: 'mixed-cleanup', abortFails, transferId, sourceId, receiverId, sinkId: call.sinkId, progressing, pending, abortPending, settled, mixed,
+          ownership: 'Source cleanup describes its local sender; target cleanup describes its own sink. No remote-cleanup protocol frame.', host: hostState(sink) });
+        for (const page of [target, good, source]) await exit(page);
+        for (const page of [target, good, source]) await page.context().close();
+      });
+    }
     a = await pageFor('file-product-a');
     await a.getByRole('button', { name: '创建房间', exact: true }).click();
     await a.waitForSelector('#transfer-app[data-screen=chat]');
