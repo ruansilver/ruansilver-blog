@@ -144,6 +144,33 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
   <link rel="preload" as="style" href={GOOGLE_FONTS_HREF} transition:persist="google-fonts" onload="this.onload=null;const link=this;const apply=()=>{if(link.isConnected)link.rel='stylesheet'};if(document.readyState==='complete')apply();else window.addEventListener('load',apply,{once:true})" />
   <noscript><link href={GOOGLE_FONTS_HREF} rel="stylesheet" /></noscript>
   <slot name="head" />
+  <script is:inline>
+    (function () {
+      // Astro 5.18 observes DOM update/completion, but leaves native ready unobserved.
+      // Install during parsing: bundled modules can execute after the router starts.
+      const key = Symbol.for('ruansilver.view-transition-ready');
+      const startViewTransition = document.startViewTransition;
+      if (!startViewTransition || startViewTransition[key]) return;
+      const observedStart = function (...args) {
+        const transition = startViewTransition.apply(this, args);
+        const skipTransition = transition.skipTransition;
+        let requestedSkip = false;
+        transition.skipTransition = function (...args) {
+          const result = skipTransition.apply(this, args);
+          if (this === transition) requestedSkip = true;
+          return result;
+        };
+        void transition.ready.catch(async (error) => {
+          if (!requestedSkip || !(error instanceof DOMException) || error.name !== 'AbortError') throw error;
+          // Skipping only cancels animation. A failed DOM update must still surface.
+          await transition.updateCallbackDone;
+        });
+        return transition;
+      };
+      observedStart[key] = true;
+      document.startViewTransition = observedStart;
+    })();
+  </script>
   <ClientRouter />
   <script is:inline>
     (function () {
