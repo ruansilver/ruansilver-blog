@@ -47,8 +47,7 @@ const canonical = new URL(Astro.url.pathname, SITE_URL).href;
 const ogImage = new URL(image ?? '/og/default.png', SITE_URL).href;
 const avatarAbs = new URL(home.avatar, SITE_URL).href;
 const iso = (d?: Date) => (d ? new Date(d).toISOString() : undefined);
-// Google Fonts 样式表（含 display=swap）。普通页保持渲染阻塞原样；
-// 沉浸页改用 preload+onload 异步，首帧不再等第三方 CSS（步骤 09 LCP 硬门槛）。
+// Google Fonts 样式表（含 display=swap）。全站异步加载，页面解析与交互不等待第三方 CSS。
 const GOOGLE_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@500;700;800;900&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;700&family=Noto+Serif+SC:wght@600;700&display=swap';
 
 // ——— JSON-LD（schema.org @graph）———
@@ -141,22 +140,21 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
   <link rel="alternate" type="application/rss+xml" title={SITE.title} href="/rss.xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  {immersive ? (
-    <>
-      <link rel="preload" as="style" href={GOOGLE_FONTS_HREF} onload="this.onload=null;this.rel='stylesheet'" />
-      <noscript><link href={GOOGLE_FONTS_HREF} rel="stylesheet" /></noscript>
-    </>
-  ) : (
-    <link href={GOOGLE_FONTS_HREF} rel="stylesheet" />
-  )}
+  <!-- CSS 可提前下载；在真实 load 后应用，字体子资源不进入初始页面就绪屏障。 -->
+  <link rel="preload" as="style" href={GOOGLE_FONTS_HREF} transition:persist="google-fonts" onload="this.onload=null;const link=this;const apply=()=>{if(link.isConnected)link.rel='stylesheet'};if(document.readyState==='complete')apply();else window.addEventListener('load',apply,{once:true})" />
+  <noscript><link href={GOOGLE_FONTS_HREF} rel="stylesheet" /></noscript>
   <slot name="head" />
   <ClientRouter />
   <script is:inline>
     (function () {
       var d = document.documentElement;
-      d.classList.add('js');
-      try { d.setAttribute('data-theme', localStorage.getItem('rs-theme') || 'dark'); }
-      catch (e) { d.setAttribute('data-theme', 'dark'); }
+      function applyTheme() {
+        d.classList.add('js');
+        try { d.setAttribute('data-theme', localStorage.getItem('rs-theme') || 'dark'); }
+        catch (e) { d.setAttribute('data-theme', 'dark'); }
+      }
+      applyTheme();
+      document.addEventListener('astro:after-swap', applyTheme);
       if (d.hasAttribute('data-immersive')) return;
       // 失效兜底：主脚本 3s 内未就绪则强制显示内容
       setTimeout(function () {
