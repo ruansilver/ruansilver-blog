@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { open, readFile, stat, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { rtcObserverScript } from './transfer-rtc-observer.mjs';
+import { installFileVisibilityProbe } from './transfer-file-visibility.mjs';
 
 // Actual product, signed server path and native RTC. Picker/handle I/O and
 // CDP file drag are explicit injections; small samples have independent host hashes.
@@ -53,11 +54,13 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       const sink = handles.get(id); return hostOperation(sink, 'size', async () => (await stat(sink.filePath)).size);
     });
   }
-  async function pageFor(sub) {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
+  async function pageFor(sub, { width = 1440, height = 900, theme } = {}) {
+    const context = await browser.newContext({ viewport: { width, height },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context); context.setDefaultTimeout(20000);
     await context.addInitScript({ content: rtcObserverScript });
+    await context.addInitScript(installFileVisibilityProbe);
+    if (theme) await context.addInitScript((theme) => localStorage.setItem('rs-theme', theme), theme);
     const page = await context.newPage(); pages.push(page);
     const requests = new WeakMap(), pageIndex = pages.length - 1;
     page.on('request', (request) => {
@@ -198,6 +201,20 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         const offered = document.querySelector(`[data-direction=receive][data-transfer-id="${transferId}"]`);
         const call = { transferId, clickStack: window.__productSave.receiveClick, active: navigator.userActivation.isActive,
           warningVisible: Boolean(offered?.querySelector('[data-file-hint]')?.textContent.includes('立即清空')), operations: {} };
+        // Historical warningVisible means text presence only. The new evidence
+        // is opt-in per retained preflight, measured here before the first await.
+        const preflight = observed.warningPreflight;
+        if (preflight?.transferId === transferId) {
+          call.warningEvidence = { preflight: preflight.record,
+            sameRow: offered === preflight.row, sameHint: offered?.querySelector('[data-file-hint]') === preflight.hint,
+            sameButton: offered?.querySelector('[data-action=accept-file]') === preflight.button,
+            textComplete: preflight.hint.textContent === '请选择新文件名；选择已有文件会立即清空它，取消传输不能恢复原文件。',
+            buttonEnabled: !preflight.button.disabled,
+            phase: offered?.dataset.filePhase, theme: document.documentElement.dataset.theme,
+            viewport: { width: innerWidth, height: innerHeight },
+            hint: window.__fileVisibility(preflight.hint), button: window.__fileVisibility(preflight.button), atMs: Date.now() };
+          observed.warningPreflight = null;
+        }
         window.__productSave.calls.push(call);
         const fault = observed.faults[transferId] ?? {};
         const operation = async (stage, work) => {
@@ -345,6 +362,123 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     assert.equal(state.draftRetained, true); assert.equal(state.pendingRetained, true); assert.equal(state.selectionRetained, true);
     if (focus) assert.equal(state.textareaFocused, true);
     if (scroll) assert.equal(state.scrollTop, state.originalScrollTop);
+  }
+  async function fileUiScreenshot(page, screenshot) {
+    // Capture the actual painted fallback/loaded-font frame. Playwright's
+    // screenshot helper waits for unrelated document.fonts.ready; it can hang
+    // while the product and its warning are already visibly rendered.
+    const deadlineAtMs = Date.now() + 20000;
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const fonts = await page.evaluate(() => ({ status: document.fonts.status,
+      loading: [...document.fonts].filter((f) => f.status === 'loading').map((f) => f.family), atMs: Date.now() }));
+    const session = await page.context().newCDPSession(page);
+    let captureTimer;
+    try {
+      const capture = await Promise.race([
+        session.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false, fromSurface: true }),
+        new Promise((_, reject) => { captureTimer = setTimeout(() => reject(Object.assign(
+          new Error('Current rendered frame capture exceeded the existing 20s deadline'), { name: 'TimeoutError' })), Math.max(0, deadlineAtMs - Date.now())); }),
+      ]);
+      await writeFile(path.join(out, screenshot), Buffer.from(capture.data, 'base64'));
+      (report.narrowScreen.captures ??= []).push({ screenshot, method: 'CDP current rendered viewport after two animation frames',
+        fonts, deadlineMs: 20000, atMs: Date.now() });
+    } catch (error) {
+      report.screenshotFailure = { screenshot, name: error.name, fonts, atMs: Date.now() };
+      throw error;
+    } finally { clearTimeout(captureTimer); await session.detach(); }
+  }
+  async function visibleWarning(page, receiverId, label) {
+    await rowFor(page, receiverId).evaluate((row) => {
+      const hint = row.querySelector('[data-file-hint]'), button = row.querySelector('[data-action=accept-file]');
+      const stream = row.closest('[data-message-stream]'), h = hint.getBoundingClientRect(), b = button.getBoundingClientRect();
+      const s = stream.getBoundingClientRect();
+      // Scroll only the existing product stream, centering the entire warning/button span.
+      stream.scrollTop += (Math.min(h.top, b.top) + Math.max(h.bottom, b.bottom)) / 2 - (s.top + s.bottom) / 2;
+    });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const screenshot = `s082-${label}-before-receive.png`;
+    const preflight = await rowFor(page, receiverId).evaluate((row, screenshot) => {
+      const hint = row.querySelector('[data-file-hint]'), button = row.querySelector('[data-action=accept-file]');
+      const record = { receiverId: row.dataset.messageId, transferId: row.dataset.transferId, phase: row.dataset.filePhase,
+        theme: document.documentElement.dataset.theme, viewport: { width: innerWidth, height: innerHeight },
+        textComplete: hint.textContent === '请选择新文件名；选择已有文件会立即清空它，取消传输不能恢复原文件。',
+        hint: window.__fileVisibility(hint), button: window.__fileVisibility(button), buttonEnabled: !button.disabled,
+        screenshot, atMs: Date.now() };
+      window.__productSave.warningPreflight = { transferId: row.dataset.transferId, row, hint, button, record };
+      return record;
+    }, screenshot);
+    report.narrowScreen.preflights.push(preflight);
+    await fileUiScreenshot(page, screenshot);
+    assert.ok(preflight.textComplete && preflight.buttonEnabled, label);
+    assert.equal(preflight.hint.visible, true, `${label} warning: ${preflight.hint.reasons}`);
+    assert.equal(preflight.button.visible, true, `${label} button: ${preflight.button.reasons}`);
+  }
+  async function assertVisibleFactory(page, transferId) {
+    const call = await page.evaluate((id) => window.__productSave.calls.find((c) => c.transferId === id), transferId);
+    const e = call.warningEvidence;
+    report.narrowScreen.factories.push({ transferId, clickStack: call.clickStack, active: call.active, evidence: e });
+    assert.ok(call.clickStack && call.active && e.sameRow && e.sameHint && e.sameButton && e.textComplete && e.buttonEnabled);
+    assert.ok(e.preflight.atMs <= e.atMs && e.hint.visible && e.button.visible);
+    assert.equal(e.phase, 'offered'); assert.equal(e.theme, e.preflight.theme); assert.deepEqual(e.viewport, e.preflight.viewport);
+    assert.deepEqual(e.hint.rect, e.preflight.hint.rect); assert.deepEqual(e.button.rect, e.preflight.button.rect);
+  }
+  async function narrowSnapshot(page, id, label) {
+    const row = rowFor(page, id), buttons = row.locator('button:visible');
+    const record = { label, id, buttons: [] }; report.narrowScreen.states.push(record);
+    for (const button of await buttons.all()) {
+      await button.scrollIntoViewIfNeeded();
+      const state = await button.evaluate((node) => ({ action: node.dataset.action, disabled: node.disabled, ...window.__fileVisibility(node) }));
+      record.buttons.push(state); assert.equal(state.visible, true, `${label} ${state.action}: ${state.reasons}`);
+    }
+    if (await row.locator('[data-file-hint]').isVisible()) await row.locator('[data-file-hint]').scrollIntoViewIfNeeded();
+    Object.assign(record, await row.evaluate((row) => {
+      const stream = row.closest('[data-message-stream]'), content = row.querySelector('[data-file-content]'), card = content.getBoundingClientRect();
+      const nodes = [...row.querySelectorAll('strong,[data-file-size],[data-receiver-id],.transfer-meta,button,summary,[data-file-hint]')]
+        .filter((node) => node.getClientRects().length && !node.closest('[hidden]'));
+      return { phase: row.dataset.filePhase, transferId: row.dataset.transferId, theme: document.documentElement.dataset.theme,
+        width: innerWidth, height: innerHeight, detailsOpen: row.querySelector('details')?.open,
+        summary: row.querySelector('summary')?.textContent, hint: row.querySelector('[data-file-hint]').textContent,
+        documentWidth: document.documentElement.scrollWidth, streamWidth: stream.clientWidth, streamScrollWidth: stream.scrollWidth,
+        card: { left: card.left, right: card.right, clientWidth: content.clientWidth, scrollWidth: content.scrollWidth },
+        horizontal: nodes.map((node) => { const r = node.getBoundingClientRect(); return { tag: node.tagName, action: node.dataset.action,
+          left: r.left, right: r.right, clientWidth: node.clientWidth, scrollWidth: node.scrollWidth }; }), atMs: Date.now() };
+    }));
+    record.screenshot = `s082-${label}.png`; await fileUiScreenshot(page, record.screenshot);
+    assert.ok(record.documentWidth <= record.width && record.streamScrollWidth <= record.streamWidth + 1);
+    assert.ok(record.card.left >= 0 && record.card.right <= record.width && record.card.scrollWidth <= record.card.clientWidth + 1);
+    assert.ok(record.horizontal.every((r) => r.left >= record.card.left - 1 && r.right <= record.card.right + 1
+      && (!r.clientWidth || r.scrollWidth <= r.clientWidth + 1)), JSON.stringify(record.horizontal));
+    return record;
+  }
+  async function visibilityControls(page) {
+    const controls = await page.evaluate(() => {
+      const root = document.createElement('div');
+      root.style.cssText = 'position:fixed;left:30px;top:110px;width:200px;height:80px;z-index:2147483646;background:white;color:black;font:16px/24px sans-serif;overflow:visible';
+      const warning = document.createElement('p'); warning.textContent = '立即清空且取消无法恢复'; warning.style.cssText = 'margin:0;width:190px';
+      root.append(warning); document.body.append(root);
+      const result = [], read = (kind) => result.push({ kind, textPresent: warning.textContent.includes('立即清空'), ...window.__fileVisibility(warning) });
+      try {
+        read('visible-control'); root.hidden = true; read('hidden-ancestor'); root.hidden = false;
+        root.style.display = 'none'; read('display-none-ancestor'); root.style.display = 'block';
+        root.style.visibility = 'hidden'; read('visibility-hidden-ancestor'); root.style.visibility = 'visible';
+        root.style.opacity = '0'; read('transparent-ancestor'); root.style.opacity = '1';
+        root.style.top = '-200px'; read('outside-viewport'); root.style.top = '110px';
+        root.style.overflow = 'auto'; root.style.height = '12px'; read('scroll-clipping'); root.style.height = '80px'; root.style.overflow = 'visible';
+        const cover = document.createElement('div'); cover.style.cssText = 'position:absolute;inset:0;background:black;z-index:1';
+        root.append(cover); read('occluded');
+        cover.style.height = '8px'; cover.style.bottom = 'auto'; read('partial-top-occlusion');
+        cover.style.height = '80px'; cover.style.pointerEvents = 'none'; cover.dataset.dropOverlay = ''; read('product-pointer-none-overlay');
+        cover.remove(); read('restored-control');
+        const button = document.createElement('button'); button.textContent = '接收';
+        button.style.cssText = 'border:0;border-radius:8px;width:60px;height:44px'; root.append(button);
+        result.push({ kind: 'rounded-button-control', textPresent: true, ...window.__fileVisibility(button) });
+      } finally { root.remove(); }
+      return result;
+    });
+    report.narrowScreen.controls = controls;
+    assert.ok(controls.every((c) => c.textPresent));
+    assert.ok(controls.filter((c) => c.kind.endsWith('control')).every((c) => c.visible));
+    assert.ok(controls.filter((c) => !c.kind.endsWith('control')).every((c) => !c.visible));
   }
   async function navigate(page, url) {
     await page.evaluate((url) => {
@@ -1664,10 +1798,10 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     const multiBytes = Buffer.alloc(16356 * 2 + 7, 41), sameNameBytes = Buffer.from([19, 39, 59]);
     let firstMultiId, secondMultiId, bReceiveId, cRejectedId, cCancelledId, bTransferId, cOldTransferId, bSavedBaseline;
     report.multitarget = { bMemberId, cMemberId };
-    const targetCounts = (page) => page.evaluate(() => ({
+    function targetCounts(page) { return page.evaluate(() => ({
       offers: window.__productSave.fileFrames.filter((f) => f.direction === 'received' && f.type === 'file-offer').length,
       sinks: window.__productSave.calls.length, rows: document.querySelectorAll('[data-direction=receive]').length,
-    }));
+    })); }
     report.fileUi = { observations: [], focus: [], scroll: [] };
     await check('file UI: real acknowledged messages make a scrollable stream', async () => {
       for (let i = 0; i < 8; i++) {
@@ -2605,6 +2739,87 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await Promise.all([source, target].map((page) => page.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
           && window.__rtc.channels.every((dc) => dc.readyState === 'closed'))));
         await Promise.all([source, target].map((page) => page.context().close()));
+      });
+    }
+    report.narrowScreen = { controls: [], combinations: [], preflights: [], factories: [], states: [],
+      boundary: 'Actual File/native RTC at emulated viewports, injected picker/handle and explicit write/abort gates. No physical mobile/native picker claim. Historical warningVisible remains text presence.' };
+    for (const theme of ['dark', 'light']) for (const width of [320, 390]) for (const abortFails of [false, true]) {
+      const label = `${theme}-${width}-${abortFails ? 'abort-failed' : 'abort-complete'}`;
+      await check(`narrow file UI: ${label}`, async () => {
+        const options = { width, height: 844, theme };
+        const source = await pageFor(`narrow-source-${label}`, options), good = await pageFor(`narrow-good-${label}`, options), target = await pageFor(`narrow-target-${label}`, options);
+        for (const page of [source, good, target]) assert.deepEqual(await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, width: innerWidth, height: innerHeight })), { theme, width, height: 844 });
+        if (!report.narrowScreen.controls.length) await visibilityControls(target);
+        await source.getByRole('button', { name: '创建房间', exact: true }).click(); await source.waitForSelector('#transfer-app[data-screen=chat]');
+        const code = await source.locator('[data-action=copy-code]').textContent();
+        for (const page of [good, target]) {
+          await page.getByLabel('房间码', { exact: true }).fill(code); await page.getByRole('button', { name: '加入', exact: true }).click();
+        }
+        await connected([source, good, target]);
+        const longMemberName = '窄屏同名成员标签用于实际边界检查' ;
+        for (const page of [source, good, target]) {
+          await page.getByRole('button', { name: /^成员，/ }).click(); await page.getByRole('button', { name: '修改我的昵称' }).click();
+          await page.getByLabel('我的昵称', { exact: true }).fill(longMemberName); await page.getByRole('button', { name: '保存', exact: true }).click();
+          await page.waitForFunction((name) => window.__productSave.members.find((m) => m.memberId === window.__productSave.selfId)?.displayName === name, longMemberName);
+          await page.getByRole('button', { name: '关闭成员', exact: true }).click();
+        }
+        for (const page of [source, good, target]) await page.waitForFunction((name) => window.__productSave.members.every((m) => m.displayName === name), longMemberName);
+        const bytes = Buffer.alloc(16356 * 2 + 7, 41), fileName = `${'长文件名称边界-English-🌏-'.repeat(7)}.bin`;
+        await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: fileName, mimeType: 'application/octet-stream', buffer: bytes });
+        await send(source); await Promise.all([good, target].map((page) => offered(page).waitFor()));
+        const sourceId = await outgoing(source).getAttribute('data-message-id'), goodId = await offered(good).getAttribute('data-message-id');
+        const receiverId = await offered(target).getAttribute('data-message-id'), transferId = await offered(target).getAttribute('data-transfer-id');
+        await rowFor(source, sourceId).locator('summary').click();
+        const offeredState = await narrowSnapshot(target, receiverId, `${label}-offered`);
+        assert.deepEqual(offeredState.buttons.map(({ action, disabled }) => ({ action, disabled })), [{ action: 'accept-file', disabled: false }, { action: 'reject-file', disabled: false }]);
+        await visibleWarning(good, goodId, `${label}-good`);
+        await offered(good).getByRole('button', { name: '接收文件', exact: true }).click();
+        await saved(source, good, sourceId, goodId, bytes, false); report.samples.at(-1).s082NarrowOnly = true;
+        const goodTransferId = await rowFor(good, goodId).getAttribute('data-transfer-id');
+        await assertVisibleFactory(good, goodTransferId);
+        const goodCounts = await targetCounts(good);
+        const mixed = await narrowSnapshot(source, sourceId, `${label}-mixed-offered`);
+        assert.equal(mixed.summary, '接收详情 · 1/2 完成'); assert.equal(mixed.detailsOpen, true);
+        await target.evaluate(({ transferId, abortFails }) => {
+          const s = window.__productSave; s.holdWrites[transferId] = true; s.holdBeforeSaveOperations[`${transferId}:abort`] = true;
+          if (abortFails) s.faults[transferId] = { abort: 'SecurityError' };
+        }, { transferId, abortFails });
+        await visibleWarning(target, receiverId, `${label}-target`);
+        await offered(target).getByRole('button', { name: '接收文件', exact: true }).click();
+        await target.waitForFunction((id) => Boolean(window.__productSave.writeReleases[id]), transferId);
+        await assertVisibleFactory(target, transferId);
+        await rowFor(target, receiverId).getByRole('button', { name: '取消传输', exact: true }).click();
+        await waitPhase(source, sourceId, 'failed');
+        const pending = await narrowSnapshot(target, receiverId, `${label}-cleanup-pending`);
+        assert.match(pending.hint, /正在清理传输资源/); assert.deepEqual(pending.buttons.map(({ action, disabled }) => ({ action, disabled })), [{ action: 'close-file', disabled: false }]);
+        const sourcePending = await narrowSnapshot(source, sourceId, `${label}-mixed-pending`);
+        assert.equal(sourcePending.summary, '接收详情 · 1/2 完成'); assert.equal(sourcePending.detailsOpen, true);
+        assert.ok(sourcePending.buttons.some((b) => b.action === 'retry-file' && !b.disabled));
+        await target.evaluate((id) => { const s = window.__productSave, release = s.writeReleases[id]; delete s.holdWrites[id]; delete s.writeReleases[id]; release(); }, transferId);
+        await target.waitForFunction((id) => Boolean(window.__productSave.beforeSaveOperationReleases[`${id}:abort`]), transferId);
+        await target.evaluate((id) => { const s = window.__productSave, key = `${id}:abort`, release = s.beforeSaveOperationReleases[key]; delete s.holdBeforeSaveOperations[key]; delete s.beforeSaveOperationReleases[key]; release(); }, transferId);
+        await target.waitForFunction(({ id, abortFails }) => {
+          const hint = document.querySelector(`[data-message-id="${id}"] [data-file-hint]`)?.textContent;
+          return abortFails ? hint?.includes('清理失败') : !hint?.includes('正在清理');
+        }, { id: receiverId, abortFails });
+        const settled = await narrowSnapshot(target, receiverId, `${label}-cleanup-settled`);
+        if (abortFails) assert.match(settled.hint, /清理失败，请退出房间后重试/);
+        assert.equal(settled.phase, 'cancelled');
+        assert.deepEqual(await targetCounts(good), goodCounts);
+        const call = await target.evaluate((id) => window.__productSave.calls.find((c) => c.transferId === id), transferId), sink = handles.get(call.sinkId);
+        assert.equal(sink.closeCount, 0);
+        if (abortFails) { expectedHostFallback.add(call.sinkId); assert.equal(sink.abortCount, 0); }
+        else { assert.equal(sink.abortCount, 1); assert.equal(sink.handle, null); }
+        report.narrowScreen.combinations.push({ theme, width, height: 844, abortFails, sourceId, receiverId, transferId, goodTransferId,
+          sinkId: call.sinkId, fileNameCharacters: Array.from(fileName).length, memberNameCharacters: Array.from(longMemberName).length,
+          savedCount: 1, total: 2, goodTargetUnchanged: true, host: hostState(sink) });
+        await rowFor(target, receiverId).getByRole('button', { name: '关闭文件', exact: true }).click();
+        assert.equal(await rowFor(target, receiverId).count(), 0);
+        for (const page of [target, good, source]) {
+          await page.getByRole('button', { name: '更多', exact: true }).click();
+          await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '退出房间', exact: true }).click();
+        }
+        for (const page of [target, good, source]) await page.context().close();
       });
     }
     assert.deepEqual([...handles].filter(([, sink]) => sink.handle).map(([id]) => id), [...expectedHostFallback]);
