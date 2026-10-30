@@ -9,7 +9,7 @@ await mkdir(out, { recursive: true });
 const report = { method: 'Actual launcher CLI, every mode. Explicit Node assert preload forces an early failure before workers/browser launch; no claim of five runtime ports on this early path.', checks: [], passed: true };
 const marker = 'private-error-message-54';
 const preload = `import assert from 'node:assert/strict'; assert.equal = () => { throw new Error('${marker}'); };`;
-for (const mode of ['', '--browser', '--signaling', '--rtc', '--mesh', '--faults', '--limits', '--acks', '--rtc-lifecycle', '--rtc-ui', '--file-product']) {
+for (const mode of ['', '--browser', '--signaling', '--rtc', '--mesh', '--faults', '--limits', '--acks', '--rtc-lifecycle', '--rtc-ui', '--file-product', '--file-product-native']) {
   try {
     const args = ['--import', `data:text/javascript;base64,${Buffer.from(preload).toString('base64')}`, 'scripts/verify/verify-transfer-rooms.mjs', ...(mode ? [mode] : [])];
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });

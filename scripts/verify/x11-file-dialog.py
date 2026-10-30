@@ -6,6 +6,9 @@ are for the full-screen GTK dialog on that display, not the user's desktop.
 """
 import argparse
 import ctypes as C
+import json
+import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -13,15 +16,38 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("--display", required=True)
 parser.add_argument("--action", choices=("save", "cancel"), required=True)
+parser.add_argument("--run-pid", type=int)
 parser.add_argument("--path")
 parser.add_argument("--screenshot")
 parser.add_argument("--confirm-overwrite", action="store_true")
 args = parser.parse_args()
 if args.display in (":0", ":1"):
     raise SystemExit("Refusing the primary desktop; use an isolated test display")
+if args.run_pid:
+    run_root = (Path.cwd() / "output/transfer-rooms" / f"run-{args.run_pid}" / "file-product-native").resolve()
+    receipt = json.loads((run_root / "isolation.json").read_text())
+    if args.run_pid != os.getppid() or receipt["launcherPid"] != args.run_pid or receipt["root"] != str(run_root):
+        raise SystemExit("Native input requires the owning launcher and exact run root")
+    if not re.fullmatch(r":1[2-9][0-9]", args.display) or receipt["display"] != args.display:
+        raise SystemExit("Native input requires this run's isolated display")
+    xephyr_pid = receipt["xephyrPid"]
+    if Path(f"/proc/{xephyr_pid}/stat").read_text().split()[21] != receipt["xephyrStart"]:
+        raise SystemExit("Owned Xephyr PID no longer matches")
+    if int(Path(f"/tmp/.X{args.display[1:]}-lock").read_text()) != xephyr_pid:
+        raise SystemExit("Display lock no longer belongs to this Xephyr")
+    command = Path(f"/proc/{xephyr_pid}/cmdline").read_bytes().split(b"\0")
+    if not command[0].endswith(b"Xephyr") or args.display.encode() not in command or str(receipt["hostWindow"]).encode() not in command:
+        raise SystemExit("Owned Xephyr command no longer matches")
+    host_info = subprocess.run(["xwininfo", "-display", receipt["hostDisplay"], "-id", str(receipt["hostWindow"])], capture_output=True, text=True, check=True).stdout
+    if "Map State: IsUnMapped" not in host_info:
+        raise SystemExit("Owned host parent must remain unmapped")
+else:
+    run_root = (Path.cwd() / "output/s040-file-save").resolve()
+if args.screenshot and args.run_pid:
+    Path(args.screenshot).resolve().relative_to(run_root)
 if args.action == "save":
     target = Path(args.path).resolve()
-    target.relative_to((Path.cwd() / "output/s040-file-save").resolve())
+    target.relative_to(run_root)
     if not str(target).isascii():
         raise SystemExit("This test's keyboard driver requires an ASCII output path")
 
@@ -96,13 +122,26 @@ width, height = x.XDisplayWidth(d, screen), x.XDisplayHeight(d, screen)
 deadline = time.monotonic() + 10
 dialog = None
 while time.monotonic() < deadline:
+    candidates = []
     for window in root_children():
         parent = C.c_ulong()
         if x.XGetTransientForHint(d, window, C.byref(parent)):
             px, py, w, h = geometry(window)
             if w > 500 and h > 300 and is_viewable(window):
-                dialog = window
-                break
+                candidates.append((window, parent.value))
+    if len(candidates) > 1:
+        raise SystemExit("Refusing input with multiple native dialogs")
+    if candidates:
+        dialog, dialog_parent = candidates[0]
+        if args.run_pid:
+            prop = subprocess.run(["xprop", "-display", args.display, "-id", str(dialog_parent), "_NET_WM_PID"], capture_output=True, text=True, check=True).stdout
+            match = re.search(r"= (\d+)", prop)
+            browser_pid = int(match[1]) if match else 0
+            ancestor = browser_pid
+            while ancestor > 1 and ancestor != args.run_pid:
+                ancestor = int(Path(f"/proc/{ancestor}/stat").read_text().split()[3])
+            if ancestor != args.run_pid or "chrome" not in Path(f"/proc/{browser_pid}/exe").resolve().name:
+                raise SystemExit("Dialog does not belong to this launcher's Chrome")
     if dialog:
         break
     time.sleep(.05)
@@ -123,7 +162,7 @@ if args.action == "save":
     if args.screenshot:
         from PIL import ImageGrab
         image = ImageGrab.grab(xdisplay=args.display)
-        # Only the test path and buttons; no host directory contents.
+        # Only the GTK name/path strip; no host directory contents.
         image.crop((0, 0, width, 48)).save(args.screenshot)
     before = set(root_children())
     deadline = time.monotonic() + 5
@@ -152,3 +191,7 @@ else:
         click(px + dialog_width - 140, py + dialog_height - 24)
         time.sleep(.05)
 x.XCloseDisplay(d)
+if args.run_pid:
+    print(json.dumps({"action": args.action, "display": args.display, "dialogWindow": dialog,
+                      "dialogParent": dialog_parent, "browserPid": browser_pid, "hostUnmapped": True,
+                      "launcherPid": args.run_pid, "xephyrPid": xephyr_pid}))

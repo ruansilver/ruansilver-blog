@@ -38,6 +38,7 @@
     "astro": "astro",
     "verify:transfer-file-session": "node scripts/verify/verify-file-session.mjs",
     "verify:transfer-file-product": "node scripts/verify/verify-transfer-rooms.mjs --file-product",
+    "verify:transfer-file-product-native": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native",
     "verify:transfer-launcher-evidence": "node scripts/verify/verify-transfer-launcher-evidence.mjs",
     "verify:transfer-rtc-observers": "node scripts/verify/verify-rtc-observers.mjs",
     "verify:transfer-file-dispatch": "node scripts/verify/verify-file-dispatch.mjs"

@@ -19,6 +19,7 @@ import { verifyRtcAcksBrowser } from './transfer-rtc-acks-browser.mjs';
 import { verifyRtcLifecycleBrowser } from './transfer-rtc-lifecycle-browser.mjs';
 import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
 import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
+import { verifyFileProductNativeBrowser } from './transfer-file-product-native-browser.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
@@ -32,6 +33,7 @@ const withAcks = process.argv.includes('--acks');
 const withRtcLifecycle = process.argv.includes('--rtc-lifecycle');
 const withRtcUi = process.argv.includes('--rtc-ui');
 const withFileProduct = process.argv.includes('--file-product');
+const withFileProductNative = process.argv.includes('--file-product-native');
 const out = path.resolve('output/transfer-rooms', `run-${process.pid}`);
 // A command may place this run's disposable SQLite state on a local test disk.
 // Reports keep their PID-owned output directory; production bindings are unchanged.
@@ -254,6 +256,7 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
+  if (withFileProductNative) { stage = 'fileProductNative'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out }); }
   if (withRtcUi) { stage = 'rtcUi'; report.rtcUi = await verifyRtcUiBrowser({ base, signed, out }); }
   if (withRtcLifecycle) { stage = 'lifecycle'; report.lifecycle = await verifyRtcLifecycleBrowser({ base, signed, out }); }
   if (withLimits) { stage = 'limits'; report.limits = await verifyRtcLimitsBrowser({ base, signed, out }); }
