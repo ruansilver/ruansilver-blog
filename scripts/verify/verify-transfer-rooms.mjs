@@ -34,6 +34,7 @@ const withRtcLifecycle = process.argv.includes('--rtc-lifecycle');
 const withRtcUi = process.argv.includes('--rtc-ui');
 const withFileProduct = process.argv.includes('--file-product');
 const withFileProductNative = process.argv.includes('--file-product-native');
+const withFileProductNativeCancel = process.argv.includes('--file-product-native-cancel');
 const out = path.resolve('output/transfer-rooms', `run-${process.pid}`);
 // A command may place this run's disposable SQLite state on a local test disk.
 // Reports keep their PID-owned output directory; production bindings are unchanged.
@@ -255,6 +256,8 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
+  if (withFileProductNative && withFileProductNativeCancel) throw new Error('Choose one native product scenario per owned display');
+  if (withFileProductNativeCancel) { stage = 'fileProductNativeCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'cancel' }); }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
   if (withFileProductNative) { stage = 'fileProductNative'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out }); }
   if (withRtcUi) { stage = 'rtcUi'; report.rtcUi = await verifyRtcUiBrowser({ base, signed, out }); }

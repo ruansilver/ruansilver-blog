@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { open, readFile, writeFile } from 'node:fs/promises';
+import { open, readFile, stat, writeFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -13,10 +13,14 @@ import { installFileVisibilityProbe } from './transfer-file-visibility.mjs';
 // Observation only: all source reads, picker results and native I/O pass through.
 function observeNativeProduct() {
   const state = window.__nativeProduct = { calls: [], frames: [], reads: [], selected: [], inputEvents: [], pcs: [], channels: [], sockets: [], unhandled: [], members: [] };
-  const handles = new WeakMap(), streams = new WeakMap();
+  const handles = new WeakMap(), streams = new WeakMap(), selectedFiles = new WeakMap();
   document.addEventListener('change', (event) => {
     if (event.target instanceof HTMLInputElement && event.target.type === 'file') {
-      for (const file of event.target.files) state.selected.push({ sizeBytes: file.size, nativeFile: file instanceof File, trusted: event.isTrusted });
+      for (const file of event.target.files) {
+        const selectedId = state.selected.length + 1;
+        selectedFiles.set(file, selectedId);
+        state.selected.push({ selectedId, sizeBytes: file.size, nativeFile: file instanceof File, trusted: event.isTrusted });
+      }
     }
   }, true);
   document.addEventListener('cancel', (event) => { if (event.target instanceof HTMLInputElement && event.target.type === 'file') state.inputEvents.push({ type: 'cancel', trusted: event.isTrusted }); }, true);
@@ -86,7 +90,7 @@ function observeNativeProduct() {
   File.prototype.slice = function(start, end, ...args) {
     const blob = Reflect.apply(slice, this, [start, end, ...args]), native = blob.arrayBuffer.bind(blob);
     blob.arrayBuffer = () => {
-      const record = { start, end, startedAtMs: Date.now() }; state.reads.push(record);
+      const record = { selectedId: selectedFiles.get(this), start, end, startedAtMs: Date.now() }; state.reads.push(record);
       const promise = native();
       promise.then(() => { record.settledAtMs = Date.now(); }, () => { record.rejected = true; record.settledAtMs = Date.now(); });
       return promise;
@@ -128,7 +132,8 @@ function observeNativeProduct() {
   window.addEventListener('unhandledrejection', (event) => state.unhandled.push(event.reason?.name ?? 'unknown'));
 }
 
-export async function verifyFileProductNativeBrowser({ base, signed, out }) {
+export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success' }) {
+  assert.ok(['success', 'cancel'].includes(scenario));
   const exec = promisify(execFile), root = path.join(out, 'file-product-native');
   const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ownerExit = new Promise((resolve) => displayOwner.once('exit', (code, signal) => resolve({ code, signal })));
@@ -136,7 +141,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out }) {
   displayOwner.stderr.on('data', (bytes) => { ownerErrors += bytes; });
   const lines = createInterface({ input: displayOwner.stdout });
   const contexts = [], pages = [], errors = [];
-  const report = { checks: [], samples: [], dialogs: [], texts: [], captures: [], boundary: 'Actual signed local product + native RTC + product attach/filechooser.setFiles(owned host path) + native GTK save + unchanged native handle/stream; no permission bypass. Source chooser is intercepted, not OS dialog interaction. Not native faults, full S044, 20GB, mobile, total memory or cloud acceptance.' };
+  const report = { scenario, checks: [], samples: [], cancellations: [], dialogs: [], texts: [], captures: [], boundary: 'Actual signed local product + native RTC + product attach/filechooser.setFiles(owned host path) + native GTK save/cancel + unchanged native handle/stream; no permission bypass or injected errors. Source chooser is intercepted, not OS dialog interaction. Not full native faults/lifecycle, full S044, 20GB, mobile, total memory or cloud acceptance.' };
   let browser, stage = 'display', failure;
   async function diskHash(file) {
     const hash = createHash('sha256'); let sizeBytes = 0;
@@ -167,6 +172,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out }) {
   async function dialog(action, file, screenshot) {
     const result = await exec('python3', ['scripts/verify/x11-file-dialog.py', '--run-pid', String(process.pid), '--display', report.isolation.display,
       '--action', action, '--path', file, '--screenshot', path.join(root, screenshot)], { timeout: 30000 });
+    assert.ok((await stat(path.join(root, screenshot))).size > 0);
     report.dialogs.push({ ...JSON.parse(result.stdout), screenshot, atMs: Date.now() });
   }
   const row = (page, id) => page.locator(`[data-message-id="${id}"]`);
@@ -179,9 +185,8 @@ export async function verifyFileProductNativeBrowser({ base, signed, out }) {
     await source.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
     report.texts.push({ id, exactText: true, acknowledged: true });
   }
-  async function sample(source, target, id, sizeBytes, expectedChunk) {
-    stage = id;
-    const sourcePath = path.join(root, `${id}-source.bin`), targetPath = path.join(root, `${id}-saved.bin`);
+  async function offerFile(source, target, id, sizeBytes) {
+    const sourcePath = path.join(root, `${id}-source.bin`);
     await fixture(sourcePath, sizeBytes);
     const beforeSource = await diskHash(sourcePath);
     await source.bringToFront();
@@ -198,22 +203,32 @@ export async function verifyFileProductNativeBrowser({ base, signed, out }) {
     const sourceId = await source.locator('[data-direction=send]').last().getAttribute('data-message-id');
     const offer = await source.evaluate((id) => window.__nativeProduct.frames.find((f) => f.direction === 'sent' && f.type === 'file-offer' && f.transferId === id), transferId);
     assert.equal(offer.sizeBytes, sizeBytes); assert.ok(offer.chunkBytes > 0 && offer.chunkBytes <= 16356);
-    if (expectedChunk) assert.equal(offer.chunkBytes, expectedChunk);
-    // Exercise the independent text channel while this actual file is offered.
-    await text(source, target, id);
+    return { sourcePath, beforeSource, selection, sourceId, receiverId, transferId, offer };
+  }
+  async function prepareReceive(target, offered) {
     await target.bringToFront();
     await offered.evaluate((node) => {
       const hint = node.querySelector('[data-file-hint]'), button = node.querySelector('[data-action=accept-file]');
       const stream = node.closest('[data-message-stream]'), h = hint.getBoundingClientRect(), b = button.getBoundingClientRect(), s = stream.getBoundingClientRect();
       stream.scrollTop += (Math.min(h.top, b.top) + Math.max(h.bottom, b.bottom)) / 2 - (s.top + s.bottom) / 2;
     });
-    await capture(target, `${id}-before-receive.png`);
     const preflight = await offered.evaluate((node) => {
       const hint = node.querySelector('[data-file-hint]'), button = node.querySelector('[data-action=accept-file]');
       window.__nativeProduct.preflight = { row: node, hint, button };
       return { hint: window.__fileVisibility(hint), button: window.__fileVisibility(button), memberId: window.__nativeProduct.memberId };
     });
     assert.equal(preflight.hint.visible, true); assert.equal(preflight.button.visible, true);
+    return preflight;
+  }
+  async function sample(source, target, id, sizeBytes, expectedChunk, existing) {
+    stage = id;
+    const { sourcePath, beforeSource, selection, sourceId, receiverId, transferId, offer } = existing ?? await offerFile(source, target, id, sizeBytes);
+    const targetPath = path.join(root, `${id}-saved.bin`), offered = row(target, receiverId);
+    if (expectedChunk) assert.equal(offer.chunkBytes, expectedChunk);
+    // Exercise the independent text channel while this actual file is offered.
+    await text(source, target, id);
+    const preflight = await prepareReceive(target, offered);
+    await capture(target, `${id}-before-receive.png`);
     await offered.getByRole('button', { name: '接收文件', exact: true }).click();
     await dialog('save', targetPath, `${id}-save-picker.png`);
     if (sizeBytes >= 16 * 1024 * 1024) {
@@ -260,6 +275,71 @@ export async function verifyFileProductNativeBrowser({ base, signed, out }) {
     report.checks.push(id); console.log(`PASS FILE PRODUCT NATIVE: ${id}`);
     return offer.chunkBytes;
   }
+  async function cancellation(source, target, id, action) {
+    stage = id;
+    const initial = await offerFile(source, target, id, 4097);
+    const { sourceId, receiverId, transferId, selection } = initial;
+    const targetPath = path.join(root, `${id}-cancel-target.bin`);
+    const hostState = async () => {
+      try { return { exists: true, ...await diskHash(targetPath) }; }
+      catch (error) { if (error.code === 'ENOENT') return { exists: false }; throw error; }
+    };
+    const before = { host: await hostState(), pickerCalls: await target.evaluate(() => window.__nativeProduct.calls.length) };
+    const offered = row(target, receiverId);
+    let preflight;
+    if (action === 'reject') {
+      await offered.getByRole('button', { name: '拒绝文件', exact: true }).click();
+    } else {
+      preflight = await prepareReceive(target, offered);
+      await capture(target, `${id}-before-cancel.png`);
+      await offered.getByRole('button', { name: '接收文件', exact: true }).click();
+      await dialog('cancel', targetPath, `${id}-cancel-picker.png`);
+    }
+    const phase = action === 'reject' ? 'rejected' : 'failed';
+    await Promise.all([[source, sourceId], [target, receiverId]].map(([page, rowId]) => page.waitForFunction(({ rowId, phase }) =>
+      document.querySelector(`[data-message-id="${rowId}"]`)?.dataset.filePhase === phase, { rowId, phase })));
+    const retry = row(source, sourceId).getByRole('button', { name: '重试文件', exact: true });
+    await retry.waitFor();
+    // An enabled product retry means cleanup completed and its original source is retained.
+    await source.waitForFunction((sourceId) => !document.querySelector(`[data-message-id="${sourceId}"] [data-action=retry-file]`)?.disabled, sourceId);
+    const local = await source.evaluate((selectedId) => ({ reads: window.__nativeProduct.reads.filter((r) => r.selectedId === selectedId),
+      selected: window.__nativeProduct.selected, memberId: window.__nativeProduct.memberId }), selection.selectedId);
+    const remote = await target.evaluate((transferId) => ({ calls: window.__nativeProduct.calls,
+      frames: window.__nativeProduct.frames.filter((f) => f.transferId === transferId), memberId: window.__nativeProduct.memberId }), transferId);
+    assert.deepEqual(local.reads, []);
+    assert.equal(remote.calls.length, before.pickerCalls + (action === 'reject' ? 0 : 1));
+    const call = remote.calls.find((c) => c.transferId === transferId);
+    if (action === 'cancel') {
+      assert.equal(call.pickerError, 'AbortError'); assert.ok(call.pickerSettledAtMs >= call.startedAtMs);
+      assert.deepEqual(call.operations, {});
+      for (const key of ['trusted', 'clickStack', 'active', 'sameRow', 'sameHint', 'sameButton', 'textComplete']) assert.equal(call[key], true, key);
+      assert.equal(call.hint.visible, true); assert.equal(call.button.visible, true);
+    } else assert.equal(call, undefined);
+    assert.equal(remote.frames.filter((f) => ['file-accept', 'file-binary', 'file-ack', 'file-saved'].includes(f.type)).length, 0);
+    const hostAfter = await hostState();
+    assert.deepEqual(await diskHash(initial.sourcePath), initial.beforeSource);
+    await capture(target, `${id}-${phase}.png`);
+    await text(source, target, `${id}-terminal`);
+    await source.bringToFront(); await retry.click();
+    const next = target.locator('[data-direction=receive][data-file-phase=offered]').last(); await next.waitFor();
+    const nextTransferId = await next.getAttribute('data-transfer-id'), nextReceiverId = await next.getAttribute('data-message-id');
+    assert.notEqual(nextTransferId, transferId); assert.notEqual(nextReceiverId, receiverId);
+    const offer = await source.evaluate((id) => window.__nativeProduct.frames.find((f) => f.direction === 'sent' && f.type === 'file-offer' && f.transferId === id), nextTransferId);
+    report.cancellations.push({ id, action, sourceId, receiverId, transferId, selectedId: selection.selectedId,
+      sourceMemberId: local.memberId, receiverMemberId: remote.memberId, before, hostAfter, preflight, call,
+      frames: remote.frames, sourcePhase: phase, receiverPhase: phase, readsBeforeRetry: local.reads, nextTransferId, nextReceiverId });
+    report.checks.push(id); console.log(`PASS FILE PRODUCT NATIVE: ${id}`);
+    await sample(source, target, `${id}-recovery`, 4097, initial.offer.chunkBytes,
+      { ...initial, transferId: nextTransferId, receiverId: nextReceiverId, offer });
+    const recovery = report.samples.at(-1);
+    assert.equal(recovery.sourceId, sourceId); assert.equal(recovery.selection.selectedId, selection.selectedId);
+    if (call) assert.notEqual(recovery.call.sinkId, call.sinkId);
+    assert.deepEqual(await source.evaluate(() => window.__nativeProduct.selected), local.selected);
+    const reads = await source.evaluate((id) => window.__nativeProduct.reads.filter((r) => r.selectedId === id), selection.selectedId);
+    assert.equal(reads.length, recovery.chunks); assert.ok(reads.every((r) => r.settledAtMs && !r.rejected));
+    report.cancellations.at(-1).recoveryReads = reads;
+    assert.equal(await row(target, receiverId).getAttribute('data-file-phase'), phase);
+  }
   try {
     const first = await Promise.race([once(lines, 'line').then(([line]) => JSON.parse(line)),
       ownerExit.then(() => { throw new Error('Owned display failed before readiness'); })]);
@@ -284,7 +364,10 @@ export async function verifyFileProductNativeBrowser({ base, signed, out }) {
     await b.getByLabel('房间码', { exact: true }).fill(code);
     await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all(pages.map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
-    for (const [from, to, direction] of [[a, b, 'a-to-b'], [b, a, 'b-to-a']]) {
+    if (scenario === 'cancel') {
+      await cancellation(a, b, 'a-to-b-reject', 'reject');
+      await cancellation(b, a, 'b-to-a-gtk-cancel', 'cancel');
+    } else for (const [from, to, direction] of [[a, b, 'a-to-b'], [b, a, 'b-to-a']]) {
       const chunk = await sample(from, to, `${direction}-one`, 1);
       for (const [name, size] of [['zero', 0], ['below', chunk - 1], ['equal', chunk], ['above', chunk + 1], ['multi-16mib', 16 * 1024 * 1024]]) {
         await sample(from, to, `${direction}-${name}`, size, chunk);

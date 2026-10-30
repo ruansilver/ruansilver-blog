@@ -45,7 +45,7 @@ else:
     run_root = (Path.cwd() / "output/s040-file-save").resolve()
 if args.screenshot and args.run_pid:
     Path(args.screenshot).resolve().relative_to(run_root)
-if args.action == "save":
+if args.action == "save" or args.path:
     target = Path(args.path).resolve()
     target.relative_to(run_root)
     if not str(target).isascii():
@@ -148,7 +148,7 @@ while time.monotonic() < deadline:
 if not dialog:
     raise SystemExit("Real native GTK file dialog not found")
 px, py, dialog_width, dialog_height = geometry(dialog)
-if args.action == "save":
+if args.action == "save" or args.path:
     key(0xffe3, 1)
     tap(ord("a"))
     key(0xffe3, 0)
@@ -164,6 +164,13 @@ if args.action == "save":
         image = ImageGrab.grab(xdisplay=args.display)
         # Only the GTK name/path strip; no host directory contents.
         image.crop((0, 0, width, 48)).save(args.screenshot)
+if args.action == "cancel" and args.screenshot:
+    from PIL import ImageGrab
+    image = ImageGrab.grab(xdisplay=args.display)
+    # Bottom action strip only; exclude host directory contents.
+    image.crop((px + dialog_width - 260, py + dialog_height - 48,
+                px + dialog_width, py + dialog_height)).save(args.screenshot)
+if args.action == "save":
     before = set(root_children())
     deadline = time.monotonic() + 5
     while is_viewable(dialog) and not find_confirmation(before):
