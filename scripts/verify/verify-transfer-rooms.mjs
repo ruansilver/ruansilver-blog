@@ -37,6 +37,7 @@ const withFileProductNative = process.argv.includes('--file-product-native');
 const withFileProductNativeCancel = process.argv.includes('--file-product-native-cancel');
 const withFileProductNativeFaults = process.argv.includes('--file-product-native-faults');
 const withFileProductNativeActiveCancel = process.argv.includes('--file-product-native-active-cancel');
+const withFileProductNativeOwnerReload = process.argv.includes('--file-product-native-owner-reload');
 const withFileProductNativeOwnerSoftNavigation = process.argv.includes('--file-product-native-owner-soft-navigation');
 const withFileProductNativeOwnerCrossRoom = process.argv.includes('--file-product-native-owner-cross-room');
 const withFileProductNativePeerLifecycle = process.argv.includes('--file-product-native-peer-lifecycle');
@@ -261,7 +262,8 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
-  if ([withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if ([withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if (withFileProductNativeOwnerReload) { stage = 'fileProductNativeOwnerReload'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'owner-reload' }); }
   if (withFileProductNativeOwnerSoftNavigation) { stage = 'fileProductNativeOwnerSoftNavigation'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'owner-soft-navigation' }); }
   if (withFileProductNativeOwnerCrossRoom) { stage = 'fileProductNativeOwnerCrossRoom'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'owner-cross-room' }); }
   if (withFileProductNativePeerLifecycle) { stage = 'fileProductNativePeerLifecycle'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'peer-lifecycle' }); }
