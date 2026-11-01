@@ -19,10 +19,11 @@ function observeNativeProduct(scenario) {
   state.nativeState = () => ({ pcs: state.pcs.map((pc) => ({ connectionState: pc.connectionState })),
     channels: state.channels.map((dc) => ({ label: dc.label, readyState: dc.readyState })),
     sockets: state.sockets.map((socket) => ({ readyState: socket.readyState })) });
-  if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional'].includes(scenario)) window.addEventListener('beforeunload', (event) => state.beforeUnload.push({ trusted: event.isTrusted, atMs: Date.now() }));
+  if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario)) window.addEventListener('beforeunload', (event) => state.beforeUnload.push({ trusted: event.isTrusted, atMs: Date.now() }));
   const handles = new WeakMap(), streams = new WeakMap(), selectedFiles = new WeakMap(), liveStreams = new Map();
   const nativeAbort = FileSystemWritableFileStream.prototype.abort;
   Object.defineProperty(state, 'liveStreamCount', { get: () => liveStreams.size });
+  if (scenario === 'root-retired-incoming') Object.defineProperty(state, 'liveStreamIdentities', { get: () => [...liveStreams.values()].map(({ memberId, transferId, sinkId }) => ({ memberId, transferId, sinkId })) });
   const consoleError = console.error;
   console.error = (...args) => {
     if (args[0] === 'Transfer file operation failed') {
@@ -40,7 +41,7 @@ function observeNativeProduct(scenario) {
         unapproved.push({ sinkId: call.sinkId, transferId: call.transferId });
         continue;
       }
-      const record = { ...(['owner-cross-room', 'root-bidirectional'].includes(scenario) ? { memberId: call.memberId } : {}), sinkId: call.sinkId, transferId: call.transferId, operation: 'original-native-abort', started: 1, settled: 0, rejected: 0, startedAtMs: Date.now() };
+      const record = { ...(['owner-cross-room', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? { memberId: call.memberId } : {}), sinkId: call.sinkId, transferId: call.transferId, operation: 'original-native-abort', started: 1, settled: 0, rejected: 0, startedAtMs: Date.now() };
       state.finally.push(record);
       try { await Reflect.apply(nativeAbort, stream, []); liveStreams.delete(stream); }
       catch (error) { record.name = error.name; record.rejected++; }
@@ -65,7 +66,20 @@ function observeNativeProduct(scenario) {
     const actual = call.actualNative[name] ??= empty(), exposed = call.productExposed[name] ??= empty();
     const fault = state.faults[call.transferId] ?? {};
     let promise;
-    if (fault[name]) {
+    if (scenario === 'root-retired-incoming' && name === 'abort' && state.beforeNativeAbort
+      && ['memberId', 'transferId', 'sinkId'].every((key) => state.beforeNativeAbort[key] === call[key])) {
+      const key = `before-native:${call.memberId}:${call.transferId}:${call.sinkId}:abort`;
+      const gate = call.beforeNativeGate = { operation: name, position: 'before-original-method', key,
+        memberId: call.memberId, transferId: call.transferId, sinkId: call.sinkId, heldAtMs: Date.now() };
+      delete state.beforeNativeAbort;
+      promise = new Promise((resolve, reject) => {
+        state.releases[key] = () => {
+          gate.releasedAtMs = Date.now(); delete state.releases[key];
+          try { observe(actual, Reflect.apply(native, receiver, args), success).then(resolve, reject); }
+          catch (error) { reject(error); }
+        };
+      });
+    } else if (fault[name]) {
       call.injections ??= []; call.injections.push({ operation: name, position: 'before-original-method', name: fault[name], atMs: Date.now() });
       promise = Promise.reject(new DOMException('private native fault sentinel', fault[name]));
     } else {
@@ -182,7 +196,7 @@ function observeNativeProduct(scenario) {
   };
   function channel(channel) {
     state.channels.push(channel);
-    if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional'].includes(scenario)) for (const type of ['open', 'close', 'error']) channel.addEventListener(type, (event) =>
+    if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario)) for (const type of ['open', 'close', 'error']) channel.addEventListener(type, (event) =>
       state.nativeEvents.push({ target: 'channel', index: state.channels.indexOf(channel), label: channel.label, type,
         readyState: channel.readyState, trusted: event.isTrusted, atMs: Date.now() }));
     if (channel.label !== 'transfer-file-v1' || channel.protocol !== 'transfer-file-v1') return;
@@ -203,7 +217,7 @@ function observeNativeProduct(scenario) {
   window.RTCPeerConnection = class extends PC {
     constructor(...args) {
       super(...args); state.pcs.push(this); this.addEventListener('datachannel', (event) => channel(event.channel));
-      if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional'].includes(scenario)) this.addEventListener('connectionstatechange', (event) => state.nativeEvents.push({
+      if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario)) this.addEventListener('connectionstatechange', (event) => state.nativeEvents.push({
         target: 'pc', index: state.pcs.indexOf(this), type: event.type, connectionState: this.connectionState, trusted: event.isTrusted, atMs: Date.now() }));
     }
     createDataChannel(...args) { const result = super.createDataChannel(...args); channel(result); return result; }
@@ -212,7 +226,7 @@ function observeNativeProduct(scenario) {
   window.WebSocket = class extends WS {
     constructor(...args) {
       super(...args); state.sockets.push(this);
-      if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional'].includes(scenario)) for (const type of ['close', 'error']) this.addEventListener(type, (event) => state.nativeEvents.push({
+      if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario)) for (const type of ['close', 'error']) this.addEventListener(type, (event) => state.nativeEvents.push({
         target: 'socket', index: state.sockets.indexOf(this), type, readyState: this.readyState, trusted: event.isTrusted, atMs: Date.now() }));
       this.addEventListener('message', ({ data }) => {
         const frame = JSON.parse(data);
@@ -225,7 +239,7 @@ function observeNativeProduct(scenario) {
 }
 
 export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success' }) {
-  assert.ok(['success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional'].includes(scenario));
+  assert.ok(['success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
   const exec = promisify(execFile), root = path.join(out, 'file-product-native');
   const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ownerExit = new Promise((resolve) => displayOwner.once('exit', (code, signal) => resolve({ code, signal })));
@@ -1165,6 +1179,261 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     assert.equal(report.samples.length, 2); assert.equal(report.texts.length, 4);
     report.checks.push(id); console.log('PASS FILE PRODUCT NATIVE: ' + id);
   }
+  async function rootRetiredIncomingBarrier(owner, peer, historyPeer, newcomer) {
+    const id = 'root-retired-incoming', all = [owner, peer, historyPeer, newcomer], identities = [];
+    stage = id; report.expectedFinallySinks = [];
+    report.beforeNativeGateScope = 'Only this scenario enables an exact creation member/transfer/sink/abort gate before Reflect.apply. Factory exposure remains a separate after-native gate. Late openFileSave/accept cancellation is AbortError by production control flow, not a createWritable rejection or directly sampled private Promise.';
+    const hostState = async (file) => {
+      try { return { exists: true, ...await diskHash(file) }; }
+      catch (error) { if (error.code === 'ENOENT') return { exists: false }; throw error; }
+    };
+    const hosts = () => Promise.all(identities.map(async (item) => ({ transferId: item.transferId,
+      source: await diskHash(item.sourcePath), target: await hostState(item.targetPath) })));
+    await Promise.all(all.map((page) => page.evaluate(() => {
+      const s = window.__nativeProduct;
+      window.__rootBarrierRefs = { observer: s, root: document.querySelector('#transfer-app'),
+        pcs: [...s.pcs], channels: [...s.channels], sockets: [...s.sockets], diagnosticStart: s.diagnostics.length };
+    })));
+    const snapshot = (page, pageIndex) => page.evaluate(({ ids, selectedIds }) => {
+      const s = window.__nativeProduct, refs = window.__rootBarrierRefs;
+      return { atMs: Date.now(), realmId: s.realmId, memberId: s.memberId, members: s.members,
+        sameObserver: refs.observer === s, sameRoot: refs.root === document.querySelector('#transfer-app'),
+        sameOldPcs: refs.pcs.every((pc, i) => pc === s.pcs[i]), sameOldChannels: refs.channels.every((dc, i) => dc === s.channels[i]),
+        sameOldSockets: refs.sockets.every((socket, i) => socket === s.sockets[i]), native: s.nativeState(), nativeEvents: s.nativeEvents,
+        screen: document.querySelector('#transfer-app')?.dataset.screen, roomCode: document.querySelector('[data-action=copy-code]')?.textContent,
+        memberCount: document.querySelector('[data-member-count]')?.textContent, notice: document.querySelector('[data-compose-notice]')?.textContent,
+        messageIds: [...document.querySelectorAll('[data-message-id]')].map((n) => n.dataset.messageId),
+        rows: [...document.querySelectorAll('[data-message-id][data-file-phase]')].map((n) => ({ id: n.dataset.messageId,
+          transferId: n.dataset.transferId, direction: n.dataset.direction, phase: n.dataset.filePhase,
+          hint: n.querySelector('[data-file-hint]')?.textContent, progress: n.querySelector('progress')?.value })),
+        selected: s.selected, allFrames: s.frames, liveStreamIdentities: s.liveStreamIdentities,
+        calls: s.calls.filter((c) => ids.includes(c.transferId)), reads: s.reads.filter((r) => selectedIds.includes(r.selectedId)),
+        frames: s.frames.filter((f) => ids.includes(f.transferId)), diagnostics: s.diagnostics.slice(refs.diagnosticStart),
+        actions: s.actions, heldKeys: Object.keys(s.releases), liveStreams: s.liveStreamCount,
+        allCalls: s.calls, allReads: s.reads, unhandled: s.unhandled, unexpectedDiagnostics: s.unexpectedDiagnostics, beforeUnload: s.beforeUnload };
+    }, { ids: identities.map((item) => item.transferId), selectedIds: identities.filter((item) => item.sourceIndex === pageIndex).map((item) => item.selection.selectedId) });
+    const snap = () => Promise.all(all.map(snapshot));
+    const before = await snap(), oldRoomCode = before[0].roomCode;
+    const nativeIndexes = (s) => ({ pcIndex: s.native.pcs.length - 1,
+      channelIndexes: [s.native.channels.length - 2, s.native.channels.length - 1], socketIndex: s.native.sockets.length - 1 });
+    const oldNativeB = before.slice(0, 2).map(nativeIndexes);
+    const identity = (c) => ({ memberId: c.memberId, transferId: c.transferId, sinkId: c.sinkId });
+    const counts = (op) => op ? [op.started, op.settled, op.rejected] : [0, 0, 0];
+    const getCall = (s, item) => s.calls.find((c) => c.transferId === item.transferId);
+    const assertNoSource = (s) => {
+      assert.deepEqual(s.selected, []); assert.deepEqual(s.allReads, []);
+      assert.equal(s.rows.filter((r) => r.direction === 'send').length, 0);
+      assert.equal(s.allFrames.filter((f) => f.direction === 'sent' && ['file-offer', 'file-binary', 'file-end'].includes(f.type)).length, 0);
+    };
+    const assertFactoryHeld = (s) => {
+      const c = getCall(s, heldIdentity);
+      assert.deepEqual(counts(c.actualNative.createWritable), [1, 1, 0]);
+      assert.deepEqual(counts(c.productExposed.createWritable), [1, 0, 0]);
+      assert.equal(c.gate.position, 'after-native-settled-before-product-settled'); assert.equal(c.gate.releasedAtMs, undefined);
+      assert.ok(s.heldKeys.includes(heldIdentity.transferId));
+      assert.equal(s.diagnostics.filter((d) => d.stage === 'rtc-dispose').length, 0); assertNoSource(s);
+    };
+    const assertClosed = (s, n, socketClosed) => {
+      assert.equal(s.native.pcs[n.pcIndex].connectionState, 'closed');
+      assert.ok(n.channelIndexes.every((i) => s.native.channels[i].readyState === 'closed'));
+      assert.equal(s.native.sockets[n.socketIndex].readyState, socketClosed ? 3 : 1);
+    };
+    async function accept(source, sourceIndex, suffix, faults) {
+      const item = { ...await offerFile(source, owner, `${id}-${suffix}`, 16361), sourceIndex };
+      item.targetPath = path.join(root, `${id}-${suffix}-target.bin`); identities.push(item);
+      const approved = await owner.evaluate(({ transferId, faults }) => {
+        const s = window.__nativeProduct; s.faults[transferId] = faults;
+        return { memberId: s.memberId, transferId, sinkId: s.calls.length + 1 };
+      }, { transferId: item.transferId, faults });
+      if (faults.abort) report.expectedFinallySinks.push(approved);
+      item.preflight = await prepareReceive(owner, row(owner, item.receiverId));
+      await capture(owner, `${id}-${suffix}-before-receive.png`);
+      await row(owner, item.receiverId).getByRole('button', { name: '接收文件', exact: true }).click();
+      await dialog('save', item.targetPath, `${id}-${suffix}-picker.png`);
+      return item;
+    }
+    const heldIdentity = await accept(peer, 1, 'held-factory', { hold: 'createWritable' });
+    await owner.waitForFunction((key) => Boolean(window.__nativeProduct.releases[key]), heldIdentity.transferId);
+    const held = await snap(); assertFactoryHeld(held[0]);
+    const heldCall = getCall(held[0], heldIdentity), heldSink = identity(heldCall);
+    const abortKey = `before-native:${heldSink.memberId}:${heldSink.transferId}:${heldSink.sinkId}:abort`;
+    await owner.evaluate((sink) => { window.__nativeProduct.beforeNativeAbort = sink; }, heldSink);
+    const peerExitAtMs = await owner.evaluate(() => Date.now());
+    await peer.getByRole('button', { name: '退出房间', exact: true }).click();
+    await peer.waitForSelector('#transfer-app[data-screen=lobby]');
+    const waitSole = () => owner.waitForFunction(() => {
+      const s = window.__nativeProduct; return document.querySelector('[data-member-count]')?.textContent === '1/6'
+        && s.members.length === 1 && s.members[0] === s.memberId && s.pcs.every((pc) => pc.connectionState === 'closed')
+        && s.channels.every((dc) => dc.readyState === 'closed');
+    });
+    const waitExit = (page) => page.waitForFunction(() => {
+      const s = window.__nativeProduct; return s.pcs.every((pc) => pc.connectionState === 'closed')
+        && s.channels.every((dc) => dc.readyState === 'closed') && s.sockets.every((socket) => socket.readyState === WebSocket.CLOSED);
+    });
+    await waitSole(); await waitExit(peer);
+    const retirement = await snap(); assertFactoryHeld(retirement[0]);
+    assertClosed(retirement[0], oldNativeB[0], false); assertClosed(retirement[1], oldNativeB[1], true);
+    assert.deepEqual(retirement[1].rows, []); assert.equal(retirement[1].notice, undefined);
+    await historyPeer.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
+    await historyPeer.getByRole('button', { name: '加入', exact: true }).click();
+    await Promise.all([owner, historyPeer].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+    const historyJoined = await snap(), oldNativeC = [historyJoined[0], historyJoined[2]].map(nativeIndexes);
+    assertFactoryHeld(historyJoined[0]);
+    const failedIdentity = await accept(historyPeer, 2, 'failed-history', { write: 'QuotaExceededError', abort: 'SecurityError' });
+    await owner.waitForFunction((id) => {
+      const s = window.__nativeProduct, c = s.calls.find((c) => c.transferId === id);
+      return c?.productExposed.write?.rejected === 1 && c.productExposed.abort?.rejected === 1
+        && ['actualNative', 'productExposed'].every((ledger) => Object.values(c[ledger]).every((op) => op.started === op.settled))
+        && ['file-cleanup', 'receive-cleanup'].every((stage) => s.diagnostics.some((d) => d.stage === stage && d.name === 'SecurityError'))
+        && s.diagnostics.some((d) => d.stage === 'receive-write' && d.name === 'AggregateError');
+    }, failedIdentity.transferId);
+    const failureObservedAtMs = await owner.evaluate(() => Date.now()), failed = await snap(); assertFactoryHeld(failed[0]);
+    const failedCall = getCall(failed[0], failedIdentity);
+    assert.deepEqual(identity(failedCall), report.expectedFinallySinks[0]);
+    assert.equal(heldCall.memberId, before[0].memberId); assert.equal(failedCall.memberId, before[0].memberId);
+    assert.notEqual(heldCall.sinkId, failedCall.sinkId);
+    for (const c of [heldCall, failedCall]) {
+      for (const key of ['trusted', 'clickStack', 'active', 'sameRow', 'sameHint', 'sameButton', 'textComplete', 'nativeHandle', 'nativeStream']) assert.equal(c[key], true, key);
+      assert.equal(c.hint.visible, true); assert.equal(c.button.visible, true); assert.equal(c.phase, 'offered'); assert.equal(c.keepExistingData, false);
+    }
+    for (const name of ['write', 'abort']) {
+      assert.deepEqual(counts(failedCall.actualNative[name]), [0, 0, 0]);
+      assert.deepEqual(counts(failedCall.productExposed[name]), [1, 1, 1]);
+    }
+    assert.deepEqual(failedCall.injections.map(({ operation, position, name }) => ({ operation, position, name })), [
+      { operation: 'write', position: 'before-original-method', name: 'QuotaExceededError' },
+      { operation: 'abort', position: 'before-original-method', name: 'SecurityError' }]);
+    await text(historyPeer, owner, `${id}-history-confirmation`); await text(owner, historyPeer, `${id}-history-confirmation-reverse`);
+    const history = await snap(), historyExitAtMs = await owner.evaluate(() => Date.now());
+    await historyPeer.getByRole('button', { name: '退出房间', exact: true }).click();
+    await historyPeer.waitForSelector('#transfer-app[data-screen=lobby]'); await waitSole(); await waitExit(historyPeer);
+    const taskBoundaryAtMs = await owner.evaluate(() => new Promise((resolve) => {
+      const channel = new MessageChannel(); channel.port1.onmessage = () => {
+        channel.port1.close(); channel.port2.close(); resolve(Date.now());
+      }; channel.port2.postMessage(null);
+    }));
+    const afterHistoryTask = await snap(); assertFactoryHeld(afterHistoryTask[0]);
+    assert.ok(historyExitAtMs <= taskBoundaryAtMs && taskBoundaryAtMs <= afterHistoryTask[0].atMs);
+    assertClosed(afterHistoryTask[0], oldNativeC[0], false); assertClosed(afterHistoryTask[2], oldNativeC[1], true);
+    const exitAtMs = await owner.evaluate(() => Date.now());
+    await owner.getByRole('button', { name: '退出房间', exact: true }).click();
+    await owner.waitForSelector('#transfer-app[data-screen=lobby]'); await waitExit(owner);
+    const exited = await snap(); assertFactoryHeld(exited[0]);
+    assert.deepEqual(exited[0].rows, []); assert.deepEqual(exited[0].messageIds, []); assert.equal(exited[0].notice, undefined);
+    await joinRoom(owner, newcomer);
+    const joined = await snap(), newRoomCode = joined[0].roomCode, newNative = [joined[0], joined[3]].map(nativeIndexes);
+    assertFactoryHeld(joined[0]); assert.notEqual(newRoomCode, oldRoomCode);
+    assert.equal(new Set([before[0].memberId, before[1].memberId, historyJoined[2].memberId, joined[0].memberId, joined[3].memberId]).size, 5);
+    for (const s of [joined[0], joined[3]]) { assert.deepEqual(s.rows, []); assert.deepEqual(s.messageIds, []); assert.equal(s.notice, ''); }
+    await sample(newcomer, owner, `${id}-before-release-health`, 4097);
+    await text(owner, newcomer, `${id}-before-release-reverse`);
+    const healthBefore = report.samples.at(-1), beforeRelease = await snap(), hostBeforeRelease = await hosts(); stage = id;
+    assertFactoryHeld(beforeRelease[0]); await capture(owner, `${id}-before-release-new-room.png`);
+    const factoryReleaseAtMs = await owner.evaluate((key) => { const atMs = Date.now(); window.__nativeProduct.releases[key](); return atMs; }, heldIdentity.transferId);
+    await owner.waitForFunction((key) => Boolean(window.__nativeProduct.releases[key]), abortKey);
+    const abortEntered = await snap();
+    const assertAbortHeld = (s) => {
+      const c = getCall(s, heldIdentity); assert.deepEqual(counts(c.productExposed.createWritable), [1, 1, 0]);
+      assert.deepEqual(counts(c.productExposed.abort), [1, 0, 0]); assert.deepEqual(counts(c.actualNative.abort), [0, 0, 0]);
+      assert.equal(c.beforeNativeGate.key, abortKey); assert.equal(c.beforeNativeGate.position, 'before-original-method');
+      assert.deepEqual(identity(c.beforeNativeGate), heldSink); assert.equal(c.beforeNativeGate.releasedAtMs, undefined);
+      assert.ok(s.heldKeys.includes(abortKey)); assert.ok(s.liveStreamIdentities.some((c) => c.sinkId === heldSink.sinkId && c.transferId === heldSink.transferId && c.memberId === heldSink.memberId));
+      assert.equal(s.diagnostics.filter((d) => d.stage === 'rtc-dispose').length, 0); assertNoSource(s);
+    };
+    assertAbortHeld(abortEntered[0]);
+    await text(newcomer, owner, `${id}-before-native-abort`); await text(owner, newcomer, `${id}-before-native-abort-reverse`);
+    const abortHeld = await snap(), hostBeforeAbort = await hosts(); assertAbortHeld(abortHeld[0]);
+    await capture(owner, `${id}-before-native-abort-new-room.png`);
+    const abortReleaseAtMs = await owner.evaluate((key) => { const atMs = Date.now(); window.__nativeProduct.releases[key](); return atMs; }, abortKey);
+    await owner.waitForFunction((id) => {
+      const s = window.__nativeProduct, c = s.calls.find((c) => c.transferId === id);
+      return c?.actualNative.abort?.settled === 1 && c.productExposed.abort?.settled === 1
+        && s.calls.every((c) => ['actualNative', 'productExposed'].every((ledger) => Object.values(c[ledger]).every((op) => op.started === op.settled)))
+        && s.diagnostics.filter((d) => d.stage === 'rtc-dispose' && d.name === 'SecurityError').length === 1;
+    }, heldIdentity.transferId);
+    const settled = await snap(), rootEvent = settled[0].diagnostics.find((d) => d.stage === 'rtc-dispose'), settledCall = getCall(settled[0], heldIdentity);
+    assert.ok(exitAtMs <= factoryReleaseAtMs && factoryReleaseAtMs <= settledCall.gate.releasedAtMs
+      && settledCall.gate.releasedAtMs <= settledCall.productExposed.createWritable.settledAtMs
+      && settledCall.productExposed.createWritable.settledAtMs <= settledCall.beforeNativeGate.heldAtMs
+      && settledCall.beforeNativeGate.heldAtMs <= abortReleaseAtMs && abortReleaseAtMs <= settledCall.beforeNativeGate.releasedAtMs
+      && settledCall.beforeNativeGate.releasedAtMs <= settledCall.actualNative.abort.startedAtMs
+      && settledCall.actualNative.abort.settledAtMs <= rootEvent.atMs && settledCall.productExposed.abort.settledAtMs <= rootEvent.atMs);
+    for (const i of [0, 3]) { assert.deepEqual(settled[i].rows, abortHeld[i].rows); assert.equal(settled[i].notice, abortHeld[i].notice); }
+    await sample(newcomer, owner, `${id}-after-release-health`, 4097);
+    await text(owner, newcomer, `${id}-after-release-reverse`);
+    const healthAfter = report.samples.at(-1), final = await snap(), hostFinal = await hosts(); stage = id;
+    assert.deepEqual(hostFinal, hostBeforeRelease); assert.deepEqual(hostFinal, hostBeforeAbort);
+    const business = (s) => s.frames.filter((f) => ['file-accept', 'file-binary', 'file-ack', 'file-end', 'file-saved'].includes(f.type));
+    const expectedDiagnostics = [['receive-write', 'AggregateError'], ['file-cleanup', 'SecurityError'], ['receive-cleanup', 'SecurityError'], ['receive-accept', 'AbortError'], ['rtc-dispose', 'SecurityError']].sort();
+    assert.deepEqual(final[0].diagnostics.map(({ stage, name }) => [stage, name]).sort(), expectedDiagnostics);
+    for (const s of final.slice(1)) assert.deepEqual(s.diagnostics, []);
+    for (const state of [before, held, retirement, historyJoined, failed, history, afterHistoryTask, exited, joined, beforeRelease, abortEntered, abortHeld, settled, final]) assertNoSource(state[0]);
+    const oldRows = (state, item) => state[0].rows.filter((r) => r.transferId === item.transferId);
+    assert.equal(oldRows(retirement, heldIdentity).length, 1); assert.ok(['failed', 'cancelled'].includes(oldRows(retirement, heldIdentity)[0].phase));
+    assert.equal(oldRows(failed, failedIdentity).length, 1); assert.equal(oldRows(failed, failedIdentity)[0].phase, 'failed');
+    for (const state of [historyJoined, failed, history, afterHistoryTask]) assert.deepEqual(oldRows(state, heldIdentity), oldRows(retirement, heldIdentity));
+    for (const state of [history, afterHistoryTask]) assert.deepEqual(oldRows(state, failedIdentity), oldRows(failed, failedIdentity));
+    assert.equal(history[0].notice, afterHistoryTask[0].notice);
+    for (const [i, s] of final.entries()) {
+      for (const key of ['sameObserver', 'sameRoot', 'sameOldPcs', 'sameOldChannels', 'sameOldSockets']) assert.equal(s[key], true, key);
+      assert.equal(s.realmId, before[i].realmId); assert.deepEqual(s.beforeUnload, []); assert.deepEqual(s.unhandled, []); assert.equal(s.unexpectedDiagnostics, 0); assert.deepEqual(s.heldKeys, []);
+      assert.ok(s.diagnostics.every((d) => Object.keys(d).sort().join(',') === 'atMs,name,stage'));
+      for (const c of s.allCalls) for (const ledger of ['actualNative', 'productExposed']) for (const [name, op] of Object.entries(c[ledger])) {
+        assert.equal(op.started, op.settled); assert.equal(op.rejected, i === 0 && c.transferId === failedIdentity.transferId
+          && ledger === 'productExposed' && ['write', 'abort'].includes(name) ? 1 : 0);
+      }
+      for (const c of s.calls) for (const ledger of ['actualNative', 'productExposed']) for (const op of Object.values(c[ledger])) if (op.settled) assert.ok(op.settledAtMs <= rootEvent.atMs);
+      for (const r of s.allReads) for (const ledger of ['actualNative', 'productExposed']) { assert.equal(r[ledger].started, r[ledger].settled); assert.equal(r[ledger].rejected, 0); }
+      assert.deepEqual(s.liveStreamIdentities, i === 0 ? [identity(failedCall)] : []);
+      assert.equal(s.frames.filter((f) => f.atMs >= failureObservedAtMs && ['file-binary', 'file-ack', 'file-end', 'file-saved'].includes(f.type)).length, 0);
+      assert.ok(s.frames.filter((f) => f.direction === 'received').every((f) => f.trusted));
+    }
+    for (const state of [afterHistoryTask, exited, joined, beforeRelease, abortEntered, abortHeld, settled, final]) {
+      assertClosed(state[0], oldNativeB[0], state[0].screen !== 'chat' || state[0].memberId !== before[0].memberId);
+      assertClosed(state[0], oldNativeC[0], state[0].screen !== 'chat' || state[0].memberId !== before[0].memberId);
+      for (const [i, n] of [[1, oldNativeB[1]], [2, oldNativeC[1]]]) {
+        assertClosed(state[i], n, true); assert.equal(state[i].screen, 'lobby');
+        assert.deepEqual(state[i].rows, []); assert.deepEqual(state[i].messageIds, []); assert.equal(state[i].notice, undefined);
+        assert.deepEqual(business(state[i]), business(afterHistoryTask[i]));
+      }
+      assert.deepEqual(business(state[0]), business(afterHistoryTask[0]));
+    }
+    for (const state of [beforeRelease, abortEntered, abortHeld, settled, final]) for (const [i, j] of [[0, 0], [3, 1]]) {
+      const s = state[i], n = newNative[j]; assert.equal(s.memberId, joined[i].memberId);
+      assert.equal(s.native.pcs[n.pcIndex].connectionState, 'connected'); assert.ok(n.channelIndexes.every((k) => s.native.channels[k].readyState === 'open'));
+      assert.equal(s.native.sockets[n.socketIndex].readyState, 1);
+      for (const old of identities) assert.ok(!s.messageIds.includes(old.sourceId) && !s.messageIds.includes(old.receiverId) && s.rows.every((r) => r.transferId !== old.transferId));
+    }
+    for (const ledger of ['actualNative', 'productExposed']) for (const name of ['createWritable', 'abort']) assert.deepEqual(counts(settledCall[ledger][name]), [1, 1, 0]);
+    for (const c of [settledCall, failedCall]) for (const name of ['close', 'getFile']) assert.equal(c.actualNative[name]?.started ?? 0, 0);
+    assert.equal(settledCall.actualNative.write?.started ?? 0, 0);
+    for (const h of [healthBefore, healthAfter]) {
+      assert.equal(h.sourceMemberId, joined[3].memberId); assert.equal(h.receiverMemberId, joined[0].memberId);
+      assert.equal(h.call.gate, undefined); assert.equal(h.call.beforeNativeGate, undefined); assert.equal(h.call.injections, undefined);
+      assert.ok(identities.every((old) => old.transferId !== h.transferId && old.sourceId !== h.sourceId && old.receiverId !== h.receiverId));
+    }
+    assert.notEqual(healthBefore.transferId, healthAfter.transferId);
+    for (const [i, item] of identities.entries()) assert.deepEqual(hostFinal[i].source, item.beforeSource);
+    for (const [i, atMs] of [[0, exitAtMs], [1, peerExitAtMs], [2, historyExitAtMs]]) {
+      const exits = final[i].actions.filter((a) => a.action === 'exit'); assert.equal(exits.length, 1); assert.equal(exits[0].trusted, true); assert.ok(atMs <= exits[0].atMs && exits[0].atMs <= factoryReleaseAtMs);
+    }
+    await capture(owner, `${id}-settled-new-room.png`);
+    report.rootBarriers = [{ kind: 'retired-incoming', identities, oldNativeB, oldNativeC, newNative, oldRoomCode, newRoomCode,
+      before, held, peerExitAtMs, retirement, historyJoined, failed, failureObservedAtMs, history, historyExitAtMs, taskBoundaryAtMs, afterHistoryTask,
+      exitAtMs, exited, joined, beforeRelease, hostBeforeRelease, factoryReleaseAtMs, abortKey, abortEntered, abortHeld, hostBeforeAbort, abortReleaseAtMs,
+      rootEvent, settled, final, hostFinal, healthBefore: { transferId: healthBefore.transferId, sinkId: healthBefore.call.sinkId },
+      healthAfter: { transferId: healthAfter.transferId, sinkId: healthAfter.call.sinkId },
+      cleanupCausality: { privateCleanupPromiseDirectlyObserved: false, directSetCountObserved: false,
+        basis: 'C native/product I/O and cleanup diagnostics settled, then real bidirectional text ACK tasks, actual C exit and a subsequent MessageChannel task. members synchronously closePeer/releaseFiles registers dispose; already-settled C work/history leaves finite allSettled/rejection/Set.delete and historical first-error reactions before that task. B factory remains held independently. Private Set and cleanup Promise success times were not directly sampled.' },
+      lateFactoryCancellation: { createWritableRejected: false, openFileSaveAcceptResult: 'AbortError', directlyObserved: true,
+        diagnostic: final[0].diagnostics.find((d) => d.stage === 'receive-accept'),
+        basis: 'file-save signal.aborted branch awaits the exact original stream abort then throws AbortError; file-session accept sees inactive transfer and preserves cancellation. Native createWritable itself succeeded in both ledgers.' },
+      dispatchObservation: { failureDiagnostics: 0, successSettlementDirectlyObserved: false,
+        responsibility: 'A selected/read/send-file-row/outbound file-offer,binary,end are zero throughout both new-room probes. Dispatch has no File responsibility; RTC is independently blocked by the retired incoming factory and original stream abort.' },
+      textAckCounts: { health: 4, historyConfirmation: 2, beforeNativeAbort: 2 } }];
+    assert.equal(report.samples.length, 2); assert.equal(report.texts.length, 8);
+    report.checks.push(id); console.log('PASS FILE PRODUCT NATIVE: ' + id);
+  }
   async function ownerRealmLossMatrix(source, target, newcomer, action = 'reload') {
     const ownerActions = report[action === 'reload' ? 'ownerReloads' : 'ownerCloses'] = [];
     report.realmLosses = []; report.expectedFinallySinks = [];
@@ -1846,7 +2115,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     browser = await chromium.launch({ channel: 'chrome', headless: false,
       env: { ...process.env, DISPLAY: first.display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/transfer-native-isolated-no-bus', GTK_USE_PORTAL: '0' },
       args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] });
-    for (const sub of (['owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b'])) {
+    for (const sub of (scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
       const context = await browser.newContext({ viewport: { width: 1280, height: 820 },
         extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
       contexts.push(context); context.setDefaultTimeout(20000);
@@ -1863,7 +2132,9 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await b.getByLabel('房间码', { exact: true }).fill(code);
     await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
-    if (scenario === 'root-bidirectional') {
+    if (scenario === 'root-retired-incoming') {
+      await rootRetiredIncomingBarrier(a, b, pages[2], pages[3]);
+    } else if (scenario === 'root-bidirectional') {
       await rootBidirectionalBarrier(a, b, pages[2]);
     } else if (scenario === 'owner-page-close') {
       await ownerRealmLossMatrix(a, b, pages[2], 'page-close');
@@ -1917,7 +2188,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     report.finallyNativeCleanup = [];
     for (const page of pages) {
       try {
-        const allowed = ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
+        const allowed = ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
         const result = await bounded(page.evaluate((allowed) => window.__nativeProduct.forceCleanup(allowed), allowed), 'original-native-abort');
         report.finallyNativeCleanup.push(result);
         if (result.liveStreamsRemaining || result.operations.some((op) => op.started !== op.settled || op.rejected)) {
@@ -1937,7 +2208,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       try { assert.deepEqual(actual, []); report.finallyWhitelist = { expected: [], actual, exactMatch: true }; }
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
     }
-    if (['owner-cross-room', 'root-bidirectional'].includes(scenario) && report.passed) {
+    if (['owner-cross-room', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) && report.passed) {
       const actual = report.finallyNativeCleanup.flatMap((c) => c.operations).map(({ memberId, transferId, sinkId }) => ({ memberId, transferId, sinkId }));
       try { assert.deepEqual(actual, report.expectedFinallySinks); report.finallyWhitelist = { expected: report.expectedFinallySinks, actual, exactMatch: true }; }
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
