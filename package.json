@@ -42,6 +42,7 @@
     "verify:transfer-file-product-native-faults": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native-faults",
     "verify:transfer-file-product-native-cancel": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native-cancel",
     "verify:transfer-file-product-native-active-cancel": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native-active-cancel",
+    "verify:transfer-file-product-native-owner-soft-navigation": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native-owner-soft-navigation",
     "verify:transfer-file-product-native-owner-cross-room": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native-owner-cross-room",
     "verify:transfer-file-product-native-peer-lifecycle": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native-peer-lifecycle",
     "verify:transfer-launcher-evidence": "node scripts/verify/verify-transfer-launcher-evidence.mjs",

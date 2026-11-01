@@ -19,7 +19,7 @@ function observeNativeProduct(scenario) {
   state.nativeState = () => ({ pcs: state.pcs.map((pc) => ({ connectionState: pc.connectionState })),
     channels: state.channels.map((dc) => ({ label: dc.label, readyState: dc.readyState })),
     sockets: state.sockets.map((socket) => ({ readyState: socket.readyState })) });
-  if (['peer-lifecycle', 'owner-cross-room'].includes(scenario)) window.addEventListener('beforeunload', (event) => state.beforeUnload.push({ trusted: event.isTrusted, atMs: Date.now() }));
+  if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation'].includes(scenario)) window.addEventListener('beforeunload', (event) => state.beforeUnload.push({ trusted: event.isTrusted, atMs: Date.now() }));
   const handles = new WeakMap(), streams = new WeakMap(), selectedFiles = new WeakMap(), liveStreams = new Map();
   const nativeAbort = FileSystemWritableFileStream.prototype.abort;
   Object.defineProperty(state, 'liveStreamCount', { get: () => liveStreams.size });
@@ -182,7 +182,7 @@ function observeNativeProduct(scenario) {
   };
   function channel(channel) {
     state.channels.push(channel);
-    if (['peer-lifecycle', 'owner-cross-room'].includes(scenario)) for (const type of ['open', 'close', 'error']) channel.addEventListener(type, (event) =>
+    if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation'].includes(scenario)) for (const type of ['open', 'close', 'error']) channel.addEventListener(type, (event) =>
       state.nativeEvents.push({ target: 'channel', index: state.channels.indexOf(channel), label: channel.label, type,
         readyState: channel.readyState, trusted: event.isTrusted, atMs: Date.now() }));
     if (channel.label !== 'transfer-file-v1' || channel.protocol !== 'transfer-file-v1') return;
@@ -203,7 +203,7 @@ function observeNativeProduct(scenario) {
   window.RTCPeerConnection = class extends PC {
     constructor(...args) {
       super(...args); state.pcs.push(this); this.addEventListener('datachannel', (event) => channel(event.channel));
-      if (['peer-lifecycle', 'owner-cross-room'].includes(scenario)) this.addEventListener('connectionstatechange', (event) => state.nativeEvents.push({
+      if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation'].includes(scenario)) this.addEventListener('connectionstatechange', (event) => state.nativeEvents.push({
         target: 'pc', index: state.pcs.indexOf(this), type: event.type, connectionState: this.connectionState, trusted: event.isTrusted, atMs: Date.now() }));
     }
     createDataChannel(...args) { const result = super.createDataChannel(...args); channel(result); return result; }
@@ -212,7 +212,7 @@ function observeNativeProduct(scenario) {
   window.WebSocket = class extends WS {
     constructor(...args) {
       super(...args); state.sockets.push(this);
-      if (['peer-lifecycle', 'owner-cross-room'].includes(scenario)) for (const type of ['close', 'error']) this.addEventListener(type, (event) => state.nativeEvents.push({
+      if (['peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation'].includes(scenario)) for (const type of ['close', 'error']) this.addEventListener(type, (event) => state.nativeEvents.push({
         target: 'socket', index: state.sockets.indexOf(this), type, readyState: this.readyState, trusted: event.isTrusted, atMs: Date.now() }));
       this.addEventListener('message', ({ data }) => {
         const frame = JSON.parse(data);
@@ -225,7 +225,7 @@ function observeNativeProduct(scenario) {
 }
 
 export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success' }) {
-  assert.ok(['success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room'].includes(scenario));
+  assert.ok(['success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation'].includes(scenario));
   const exec = promisify(execFile), root = path.join(out, 'file-product-native');
   const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ownerExit = new Promise((resolve) => displayOwner.once('exit', (code, signal) => resolve({ code, signal })));
@@ -629,15 +629,16 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         newRoom: Boolean(test.cleanup), exactHash: true, textAckBothDirections: true };
     }
   }
-  async function ownerCrossRoomMatrix(source, target, newcomer) {
-    report.ownerCrossRooms = []; report.expectedFinallySinks = [];
+  async function ownerCrossRoomMatrix(source, target, newcomer, softNavigation = false) {
+    const results = softNavigation ? (report.ownerSoftNavigations = []) : (report.ownerCrossRooms = []);
+    report.expectedFinallySinks = [];
     const tests = ['picker', 'createWritable', 'read', 'write', 'close'].map((hold) => ({ hold }));
-    tests.push({ hold: 'write', cleanup: true });
+    if (!softNavigation) tests.push({ hold: 'write', cleanup: true });
     const hostState = async (file) => {
       try { return { exists: true, ...await diskHash(file) }; }
       catch (error) { if (error.code === 'ENOENT') return { exists: false }; throw error; }
     };
-    const snapshot = (page, ids) => page.evaluate(({ transferId, selectedId, rowId, isSource, diagnosticStart }) => {
+    const snapshot = (page, ids) => page.evaluate(({ transferId, selectedId, rowId, isSource, diagnosticStart, softNavigation }) => {
       const s = window.__nativeProduct, node = document.querySelector(`[data-message-id="${rowId}"]`);
       return { realmId: s.realmId, memberId: s.memberId, members: s.members, observedAtMs: Date.now(),
         calls: s.calls.filter((c) => c.transferId === transferId), reads: isSource ? s.reads.filter((r) => r.selectedId === selectedId) : [],
@@ -648,7 +649,21 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
           progress: node.querySelector('progress')?.value } : null,
         fileRows: [...document.querySelectorAll('[data-message-id][data-file-phase]')].map((n) => n.dataset.messageId),
         notice: document.querySelector('[data-compose-notice]')?.textContent, memberCount: document.querySelector('[data-member-count]')?.textContent,
-        roomCode: document.querySelector('[data-action=copy-code]')?.textContent };
+        roomCode: document.querySelector('[data-action=copy-code]')?.textContent,
+        ...(softNavigation ? { navigation: (() => {
+          const n = window.__ownerNavigationProbe, events = window.__ownerNavigationEvents;
+          const app = document.querySelector('#transfer-app');
+          return { path: location.pathname, sentinel: window.__ownerNavigationSentinel,
+            sameSentinel: n.sentinel === window.__ownerNavigationSentinel, sameObserver: n.observer === s,
+            sameOldPcs: n.pcs.every((pc, i) => pc === s.pcs[i]),
+            sameOldChannels: n.channels.every((dc, i) => dc === s.channels[i]),
+            sameOldSockets: n.sockets.every((socket, i) => socket === s.sockets[i]),
+            originalCounts: [n.pcs.length, n.channels.length, n.sockets.length], oldRootConnected: n.root.isConnected,
+            currentRootIsOld: app === n.root, appPresent: Boolean(app), screen: app?.dataset.screen,
+            controllerReady: app?.dataset.controllerReady, aboutPresent: Boolean(document.querySelector('main.about-page h1')),
+            messageCount: document.querySelectorAll('[data-message-id]').length,
+            events: events.events.slice(n.eventStart), clicks: events.clicks.slice(n.clickStart), beforeUnload: s.beforeUnload };
+        })() } : {}) };
     }, ids);
     const newRoomView = (page) => page.evaluate(() => ({
       rows: [...document.querySelectorAll('[data-message-id][data-file-phase]')].map((n) => ({ id: n.dataset.messageId,
@@ -656,8 +671,59 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       notice: document.querySelector('[data-compose-notice]')?.textContent, native: window.__nativeProduct.nativeState(),
       realmId: window.__nativeProduct.realmId, memberId: window.__nativeProduct.memberId,
     }));
+    const installNavigationProbe = (page) => page.evaluate(() => {
+      const s = window.__nativeProduct;
+      if (!window.__ownerNavigationEvents) {
+        window.__ownerNavigationEvents = { events: [], clicks: [] };
+        for (const type of ['astro:before-swap', 'astro:after-swap', 'astro:page-load']) document.addEventListener(type, () => {
+          window.__ownerNavigationEvents.events.push({ type, path: location.pathname, atMs: Date.now() });
+        });
+        document.addEventListener('click', (event) => {
+          const link = event.target.closest?.('a[data-owner-native-navigation]');
+          if (link) window.__ownerNavigationEvents.clicks.push({ path: new URL(link.href).pathname, trusted: event.isTrusted, atMs: Date.now() });
+        }, true);
+      }
+      window.__ownerNavigationSentinel = crypto.randomUUID();
+      window.__ownerNavigationProbe = { sentinel: window.__ownerNavigationSentinel, observer: s, pcs: [...s.pcs],
+        channels: [...s.channels], sockets: [...s.sockets], root: document.querySelector('#transfer-app'),
+        eventStart: window.__ownerNavigationEvents.events.length, clickStart: window.__ownerNavigationEvents.clicks.length };
+    });
+    async function navigateOwner(page, destination) {
+      const before = await page.evaluate((destination) => {
+        const log = window.__ownerNavigationEvents;
+        const link = document.createElement('a'); link.href = destination; link.dataset.ownerNativeNavigation = '';
+        link.textContent = 'S094 navigation'; link.style.cssText = 'position:fixed;left:8px;top:8px;z-index:2147483647;background:#fff;color:#000;padding:8px';
+        document.body.append(link);
+        return { path: location.pathname, events: log.events.length, clicks: log.clicks.length };
+      }, destination);
+      await page.bringToFront();
+      await page.locator('a[data-owner-native-navigation]').click();
+      await page.waitForURL(`**${destination}`);
+      await page.waitForFunction(({ destination, eventStart }) => {
+        const events = window.__ownerNavigationEvents?.events.slice(eventStart);
+        return location.pathname === destination && events?.some((e) => e.type === 'astro:page-load' && e.path === destination)
+          && (destination === '/about/' ? !document.querySelector('#transfer-app') && document.querySelector('main.about-page h1')
+            : document.querySelector('#transfer-app[data-controller-ready=true][data-screen=lobby]'));
+      }, { destination, eventStart: before.events });
+      const after = await page.evaluate((before) => ({ events: window.__ownerNavigationEvents.events.slice(before.events),
+        clicks: window.__ownerNavigationEvents.clicks.slice(before.clicks), observedAtMs: Date.now() }), before);
+      assert.deepEqual(after.events.map(({ type, path }) => ({ type, path })), [
+        { type: 'astro:before-swap', path: before.path }, { type: 'astro:after-swap', path: destination }, { type: 'astro:page-load', path: destination }]);
+      assert.equal(after.clicks.length, 1); assert.equal(after.clicks[0].path, destination); assert.equal(after.clicks[0].trusted, true);
+      assert.ok(after.clicks[0].atMs <= after.events[0].atMs && after.events.every((e, i) => !i || e.atMs >= after.events[i - 1].atMs));
+      return after;
+    }
+    const assertNavigationIdentity = (snapshots, original) => {
+      for (const [i, s] of snapshots.entries()) {
+        const n = s.navigation;
+        assert.equal(s.realmId, original[i].realmId); assert.equal(n.sentinel, original[i].navigation.sentinel);
+        for (const key of ['sameSentinel', 'sameObserver', 'sameOldPcs', 'sameOldChannels', 'sameOldSockets']) assert.equal(n[key], true, key);
+        assert.deepEqual(n.originalCounts, original[i].navigation.originalCounts); assert.ok(n.originalCounts.every((count) => count > 0));
+        assert.deepEqual(n.beforeUnload, []);
+      }
+    };
     for (const [index, test] of tests.entries()) {
-      const { hold, cleanup = false } = test, id = `owner-cross-room-${cleanup ? 'closed-cleanup-error' : hold}`;
+      const { hold, cleanup = false } = test, id = `${softNavigation ? 'owner-soft-navigation' : 'owner-cross-room'}-${cleanup ? 'closed-cleanup-error' : hold}`;
       stage = id;
       if (index) {
         for (const p of [source, target, newcomer]) if (await p.getByRole('button', { name: '退出房间', exact: true }).isVisible()) {
@@ -674,7 +740,8 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       const pair = [source, target], ownerIndex = hold === 'read' ? 0 : 1, owner = pair[ownerIndex], peer = pair[1 - ownerIndex];
       const diagnosticStarts = await Promise.all(pair.map((p) => p.evaluate(() => window.__nativeProduct.diagnostics.length)));
       const ids = pair.map((_, i) => ({ transferId, selectedId: selection.selectedId, rowId: i ? receiverId : sourceId,
-        isSource: i === 0, diagnosticStart: diagnosticStarts[i] }));
+        isSource: i === 0, diagnosticStart: diagnosticStarts[i], softNavigation }));
+      if (softNavigation) await Promise.all(pair.map(installNavigationProbe));
       const snap = () => Promise.all(pair.map((p, i) => snapshot(p, ids[i])));
       const targetPath = path.join(root, id + '-target.bin'), oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
       const before = { observed: await snap(), host: await hostState(targetPath) };
@@ -718,16 +785,53 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         closed = await snapshot(owner, ids[ownerIndex]); assert.equal(closed.row, null);
       }
       const triggerAtMs = Date.now();
-      await owner.getByRole('button', { name: '退出房间', exact: true }).click();
-      await owner.waitForSelector('#transfer-app[data-screen=lobby]');
+      let away, returned, navigation;
+      if (softNavigation) {
+        navigation = { away: await navigateOwner(owner, '/about/') };
+      } else {
+        await owner.getByRole('button', { name: '退出房间', exact: true }).click();
+        await owner.waitForSelector('#transfer-app[data-screen=lobby]');
+      }
       await peer.waitForFunction(() => document.querySelector('[data-member-count]')?.textContent === '1/6');
       await owner.waitForFunction(({ pcIndex, channelIndexes, socketIndex }) => {
         const s = window.__nativeProduct;
         return s.pcs[pcIndex].connectionState === 'closed' && channelIndexes.every((n) => s.channels[n].readyState === 'closed')
           && s.sockets[socketIndex].readyState === WebSocket.CLOSED;
       }, oldNative[ownerIndex]);
+      if (softNavigation) {
+        await peer.waitForFunction(({ pcIndex, channelIndexes }) => {
+          const s = window.__nativeProduct;
+          return s.members.length === 1 && s.members[0] === s.memberId && s.pcs[pcIndex].connectionState === 'closed'
+            && channelIndexes.every((n) => s.channels[n].readyState === 'closed') && s.liveStreamCount === 0;
+        }, oldNative[1 - ownerIndex]);
+        away = await snap(); assertNavigationIdentity(away, before.observed);
+        assert.equal(away[ownerIndex].navigation.path, '/about/'); assert.equal(away[ownerIndex].navigation.appPresent, false);
+        assert.equal(away[ownerIndex].navigation.aboutPresent, true); assert.equal(away[ownerIndex].navigation.oldRootConnected, false);
+        assertHeld(away[ownerIndex]);
+        await capture(owner, id + '-about-away.png');
+        navigation.returned = await navigateOwner(owner, '/transfer/');
+        returned = await snap(); assertNavigationIdentity(returned, before.observed); assertHeld(returned[ownerIndex]);
+        const n = returned[ownerIndex].navigation;
+        assert.equal(n.path, '/transfer/'); assert.equal(n.screen, 'lobby'); assert.equal(n.controllerReady, 'true');
+        assert.equal(n.messageCount, 0); assert.equal(n.oldRootConnected, false); assert.equal(n.currentRootIsOld, false);
+        assert.deepEqual(returned[ownerIndex].fileRows, []); assert.ok(!returned[ownerIndex].notice);
+      }
       const exited = await snap(); assert.equal(exited[ownerIndex].row, null);
       await joinRoom(owner, newcomer);
+      let joined, newcomerJoined;
+      if (softNavigation) {
+        joined = await snap(); assertNavigationIdentity(joined, before.observed); assertHeld(joined[ownerIndex]);
+        assert.equal(joined[ownerIndex].navigation.messageCount, 0); assert.deepEqual(joined[ownerIndex].fileRows, []); assert.ok(!joined[ownerIndex].notice);
+        newcomerJoined = await newRoomView(newcomer);
+        assert.deepEqual(newcomerJoined.rows, []); assert.ok(!newcomerJoined.notice);
+        assert.equal(await newcomer.locator('[data-message-id]').count(), 0);
+        if (hold === 'read') {
+          const peerCall = away[1].calls[0];
+          for (const ledger of ['actualNative', 'productExposed']) assert.deepEqual(
+            [peerCall[ledger].abort.started, peerCall[ledger].abort.settled, peerCall[ledger].abort.rejected], [1, 1, 0]);
+          assert.equal(away[1].liveStreams, 0);
+        }
+      }
       const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
       const newIdentity = await Promise.all([owner, newcomer].map((p) => p.evaluate(() => ({ realmId: window.__nativeProduct.realmId, memberId: window.__nativeProduct.memberId, native: window.__nativeProduct.nativeState() }))));
       const newNative = newIdentity.map((s) => ({ pcIndex: s.native.pcs.length - 1,
@@ -790,8 +894,15 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         }
         for (const r of s.reads) for (const ledger of ['actualNative', 'productExposed']) { assert.equal(r[ledger].started, r[ledger].settled); assert.equal(r[ledger].rejected, 0); }
       }
+      if (softNavigation) {
+        for (const snapshots of [held.observed, exited, beforeRelease.observed, settled.observed]) assertNavigationIdentity(snapshots, before.observed);
+        assert.deepEqual(oldPeer.members, [oldPeer.memberId]); assert.ok(!oldPeer.members.includes(held.observed[ownerIndex].memberId));
+        assert.deepEqual(finalOwner.navigation.clicks.map(({ path, trusted }) => ({ path, trusted })), [
+          { path: '/about/', trusted: true }, { path: '/transfer/', trusted: true }]);
+        assert.equal(finalOwner.actions.filter((a) => a.action === 'exit' && a.atMs >= triggerAtMs && a.atMs <= newRoomAtMs).length, 0);
+      }
       const exits = finalOwner.actions.filter((a) => a.action === 'exit' && a.atMs >= triggerAtMs && a.atMs <= newRoomAtMs);
-      assert.equal(exits.length, 1); assert.equal(exits[0].trusted, true);
+      if (!softNavigation) { assert.equal(exits.length, 1); assert.equal(exits[0].trusted, true); }
       const count = (name) => call.actualNative[name]?.started ?? 0, sent = local.frames.filter((f) => f.direction === 'sent'), receiverSent = remote.frames.filter((f) => f.direction === 'sent');
       for (const key of ['trusted', 'clickStack', 'active', 'sameRow', 'sameHint', 'sameButton', 'textComplete', 'nativeHandle']) assert.equal(call[key], true);
       assert.equal(count('picker'), 1); assert.equal(count('createWritable'), hold === 'picker' ? 0 : 1);
@@ -841,15 +952,24 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         assert.equal(h.sourceMemberId, newIdentity[1].memberId); assert.equal(h.receiverMemberId, newIdentity[0].memberId);
         if (ownerIndex === 1) assert.notEqual(h.call.sinkId, call.sinkId);
       }
-      report.ownerCrossRooms.push({ hold, cleanup, transferId, sourceId, receiverId, selectedId: selection.selectedId, sinkId: call.sinkId,
+      let afterHealth;
+      if (softNavigation) {
+        afterHealth = await snap(); assertNavigationIdentity(afterHealth, before.observed);
+        assert.deepEqual(afterHealth[1 - ownerIndex].row, oldPeer.row);
+        assert.equal(afterHealth[1 - ownerIndex].notice, oldPeer.notice);
+        for (const [i, s] of afterHealth.entries()) assert.deepEqual(business(s), business(settled.observed[i]));
+        assert.equal(afterHealth[ownerIndex].row, null);
+      }
+      results.push({ hold, cleanup, transferId, sourceId, receiverId, selectedId: selection.selectedId, sinkId: call.sinkId,
         ownerIndex, oldNative, newNative, oldRoomCode, newRoomCode, newIdentity, sourcePath: initial.sourcePath, targetPath,
         sourceBefore: initial.beforeSource, sourceAfter, before, preflight, held, cancelled, closed, triggerAtMs, exited,
+        ...(softNavigation ? { navigation, away, returned, joined, newcomerJoined, afterHealth } : {}),
         newRoomAtMs, healthBeforeAtMs, beforeRelease, releaseAtMs, settled,
         healthBefore: { transferId: healthBefore.transferId, selectedId: healthBefore.selection.selectedId, sinkId: healthBefore.call.sinkId },
         healthAfter: { transferId: healthAfter.transferId, selectedId: healthAfter.selection.selectedId, sinkId: healthAfter.call.sinkId } });
       report.checks.push(id); console.log('PASS FILE PRODUCT NATIVE: ' + id);
     }
-    assert.equal(report.ownerCrossRooms.length, 6); assert.equal(report.samples.length, 12); assert.equal(report.texts.length, 24);
+    assert.equal(results.length, softNavigation ? 5 : 6); assert.equal(report.samples.length, softNavigation ? 10 : 12); assert.equal(report.texts.length, softNavigation ? 20 : 24);
   }
   async function peerLifecycleMatrix(source, target) {
     report.peerLifecycles = [];
@@ -1269,7 +1389,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     browser = await chromium.launch({ channel: 'chrome', headless: false,
       env: { ...process.env, DISPLAY: first.display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/transfer-native-isolated-no-bus', GTK_USE_PORTAL: '0' },
       args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] });
-    for (const sub of (scenario === 'owner-cross-room' ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b'])) {
+    for (const sub of (['owner-cross-room', 'owner-soft-navigation'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b'])) {
       const context = await browser.newContext({ viewport: { width: 1280, height: 820 },
         extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
       contexts.push(context); context.setDefaultTimeout(20000);
@@ -1286,7 +1406,9 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await b.getByLabel('房间码', { exact: true }).fill(code);
     await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
-    if (scenario === 'owner-cross-room') {
+    if (scenario === 'owner-soft-navigation') {
+      await ownerCrossRoomMatrix(a, b, pages[2], true);
+    } else if (scenario === 'owner-cross-room') {
       await ownerCrossRoomMatrix(a, b, pages[2]);
     } else if (scenario === 'peer-lifecycle') {
       await peerLifecycleMatrix(a, b);
@@ -1332,7 +1454,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     report.finallyNativeCleanup = [];
     for (const page of pages) {
       try {
-        const allowed = ['active-cancel', 'peer-lifecycle', 'owner-cross-room'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
+        const allowed = ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
         const result = await bounded(page.evaluate((allowed) => window.__nativeProduct.forceCleanup(allowed), allowed), 'original-native-abort');
         report.finallyNativeCleanup.push(result);
         if (result.liveStreamsRemaining || result.operations.some((op) => op.started !== op.settled || op.rejected)) {
@@ -1347,7 +1469,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       try { assert.deepEqual(actual, expected); report.finallyWhitelist = { expected, actual, exactMatch: true }; }
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
     }
-    if (scenario === 'peer-lifecycle' && report.passed) {
+    if (['peer-lifecycle', 'owner-soft-navigation'].includes(scenario) && report.passed) {
       const actual = report.finallyNativeCleanup.flatMap((c) => c.operations);
       try { assert.deepEqual(actual, []); report.finallyWhitelist = { expected: [], actual, exactMatch: true }; }
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
