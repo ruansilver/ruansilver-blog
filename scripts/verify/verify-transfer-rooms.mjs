@@ -37,6 +37,7 @@ const withFileProductNative = process.argv.includes('--file-product-native');
 const withFileProductNativeCancel = process.argv.includes('--file-product-native-cancel');
 const withFileProductNativeFaults = process.argv.includes('--file-product-native-faults');
 const withFileProductNativeActiveCancel = process.argv.includes('--file-product-native-active-cancel');
+const withFileProductNativePeerLifecycle = process.argv.includes('--file-product-native-peer-lifecycle');
 const out = path.resolve('output/transfer-rooms', `run-${process.pid}`);
 // A command may place this run's disposable SQLite state on a local test disk.
 // Reports keep their PID-owned output directory; production bindings are unchanged.
@@ -258,7 +259,8 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
-  if ([withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if ([withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if (withFileProductNativePeerLifecycle) { stage = 'fileProductNativePeerLifecycle'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'peer-lifecycle' }); }
   if (withFileProductNativeActiveCancel) { stage = 'fileProductNativeActiveCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'active-cancel' }); }
   if (withFileProductNativeFaults) { stage = 'fileProductNativeFaults'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'faults' }); }
   if (withFileProductNativeCancel) { stage = 'fileProductNativeCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'cancel' }); }
