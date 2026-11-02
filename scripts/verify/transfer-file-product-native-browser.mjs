@@ -239,7 +239,7 @@ function observeNativeProduct(scenario) {
 }
 
 export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success' }) {
-  assert.ok(['multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
+  assert.ok(['multi-target', 'multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
   const exec = promisify(execFile), root = path.join(out, 'file-product-native');
   const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ownerExit = new Promise((resolve) => displayOwner.once('exit', (code, signal) => resolve({ code, signal })));
@@ -550,6 +550,292 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     }
     report.checks.push('multi-unsubmitted-queue-remove-identities-and-stable-rows');
     console.log('PASS FILE PRODUCT NATIVE: multi-unsubmitted-queue-remove-identities-and-stable-rows');
+  }
+  async function multiTargetMatrix(source, savedTarget, retryTarget) {
+    const evidence = report.multiTarget = { boundary: 'Three independent headed contexts, same-name members, one original disk File. Actual reject, GTK Cancel and two GTK saves; no injected sink, hold, fault or native finally fallback.', nodes: [], stages: [] };
+    stage = 'multi-target-join';
+    const all = [source, savedTarget, retryTarget], code = await source.locator('[data-action=copy-code]').textContent();
+    const member = (page) => page.evaluate(() => window.__nativeProduct.memberId);
+    const connected = async () => {
+      for (const page of all) await page.waitForFunction(() => window.__nativeProduct.members.length === 3
+        && document.querySelector('#transfer-app')?.dataset.connection === 'connected');
+    };
+    const join = async () => {
+      await retryTarget.getByLabel('房间码', { exact: true }).fill(code);
+      await retryTarget.getByRole('button', { name: '加入', exact: true }).click();
+      await connected();
+    };
+    await join();
+    const rename = async (page) => {
+      await page.getByRole('button', { name: /^成员，/ }).click();
+      await page.getByRole('button', { name: '修改我的昵称', exact: true }).click();
+      await page.getByLabel('我的昵称', { exact: true }).fill('same-target');
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await page.getByRole('button', { name: '关闭成员', exact: true }).click();
+    };
+    await rename(savedTarget); await rename(retryTarget);
+    const sourceMemberId = await member(source), bMemberId = await member(savedTarget), cMemberId = await member(retryTarget);
+    assert.equal(new Set([sourceMemberId, bMemberId, cMemberId]).size, 3);
+    evidence.members = { sourceMemberId, bMemberId, cMemberId };
+    // Observe ACKs on the actual existing text channels. The per-target received
+    // message ID/sequence below associates each ACK channel with its member.
+    await source.evaluate(() => {
+      window.__nativeTargetAcks = [];
+      window.__nativeProduct.channels.forEach((channel, index) => {
+        if (channel.label === 'transfer-text-v1') channel.addEventListener('message', (event) => {
+          const frame = JSON.parse(event.data);
+          if (frame.type === 'text-ack') window.__nativeTargetAcks.push({ index, sequence: frame.sequence, trusted: event.isTrusted });
+        });
+      });
+    });
+    let ackGeneration = 0;
+    const ackText = async (id, receiverIds = [bMemberId, cMemberId]) => {
+      const value = `native-multi-target-${id} 原文 <>&\n第二行`;
+      const ackBefore = await source.evaluate(() => window.__nativeTargetAcks.length);
+      await source.getByLabel('输入消息').fill(value);
+      await source.getByRole('button', { name: '发送', exact: true }).click();
+      const sent = source.locator('[data-message-id]').filter({ has: source.getByText(value, { exact: true }) });
+      await sent.waitFor(); const messageId = await sent.getAttribute('data-message-id');
+      const expected = receiverIds.map((id) => `same-target · ${id.slice(-4)}：已确认接收`).sort();
+      assert.equal(new Set(expected).size, 2);
+      await source.waitForFunction(({ messageId, expected }) => {
+        const delivery = document.querySelector(`[data-message-id="${messageId}"] [data-message-delivery]`)?.textContent;
+        return delivery?.split('；').sort().join('\n') === expected.join('\n');
+      }, { messageId, expected });
+      const received = [];
+      for (const [index, page] of [savedTarget, retryTarget].entries()) {
+        const incoming = row(page, messageId); await incoming.waitFor();
+        assert.equal(await incoming.locator('.transfer-message-text').textContent(), value);
+        assert.equal(await member(page), receiverIds[index]);
+        received.push({ memberId: receiverIds[index], messageId, exactText: true, delivery: expected.find((s) => s.includes(receiverIds[index].slice(-4))) });
+      }
+      const sequence = Number(messageId.split(':').at(-1));
+      const acks = await source.evaluate(({ sequence, ackBefore }) => window.__nativeTargetAcks.slice(ackBefore).filter((a) => a.sequence === sequence), { sequence, ackBefore });
+      assert.equal(acks.length, 2); assert.equal(new Set(acks.map((a) => a.index)).size, 2); assert.ok(acks.every((a) => a.trusted));
+      const record = { id, messageId, acknowledged: true, exactText: true, received, expectedDelivery: expected, acks, ackGeneration };
+      report.texts.push(record); return record;
+    };
+    const initial = await offerFile(source, savedTarget, 'multi-target', 16361);
+    const { sourceId, sourcePath, selection, beforeSource } = initial;
+    const b = { receiverId: initial.receiverId, transferId: initial.transferId, memberId: bMemberId };
+    const offeredC = retryTarget.locator('[data-direction=receive][data-file-phase=offered]'); await offeredC.waitFor();
+    const c = { receiverId: await offeredC.getAttribute('data-message-id'), transferId: await offeredC.getAttribute('data-transfer-id'), memberId: cMemberId };
+    assert.notEqual(b.transferId, c.transferId); assert.notEqual(b.receiverId, c.receiverId);
+    for (const attempt of [b, c]) assert.equal(attempt.receiverId, `file-receive:${sourceMemberId}:${attempt.transferId}`);
+    const sourceRow = row(source, sourceId); await sourceRow.locator('summary').click();
+    for (const attempt of [b, c]) assert.equal(await sourceRow.locator(`[data-receiver-id="${attempt.memberId}"]`).getAttribute('data-transfer-id'), attempt.transferId);
+    await source.waitForFunction(({ sourceId, ids }) => [...document.querySelectorAll(`[data-message-id="${sourceId}"] [data-receiver-id] > span:first-child`)]
+      .map((n) => n.textContent).sort().join('\n') === ids.map((id) => `same-target · ${id.slice(-4)}`).sort().join('\n'), { sourceId, ids: [bMemberId, cMemberId] });
+    const remember = async (page, id) => page.evaluate((id) => {
+      const node = document.querySelector(`[data-message-id="${id}"]`);
+      (window.__nativeTargetNodes ??= {})[id] = { row: node,
+        nodes: [...node.querySelectorAll('[data-file-content], progress, details, summary, [data-receiver-id]')], detailsOpen: node.querySelector('details')?.open };
+    }, id);
+    const stable = async (page, id) => {
+      const state = await page.evaluate((id) => {
+        const before = window.__nativeTargetNodes[id], node = document.querySelector(`[data-message-id="${id}"]`);
+        const nodes = [...node.querySelectorAll('[data-file-content], progress, details, summary, [data-receiver-id]')];
+        return { id, phase: node.dataset.filePhase, rowSame: node === before.row, count: nodes.length, originalCount: before.nodes.length,
+          nodesSame: nodes.length === before.nodes.length && nodes.every((n, i) => n === before.nodes[i]),
+          detailsOpen: node.querySelector('details')?.open, originalDetailsOpen: before.detailsOpen };
+      }, id);
+      assert.equal(state.rowSame, true); assert.equal(state.nodesSame, true); assert.equal(state.detailsOpen, state.originalDetailsOpen);
+      evidence.nodes.push(state); return state;
+    };
+    await remember(source, sourceId); await remember(savedTarget, b.receiverId); await remember(retryTarget, c.receiverId);
+    const reads = () => source.evaluate((id) => window.__nativeProduct.reads.filter((r) => r.selectedId === id), selection.selectedId);
+    const targetState = (page) => page.evaluate(() => ({ memberId: window.__nativeProduct.memberId, calls: window.__nativeProduct.calls,
+      offers: window.__nativeProduct.frames.filter((f) => f.type === 'file-offer' && f.direction === 'received'),
+      rows: [...document.querySelectorAll('[data-direction=receive]')].map((n) => ({ id: n.dataset.messageId, transferId: n.dataset.transferId, phase: n.dataset.filePhase })) }));
+    const sourceOffers = () => source.evaluate(() => window.__nativeProduct.frames.filter((f) => f.type === 'file-offer' && f.direction === 'sent'));
+    let frozenB, frozenReads;
+    const unchangedB = async () => {
+      const current = await targetState(savedTarget); assert.deepEqual(current, frozenB);
+      assert.equal((await sourceOffers()).filter((f) => f.transferId === b.transferId).length, 1);
+      assert.equal(await sourceRow.locator(`[data-receiver-id="${bMemberId}"]`).getAttribute('data-transfer-id'), b.transferId);
+      await stable(source, sourceId); await stable(savedTarget, b.receiverId);
+      return current;
+    };
+    const partial = async (phase, count) => {
+      await source.waitForFunction(({ sourceId, phase }) => document.querySelector(`[data-message-id="${sourceId}"]`)?.dataset.filePhase === phase, { sourceId, phase });
+      assert.equal(await sourceRow.locator('summary').textContent(), '接收详情 · 1/2 完成');
+      assert.equal(await retryTarget.locator('[data-direction=receive]').count(), count);
+      assert.deepEqual(await source.evaluate(() => window.__nativeProduct.selected), [selection]);
+      assert.equal(await source.locator('[data-direction=send]').count(), 1);
+      assert.deepEqual(await reads(), frozenReads); await unchangedB();
+      const nodes = [];
+      for (const attempt of [c, ...evidence.stages.filter((s) => s.attempt).map((s) => s.attempt)]) {
+        const node = await stable(retryTarget, attempt.receiverId); nodes.push(node);
+        const expectedPhase = attempt.transferId === c.transferId ? (stage === 'multi-target-reject' ? 'rejected' : undefined)
+          : evidence.stages.find((s) => s.attempt?.transferId === attempt.transferId)?.id === 'gtk-cancelled' ? 'failed' : undefined;
+        if (attempt.transferId === c.transferId && evidence.stages.length) assert.equal(node.phase, 'rejected');
+        if (expectedPhase) assert.equal(node.phase, expectedPhase);
+      }
+      return { phase, summary: '接收详情 · 1/2 完成', receiveRows: count, sameOriginalSelection: true, reads: await reads(), nodes };
+    };
+    const save = async (page, attempt, id) => {
+      stage = id;
+      const targetPath = path.join(root, `${id}-saved.bin`), receiveRow = row(page, attempt.receiverId);
+      const preflight = await prepareReceive(page, receiveRow);
+      const view = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme ?? document.documentElement.className,
+        viewport: { width: innerWidth, height: innerHeight }, scrollTop: document.querySelector('[data-message-stream]').scrollTop }));
+      await capture(page, `${id}-before-receive.png`);
+      await receiveRow.getByRole('button', { name: '接收文件', exact: true }).click();
+      await dialog('save', targetPath, `${id}-save-picker.png`);
+      await page.waitForFunction((id) => document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase === 'saved', attempt.receiverId);
+      await source.waitForFunction(({ sourceId, memberId }) => document.querySelector(`[data-message-id="${sourceId}"] [data-receiver-id="${memberId}"] .transfer-meta`)?.textContent === '已保存', { sourceId, memberId: attempt.memberId });
+      const remote = await targetState(page), call = remote.calls.find((call) => call.transferId === attempt.transferId);
+      assert.equal(remote.calls.filter((call) => call.transferId === attempt.transferId).length, 1);
+      for (const key of ['trusted', 'clickStack', 'active', 'sameRow', 'sameHint', 'sameButton', 'textComplete', 'nativeHandle', 'nativeStream']) assert.equal(call[key], true, key);
+      assert.equal(call.hint.visible, true); assert.equal(call.button.visible, true); assert.equal(call.keepExistingData, false);
+      assert.equal(call.phase, 'offered'); assert.equal(call.injections, undefined); assert.equal(call.gate, undefined); assert.equal(call.beforeNativeGate, undefined);
+      const offer = (await sourceOffers()).find((f) => f.transferId === attempt.transferId), chunks = Math.ceil(beforeSource.sizeBytes / offer.chunkBytes);
+      for (const ledger of ['actualNative', 'productExposed']) {
+        for (const [operation, count] of [['picker', 1], ['createWritable', 1], ['write', chunks], ['close', 1], ['getFile', 1]]) {
+          assert.equal(call[ledger][operation].started, count); assert.equal(call[ledger][operation].settled, count); assert.equal(call[ledger][operation].rejected, 0);
+        }
+        assert.equal(call[ledger].abort, undefined);
+      }
+      assert.equal(call.writeBytes, beforeSource.sizeBytes); assert.equal(call.actualWrittenBytes, beforeSource.sizeBytes); assert.equal(call.finalSizeBytes, beforeSource.sizeBytes);
+      assert.ok(call.maxWriteBytes <= offer.chunkBytes);
+      const frames = await source.evaluate((id) => window.__nativeProduct.frames.filter((f) => f.transferId === id), attempt.transferId);
+      const receiverFrames = await page.evaluate((id) => window.__nativeProduct.frames.filter((f) => f.transferId === id), attempt.transferId);
+      const expected = Array.from({ length: chunks }, (_, i) => ({ offsetBytes: i * offer.chunkBytes, payloadBytes: Math.min(offer.chunkBytes, beforeSource.sizeBytes - i * offer.chunkBytes) }));
+      const blocks = (frames, direction) => frames.filter((f) => f.direction === direction && f.type === 'file-binary').map(({ offsetBytes, payloadBytes }) => ({ offsetBytes, payloadBytes }));
+      assert.deepEqual(blocks(frames, 'sent'), expected); assert.deepEqual(blocks(receiverFrames, 'received'), expected);
+      assert.deepEqual(frames.filter((f) => f.direction === 'received' && f.type === 'file-ack').map((f) => f.writtenBytes), expected.map((f) => f.offsetBytes + f.payloadBytes));
+      assert.ok(receiverFrames.filter((f) => f.direction === 'received').every((f) => f.trusted));
+      const saved = await diskHash(targetPath), afterSource = await diskHash(sourcePath);
+      assert.deepEqual(saved, beforeSource); assert.deepEqual(afterSource, beforeSource);
+      for (const [direction, type] of [['sent', 'file-end'], ['received', 'file-saved']]) {
+        const end = frames.filter((f) => f.direction === direction && f.type === type); assert.equal(end.length, 1); assert.equal(end[0].sha256, saved.sha256); assert.equal(end[0].sizeBytes, saved.sizeBytes);
+      }
+      await capture(page, `${id}-saved.png`);
+      const result = { id, sourceId, sourceMemberId, receiverMemberId: attempt.memberId, receiverId: attempt.receiverId, transferId: attempt.transferId,
+        sourcePath, targetPath, sourceBefore: beforeSource, sourceAfter: afterSource, saved, selection, preflight, view, call, chunks, chunkBytes: offer.chunkBytes, frames: { source: frames, receiver: receiverFrames } };
+      report.samples.push(result); report.checks.push(id); return result;
+    };
+    await ackText('offered');
+    evidence.bSaved = await save(savedTarget, b, 'multi-target-b');
+    // Freeze before touching C: a refusal must never silently re-offer B.
+    frozenB = await targetState(savedTarget); frozenReads = await reads();
+    assert.equal(frozenB.calls.length, 1); assert.equal(frozenB.offers.length, 1); assert.equal(frozenB.rows.length, 1);
+    assert.equal(frozenReads.length, evidence.bSaved.chunks); assert.ok(frozenReads.every((r) => r.settledAtMs && !r.rejected));
+    evidence.beforeReject = { b: frozenB, reads: frozenReads, source: await partial('offered', 1), c };
+    stage = 'multi-target-reject';
+    await row(retryTarget, c.receiverId).getByRole('button', { name: '拒绝文件', exact: true }).click();
+    await retryTarget.waitForFunction((id) => document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase === 'rejected', c.receiverId);
+    const retry = sourceRow.getByRole('button', { name: '重试文件', exact: true });
+    const retryReady = () => source.waitForFunction((id) => {
+      const button = document.querySelector(`[data-message-id="${id}"] [data-action=retry-file]`);
+      return button && !button.hidden && !button.disabled;
+    }, sourceId);
+    await retryReady();
+    const rejected = await targetState(retryTarget); assert.deepEqual(rejected.calls, []);
+    assert.equal(await row(retryTarget, c.receiverId).getByRole('button', { name: '重试文件', exact: true }).isVisible(), false);
+    evidence.stages.push({ id: 'rejected', state: await partial('failed', 1), c: rejected });
+    await ackText('rejected');
+    const retryC = async (old) => {
+      await retryReady(); await source.bringToFront(); await retry.click();
+      const offered = retryTarget.locator('[data-direction=receive][data-file-phase=offered]'); await offered.waitFor();
+      const attempt = { memberId: cMemberId, transferId: await offered.getAttribute('data-transfer-id'), receiverId: await offered.getAttribute('data-message-id') };
+      assert.notEqual(attempt.transferId, old.transferId); assert.notEqual(attempt.receiverId, old.receiverId);
+      assert.notEqual(attempt.transferId, b.transferId);
+      assert.equal(attempt.receiverId, `file-receive:${sourceMemberId}:${attempt.transferId}`);
+      assert.equal(await sourceRow.locator(`[data-receiver-id="${cMemberId}"]`).getAttribute('data-transfer-id'), attempt.transferId);
+      await remember(retryTarget, attempt.receiverId);
+      return attempt;
+    };
+    const cancelled = await retryC(c); stage = 'multi-target-gtk-cancel';
+    const cancelPath = path.join(root, 'multi-target-c-cancel.bin');
+    await assert.rejects(stat(cancelPath), { code: 'ENOENT' });
+    const preflight = await prepareReceive(retryTarget, row(retryTarget, cancelled.receiverId));
+    const cancelView = await retryTarget.evaluate(() => ({ theme: document.documentElement.dataset.theme ?? document.documentElement.className,
+      viewport: { width: innerWidth, height: innerHeight }, scrollTop: document.querySelector('[data-message-stream]').scrollTop }));
+    await capture(retryTarget, 'multi-target-c-before-cancel.png');
+    await row(retryTarget, cancelled.receiverId).getByRole('button', { name: '接收文件', exact: true }).click();
+    await dialog('cancel', cancelPath, 'multi-target-c-cancel-picker.png');
+    await retryTarget.waitForFunction((id) => document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase === 'failed', cancelled.receiverId);
+    await retryReady();
+    const afterCancel = await targetState(retryTarget); assert.equal(afterCancel.calls.length, 1);
+    const cancelCall = afterCancel.calls[0]; assert.equal(cancelCall.transferId, cancelled.transferId); assert.equal(cancelCall.pickerError, 'AbortError');
+    for (const key of ['trusted', 'clickStack', 'active', 'sameRow', 'sameHint', 'sameButton', 'textComplete']) assert.equal(cancelCall[key], true);
+    assert.equal(cancelCall.hint.visible, true); assert.equal(cancelCall.button.visible, true); assert.deepEqual(cancelCall.operations, {});
+    for (const ledger of ['actualNative', 'productExposed']) assert.deepEqual(Object.keys(cancelCall[ledger]), ['picker']);
+    for (const ledger of ['actualNative', 'productExposed']) { assert.equal(cancelCall[ledger].picker.started, 1); assert.equal(cancelCall[ledger].picker.settled, 1); assert.equal(cancelCall[ledger].picker.rejected, 1); }
+    await assert.rejects(stat(cancelPath), { code: 'ENOENT' });
+    evidence.stages.push({ id: 'gtk-cancelled', attempt: cancelled, preflight, view: cancelView, call: cancelCall, hostFileAbsent: true, state: await partial('failed', 2) });
+    await ackText('gtk-cancelled');
+    const final = await retryC(cancelled); assert.notEqual(final.transferId, c.transferId); assert.notEqual(final.receiverId, c.receiverId);
+    evidence.stages.push({ id: 'final-offered', attempt: final, state: await partial('offered', 3) });
+    evidence.cSaved = await save(retryTarget, final, 'multi-target-c');
+    await source.waitForFunction((id) => document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase === 'saved', sourceId);
+    assert.equal(await sourceRow.locator('summary').textContent(), '接收详情 · 2/2 完成'); await unchangedB();
+    assert.equal(await row(retryTarget, c.receiverId).getAttribute('data-file-phase'), 'rejected');
+    assert.equal(await row(retryTarget, cancelled.receiverId).getAttribute('data-file-phase'), 'failed');
+    for (const attempt of [c, cancelled, final]) await stable(retryTarget, attempt.receiverId);
+    const allReads = await reads(); assert.deepEqual(allReads.slice(0, frozenReads.length), frozenReads);
+    assert.equal(allReads.length - frozenReads.length, evidence.cSaved.chunks); assert.ok(allReads.every((r) => r.settledAtMs && !r.rejected));
+    assert.notEqual(cancelCall.sinkId, evidence.cSaved.call.sinkId);
+    evidence.final = { sourceId, selectedId: selection.selectedId, offers: await sourceOffers(), reads: allReads, c: await targetState(retryTarget), summary: await sourceRow.locator('summary').textContent() };
+    assert.deepEqual(evidence.final.offers.map((f) => f.transferId).sort(), [b.transferId, c.transferId, cancelled.transferId, final.transferId].sort());
+    assert.equal(evidence.final.c.rows.length, 3); assert.deepEqual(evidence.final.c.rows.map((r) => r.phase), ['rejected', 'failed', 'saved']);
+    for (const old of [c, cancelled]) {
+      const frames = await retryTarget.evaluate((id) => window.__nativeProduct.frames.filter((f) => f.transferId === id), old.transferId);
+      assert.equal(frames.filter((f) => ['file-accept', 'file-binary', 'file-ack', 'file-saved'].includes(f.type)).length, 0);
+    }
+    await ackText('both-saved'); await capture(source, 'multi-target-both-saved-source.png');
+    stage = 'multi-target-rejoin';
+    const beforeExit = await targetState(retryTarget);
+    const identityBefore = await retryTarget.evaluate(() => ({ realmId: window.__nativeProduct.realmId, memberId: window.__nativeProduct.memberId }));
+    await retryTarget.getByRole('button', { name: '退出房间', exact: true }).click();
+    await retryTarget.waitForSelector('#transfer-app[data-screen=lobby]');
+    await source.waitForFunction(() => window.__nativeProduct.members.length === 2);
+    await join(); const newcomer = await member(retryTarget); assert.notEqual(newcomer, cMemberId);
+    await rename(retryTarget);
+    const afterJoin = await targetState(retryTarget);
+    assert.equal(await retryTarget.locator('[data-message-id]').count(), 0);
+    assert.deepEqual(afterJoin.calls, beforeExit.calls); assert.deepEqual(afterJoin.offers, beforeExit.offers); assert.deepEqual(afterJoin.rows, []);
+    assert.equal(await retryTarget.evaluate(() => window.__nativeProduct.realmId), identityBefore.realmId);
+    assert.deepEqual(await sourceOffers(), evidence.final.offers);
+    assert.deepEqual(await sourceRow.locator('[data-receiver-id]').evaluateAll((nodes) => nodes.map((n) => n.dataset.receiverId).sort()), [bMemberId, cMemberId].sort());
+    // The fresh peer creates a fresh text channel. Attach only to the unobserved
+    // channel; keep the surviving B channel's original observer identity.
+    await source.evaluate(() => {
+      const known = new Set(window.__nativeTargetAcks.map((a) => a.index));
+      window.__nativeProduct.channels.forEach((channel, index) => {
+        if (channel.label === 'transfer-text-v1' && channel.readyState === 'open' && !known.has(index)) channel.addEventListener('message', (event) => {
+          const frame = JSON.parse(event.data);
+          if (frame.type === 'text-ack') window.__nativeTargetAcks.push({ index, sequence: frame.sequence, trusted: event.isTrusted });
+        });
+      });
+    });
+    ackGeneration++;
+    await ackText('fresh-member', [bMemberId, newcomer]);
+    assert.deepEqual(await sourceOffers(), evidence.final.offers); await unchangedB();
+    evidence.rejoin = { before: identityBefore, newMemberId: newcomer, sameRealm: true, beforeExit, afterJoin,
+      observerOfferIncrement: afterJoin.offers.length - beforeExit.offers.length, observerPickerIncrement: afterJoin.calls.length - beforeExit.calls.length,
+      freshMessageRows: 0, retainedTargetMembers: [bMemberId, cMemberId] };
+    stage = 'multi-target-close';
+    await sourceRow.getByRole('button', { name: '关闭文件', exact: true }).click();
+    assert.equal(await sourceRow.count(), 0); await stable(savedTarget, b.receiverId);
+    await ackText('source-closed', [bMemberId, newcomer]);
+    assert.equal(await sourceRow.count(), 0); await stable(savedTarget, b.receiverId);
+    await row(savedTarget, b.receiverId).getByRole('button', { name: '关闭文件', exact: true }).click();
+    await ackText('receive-closed', [bMemberId, newcomer]);
+    assert.equal(await row(savedTarget, b.receiverId).count(), 0); assert.equal(await sourceRow.count(), 0);
+    assert.equal(await retryTarget.locator('[data-direction=receive]').count(), 0);
+    assert.deepEqual(await sourceOffers(), evidence.final.offers); assert.deepEqual(await reads(), allReads);
+    assert.deepEqual(await diskHash(sourcePath), beforeSource); evidence.closedRowsStayAbsent = true;
+    evidence.postCloseDiagnostics = await Promise.all(all.map((page) => page.evaluate(() => ({ memberId: window.__nativeProduct.memberId,
+      diagnostics: window.__nativeProduct.diagnostics, unexpectedDiagnostics: window.__nativeProduct.unexpectedDiagnostics,
+      unhandled: window.__nativeProduct.unhandled, liveStreams: window.__nativeProduct.liveStreamCount }))));
+    for (const [index, state] of evidence.postCloseDiagnostics.entries()) {
+      assert.deepEqual(state.diagnostics.map(({ stage, name }) => ({ stage, name })), index === 2 ? [{ stage: 'receive-accept', name: 'AbortError' }] : []);
+      assert.equal(state.unexpectedDiagnostics, 0); assert.deepEqual(state.unhandled, []); assert.equal(state.liveStreams, 0);
+    }
+    report.checks.push('multi-target-reject-cancel-original-file-retries-rejoin-close');
+    console.log('PASS FILE PRODUCT NATIVE: multi-target-reject-cancel-original-file-retries-rejoin-close');
   }
   async function cancellation(source, target, id, action) {
     stage = id;
@@ -2285,7 +2571,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     browser = await chromium.launch({ channel: 'chrome', headless: false,
       env: { ...process.env, DISPLAY: first.display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/transfer-native-isolated-no-bus', GTK_USE_PORTAL: '0' },
       args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] });
-    for (const sub of (scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
+    for (const sub of (scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
       const context = await browser.newContext({ viewport: { width: 1280, height: 820 },
         extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
       contexts.push(context); context.setDefaultTimeout(20000);
@@ -2302,7 +2588,9 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await b.getByLabel('房间码', { exact: true }).fill(code);
     await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
-    if (scenario === 'multi-attachment') {
+    if (scenario === 'multi-target') {
+      await multiTargetMatrix(a, b, pages[2]);
+    } else if (scenario === 'multi-attachment') {
       await multiAttachmentMatrix(a, b);
     } else if (scenario === 'root-retired-incoming') {
       await rootRetiredIncomingBarrier(a, b, pages[2], pages[3]);
@@ -2348,6 +2636,12 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         assert.deepEqual(state.unhandled, []); assert.equal(state.liveStreams, 0);
       }
     }
+    if (scenario === 'multi-target') {
+      report.multiTarget.postExitDiagnostics = await Promise.all(pages.map((page) => page.evaluate(() => ({
+        diagnostics: window.__nativeProduct.diagnostics, unexpectedDiagnostics: window.__nativeProduct.unexpectedDiagnostics,
+        unhandled: window.__nativeProduct.unhandled, liveStreams: window.__nativeProduct.liveStreamCount }))));
+      assert.deepEqual(report.multiTarget.postExitDiagnostics, report.multiTarget.postCloseDiagnostics.map(({ memberId, ...state }) => state));
+    }
     report.passed = true;
   } catch (error) {
     failure = error; report.failure = { stage, name: error.name, assertionLine: Number(error.stack?.match(/transfer-file-product-native-browser\.mjs:(\d+)/)?.[1]) || undefined };
@@ -2369,7 +2663,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     report.finallyNativeCleanup = [];
     for (const page of pages) {
       try {
-        const allowed = scenario === 'multi-attachment' ? [] : ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
+        const allowed = scenario === 'multi-target' ? [] : scenario === 'multi-attachment' ? [] : ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
         const result = await bounded(page.evaluate((allowed) => window.__nativeProduct.forceCleanup(allowed), allowed), 'original-native-abort');
         report.finallyNativeCleanup.push(result);
         if (result.liveStreamsRemaining || result.operations.some((op) => op.started !== op.settled || op.rejected)) {
@@ -2395,6 +2689,11 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
     }
     if (scenario === 'multi-attachment' && report.passed) {
+      const actual = report.finallyNativeCleanup.flatMap((c) => c.operations);
+      try { assert.deepEqual(actual, []); report.finallyWhitelist = { expected: [], actual, exactMatch: true }; }
+      catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
+    }
+    if (scenario === 'multi-target' && report.passed) {
       const actual = report.finallyNativeCleanup.flatMap((c) => c.operations);
       try { assert.deepEqual(actual, []); report.finallyWhitelist = { expected: [], actual, exactMatch: true }; }
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
