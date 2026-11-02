@@ -239,7 +239,7 @@ function observeNativeProduct(scenario) {
 }
 
 export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success' }) {
-  assert.ok(['success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
+  assert.ok(['multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
   const exec = promisify(execFile), root = path.join(out, 'file-product-native');
   const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ownerExit = new Promise((resolve) => displayOwner.once('exit', (code, signal) => resolve({ code, signal })));
@@ -380,6 +380,176 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       selectionMethod: 'Product attach -> Playwright intercepted filechooser.setFiles(owned host path); local disk-backed File, no buffer sample or OS source-dialog claim.', selection, preflight, call, frames: { source: local.frames, receiver: remote.frames } });
     report.checks.push(id); console.log(`PASS FILE PRODUCT NATIVE: ${id}`);
     return offer.chunkBytes;
+  }
+  async function multiAttachmentMatrix(source, target) {
+    report.multiAttachments = { boundary: 'Two-context normal native UI. Same names/sizes with distinct disk bytes; intercepted source chooser, real GTK saves. No injected method, hold or native finally fallback.' };
+    const evidence = report.multiAttachments;
+    stage = 'multi-attachment-unsubmitted';
+    await target.getByRole('button', { name: '退出房间', exact: true }).click();
+    await target.waitForSelector('#transfer-app[data-screen=lobby]');
+    await source.waitForFunction(() => window.__nativeProduct.members.length === 1);
+    const { mkdir } = await import('node:fs/promises');
+    const entries = [];
+    for (let index = 0; index < 3; index++) {
+      const directory = path.join(root, `multi-source-${index + 1}`);
+      await mkdir(directory);
+      const sourcePath = path.join(directory, 'same-name.bin');
+      await fixture(sourcePath, 16361);
+      const handle = await open(sourcePath, 'r+');
+      try { assert.equal((await handle.write(Buffer.from([11 + index]), 0, 1, 0)).bytesWritten, 1); }
+      finally { await handle.close(); }
+      entries.push({ sourcePath, beforeSource: await diskHash(sourcePath) });
+    }
+    assert.equal(new Set(entries.map((e) => path.basename(e.sourcePath))).size, 1);
+    assert.equal(new Set(entries.map((e) => e.beforeSource.sizeBytes)).size, 1);
+    assert.equal(new Set(entries.map((e) => e.beforeSource.sha256)).size, 3);
+    await source.bringToFront();
+    const chooserReady = source.waitForEvent('filechooser');
+    await source.getByRole('button', { name: '添加附件', exact: true }).click();
+    await (await chooserReady).setFiles(entries.map((e) => e.sourcePath));
+    await source.waitForFunction(() => window.__nativeProduct.selected.length === 3
+      && document.querySelectorAll('[data-pending-files] li').length === 3);
+    const selections = await source.evaluate(() => window.__nativeProduct.selected);
+    const sourceIds = await source.locator('[data-remove-file]').evaluateAll((nodes) => nodes.map((n) => n.dataset.removeFile));
+    assert.equal(new Set(sourceIds).size, 3); assert.equal(new Set(selections.map((e) => e.selectedId)).size, 3);
+    assert.deepEqual(await source.locator('[data-pending-files] li > span:first-child').allTextContents(), ['same-name.bin', 'same-name.bin', 'same-name.bin']);
+    assert.ok(selections.every((e) => e.nativeFile && e.trusted && e.sizeBytes === 16361));
+    const originalText = 'native-multi-unified 原文 <>&\n独立文字与附件';
+    await source.getByLabel('输入消息').fill(originalText);
+    await source.getByRole('button', { name: '发送', exact: true }).click();
+    assert.equal(await source.getByLabel('输入消息').inputValue(), originalText);
+    assert.deepEqual(await source.locator('[data-remove-file]').evaluateAll((nodes) => nodes.map((n) => n.dataset.removeFile)), sourceIds);
+    assert.equal(await source.locator('[data-message-id]').count(), 0);
+    assert.equal(await source.evaluate(() => window.__nativeProduct.frames.length), 0);
+    await capture(source, 'multi-unsubmitted.png');
+    evidence.unsubmitted = { sourceIds, selectedIds: selections.map((e) => e.selectedId), retainedText: true, pending: 3, messages: 0, fileFrames: 0 };
+
+    stage = 'multi-attachment-unified';
+    await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
+    await target.getByRole('button', { name: '加入', exact: true }).click();
+    await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
+    await source.getByRole('button', { name: '发送', exact: true }).click();
+    await target.locator('[data-direction=receive][data-file-phase=offered]').waitFor();
+    await target.getByText(originalText, { exact: true }).waitFor();
+    await source.waitForFunction(() => document.querySelector('[data-message-delivery]')?.textContent.endsWith('：已确认接收'));
+    report.texts.push({ id: 'multi-unified', exactText: true, acknowledged: true });
+    assert.equal(await source.getByLabel('输入消息').inputValue(), '');
+    assert.deepEqual(await source.locator('[data-remove-file]').evaluateAll((nodes) => nodes.map((n) => n.dataset.removeFile)), sourceIds.slice(1));
+    assert.match(await source.locator('[data-compose-notice]').textContent(), /2 份附件已排队/);
+    const firstRowId = `file-source:${sourceIds[0]}`;
+    await row(source, firstRowId).locator('summary').click();
+    const firstReceiverId = await target.locator('[data-direction=receive]').getAttribute('data-message-id');
+    const firstTransferId = await row(target, firstReceiverId).getAttribute('data-transfer-id');
+    assert.equal(await source.locator('[data-direction=send]').count(), 1);
+    assert.equal(await target.locator('[data-direction=receive]').count(), 1);
+    assert.equal(await target.evaluate(() => window.__nativeProduct.calls.length), 0);
+    assert.equal(await source.evaluate(() => window.__nativeProduct.reads.length), 0);
+    evidence.queued = { remainingSourceIds: sourceIds.slice(1), firstRowId, firstReceiverId, firstTransferId,
+      offers: 1, pickerCalls: 0, reads: 0, realTextAcknowledged: true };
+
+    // Exact live DOM references stay in the page; only comparisons are serialized.
+    for (const [page, id] of [[source, firstRowId], [target, firstReceiverId]]) await page.evaluate((id) => {
+      const row = document.querySelector(`[data-message-id="${id}"]`);
+      window.__nativeMulti = { row, content: row.querySelector('[data-file-content]'), progress: row.querySelector('progress'),
+        details: row.querySelector('details'), summary: row.querySelector('summary'), receivers: [...row.querySelectorAll('[data-receiver-id]')],
+        receiverProgress: [...row.querySelectorAll('[data-receiver-id] progress')], detailsOpen: row.querySelector('details')?.open };
+    }, id);
+    const checkNodes = async (page, id) => {
+      const state = await page.evaluate((id) => {
+        const before = window.__nativeMulti, row = document.querySelector(`[data-message-id="${id}"]`);
+        return { rowId: id, phase: row?.dataset.filePhase, nodes: {
+          row: row === before.row, content: row?.querySelector('[data-file-content]') === before.content,
+          progress: row?.querySelector('progress') === before.progress, details: row?.querySelector('details') === before.details,
+          summary: row?.querySelector('summary') === before.summary,
+          receivers: [...row.querySelectorAll('[data-receiver-id]')].every((n, i) => n === before.receivers[i])
+            && row.querySelectorAll('[data-receiver-id]').length === before.receivers.length,
+          receiverProgress: row.querySelectorAll('[data-receiver-id] progress').length === before.receiverProgress.length
+            && [...row.querySelectorAll('[data-receiver-id] progress')].every((n, i) => n === before.receiverProgress[i]) },
+          detailsOpen: row?.querySelector('details')?.open, originalDetailsOpen: before.detailsOpen };
+      }, id);
+      assert.ok(Object.values(state.nodes).every(Boolean));
+      assert.equal(state.detailsOpen, state.originalDetailsOpen);
+      return state;
+    };
+    // Remove the third queued source before any native offer or read can start.
+    await source.locator(`[data-remove-file="${sourceIds[2]}"]`).click();
+    assert.deepEqual(await source.locator('[data-remove-file]').evaluateAll((nodes) => nodes.map((n) => n.dataset.removeFile)), [sourceIds[1]]);
+    await text(target, source, 'multi-queue-retained');
+    assert.deepEqual(await source.locator('[data-remove-file]').evaluateAll((nodes) => nodes.map((n) => n.dataset.removeFile)), [sourceIds[1]]);
+    evidence.beforeSaveNodes = await Promise.all([[source, firstRowId], [target, firstReceiverId]].map(([p, id]) => checkNodes(p, id)));
+    await capture(source, 'multi-queued-source.png');
+    const firstOffer = await source.evaluate((id) => window.__nativeProduct.frames.find((f) => f.type === 'file-offer' && f.direction === 'sent' && f.transferId === id), firstTransferId);
+    await sample(source, target, 'multi-first', 16361, firstOffer.chunkBytes,
+      { ...entries[0], selection: selections[0], sourceId: firstRowId, receiverId: firstReceiverId, transferId: firstTransferId, offer: firstOffer });
+
+    stage = 'multi-attachment-second';
+    await source.waitForFunction(() => document.querySelectorAll('[data-pending-files] li').length === 0);
+    const second = target.locator('[data-direction=receive][data-file-phase=offered]');
+    await second.waitFor();
+    const secondReceiverId = await second.getAttribute('data-message-id'), secondTransferId = await second.getAttribute('data-transfer-id');
+    const secondRowId = `file-source:${sourceIds[1]}`;
+    assert.notEqual(secondTransferId, firstTransferId); assert.notEqual(secondReceiverId, firstReceiverId);
+    assert.equal(await source.locator('[data-direction=send]').count(), 2);
+    assert.equal(await target.locator('[data-direction=receive]').count(), 2);
+    assert.equal(await source.evaluate((id) => window.__nativeProduct.reads.filter((r) => r.selectedId === id).length, selections[1].selectedId), 0);
+    evidence.afterFirstNodes = await Promise.all([[source, firstRowId], [target, firstReceiverId]].map(([p, id]) => checkNodes(p, id)));
+    await text(target, source, 'multi-first-saved-second-offered');
+    const secondOffer = await source.evaluate((id) => window.__nativeProduct.frames.find((f) => f.type === 'file-offer' && f.direction === 'sent' && f.transferId === id), secondTransferId);
+    await sample(source, target, 'multi-second', 16361, firstOffer.chunkBytes,
+      { ...entries[1], selection: selections[1], sourceId: secondRowId, receiverId: secondReceiverId, transferId: secondTransferId, offer: secondOffer });
+    evidence.finalFirstNodes = await Promise.all([[source, firstRowId], [target, firstReceiverId]].map(([p, id]) => checkNodes(p, id)));
+    for (const [page, id] of [[source, firstRowId], [source, secondRowId], [target, firstReceiverId], [target, secondReceiverId]]) {
+      assert.equal(await row(page, id).locator('[data-file-content] strong').textContent(), 'same-name.bin');
+    }
+    const [first, savedSecond] = report.samples;
+    assert.notEqual(first.call.sinkId, savedSecond.call.sinkId);
+    assert.notEqual(first.saved.sha256, savedSecond.saved.sha256);
+    assert.equal(first.sourceMemberId, savedSecond.sourceMemberId); assert.equal(first.receiverMemberId, savedSecond.receiverMemberId);
+    const final = await source.evaluate(() => ({ selected: window.__nativeProduct.selected, reads: window.__nativeProduct.reads,
+      offers: window.__nativeProduct.frames.filter((f) => f.type === 'file-offer' && f.direction === 'sent'),
+      rows: [...document.querySelectorAll('[data-direction=send]')].map((n) => n.dataset.messageId),
+      mixedRows: [...document.querySelectorAll('[data-message-id]')].filter((n) => n.querySelector('.transfer-message-text') && n.querySelector('[data-file-content]')).length }));
+    assert.deepEqual(final.selected, selections); assert.equal(final.mixedRows, 0);
+    assert.deepEqual(final.rows, [firstRowId, secondRowId]);
+    assert.deepEqual(final.offers.map((f) => f.transferId), [firstTransferId, secondTransferId]);
+    assert.equal(final.reads.filter((r) => r.selectedId === selections[2].selectedId).length, 0);
+    assert.deepEqual(final.reads.map((r) => r.selectedId), [selections[0].selectedId, selections[0].selectedId, selections[1].selectedId, selections[1].selectedId]);
+    const remote = await target.evaluate(() => ({ calls: window.__nativeProduct.calls, liveStreams: window.__nativeProduct.liveStreamCount, diagnostics: window.__nativeProduct.diagnostics }));
+    assert.equal(remote.calls.length, 2); assert.equal(remote.liveStreams, 0); assert.deepEqual(remote.diagnostics, []);
+    assert.ok(remote.calls.every((c) => !c.injections && !c.gate && !c.beforeNativeGate && c.actualNative.abort === undefined));
+    for (const call of remote.calls) for (const [operation, count] of [['picker', 1], ['createWritable', 1], ['write', 2], ['close', 1], ['getFile', 1]]) {
+      for (const ledger of ['actualNative', 'productExposed']) {
+        assert.equal(call[ledger][operation].started, count);
+        assert.equal(call[ledger][operation].settled, count);
+        assert.equal(call[ledger][operation].rejected, 0);
+      }
+    }
+    for (const entry of entries) assert.deepEqual(await diskHash(entry.sourcePath), entry.beforeSource);
+    evidence.sameBasename = true; evidence.sameSizeBytes = 16361; evidence.distinctSourceHashes = entries.map((e) => e.beforeSource.sha256);
+    evidence.identities = entries.map((entry, i) => ({ sourcePath: entry.sourcePath, sourceId: sourceIds[i], rowId: `file-source:${sourceIds[i]}`,
+      selectedId: selections[i].selectedId, removedBeforeOffer: i === 2,
+      ...(i < 2 ? { transferId: report.samples[i].transferId, receiveId: report.samples[i].receiverId, sinkId: report.samples[i].call.sinkId } : {}) }));
+    evidence.final = { ...final, nativeCalls: remote.calls, nativeLiveStreams: remote.liveStreams };
+    await capture(source, 'multi-both-saved-source.png');
+    await capture(target, 'multi-both-saved-receiver.png');
+    for (const [page, id] of [[source, firstRowId], [target, firstReceiverId]]) {
+      await row(page, id).getByRole('button', { name: '关闭文件', exact: true }).click();
+      assert.equal(await row(page, id).count(), 0);
+    }
+    await text(source, target, 'multi-after-close');
+    assert.equal(await row(source, firstRowId).count(), 0); assert.equal(await row(target, firstReceiverId).count(), 0);
+    assert.equal(await row(source, `file-source:${sourceIds[2]}`).count(), 0);
+    assert.equal(await row(source, secondRowId).getAttribute('data-file-phase'), 'saved');
+    assert.equal(await row(target, secondReceiverId).getAttribute('data-file-phase'), 'saved');
+    evidence.closedRowsStayAbsent = true;
+    evidence.postCloseDiagnostics = await Promise.all([source, target].map((page) => page.evaluate(() => ({
+      memberId: window.__nativeProduct.memberId, diagnostics: window.__nativeProduct.diagnostics,
+      unexpectedDiagnostics: window.__nativeProduct.unexpectedDiagnostics, unhandled: window.__nativeProduct.unhandled }))));
+    for (const state of evidence.postCloseDiagnostics) {
+      assert.deepEqual(state.diagnostics, []); assert.equal(state.unexpectedDiagnostics, 0); assert.deepEqual(state.unhandled, []);
+    }
+    report.checks.push('multi-unsubmitted-queue-remove-identities-and-stable-rows');
+    console.log('PASS FILE PRODUCT NATIVE: multi-unsubmitted-queue-remove-identities-and-stable-rows');
   }
   async function cancellation(source, target, id, action) {
     stage = id;
@@ -2132,7 +2302,9 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await b.getByLabel('房间码', { exact: true }).fill(code);
     await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
-    if (scenario === 'root-retired-incoming') {
+    if (scenario === 'multi-attachment') {
+      await multiAttachmentMatrix(a, b);
+    } else if (scenario === 'root-retired-incoming') {
       await rootRetiredIncomingBarrier(a, b, pages[2], pages[3]);
     } else if (scenario === 'root-bidirectional') {
       await rootBidirectionalBarrier(a, b, pages[2]);
@@ -2167,6 +2339,15 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       channelsClosed: window.__nativeProduct.channels.every((channel) => channel.readyState === 'closed'), socketsClosed: window.__nativeProduct.sockets.every((socket) => socket.readyState === WebSocket.CLOSED),
       unhandled: window.__nativeProduct.unhandled }))));
     assert.deepEqual(errors, []); for (const item of report.cleanup) assert.deepEqual(item.unhandled, []);
+    if (scenario === 'multi-attachment') {
+      report.multiAttachments.postExitDiagnostics = await Promise.all(pages.map((page) => page.evaluate(() => ({
+        diagnostics: window.__nativeProduct.diagnostics, unexpectedDiagnostics: window.__nativeProduct.unexpectedDiagnostics,
+        unhandled: window.__nativeProduct.unhandled, liveStreams: window.__nativeProduct.liveStreamCount }))));
+      for (const state of report.multiAttachments.postExitDiagnostics) {
+        assert.deepEqual(state.diagnostics, []); assert.equal(state.unexpectedDiagnostics, 0);
+        assert.deepEqual(state.unhandled, []); assert.equal(state.liveStreams, 0);
+      }
+    }
     report.passed = true;
   } catch (error) {
     failure = error; report.failure = { stage, name: error.name, assertionLine: Number(error.stack?.match(/transfer-file-product-native-browser\.mjs:(\d+)/)?.[1]) || undefined };
@@ -2188,7 +2369,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     report.finallyNativeCleanup = [];
     for (const page of pages) {
       try {
-        const allowed = ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
+        const allowed = scenario === 'multi-attachment' ? [] : ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
         const result = await bounded(page.evaluate((allowed) => window.__nativeProduct.forceCleanup(allowed), allowed), 'original-native-abort');
         report.finallyNativeCleanup.push(result);
         if (result.liveStreamsRemaining || result.operations.some((op) => op.started !== op.settled || op.rejected)) {
@@ -2211,6 +2392,11 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     if (['owner-cross-room', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) && report.passed) {
       const actual = report.finallyNativeCleanup.flatMap((c) => c.operations).map(({ memberId, transferId, sinkId }) => ({ memberId, transferId, sinkId }));
       try { assert.deepEqual(actual, report.expectedFinallySinks); report.finallyWhitelist = { expected: report.expectedFinallySinks, actual, exactMatch: true }; }
+      catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
+    }
+    if (scenario === 'multi-attachment' && report.passed) {
+      const actual = report.finallyNativeCleanup.flatMap((c) => c.operations);
+      try { assert.deepEqual(actual, []); report.finallyWhitelist = { expected: [], actual, exactMatch: true }; }
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
     }
     for (const context of contexts) await cleanup('context-close', context.close());

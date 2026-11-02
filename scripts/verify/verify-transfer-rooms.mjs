@@ -37,6 +37,7 @@ const withFileProductNative = process.argv.includes('--file-product-native');
 const withFileProductNativeCancel = process.argv.includes('--file-product-native-cancel');
 const withFileProductNativeFaults = process.argv.includes('--file-product-native-faults');
 const withFileProductNativeActiveCancel = process.argv.includes('--file-product-native-active-cancel');
+const withFileProductNativeMultiAttachment = process.argv.includes('--file-product-native-multi-attachment');
 const withFileProductNativeRootRetiredIncoming = process.argv.includes('--file-product-native-root-retired-incoming');
 const withFileProductNativeRootBidirectional = process.argv.includes('--file-product-native-root-bidirectional');
 const withFileProductNativeOwnerPageClose = process.argv.includes('--file-product-native-owner-page-close');
@@ -265,7 +266,8 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
-  if ([withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if ([withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if (withFileProductNativeMultiAttachment) { stage = 'fileProductNativeMultiAttachment'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'multi-attachment' }); }
   if (withFileProductNativeRootRetiredIncoming) { stage = 'fileProductNativeRootRetiredIncoming'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'root-retired-incoming' }); }
   if (withFileProductNativeRootBidirectional) { stage = 'fileProductNativeRootBidirectional'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'root-bidirectional' }); }
   if (withFileProductNativeOwnerPageClose) { stage = 'fileProductNativeOwnerPageClose'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'owner-page-close' }); }
