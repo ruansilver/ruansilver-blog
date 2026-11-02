@@ -38,6 +38,9 @@ const withFileProductNativeCancel = process.argv.includes('--file-product-native
 const withFileProductNativeFaults = process.argv.includes('--file-product-native-faults');
 const withFileProductNativeActiveCancel = process.argv.includes('--file-product-native-active-cancel');
 const withFileProductNativeNarrowUiDark320 = process.argv.includes('--file-product-native-narrow-ui-dark-320');
+const withFileProductNativeNarrowUiDark390 = process.argv.includes('--file-product-native-narrow-ui-dark-390');
+const withFileProductNativeNarrowUiLight320 = process.argv.includes('--file-product-native-narrow-ui-light-320');
+const withFileProductNativeNarrowUiLight390 = process.argv.includes('--file-product-native-narrow-ui-light-390');
 const withFileProductNativeMultiTarget = process.argv.includes('--file-product-native-multi-target');
 const withFileProductNativeMultiAttachment = process.argv.includes('--file-product-native-multi-attachment');
 const withFileProductNativeRootRetiredIncoming = process.argv.includes('--file-product-native-root-retired-incoming');
@@ -268,8 +271,11 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
-  if ([withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if ([withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320, withFileProductNativeNarrowUiDark390, withFileProductNativeNarrowUiLight320, withFileProductNativeNarrowUiLight390].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
   if (withFileProductNativeNarrowUiDark320) { stage = 'fileProductNativeNarrowUiDark320'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-dark-320' }); }
+  if (withFileProductNativeNarrowUiDark390) { stage = 'fileProductNativeNarrowUiDark390'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-dark-390' }); }
+  if (withFileProductNativeNarrowUiLight320) { stage = 'fileProductNativeNarrowUiLight320'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-light-320' }); }
+  if (withFileProductNativeNarrowUiLight390) { stage = 'fileProductNativeNarrowUiLight390'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-light-390' }); }
   if (withFileProductNativeMultiTarget) { stage = 'fileProductNativeMultiTarget'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'multi-target' }); }
   if (withFileProductNativeMultiAttachment) { stage = 'fileProductNativeMultiAttachment'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'multi-attachment' }); }
   if (withFileProductNativeRootRetiredIncoming) { stage = 'fileProductNativeRootRetiredIncoming'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'root-retired-incoming' }); }

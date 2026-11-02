@@ -240,7 +240,13 @@ function observeNativeProduct(scenario) {
 }
 
 export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success' }) {
-  assert.ok(['narrow-ui-dark-320', 'multi-target', 'multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
+  const narrowUi = {
+    'narrow-ui-dark-320': { theme: 'dark', width: 320, height: 844 },
+    'narrow-ui-dark-390': { theme: 'dark', width: 390, height: 844 },
+    'narrow-ui-light-320': { theme: 'light', width: 320, height: 844 },
+    'narrow-ui-light-390': { theme: 'light', width: 390, height: 844 },
+  }[scenario];
+  assert.ok(['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
   const exec = promisify(execFile), root = path.join(out, 'file-product-native');
   const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ownerExit = new Promise((resolve) => displayOwner.once('exit', (code, signal) => resolve({ code, signal })));
@@ -2572,12 +2578,12 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     browser = await chromium.launch({ channel: 'chrome', headless: false,
       env: { ...process.env, DISPLAY: first.display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/transfer-native-isolated-no-bus', GTK_USE_PORTAL: '0' },
       args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] });
-    for (const sub of (scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['narrow-ui-dark-320', 'multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
-      const context = await browser.newContext({ viewport: scenario === 'narrow-ui-dark-320' ? { width: 320, height: 844 } : { width: 1280, height: 820 },
+    for (const sub of (scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
+      const context = await browser.newContext({ viewport: narrowUi ? { width: narrowUi.width, height: narrowUi.height } : { width: 1280, height: 820 },
         extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
       contexts.push(context); context.setDefaultTimeout(20000);
       await context.addInitScript({ content: `(${installFileVisibilityProbe})();\n(${observeNativeProduct})(${JSON.stringify(scenario)});` });
-      if (scenario === 'narrow-ui-dark-320') await context.addInitScript({ content: `localStorage.setItem('rs-theme', 'dark');(${installNativeFileUiObservation})();` });
+      if (narrowUi) await context.addInitScript({ content: `localStorage.setItem('rs-theme', ${JSON.stringify(narrowUi.theme)});(${installNativeFileUiObservation})();` });
       const page = await context.newPage(); pages.push(page); page.on('pageerror', (error) => errors.push(error.name));
       await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#transfer-app[data-controller-ready=true]');
@@ -2590,8 +2596,8 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await b.getByLabel('房间码', { exact: true }).fill(code);
     await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
-    if (scenario === 'narrow-ui-dark-320') {
-      await verifyNativeFileUi({ source: a, good: b, target: pages[2], report, root, row, fixture, diskHash, prepareReceive, capture, dialog, setStage: (value) => { stage = value; } });
+    if (narrowUi) {
+      await verifyNativeFileUi({ source: a, good: b, target: pages[2], report, root, row, fixture, diskHash, prepareReceive, capture, dialog, setStage: (value) => { stage = value; }, ui: narrowUi });
     } else if (scenario === 'multi-target') {
       await multiTargetMatrix(a, b, pages[2]);
     } else if (scenario === 'multi-attachment') {
@@ -2667,9 +2673,9 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     report.finallyNativeCleanup = [];
     for (const page of pages) {
       try {
-        const allowed = scenario === 'narrow-ui-dark-320' ? report.expectedFinallySinks ?? [] : scenario === 'multi-target' ? [] : scenario === 'multi-attachment' ? [] : ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
+        const allowed = narrowUi ? report.expectedFinallySinks ?? [] : scenario === 'multi-target' ? [] : scenario === 'multi-attachment' ? [] : ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
         const result = await bounded(page.evaluate((allowed) => window.__nativeProduct.forceCleanup(allowed), allowed), 'original-native-abort');
-        if (scenario === 'narrow-ui-dark-320') result.createdMemberId = await page.evaluate(() => window.__nativeProduct.memberId);
+        if (narrowUi) result.createdMemberId = await page.evaluate(() => window.__nativeProduct.memberId);
         report.finallyNativeCleanup.push(result);
         if (result.liveStreamsRemaining || result.operations.some((op) => op.started !== op.settled || op.rejected)) {
           report.cleanupErrors.push({ stage: 'original-native-abort', name: 'Error' });
@@ -2703,7 +2709,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       try { assert.deepEqual(actual, []); report.finallyWhitelist = { expected: [], actual, exactMatch: true }; }
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
     }
-    if (scenario === 'narrow-ui-dark-320' && report.passed) {
+    if (narrowUi && report.passed) {
       const actual = report.finallyNativeCleanup.flatMap((c) => c.operations.map(({ transferId, sinkId }) => ({ memberId: c.createdMemberId, transferId, sinkId })));
       try { assert.deepEqual(actual, report.expectedFinallySinks); report.finallyWhitelist = { expected: report.expectedFinallySinks, actual, exactMatch: true }; }
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }

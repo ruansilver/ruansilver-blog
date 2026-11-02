@@ -13,8 +13,8 @@ export function installNativeFileUiObservation() {
   }, true);
 }
 
-export async function verifyNativeFileUi({ source, good, target, report, root, row, fixture, diskHash, prepareReceive, capture, dialog, setStage }) {
-  const evidence = report.narrowUi = { theme: 'dark', width: 320, height: 844, states: [], retention: [], cleanupCases: [],
+export async function verifyNativeFileUi({ source, good, target, report, root, row, fixture, diskHash, capture, dialog, setStage, ui = { theme: 'dark', width: 320, height: 844 } }) {
+  const evidence = report.narrowUi = { theme: ui.theme, width: ui.width, height: ui.height, states: [], retention: [], cleanupCases: [],
     boundary: 'Three headed independent contexts at an emulated viewport. Intercepted disk FileChooser source, actual GTK sinks. Native write settles before its product exposure hold. Failed abort rejects before the native method; only that exact sink may use original-native finally. No physical mobile claim.' };
   report.expectedFinallySinks = [];
   const all = [source, good, target], member = (page) => page.evaluate(() => window.__nativeProduct.memberId);
@@ -214,7 +214,22 @@ export async function verifyNativeFileUi({ source, good, target, report, root, r
   async function receive(page, a, label, fault, approve = false) {
     setStage(label);
     await page.evaluate(({ id, fault }) => { if (fault) window.__nativeProduct.faults[id] = fault; }, { id: a.transferId, fault });
-    const preflight = await prepareReceive(page, row(page, a.receiverId));
+    await page.bringToFront();
+    const beforePaint = await row(page, a.receiverId).evaluate((node) => {
+      const hint = node.querySelector('[data-file-hint]'), button = node.querySelector('[data-action=accept-file]');
+      const stream = node.closest('[data-message-stream]'), h = hint.getBoundingClientRect(), b = button.getBoundingClientRect(), s = stream.getBoundingClientRect();
+      stream.scrollTop += (Math.min(h.top, b.top) + Math.max(h.bottom, b.bottom)) / 2 - (s.top + s.bottom) / 2;
+      return { hint: window.__fileVisibility(hint), button: window.__fileVisibility(button) };
+    });
+    // Measure after the product scroll listener updates the latest control.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const preflight = await row(page, a.receiverId).evaluate((node) => {
+      const hint = node.querySelector('[data-file-hint]'), button = node.querySelector('[data-action=accept-file]');
+      window.__nativeProduct.preflight = { row: node, hint, button };
+      return { hint: window.__fileVisibility(hint), button: window.__fileVisibility(button), memberId: window.__nativeProduct.memberId };
+    });
+    (evidence.receivePaintBoundaries ??= []).push({ label, beforePaint, afterPaint: preflight });
+    assert.equal(preflight.hint.visible, true); assert.equal(preflight.button.visible, true);
     const view = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, width: innerWidth, height: innerHeight, scrollTop: document.querySelector('[data-message-stream]').scrollTop }));
     await capture(page, `ui-${label}-before-receive.png`);
     await row(page, a.receiverId).getByRole('button', { name: '接收文件', exact: true }).click();
