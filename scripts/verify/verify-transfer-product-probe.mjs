@@ -445,7 +445,10 @@ await check('real-FileChooser-controller-source-and-native-read-Promise-through-
       window[Symbol.for('ruansilver.verify.product-probe.fixture')] = {
         event(name, value) {
           if (name === 'draft-source') { if (state.draft) throw new Error('Expected one fixture source'); state.draft = { sourceId: value.sourceId, file: value.file }; }
-          if (name === 'room-joined') state.room = value;
+          if (name === 'room-joined') {
+            if (value.signal !== state.mountSignal) throw new Error('Mount lifetime signal mismatch');
+            state.room = value;
+          }
           if (name === 'rtc-created') state.rtc = state.roomContext?.room.memberId === value.selfId;
           if (name === 'transfer-created' && value.transfer.direction === 'send') {
             if (!state.source || value.transfer.source !== state.source.file) throw new Error('Missing exact dispatch source');
@@ -456,6 +459,10 @@ await check('real-FileChooser-controller-source-and-native-read-Promise-through-
           }
         },
         invoke(name, value, call) {
+          if (name === 'mount-draft') {
+            if (!(value.signal instanceof AbortSignal) || value.signal.aborted) throw new Error('Expected live mount signal');
+            state.mountSignal = value.signal;
+          }
           if (name === 'room-rtc') { state.roomContext = value; try { return call(); } finally { state.roomContext = null; } }
           if (name === 'dispatch-offer') { state.source = value; try { return call(); } finally { state.source = null; } }
           if (name === 'source-read') {
@@ -510,20 +517,20 @@ await check('real-FileChooser-controller-source-and-native-read-Promise-through-
         dispatch.submit([state.draft], ['peer']); await done;
       } finally { await cleanup(); }
       return { sameFile: true, samePromise: state.samePromise, reads: state.reads, sourceState: sourceApi.snapshot(), nativeMethodsRestored: state.nativeRestored(),
-          authority: 'injected room joined callback, production controller/RTC creation; deterministic channel', sourceBytes: 3 };
+          mountSignalAborted: state.mountSignal.aborted, authority: 'injected room joined callback, production controller/RTC creation; deterministic channel', sourceBytes: 3 };
     }), new Promise((_yes, no) => { evaluationTimer = setTimeout(() => no(new Error('Browser fixture exceeded 20 second verification deadline')), 20_000); })]); }
     finally { clearTimeout(evaluationTimer); }
-    assert.equal(report.browser.samePromise, true); assert.equal(report.browser.reads, 1); assert.equal(report.browser.sourceState.complete, true);
+    assert.equal(report.browser.mountSignalAborted, true); assert.equal(report.browser.samePromise, true); assert.equal(report.browser.reads, 1); assert.equal(report.browser.sourceState.complete, true);
     assert.equal(report.browser.nativeMethodsRestored, true); assert.equal(errors.count, 0); report.resources.pageErrors = errors;
   } finally {
     // Independent cleanup stages still run if another close operation fails.
     const failures = [];
     try { await context?.close(); } catch (error) { failures.push(error); }
     try { await new Promise((yes, no) => server.close(error => error ? no(error) : yes())); } catch (error) { failures.push(error); }
-    try { await rm(profile, { recursive: true, force: true }); report.resources.profileRemoved = true; } catch (error) { failures.push(error); }
     const remaining = root && await processIdentity(root.pid);
     report.resources.browserRootExited = !remaining || remaining.startTicks !== root.startTicks; report.resources.httpClosed = !server.listening;
     assert.equal(report.resources.browserRootExited, true); assert.equal(report.resources.httpClosed, true);
+    try { await rm(profile, { recursive: true, force: true }); report.resources.profileRemoved = true; } catch (error) { failures.push(error); }
     if (failures.length) throw new AggregateError(failures, 'Fixture cleanup failed');
   }
 });
