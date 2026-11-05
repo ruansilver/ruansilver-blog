@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+import { createTransferProductProbePlugin } from './transfer-product-probe.mjs';
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+async function identity(pid) {
+  try { return { pid, startTicks: (await readFile(`/proc/${pid}/stat`, 'utf8')).split(')').at(-1).trim().split(/\s+/)[19] }; }
+  catch (error) { if (['ENOENT', 'ESRCH'].includes(error.code)) return null; throw error; }
+}
+async function diskHash(file) {
+  const hash = createHash('sha256'); let sizeBytes = 0;
+  for await (const bytes of createReadStream(file, { highWaterMark: 65536 })) { sizeBytes += bytes.length; hash.update(bytes); }
+  return { sizeBytes, sha256: hash.digest('hex') };
+}
+
+export async function buildTransferProductBootstrap(root) {
+  const astro = await readFile('src/pages/transfer.astro', 'utf8');
+  const scripts = [...astro.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1);
+  const bootstrap = scripts[0][1];
+  const html = await readFile('dist/transfer/index.html', 'utf8');
+  const assets = [...html.matchAll(/<script[^>]+src="([^"\s]*transfer\.astro_astro_type_script[^"\s]+)"/g)];
+  assert.equal(assets.length, 1);
+  const assetPath = assets[0][1];
+  const originalAsset = await readFile(path.join('dist', assetPath));
+  const consumer = path.resolve('scripts/verify/transfer-product-bootstrap-probe.mjs');
+  const sources = [];
+  const options = { stdin: { contents: bootstrap, loader: 'ts', resolveDir: path.resolve('src/pages'), sourcefile: 'transfer-bootstrap.ts' },
+    bundle: true, write: false, platform: 'browser', format: 'esm' };
+  const plain = await build(options);
+  const built = await build({ ...options, plugins: [{ name: 'transfer-bootstrap-owned-cleanup', setup(builder) {
+    builder.onResolve({ filter: /^\.\.\/lib\/transfer\/transfer-controller$/ }, () => ({ path: consumer }));
+  } }, createTransferProductProbePlugin({ probeModule: consumer, onSource: source => sources.push(source) })] });
+  assert.equal(sources.length, 6);
+  assert.equal(sources.reduce((total, source) => total + source.sites, 0), 49);
+  await mkdir(root, { recursive: true });
+  await writeFile(path.join(root, 'bootstrap.ts'), bootstrap);
+  await writeFile(path.join(root, 'instrumented.js'), built.outputFiles[0].text);
+  return { content: built.outputFiles[0].text, evidence: { astroSha256: digest(astro), bootstrapSha256: digest(bootstrap),
+    originalAsset: { path: assetPath, sizeBytes: originalAsset.length, sha256: digest(originalAsset) },
+    instrumentedSha256: digest(built.outputFiles[0].text), plainBootstrapSha256: digest(plain.outputFiles[0].text), sources } };
+}
+
+export async function verifyTransferProductBootstrapBrowser({ base, signed, out }) {
+  const root = path.join(out, 'product-bootstrap');
+  const compiled = await buildTransferProductBootstrap(root);
+  const report = { step: 'S136', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [],
+    boundary: 'Complete original Astro bootstrap, signed Pages/DO/room-session, native RTC and controller/dispatch/FileSave. Two intercepted disk FileChoosers and one synthetic DOM drop reuse the exact first File. Fixed live observations, zero injected delay. Small forward samples. Complete product lifecycle, ACK ledger/scheduler, Chrome tree/IPC and S118 calibration remain separate.' };
+  let display, displayExit, isolation, context, browserRoot;
+  let displayLog = '', displayErrors = '', stage = 'display', pageErrors = 0;
+  const pages = [], contexts = [];
+  const inspect = page => page.evaluate(() => window.__transferProductBootstrap.snapshot());
+  const check = (name, value) => { assert.ok(value, name); report.checks.push({ name, passed: true }); };
+  try {
+    display = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
+    report.resources.displayProcess = await identity(display.pid);
+    displayExit = new Promise((resolve, reject) => { display.once('error', reject); display.once('exit', (code, signal) => resolve({ code, signal })); });
+    display.stderr.on('data', data => { displayErrors += data; });
+    isolation = await new Promise((resolve, reject) => {
+      display.stdout.on('data', data => { displayLog += data; if (displayLog.includes('\n')) {
+        try { resolve(JSON.parse(displayLog.split('\n')[0])); } catch (error) { reject(error); }
+      } });
+      display.once('error', reject); display.once('exit', code => reject(new Error(`Display readiness ${code}`)));
+    });
+    report.resources.isolation = isolation;
+    const profile = path.join(isolation.root, 'bootstrap-profile'); report.resources.profile = profile;
+    context = await chromium.launchPersistentContext(profile, { channel: 'chrome', headless: false, viewport: { width: 1280, height: 820 },
+      env: { ...process.env, DISPLAY: isolation.display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/s136-owned-no-bus', GTK_USE_PORTAL: '0' },
+      args: ['--no-sandbox', '--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] });
+    for (const entry of await readdir('/proc')) if (/^\d+$/.test(entry)) {
+      try {
+        const args = (await readFile(`/proc/${entry}/cmdline`, 'utf8')).split('\0');
+        if (args.includes(`--user-data-dir=${profile}`) && !args.some(arg => arg.startsWith('--type='))) browserRoot = await identity(Number(entry));
+      } catch (error) { if (!['ENOENT', 'ESRCH', 'EACCES'].includes(error.code)) throw error; }
+    }
+    assert.ok(browserRoot); report.resources.browserRoot = browserRoot;
+    const browser = context.browser();
+    async function pageFor(subject) {
+      const issuedAtMs = Date.now(), token = await signed({ sub: subject });
+      const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+      assert.equal(claims.sub, subject); assert.ok(claims.exp * 1000 - issuedAtMs > 295000);
+      const owned = await browser.newContext({ viewport: { width: 1280, height: 820 }, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
+      contexts.push(owned); owned.setDefaultTimeout(20000);
+      await owned.route(`${base}${compiled.evidence.originalAsset.path}`, route => route.fulfill({ contentType: 'text/javascript', body: compiled.content }));
+      const page = await owned.newPage(); pages.push(page);
+      report.authorizations ??= [];
+      report.authorizations.push({ subject: claims.sub, issuer: claims.iss, audience: claims.aud, exp: claims.exp, issuedAtMs,
+        expectedBrowserBudgetMs: 120000, defaultTokenLifetimeSeconds: 300, productLeaseSeconds: 3600 });
+      page.on('pageerror', error => { pageErrors++; report.firstPageError ??= { subject, name: error.name, message: error.message, stack: String(error.stack).slice(0, 4096) }; });
+      await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#transfer-app[data-controller-ready=true]');
+      const observed = await inspect(page);
+      assert.equal(observed.counts.mounts, 1); assert.equal(observed.cleanupAttached, true); assert.equal(observed.state.valid, true);
+      return page;
+    }
+    const a = await pageFor('s136-source'), b = await pageFor('s136-receiver');
+    stage = 'room';
+    await a.getByRole('button', { name: '创建房间', exact: true }).click();
+    await a.waitForSelector('#transfer-app[data-screen=chat]');
+    const roomCode = await a.locator('[data-action=copy-code]').textContent();
+    await b.getByLabel('房间码', { exact: true }).fill(roomCode);
+    await b.getByRole('button', { name: '加入', exact: true }).click();
+    await Promise.all([a, b].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+    report.members = await Promise.all([a, b].map(inspect));
+    check('complete-Astro-bootstrap-bound-original-cleanup-and-real-room-native-RTC', report.members.every(item => item.memberId && item.exact
+      && item.state.authority.counts.peers === 1 && item.counts.mounts === 1));
+
+    stage = 'select';
+    const sourcePaths = [path.join(root, 'first-source.bin'), path.join(root, 'second-source.bin')];
+    await writeFile(sourcePaths[0], Buffer.from(Array.from({ length: 32719 }, (_, i) => (i * 71 + 3) % 256)));
+    await writeFile(sourcePaths[1], Buffer.from([3, 1, 4, 1, 5, 9, 2]));
+    const before = await Promise.all(sourcePaths.map(diskHash));
+    report.sourceBefore = before;
+    for (const file of sourcePaths) {
+      await a.bringToFront();
+      const ready = a.waitForEvent('filechooser');
+      await a.getByRole('button', { name: '添加附件', exact: true }).click();
+      await (await ready).setFiles(file);
+    }
+    await a.evaluate(() => window.__transferProductBootstrap.repeatFirstFile(1));
+    report.draft = await inspect(a);
+    assert.equal(report.draft.counts.selections, 2); assert.equal(report.draft.counts.trustedSelections, 2);
+    assert.equal(report.draft.counts.sameFileSources, 1); assert.equal(report.draft.draftFirstAndLastSameFile, true);
+    assert.equal(new Set(report.draft.sourceIds).size, 3);
+    assert.equal(await a.locator('[data-pending-files] li').count(), 3);
+    check('two-real-FileChoosers-accumulate-and-synthetic-drop-reuses-exact-File-with-three-sourceIds', report.draft.exact);
+    await a.getByRole('button', { name: '发送', exact: true }).click();
+    for (let i = 0; i < 3; i++) {
+      stage = `save-${i}`;
+      const row = b.locator('[data-direction=receive][data-file-phase=offered]');
+      await row.waitFor(); const transferId = await row.getAttribute('data-transfer-id');
+      const offered = await Promise.all([a, b].map(inspect));
+      const sourceOwner = offered[0].state.directions.owners.find(owner => owner.identity.transferId === transferId);
+      const sinkOwner = offered[1].state.directions.owners.find(owner => owner.identity.transferId === transferId);
+      assert.ok(sourceOwner && sinkOwner);
+      assert.equal(sourceOwner.identity.sourceId, report.draft.sourceIds[i]);
+      assert.equal(sourceOwner.identity.memberId, offered[0].memberId);
+      assert.equal(sourceOwner.identity.peerId, offered[1].memberId);
+      assert.equal(sinkOwner.identity.memberId, offered[1].memberId);
+      assert.equal(sinkOwner.identity.peerId, offered[0].memberId);
+      const target = path.join(isolation.root, `s136-saved-${i}.bin`);
+      await b.bringToFront();
+      await row.locator('[data-action=accept-file]').click();
+      const screenshot = path.join(isolation.root, `s136-picker-${i}.png`);
+      const dialog = await promisify(execFile)('python3', ['scripts/verify/x11-file-dialog.py', '--run-pid', String(process.pid),
+        '--display', isolation.display, '--action', 'save', '--path', target, '--screenshot', screenshot], { timeout: 30000 });
+      await writeFile(path.join(root, `dialog-${i}.log`), dialog.stdout + dialog.stderr);
+      await writeFile(path.join(root, `picker-${i}.png`), await readFile(screenshot));
+      await b.waitForSelector(`[data-transfer-id="${transferId}"][data-file-phase=saved]`);
+      await a.waitForFunction(index => document.querySelectorAll('[data-direction=send][data-file-phase=saved]').length === index + 1, i);
+      const disk = await diskHash(target); assert.deepEqual(disk, before[i === 1 ? 1 : 0]);
+      const receiver = await inspect(b), sender = await inspect(a);
+      assert.equal(receiver.exact, true, receiver.firstFailure); assert.equal(sender.exact, true, sender.firstFailure);
+      assert.equal(receiver.state.valid, true); assert.equal(sender.state.valid, true);
+      report.samples.push({ transferId, sourceId: sourceOwner.identity.sourceId, sourceIdentity: sourceOwner.identity,
+        sinkIdentity: sinkOwner.identity, sourcePath: sourcePaths[i === 1 ? 1 : 0], target,
+        disk, nativeDialog: JSON.parse(dialog.stdout), sender, receiver });
+      check(`product-source-${i}-original-File-native-RTC-GTK-saved-host-hash-and-public-native-continuations`, receiver.activation);
+    }
+    await Promise.all([a, b].map(page => page.waitForFunction(() => window.__transferProductBootstrap.snapshot().state.retainedDirections === 0)));
+    report.beforeStop = await Promise.all([a, b].map(inspect));
+    report.sourceAfter = await Promise.all(sourcePaths.map(diskHash));
+    assert.deepEqual(report.sourceAfter, before);
+    const [sent, received] = report.beforeStop;
+    assert.equal(sent.counts.sourceReads, 7); assert.equal(sent.counts.nativeReads, 7);
+    assert.equal(sent.state.source.read.inputBytes, 65445);
+    assert.equal(received.counts.writeContinuations, 7); assert.equal(received.counts.finishContinuations, 3);
+    assert.equal(received.counts.nativeWrite, 7); assert.equal(received.counts.nativeClose, 3);
+    assert.equal(received.counts.nativeGetFile, 3); assert.equal(received.counts.nativeAbort, 0);
+    assert.equal(received.state.directions.operations.abort.unique, 3);
+    assert.equal(received.state.directions.operations.saveCleanup.unique, 0);
+    for (const observed of report.beforeStop) {
+      assert.equal(observed.state.counts.reserved, 3); assert.equal(observed.state.counts.released, 3);
+      assert.equal(observed.state.pendingDrainReactions, 0); assert.equal(observed.liveDirections, 0);
+    }
+    check('all-three-directions-release-exact-lowers-after-original-public-and-transfer-cleanup', true);
+
+    stage = 'owned-failure';
+    const c = await pageFor('s136-failure');
+    await c.getByLabel('房间码', { exact: true }).fill(roomCode);
+    await c.getByRole('button', { name: '加入', exact: true }).click();
+    await c.waitForSelector('#transfer-app[data-connection=connected]');
+    const ready = c.waitForEvent('filechooser'); await c.getByRole('button', { name: '添加附件', exact: true }).click();
+    await (await ready).setFiles(sourcePaths[1]);
+    await c.evaluate(() => window.__transferProductBootstrap.repeatFirstFile(32));
+    await c.waitForFunction(() => { const item = window.__transferProductBootstrap.snapshot();
+      return item.state.restored && item.state.teardown.called && !item.state.teardown.pending && item.peersClosed && item.socketClosed; });
+    report.ownedFailure = await inspect(c);
+    assert.equal(report.ownedFailure.state.valid, false); assert.equal(report.ownedFailure.state.complete, false);
+    assert.equal(report.ownedFailure.state.teardown.called, true); assert.equal(report.ownedFailure.counts.cleanupCalls, 1);
+    assert.equal(report.ownedFailure.mountAborted, true); assert.equal(report.ownedFailure.state.retainedDirections, 0);
+    assert.ok(report.ownedFailure.state.failures.binding > 0);
+    check('real-bootstrap-capacity-failure-invokes-attached-original-owned-cleanup-once', true);
+
+    stage = 'stop';
+    await Promise.all([a, b].map(page => page.evaluate(() => window.__transferProductBootstrap.stop())));
+    await Promise.all([a, b].map(page => page.waitForFunction(() => {
+      const item = window.__transferProductBootstrap.snapshot(); return item.state.complete && item.peersClosed && item.socketClosed && item.liveDirections === 0;
+    })));
+    report.final = await Promise.all([a, b].map(inspect));
+    for (const observed of report.final) {
+      assert.equal(observed.counts.cleanupCalls, 1); assert.equal(observed.counts.failures, 0);
+      assert.equal(observed.counts.unhandled, 0); assert.equal(observed.exact, true);
+      assert.equal(observed.mountAborted, true); assert.equal(observed.state.authority.retained.sources, 0);
+      assert.equal(observed.state.counts.teardownCalls, 1);
+    }
+
+    stage = 'dual-cleanup';
+    const d = await pageFor('s136-cleanup-source'), e = await pageFor('s136-cleanup-receiver');
+    await d.getByRole('button', { name: '创建房间', exact: true }).click();
+    await d.waitForSelector('#transfer-app[data-screen=chat]');
+    const cleanupRoom = await d.locator('[data-action=copy-code]').textContent();
+    await e.getByLabel('房间码', { exact: true }).fill(cleanupRoom);
+    await e.getByRole('button', { name: '加入', exact: true }).click();
+    await Promise.all([d, e].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+    const cleanupChooser = d.waitForEvent('filechooser');
+    await d.getByRole('button', { name: '添加附件', exact: true }).click();
+    await (await cleanupChooser).setFiles(sourcePaths[1]);
+    await d.getByRole('button', { name: '发送', exact: true }).click();
+    const cancelledRow = e.locator('[data-direction=receive][data-file-phase=offered]');
+    await cancelledRow.waitFor();
+    const cancelledId = await cancelledRow.getAttribute('data-transfer-id');
+    const approval = (await inspect(e)).state.directions.owners.find(owner => owner.identity.transferId === cancelledId).identity;
+    await e.evaluate(identity => window.__transferProductBootstrap.cancelOwnedSave(identity), approval);
+    await e.bringToFront(); await cancelledRow.locator('[data-action=accept-file]').click();
+    const cancelledTarget = path.join(isolation.root, 's136-aborted.bin');
+    const cancelledShot = path.join(isolation.root, 's136-cancel-picker.png');
+    const cancelledDialog = await promisify(execFile)('python3', ['scripts/verify/x11-file-dialog.py', '--run-pid', String(process.pid),
+      '--display', isolation.display, '--action', 'save', '--path', cancelledTarget, '--screenshot', cancelledShot], { timeout: 30000 });
+    await writeFile(path.join(root, 'cancel-dialog.log'), cancelledDialog.stdout + cancelledDialog.stderr);
+    await writeFile(path.join(root, 'cancel-picker.png'), await readFile(cancelledShot));
+    await Promise.all([d, e].map(page => page.waitForFunction(() => window.__transferProductBootstrap.snapshot().state.retainedDirections === 0)));
+    await Promise.all([d, e].map(page => page.evaluate(() => window.__transferProductBootstrap.stop())));
+    await Promise.all([d, e].map(page => page.waitForFunction(() => {
+      const item = window.__transferProductBootstrap.snapshot(); return item.state.complete && item.peersClosed && item.socketClosed;
+    })));
+    const cleanupStates = await Promise.all([d, e].map(inspect));
+    const cancelled = cleanupStates[1];
+    assert.equal(cancelled.counts.nativeAbort, 1); assert.equal(cancelled.counts.nativeWrite, 0);
+    assert.equal(cancelled.state.directions.operations.open.resolved, 1);
+    assert.equal(cancelled.state.directions.operations.abort.resolved, 1);
+    assert.equal(cancelled.state.directions.operations.transferCleanup.resolved, 1);
+    assert.equal(cancelled.state.directions.operations.saveCleanup.resolved, 1);
+    assert.equal(cancelled.state.counts.bound, 0); assert.equal(cancelled.state.counts.released, 1);
+    assert.ok(cleanupStates.every(item => item.exact && item.counts.failures === 0 && item.state.complete));
+    report.dualCleanup = { approval, injection: 'One microtask from exact save-owned uses the original UI cancel action before open fulfillment. No native method replacement result or host fallback abort.',
+      nativeDialog: JSON.parse(cancelledDialog.stdout), states: cleanupStates };
+    check('actual-GTK-save-owned-cancel-settles-original-open-public-abort-and-both-private-cleanups-before-release', true);
+
+    for (const page of pages) await page.evaluate(() => window.__transferProductBootstrap.restore());
+    report.restored = await Promise.all(pages.map(inspect));
+    assert.ok(report.restored.every(item => item.restored && item.exact)); assert.equal(pageErrors, 0);
+    check('normal-original-owned-cleanup-drains-all-layers-and-restores-native-descriptors', true);
+    for (const authorization of report.authorizations) authorization.finishedAtMs = Date.now();
+    check('actual-default-JWT-claims-cover-small-product-runtime', report.authorizations.every(item => item.finishedAtMs < item.exp * 1000));
+    report.passed = true;
+  } catch (error) {
+    report.failure = { stage, name: error.name, message: error.message, stack: error.stack };
+    report.diagnostic = await Promise.all(pages.map(async page => { try { return await inspect(page); } catch { return null; } }));
+    report.checks.push({ name: stage, passed: false });
+  } finally {
+    report.failureCleanup = await Promise.all(pages.map(async page => {
+      try {
+        await page.evaluate(() => window.__transferProductBootstrap?.stop());
+        await page.waitForFunction(() => {
+          const item = window.__transferProductBootstrap?.snapshot();
+          return !item || (item.state.restored && item.state.retainedDirections === 0 && !item.state.teardown.pending && item.peersClosed && item.socketClosed);
+        }, null, { timeout: 20000 });
+        return await inspect(page);
+      }
+      catch (error) {
+        let lastSnapshot = null;
+        try { lastSnapshot = await inspect(page); } catch { /* The realm may already be gone. */ }
+        return { unavailable: error.name, lastSnapshot };
+      }
+    }));
+    const childClosed = await Promise.allSettled(contexts.map(owned => owned.close()));
+    const browserClosed = await Promise.allSettled([Promise.resolve().then(() => context?.close())]);
+    const closed = [...childClosed, ...browserClosed];
+    const displayClosed = display ? await Promise.allSettled([Promise.resolve().then(() => display.stdin.end()), displayExit]) : [];
+    report.resources.cleanupFailures = [...closed, ...displayClosed].flatMap((result, index) => result.status === 'rejected' ? [{ index, error: String(result.reason) }] : []);
+    report.resources.displayExit = displayClosed[1]?.status === 'fulfilled' ? displayClosed[1].value : null;
+    report.cleanupObservationComplete = report.failureCleanup.every(item => item.state?.restored
+      && item.state.retainedDirections === 0 && !item.state.teardown.pending && item.peersClosed && item.socketClosed);
+    report.resources.displayLog = displayLog; report.resources.displayErrors = displayErrors; report.pageErrors = pageErrors;
+    if (isolation) report.resources.isolationClosed = JSON.parse(await readFile(path.join(isolation.root, 'isolation-closed.json'), 'utf8'));
+    const remaining = browserRoot && await identity(browserRoot.pid);
+    report.resources.browserRootExited = !!browserRoot && (!remaining || remaining.startTicks !== browserRoot.startTicks);
+    if (report.resources.profile && report.resources.browserRootExited) { await rm(report.resources.profile, { recursive: true, force: true }); report.resources.profileRemoved = true; }
+    if (!report.cleanupObservationComplete || report.resources.cleanupFailures.length
+      || report.resources.displayExit?.code !== 0 || !report.resources.browserRootExited) report.passed = false;
+    await writeFile(path.join(out, 'product-bootstrap-report.json'), `${JSON.stringify(report, null, 2)}\n`);
+  }
+  if (!report.passed) throw new Error(`Product bootstrap verification failed at ${report.failure?.stage ?? 'resource-cleanup'}`);
+  return report;
+}

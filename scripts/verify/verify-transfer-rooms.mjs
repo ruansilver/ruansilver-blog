@@ -20,10 +20,12 @@ import { verifyRtcLifecycleBrowser } from './transfer-rtc-lifecycle-browser.mjs'
 import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
 import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
 import { verifyFileProductNativeBrowser } from './transfer-file-product-native-browser.mjs';
+import { verifyTransferProductBootstrapBrowser } from './transfer-product-bootstrap-browser.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
 const withBrowser = process.argv.includes('--browser');
+const withProductBootstrap = process.argv.includes('--product-bootstrap');
 const withSignaling = process.argv.includes('--signaling');
 const withRtc = process.argv.includes('--rtc');
 const withMesh = process.argv.includes('--mesh');
@@ -271,7 +273,7 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
-  if ([withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320, withFileProductNativeNarrowUiDark390, withFileProductNativeNarrowUiLight320, withFileProductNativeNarrowUiLight390].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if ([withProductBootstrap, withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320, withFileProductNativeNarrowUiDark390, withFileProductNativeNarrowUiLight320, withFileProductNativeNarrowUiLight390].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
   if (withFileProductNativeNarrowUiDark320) { stage = 'fileProductNativeNarrowUiDark320'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-dark-320' }); }
   if (withFileProductNativeNarrowUiDark390) { stage = 'fileProductNativeNarrowUiDark390'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-dark-390' }); }
   if (withFileProductNativeNarrowUiLight320) { stage = 'fileProductNativeNarrowUiLight320'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-light-320' }); }
@@ -290,6 +292,7 @@ try {
   if (withFileProductNativeCancel) { stage = 'fileProductNativeCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'cancel' }); }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
   if (withFileProductNative) { stage = 'fileProductNative'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out }); }
+  if (withProductBootstrap) { stage = 'productBootstrap'; report.productBootstrap = await verifyTransferProductBootstrapBrowser({ base, signed, out }); }
   if (withRtcUi) { stage = 'rtcUi'; report.rtcUi = await verifyRtcUiBrowser({ base, signed, out }); }
   if (withRtcLifecycle) { stage = 'lifecycle'; report.lifecycle = await verifyRtcLifecycleBrowser({ base, signed, out }); }
   if (withLimits) { stage = 'limits'; report.limits = await verifyRtcLimitsBrowser({ base, signed, out }); }
