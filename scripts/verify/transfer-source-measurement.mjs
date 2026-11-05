@@ -65,7 +65,7 @@ export function installTransferSourceMeasurement(scope = globalThis) {
       slots[i] = null; releasedOwners++;
     }
   }
-  function current(owner) { return !stopped && owner?.live && slots[owner.slot] === owner; }
+  function current(owner) { return !stopped && owner?.live && !owner.invalidated && slots[owner.slot] === owner; }
   function select(event) {
     const input = event.target;
     if (!(input instanceof scope.HTMLInputElement) || input.type !== 'file') return;
@@ -174,6 +174,14 @@ export function installTransferSourceMeasurement(scope = globalThis) {
     reap();
     return true;
   }
+  // Revoke synchronously without discarding the exact token or native evidence.
+  // The product consumer releases only after public and private cleanup settle.
+  function invalidateSource(token) {
+    const owner = tokens.get(token);
+    if (!owner || !owner.live) return false;
+    owner.invalidated = true; owner.adapter.seal();
+    return true;
+  }
   function stop() {
     if (stopped) return;
     stopped = true; context = null; selected = [];
@@ -207,7 +215,9 @@ export function installTransferSourceMeasurement(scope = globalThis) {
       pending += state.pending; valid &&= state.valid;
       mergeRead(read, state.summary.operations.read);
       mergeAdapter(adapterRead, state);
-      owners.push({ identity: { ...owner.identity }, live: owner.live, pending: state.pending,
+      const unknownPending = state.operations.read.current?.settlementObservable === false ? 1 : 0;
+      owners.push({ identity: { ...owner.identity }, live: owner.live, invalidated: !!owner.invalidated, pending: state.pending,
+        knownPending: state.pending - unknownPending, unknownPending,
         valid: state.valid, concurrencyExact: state.operations.read.concurrencyExact });
     }
     const finiteTotals = [...Object.values(read).filter((value) => typeof value === 'number'), ...read.histogram,
@@ -226,7 +236,7 @@ export function installTransferSourceMeasurement(scope = globalThis) {
         retainedPayloadBytes: 0, provenance: 'weak keys only; metadata per externally live slice, no strong Blob or Promise history' },
       limitations: 'Identity and optional File/sourceId authorization are trusted caller assertions. Default registration uses only the latest change. S115 then reactions mark Promise handled; duration is reaction time. S115 productExposed is not used as FileSave exposure. No private owner or whole-process memory measurement.' };
   }
-  const api = { authorizeSource, releaseAuthorization, registerSource, withSource, releaseSource, stop, snapshot };
+  const api = { authorizeSource, releaseAuthorization, registerSource, withSource, invalidateSource, releaseSource, stop, snapshot };
   // Install transactionally: partial installation must not leave a prototype or
   // listener behind. No timer/await occurs between call and native invocation.
   try {

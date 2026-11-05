@@ -64,6 +64,7 @@ export function installTransferFileSaveDelay(scope = globalThis, {
   const sameIdentity = (entry, owner) => ID_KEYS.every(key => entry.identity[key] === owner.identity[key]);
   function lowerOwner(state, owner) { return state.owners.find(entry => sameIdentity(entry, owner)); }
   function nativePending(state, owner) { return lowerOwner(state.native, owner)?.pending ?? 0; }
+  function nativeKnownPending(state, owner) { return lowerOwner(state.native, owner)?.knownPending ?? 0; }
   function reap(state = lower.snapshot()) {
     for (let i = 0; i < CAPACITY; i++) {
       const owner = slots[i];
@@ -73,8 +74,9 @@ export function installTransferFileSaveDelay(scope = globalThis, {
       // Unknown native results have no observable reaction. Keep their budget,
       // but discard the closed core's complete binding/callback adapter.
       if (delay?.pending && !delay.unknownNative) continue;
-      if (publicOwner?.pending || (nativePending(state, owner) && !delay?.unknownNative)) continue;
-      const unknown = owner.unknown || publicOwner?.unknownLifetime || delay?.unknownNative || delay?.timerUncertain;
+      if (publicOwner?.pending || nativeKnownPending(state, owner)) continue;
+      const unknown = owner.unknown || publicOwner?.unknownLifetime || delay?.unknownNative || delay?.timerUncertain
+        || lowerOwner(state.native, owner)?.unknownPending > 0;
       if (delay) { merge(completed, delay); retiredValid &&= delay.valid; }
       if (!stopped) lower.releaseSink(owner.lowerToken);
       if (owner.stream) streams.delete(owner.stream);
@@ -158,7 +160,9 @@ export function installTransferFileSaveDelay(scope = globalThis, {
     const owner = tokens.get(token);
     if (!owner || !owner.live) return false;
     const state = lower.snapshot();
-    if (owner.openWatching || lowerOwner(state, owner)?.pending || nativePending(state, owner) || owner.delay?.snapshot().pending) failures.prematureRelease++;
+    const delay = owner.delay?.snapshot();
+    if (owner.openWatching || lowerOwner(state, owner)?.pending || nativeKnownPending(state, owner)
+      || (delay?.pending && !delay.unknownNative)) failures.prematureRelease++;
     owner.live = false; tokens.delete(token); owner.delay?.invalidate(); reap(); return true;
   }
   function stop() {
@@ -196,7 +200,9 @@ export function installTransferFileSaveDelay(scope = globalThis, {
       valid &&= !owner.unknown;
       owners.push({ identity: { ...owner.identity }, generation: owner.generation, live: owner.live,
         bound: !!owner.delay, pendingDelay: core?.pending ?? 0, phase: core?.phase ?? null,
-        pendingPublic: lowerOwner(state, owner)?.pending ?? 0, pendingNative: nativePending(state, owner), unknown: owner.unknown });
+        pendingPublic: lowerOwner(state, owner)?.pending ?? 0, pendingNative: nativePending(state, owner),
+        knownNativePending: nativeKnownPending(state, owner), unknownNativePending: lowerOwner(state.native, owner)?.unknownPending ?? 0,
+        unknownNative: !!core?.unknownNative, timerUncertain: !!core?.timerUncertain, unknown: owner.unknown });
     }
     const numericRangeValid = numericValid(delay);
     valid &&= numericRangeValid && state.valid && Object.values(failures).every(value => value === 0);

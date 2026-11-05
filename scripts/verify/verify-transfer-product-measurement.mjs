@@ -1,0 +1,549 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+import { installTransferProductMeasurement } from './transfer-product-measurement.mjs';
+import { installTransferSourceMeasurement } from './transfer-source-measurement.mjs';
+import { createTransferProductProbePlugin } from './transfer-product-probe.mjs';
+
+const out = path.resolve('output/transfer-product-measurement', `run-${process.pid}-${randomUUID()}`);
+await mkdir(out, { recursive: true });
+const report = { step: 'S140', passed: true, checks: [], sources: [],
+  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave. Deterministic PC/channel/picker/stream boundaries. No actual room, browser GTK, full product lifecycle, ACK ledger or memory certification.' };
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+const flush = async () => { for (let i = 0; i < 70; i++) await Promise.resolve(); };
+async function check(name, run) {
+  try { await run(); report.checks.push({ name, passed: true }); }
+  catch (error) { report.passed = false; report.checks.push({ name, passed: false, error: error.stack }); }
+}
+const key = Symbol.for('ruansilver.verify.product-measurement.fixture');
+const installKey = Symbol.for('ruansilver.verify.product-measurement');
+const consumer = path.join(out, 'consumer.mjs');
+await writeFile(consumer, `const key = Symbol.for('ruansilver.verify.product-measurement.fixture');
+export const event = (name, context) => globalThis[key]?.event(name, context);
+export const invoke = (name, context, call) => globalThis[key] ? globalThis[key].invoke(name, context, call) : call();\n`);
+const entry = `export { createFileDraft } from './src/lib/transfer/file-draft.ts';
+export { createFileDispatch } from './src/lib/transfer/file-dispatch.ts';
+export { createRtcSession } from './src/lib/transfer/rtc-session.ts';
+export { encodeFileChunk } from './src/lib/transfer/file-protocol.ts';`;
+const built = await build({ stdin: { contents: entry, resolveDir: process.cwd() }, bundle: true, write: false,
+  platform: 'node', format: 'esm', plugins: [createTransferProductProbePlugin({ probeModule: consumer,
+    onSource: source => report.sources.push(source) })] });
+await writeFile(path.join(out, 'instrumented.mjs'), built.outputFiles[0].text);
+report.instrumentedSha256 = createHash('sha256').update(built.outputFiles[0].text).digest('hex');
+const product = await import(pathToFileURL(path.join(out, 'instrumented.mjs')));
+class Channel extends EventTarget {
+  readyState = 'open'; bufferedAmount = 0; calls = 0;
+  send(data) { assert.equal(this.readyState, 'open'); this.calls++; this.last = data; }
+  close() {
+    if (this.readyState === 'closed') return;
+    this.readyState = 'closed'; this.dispatchEvent(new Event('close'));
+  }
+  receive(data) { this.dispatchEvent(new MessageEvent('message', { data: data instanceof ArrayBuffer ? data : JSON.stringify({ version: 1, ...data }) })); }
+}
+function fixture(options = {}) {
+  const previousWindow = globalThis.window, previousPC = globalThis.RTCPeerConnection;
+  const events = new EventTarget(), document = new EventTarget(), timers = new Map();
+  const f = { timeMs: 0, nextTimer: 0, nativeWrites: 0, aborts: 0, sizeBytes: 1, rootCalls: 0,
+    channels: new Map(), transfers: new Map(), last: {}, streams: new WeakMap(), api: null };
+  class Stream {
+    write(bytes) { f.nativeWrites++; f.last.nativeBytes = bytes; f.last.nativeReceiver = this;
+      return f.last.nativePromise = options.write?.(bytes) ?? Promise.resolve(); }
+    close() { return options.close?.() ?? Promise.resolve(); }
+    abort() { f.aborts++; return options.abort?.() ?? Promise.resolve(); }
+  }
+  class Handle {
+    createWritable() { const stream = new Stream(); f.last.stream = stream;
+      return options.createWritable?.(stream) ?? Promise.resolve(stream); }
+    getFile() { return options.getFile?.() ?? Promise.resolve({ size: f.sizeBytes }); }
+  }
+  class PC extends EventTarget {
+    connectionState = 'connected'; sctp = { maxMessageSize: 65536 }; localDescription = null;
+    createDataChannel(label) { const channel = new Channel(); channel.label = channel.protocol = label;
+      channel.ordered = true; channel.maxRetransmits = channel.maxPacketLifeTime = null; return channel; }
+    async createOffer() { return { type: 'offer', sdp: 'deterministic' }; }
+    async setLocalDescription(value) { this.localDescription = value; }
+    close() { this.connectionState = 'closed'; }
+  }
+  let scope = { Blob, File, HTMLInputElement: class {}, Promise, Uint8Array, document, isSecureContext: true,
+    FileSystemFileHandle: Handle, FileSystemWritableFileStream: Stream, performance: { now: () => ++f.timeMs },
+    addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+    showSaveFilePicker(...args) { assert.equal(this, scope); f.last.pickerArgs = args;
+      return options.picker?.() ?? Promise.resolve(new Handle()); } };
+  scope = options.scopeHook?.(scope) ?? scope;
+  const originals = [[scope, 'showSaveFilePicker'], [Blob.prototype, 'slice'], [Blob.prototype, 'arrayBuffer'],
+    [Handle.prototype, 'createWritable'], [Handle.prototype, 'getFile'],
+    ...['write', 'close', 'abort'].map(name => [Stream.prototype, name])]
+    .map(([target, name]) => ({ target, name, descriptor: Object.getOwnPropertyDescriptor(target, name) }));
+  function restored() {
+    for (const method of originals) assert.deepEqual(Object.getOwnPropertyDescriptor(method.target, method.name), method.descriptor);
+    for (const symbol of ['product-measurement', 'source-measurement', 'file-save-delay', 'save-measurement']) assert.equal(scope[Symbol.for(`ruansilver.verify.${symbol}`)], undefined);
+  }
+  try {
+    f.api = installTransferProductMeasurement(scope, { realmId: 'fixture', delayMs: options.delayMs ?? 0,
+      setTimer(callback, ms) { const token = ++f.nextTimer; timers.set(token, { callback, ms }); return token; },
+      clearTimer(token) { if (options.clearThrows) throw Error('clear fixture'); timers.delete(token); } });
+  } catch (error) { if (!options.restoreFailure) restored(); throw error; }
+  globalThis.window = scope; globalThis.RTCPeerConnection = PC;
+  globalThis[key] = {
+    event(name, context) {
+      f.api.event(name, context);
+      if (!f.last.failureEvent && !f.api.snapshot().authority.valid) f.last.failureEvent = name;
+      if (name === 'channel-bound' && context.kind === 'file') f.channels.set(context.peer.id, context.channel);
+      if (name === 'transfer-created') f.transfers.set(`${context.memberId}:${context.transfer.direction}`, context);
+      if (name === 'save-owned') f.last.sink = context.sink;
+      if (name === 'save-cleanup') f.last.saveCleanup = context.promise;
+      if (name === 'transfer-cleanup') f.last.transferCleanup = context.promise;
+      options.onEvent?.(name, context, f);
+    },
+    invoke(name, context, call) {
+      const result = f.api.invoke(name, context, () => {
+        const original = call(); if (['source-read', 'save-open', 'save-write', 'save-close'].includes(name)) f.last[name] = original;
+        return original;
+      });
+      if (['source-read', 'save-open', 'save-write', 'save-close'].includes(name)) assert.equal(result, f.last[name]);
+      return result;
+    },
+  };
+  const mount = {}, lifetime = new AbortController(), room = { memberId: 'a' };
+  const context = { mount, room, generation: 1, signal: lifetime.signal, current: () => !lifetime.signal.aborted };
+  const draft = f.api.invoke('mount-draft', { mount, signal: lifetime.signal }, () => product.createFileDraft());
+  f.api.event('room-joined', context);
+  let dispatch;
+  const rtc = f.api.invoke('room-rtc', context, () => product.createRtcSession('a', () => true,
+    { states() {}, text() {}, sent() {}, file(event) { dispatch?.transfer(event); }, fileCleanupError() {} }));
+  dispatch = f.api.invoke('room-dispatch', context, () => product.createFileDispatch(rtc.files,
+    { changed(snapshot) { if (snapshot.submitted) draft.remove(snapshot.sourceId); }, cleanupError() {} }));
+  const teardown = async () => { f.rootCalls++; f.api.event('room-stop', { mount, generation: 1 });
+    await Promise.allSettled([dispatch.dispose(), rtc.dispose()]); lifetime.abort(); };
+  if (!options.lateRoot) f.api.setTeardown(teardown);
+  Object.assign(f, { scope, events, timers, rtc, dispatch, draft, lifetime, teardown, originals,
+    async members(ids = ['b']) { rtc.members([{ memberId: 'a' }, ...ids.map(memberId => ({ memberId }))]); await flush(); },
+    send(file = new File(['x'], 'same.bin'), ids = ['b']) {
+      draft.add([file]); const selected = draft.entries().at(-1); dispatch.submit([selected], ids); return selected;
+    },
+    offer(peerId = 'b', sizeBytes = 1) {
+      f.sizeBytes = sizeBytes; const transferId = randomUUID();
+      f.channels.get(peerId).receive({ type: 'file-offer', transferId, name: 'fixture.bin', sizeBytes, mediaType: '', chunkBytes: 16356 });
+      return transferId;
+    },
+    async accept(transferId, peerId = 'b') { await rtc.files.accept(peerId, transferId); await flush(); },
+    write(transferId, bytes = new Uint8Array([1]), peerId = 'b') { f.channels.get(peerId).receive(product.encodeFileChunk(transferId, 0, bytes)); },
+    finish(transferId, bytes = new Uint8Array([1]), peerId = 'b') {
+      f.channels.get(peerId).receive({ type: 'file-end', transferId, sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+    },
+    fire() { const [token, timer] = timers.entries().next().value ?? []; assert.ok(timer); timers.delete(token);
+      f.timeMs += timer.ms + 1; timer.callback(); },
+    async stop() { f.api.stop(); await flush(); return f.api.snapshot(); },
+    async dispose() {
+      try { f.api.stop(); await teardown(); await flush(); }
+      finally { delete globalThis[key]; globalThis.window = previousWindow; globalThis.RTCPeerConnection = previousPC; }
+    }, restored,
+  });
+  return f;
+}
+
+await check('normal-saved-preserves-original-Promises-and-binds-before-business-acquisition', async () => {
+  const f = fixture();
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id);
+    assert.equal(f.api.snapshot().counts.bound, 1); f.write(id); await flush(); f.finish(id); await flush();
+    const mid = f.api.snapshot(); report.saved = mid;
+    assert.equal(mid.counts.writeContinuations, 1); assert.equal(mid.counts.finishContinuations, 1);
+    assert.equal(mid.directions.operations.abort.resolved, 1); assert.equal(mid.directions.operations.saveCleanup.calls, 0);
+    assert.equal(mid.retainedDirections, 0); assert.equal(f.aborts, 0);
+    const final = await f.stop(); report.savedFinal = final; report.savedFailureEvent = f.last.failureEvent;
+    assert.equal(final.complete, true); assert.equal(final.deferredPagehideListeners, 0); f.restored();
+  } finally { await f.dispose(); }
+});
+await check('same-original-File-multiple-source-ids-peers-and-reversed-queue-retirement', async () => {
+  const f = fixture();
+  try {
+    await f.members(['b', 'c']); const file = new File(['data'], 'same.bin');
+    const first = f.send(file, ['b', 'c']), second = f.send(file, ['b', 'c']);
+    for (const id of ['b', 'c']) {
+      const t = f.transfers.get(`${id}:send`).transfer;
+      f.channels.get(id).receive({ type: 'file-accept', transferId: t.offer.transferId });
+    }
+    await flush(); assert.equal(f.api.snapshot().source.read.settled, 2);
+    for (const id of ['c', 'b']) { await f.dispatch.cancel(first.sourceId, id); await flush(); }
+    assert.equal(f.api.snapshot().counts.sourceRegistered, 4);
+    for (const id of ['c', 'b']) { await f.dispatch.cancel(second.sourceId, id); await flush(); }
+    assert.equal(f.api.snapshot().source.authorizedSources, 0);
+    assert.equal(f.api.snapshot().counts.released, 4);
+    await f.dispatch.close(first.sourceId); await f.dispatch.close(second.sourceId);
+    assert.equal((await f.stop()).complete, true); f.restored();
+  } finally { await f.dispose(); }
+});
+await check('source-invalidation-seals-but-keeps-exact-live-token-and-native-evidence', async () => {
+  const f = fixture();
+  try {
+    await f.members(); f.send(); const context = f.transfers.get('b:send');
+    f.api.event('transfer-retire', context);
+    const state = f.api.snapshot();
+    assert.equal(state.source.owners[0].live, true); assert.equal(state.source.owners[0].invalidated, true);
+    assert.equal(state.source.releasedOwners, 0); assert.equal(state.directions.owners[0].live, false);
+  } finally { await f.dispose(); }
+});
+await check('two-nonzero-delays-separate-native-proxy-public-and-both-business-continuations', async () => {
+  for (const delayMs of [2, 5]) {
+    const native = deferred(), f = fixture({ delayMs, write: () => native.promise });
+    try {
+      await f.members(); const id = f.offer(); await f.accept(id); f.write(id);
+      assert.equal(f.nativeWrites, 0); assert.equal(f.api.snapshot().save.pendingTimers, 1);
+      f.fire(); assert.equal(f.nativeWrites, 1); assert.equal(f.last.nativePromise, native.promise);
+      assert.notEqual(f.last['save-write'], native.promise); assert.equal(f.api.snapshot().counts.writeContinuations, 0);
+      native.resolve(); await flush(); f.finish(id); await flush();
+      const state = await f.stop();
+      assert.equal(state.complete, true); assert.equal(state.save.public.operations.write.resolved, 1);
+      assert.equal(state.save.public.native.operations.write.native.resolved, 1);
+      assert.equal(state.counts.writeContinuations, 1); assert.equal(state.counts.finishContinuations, 1);
+      for (const timing of Object.values(state.save.delay.timing)) assert.equal(timing.histogram.reduce((sum, n) => sum + n, 0), timing.count);
+      f.restored(); report[`delay${delayMs}`] = state;
+    } finally { native.resolve(); await f.dispose(); }
+  }
+});
+await check('started-native-cancel-holds-both-cleanups-and-unified-budget-until-real-settle', async () => {
+  const native = deferred(), aborted = deferred(), f = fixture({ delayMs: 2, write: () => native.promise, abort: () => aborted.promise });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); f.write(id); f.fire();
+    const cancel = f.rtc.files.cancel('b', id); cancel.catch(() => {}); await flush();
+    assert.equal(f.api.snapshot().retainedDirections, 1); assert.equal(f.api.snapshot().save.owners[0].pendingNative, 1);
+    native.resolve(); await flush(); assert.equal(f.api.snapshot().retainedDirections, 1);
+    aborted.resolve(); await cancel; await flush();
+    const state = await f.stop(); report.cancelledNative = state;
+    assert.equal(state.valid, false); assert.equal(state.retainedDirections, 0);
+    assert.equal(state.directions.counters.tombstones, 1); assert.equal(state.directions.operations.saveCleanup.resolved, 1);
+    assert.equal(state.directions.operations.transferCleanup.resolved, 1); assert.equal(state.counts.writeContinuations, 0);
+    assert.equal(state.save.failures.detachedLive, 0);
+  } finally { native.resolve(); aborted.resolve(); await f.dispose(); }
+});
+await check('late-open-after-invalidation-never-binds-delay-and-still-observes-public-abort', async () => {
+  const create = deferred(), f = fixture({ createWritable: () => create.promise });
+  try {
+    await f.members(); const id = f.offer(); const accepted = f.rtc.files.accept('b', id); accepted.catch(() => {});
+    await flush(); const cancel = f.rtc.files.cancel('b', id); cancel.catch(() => {});
+    create.resolve(f.last.stream); await Promise.allSettled([accepted, cancel]); await flush();
+    const state = await f.stop(); assert.equal(state.counts.bound, 0);
+    assert.equal(state.retainedDirections, 0); assert.equal(state.save.failures.detachedLive, 0);
+    assert.equal(state.valid, false); assert.equal(state.directions.counters.tombstones, 1);
+  } finally { create.resolve(f.last.stream); await f.dispose(); }
+});
+await check('pagehide-defers-all-four-lower-stops-until-public-and-private-work-finishes', async () => {
+  const write = deferred(), f = fixture({ write: () => write.promise });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); f.write(id);
+    f.events.dispatchEvent(new Event('pagehide')); await flush();
+    let state = f.api.snapshot(); assert.equal(state.stopping, true); assert.equal(state.restored, false);
+    assert.equal(state.source.stopped, false); assert.equal(state.save.stopped, false); assert.equal(f.rootCalls, 1);
+    write.resolve(); await flush(); state = f.api.snapshot();
+    assert.equal(state.restored, true); assert.equal(state.save.failures.detachedLive, 0);
+    assert.equal(state.save.failures.detachedPending, 0); assert.equal(state.deferredPagehideListeners, 0);
+  } finally { write.resolve(); await f.dispose(); }
+});
+await check('mixed-nine-directions-include-retired-owner-and-tenth-acquires-no-lower-token', async () => {
+  const held = deferred(), f = fixture({ abort: () => held.promise });
+  try {
+    await f.members(['b', 'c', 'd', 'e', 'f']);
+    const first = f.offer('b'); await f.accept(first); const cancelled = f.rtc.files.cancel('b', first); cancelled.catch(() => {}); await flush();
+    f.send(new File([], 'same'), ['c', 'd', 'e', 'f']);
+    for (const peer of ['c', 'd', 'e', 'f']) f.offer(peer);
+    let state = f.api.snapshot(); assert.equal(state.directions.owners.length, 9); assert.equal(state.retainedDirections, 9);
+    const lowerCount = state.counts.sourceRegistered + state.counts.sinkRegistered;
+    f.send(new File([], 'tenth'), ['b']); state = f.api.snapshot();
+    assert.equal(state.valid, false); assert.equal(state.counts.sourceRegistered + state.counts.sinkRegistered, lowerCount);
+    assert.equal(state.directions.counters.peakOwners, 9); assert.equal(f.rootCalls, 1);
+    held.resolve(); await flush();
+  } finally { held.resolve(); await f.dispose(); }
+});
+await check('draft32-and-dispatch32-are-independent-and-lower-authorization-is-immediate', async () => {
+  const f = fixture();
+  try {
+    await f.members(); const files = Array.from({ length: 32 }, () => new File([], 'same'));
+    f.draft.add(files); const entries = f.draft.entries(); f.dispatch.submit(entries, ['b']);
+    f.draft.clear(); f.draft.add(files);
+    const state = f.api.snapshot(); assert.equal(state.valid, true);
+    assert.equal(state.authority.retained.draftSources, 32); assert.equal(state.authority.retained.dispatchSources, 32);
+    assert.equal(state.source.authorizedSources, 0); assert.equal(state.source.peakAuthorizations, 1);
+  } finally { await f.dispose(); }
+});
+await check('draft-capacity-failure-before-root-api-requests-exactly-one-early-teardown', async () => {
+  const f = fixture({ lateRoot: true });
+  try {
+    f.draft.add(Array.from({ length: 33 }, () => new File([], 'same')));
+    let state = f.api.snapshot(); assert.equal(state.valid, false); assert.equal(state.teardown.requested, true);
+    assert.equal(state.teardown.called, false); assert.equal(state.counts.teardownRequests, 1);
+    f.api.setTeardown(f.teardown); await flush(); state = f.api.snapshot();
+    assert.equal(state.counts.teardownCalls, 1); assert.equal(f.rootCalls, 1);
+    f.api.event('draft-source', {}); assert.equal(f.rootCalls, 1);
+  } finally { await f.dispose(); }
+});
+await check('dual-cleanup-rejection-is-permanently-invalid-with-a-scalar-unified-tombstone', async () => {
+  const reason = new Error('native abort fixture'), f = fixture({ abort: () => Promise.reject(reason) });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id);
+    await assert.rejects(f.rtc.files.cancel('b', id), error => error === reason); await flush();
+    const state = await f.stop(); assert.equal(state.complete, false);
+    assert.equal(state.directions.failures.cleanup, 2); assert.equal(state.retainedDirections, 0);
+    assert.equal(state.directions.owners[0].tombstone, true);
+  } finally { await f.dispose(); }
+});
+await check('no-owner-stop-restores-all-descriptors-and-single-installation-guards', async () => {
+  const f = fixture();
+  try { assert.throws(() => installTransferProductMeasurement(f.scope, { realmId: 'duplicate' }), /already installed/);
+    assert.equal((await f.stop()).complete, true); f.restored(); }
+  finally { await f.dispose(); }
+});
+await check('original-sync-stack-return-and-every-throw-value-survive-invoke', async () => {
+  const f = fixture();
+  try {
+    for (const reason of [undefined, null, Symbol('throw'), {}]) {
+      let calls = 0, onStack = true; const promise = Promise.resolve();
+      assert.equal(f.api.invoke('sentinel', {}, () => { assert.equal(onStack, true); calls++; return promise; }), promise);
+      let caught = false; try { f.api.invoke('sentinel', {}, () => { throw reason; }); }
+      catch (error) { caught = true; assert.ok(Object.is(error, reason)); }
+      onStack = false; assert.equal(calls, 1); assert.equal(caught, true);
+    }
+    assert.equal((await f.stop()).complete, true);
+  } finally { await f.dispose(); }
+});
+await check('thousand-complete-instrumented-directions-reuse-slots-and-full-timing-buckets', async () => {
+  const f = fixture();
+  try {
+    await f.members();
+    for (let i = 0; i < 1000; i++) {
+      const id = f.offer(); await f.accept(id); f.write(id); await flush(); f.finish(id); await flush();
+      assert.equal(f.api.snapshot().retainedDirections, 0);
+    }
+    const state = await f.stop(); report.cycles = state;
+    assert.equal(state.complete, true); assert.equal(state.counts.released, 1000); assert.equal(state.counts.bound, 1000);
+    assert.equal(state.counts.writeContinuations, 1000); assert.equal(state.counts.finishContinuations, 1000);
+    assert.equal(state.directions.counters.peakOwners, 1); assert.equal(state.numericRangeValid, true);
+    assert.equal(state.save.public.operations.write.timing.histogram.reduce((sum, n) => sum + n, 0), 1000);
+  } finally { await f.dispose(); }
+});
+await check('final-save-installation-reentrant-stop-rolls-back-instead-of-returning-stopped-installation', () => {
+  const delayKey = Symbol.for('ruansilver.verify.file-save-delay'); let triggered = false;
+  assert.throws(() => fixture({ scopeHook: target => new Proxy(target, { defineProperty(object, key, descriptor) {
+    Reflect.defineProperty(object, key, descriptor);
+    if (key === delayKey && !triggered) { triggered = true; object[installKey].stop(); }
+    return true;
+  } }) }), /stopped during installation/);
+  assert.equal(triggered, true);
+});
+
+await check('owned-failure-automatically-restores-after-actual-root-teardown', async () => {
+  const f = fixture();
+  try {
+    f.draft.add(Array.from({ length: 33 }, () => new File([], 'same'))); await flush();
+    const state = f.api.snapshot(); assert.equal(state.valid, false); assert.equal(state.restored, true);
+    assert.equal(f.rootCalls, 1); assert.equal(state.deferredPagehideListeners, 0);
+  } finally { await f.dispose(); }
+});
+await check('early-stop-cannot-certify-owned-root-or-release-installation-guard-before-attachment', async () => {
+  const f = fixture({ lateRoot: true });
+  try {
+    await f.stop(); const state = f.api.snapshot(); assert.equal(state.complete, false);
+    assert.equal(state.teardown.called, false); assert.equal(f.lifetime.signal.aborted, false);
+    assert.equal(f.scope[installKey], f.api);
+    f.api.setTeardown(f.teardown); await flush(); assert.equal(f.api.snapshot().complete, true); f.restored();
+  } finally { await f.dispose(); }
+});
+await check('unknown-native-write-preserves-budget-but-drops-product-graph-after-known-cleanups', async () => {
+  const f = fixture({ delayMs: 2, write: () => ({ unsupported: true }) });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); f.write(id); f.fire(); await flush();
+    const state = await f.stop(); report.unknownWrite = state;
+    assert.equal(state.valid, false); assert.equal(state.complete, false); assert.equal(state.restored, true);
+    assert.equal(state.retainedDirections, 0); assert.equal(state.authority.retained.transfers, 0);
+    assert.equal(state.directions.counters.tombstones, 1); assert.equal(state.save.public.native.pending, 1);
+    assert.ok(f.scope[installKey]);
+  } finally { await f.dispose(); }
+});
+await check('unknown-source-read-keeps-lower-unobservable-budget-without-retaining-product-envelope', async () => {
+  const original = Object.getOwnPropertyDescriptor(Blob.prototype, 'arrayBuffer'); let f;
+  Object.defineProperty(Blob.prototype, 'arrayBuffer', { ...original, value() { return {}; } });
+  try {
+    f = fixture(); await f.members(); f.send(); const t = f.transfers.get('b:send').transfer;
+    f.channels.get('b').receive({ type: 'file-accept', transferId: t.offer.transferId }); await flush();
+    const state = await f.stop(); report.unknownRead = state;
+    assert.equal(state.valid, false); assert.equal(state.restored, true); assert.equal(state.retainedDirections, 0);
+    assert.equal(state.directions.counters.tombstones, 1); assert.equal(state.source.pending, 1);
+    assert.equal(state.authority.retained.transfers, 0);
+  } finally { await f?.dispose(); Object.defineProperty(Blob.prototype, 'arrayBuffer', original); }
+});
+await check('timer-uncertain-remains-invalid-and-a-late-callback-cannot-enter-restored-generation', async () => {
+  const f = fixture({ delayMs: 2, clearThrows: true });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); f.write(id);
+    await f.rtc.files.cancel('b', id); await flush(); const state = await f.stop();
+    assert.equal(state.valid, false); assert.equal(state.directions.counters.tombstones, 1);
+    assert.equal(state.retainedDirections, 0); assert.equal(state.restored, true);
+    assert.equal(f.timers.size, 1); f.fire(); assert.equal(f.nativeWrites, 0);
+  } finally { await f.dispose(); }
+});
+
+await check('save-owned-same-stack-cancellation-still-observes-the-original-public-abort-alias', async () => {
+  let cancelled;
+  const f = fixture({ onEvent(name, context, current) {
+    if (name === 'save-owned') {
+      const t = current.transfers.get('b:receive').transfer;
+      cancelled = current.rtc.files.cancel('b', t.offer.transferId);
+    }
+  } });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); await cancelled; await flush();
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.counts.bound, 0); assert.equal(state.directions.operations.abort.resolved, 1);
+    assert.equal(state.directions.operations.saveCleanup.resolved, 1); assert.equal(state.directions.operations.transferCleanup.resolved, 1);
+    assert.equal(f.aborts, 1);
+  } finally { await f.dispose(); }
+});
+await check('source-native-collision-is-propagated-before-lower-reaping-and-keeps-unified-tombstone', async () => {
+  const original = Object.getOwnPropertyDescriptor(Blob.prototype, 'arrayBuffer'), first = deferred(), second = deferred();
+  let calls = 0, f;
+  Object.defineProperty(Blob.prototype, 'arrayBuffer', { ...original, value() { return ++calls === 1 ? first.promise : second.promise; } });
+  try {
+    f = fixture(); await f.members(); const selected = f.send(); const context = f.transfers.get('b:send');
+    f.channels.get('b').receive({ type: 'file-accept', transferId: context.transfer.offer.transferId });
+    const extra = f.api.invoke('source-read', { ...context, file: selected.file, offset: 0, length: 1 }, () => selected.file.slice(0, 1).arrayBuffer());
+    assert.equal(extra, second.promise);
+    let state = f.api.snapshot(); assert.equal(state.valid, false); assert.equal(state.directions.owners[0].unknown, true);
+    assert.equal(state.source.owners[0].live, true); assert.equal(state.source.owners[0].invalidated, true);
+    first.resolve(new ArrayBuffer(1)); second.resolve(new ArrayBuffer(1)); await flush(); state = await f.stop();
+    assert.equal(state.retainedDirections, 0); assert.equal(state.directions.counters.tombstones, 1);
+    assert.equal(state.source.adapterRead.collisions, 1); assert.equal(state.complete, false);
+  } finally { first.resolve(new ArrayBuffer(1)); second.resolve(new ArrayBuffer(1)); await f?.dispose(); Object.defineProperty(Blob.prototype, 'arrayBuffer', original); }
+});
+await check('wrong-original-File-cannot-borrow-owner-and-original-call-still-runs-exactly-once', async () => {
+  const f = fixture();
+  try {
+    await f.members(); f.send(); const context = f.transfers.get('b:send'); let calls = 0;
+    const original = Promise.resolve(new ArrayBuffer(0));
+    assert.equal(f.api.invoke('source-read', { ...context, file: new File([], 'same.bin') }, () => { calls++; return original; }), original);
+    assert.equal(calls, 1); assert.equal(f.api.snapshot().valid, false); assert.equal(f.rootCalls, 1);
+  } finally { await f.dispose(); }
+});
+await check('foreign-sink-lineage-fails-without-throwing-and-performs-one-owned-teardown', async () => {
+  const f = fixture();
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id);
+    const signal = f.transfers.get('b:receive').transfer.lifetime.signal;
+    assert.doesNotThrow(() => f.api.event('save-owned', { signal, save: {}, handle: {}, stream: {}, sink: f.last.sink }));
+    await flush(); assert.equal(f.api.snapshot().valid, false); assert.equal(f.rootCalls, 1);
+  } finally { await f.dispose(); }
+});
+await check('source-layer-installation-reentrant-stop-restores-partial-installation', () => {
+  assert.throws(() => fixture({ scopeHook(scope) {
+    const add = scope.document.addEventListener;
+    scope.document.addEventListener = function (...args) {
+      Reflect.apply(add, this, args); scope[installKey].stop();
+    };
+    return scope;
+  } }), /stopped during installation/);
+});
+await check('teardown-pending-is-installed-before-calling-reentrant-owned-root', async () => {
+  const f = fixture({ lateRoot: true });
+  try {
+    let inside = false;
+    f.api.setTeardown(() => {
+      inside = true; const state = f.api.snapshot();
+      assert.equal(state.restored, false); assert.equal(state.teardown.pending, true);
+      return f.teardown();
+    });
+    const state = await f.stop(); assert.equal(inside, true); assert.equal(state.complete, true);
+  } finally { await f.dispose(); }
+});
+await check('unknown-write-cannot-release-another-known-native-abort-on-the-same-owner', async () => {
+  const aborted = deferred(), f = fixture({ delayMs: 2, write: () => ({}), abort: () => aborted.promise });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); f.write(id); f.fire(); await flush();
+    let state = f.api.snapshot();
+    assert.equal(state.save.owners[0].knownNativePending, 1); assert.equal(state.save.owners[0].unknownNativePending, 1);
+    assert.equal(state.retainedDirections, 1); assert.equal(state.restored, false);
+    aborted.resolve(); await flush(); state = f.api.snapshot();
+    assert.equal(state.retainedDirections, 0); assert.equal(state.restored, true);
+    assert.equal(state.directions.counters.tombstones, 1); assert.equal(state.save.public.native.pending, 1);
+  } finally { aborted.resolve(); await f.dispose(); }
+});
+await check('failed-host-restoration-keeps-outer-diagnostic-guard-and-reports-restored-false', async () => {
+  let denyRestore = false, targetScope, picker;
+  const f = fixture({ scopeHook(target) {
+    targetScope = target; picker = Object.getOwnPropertyDescriptor(target, 'showSaveFilePicker');
+    return new Proxy(target, { defineProperty(object, key, descriptor) {
+      if (denyRestore && key === 'showSaveFilePicker' && descriptor.value === picker.value) throw Error('restore fixture');
+      return Reflect.defineProperty(object, key, descriptor);
+    } });
+  } });
+  try {
+    denyRestore = true; const state = await f.stop();
+    assert.equal(state.valid, false); assert.equal(state.complete, false); assert.equal(state.restored, false);
+    assert.equal(f.scope[installKey], f.api); assert.equal(state.save.public.native.failures.restore, 1);
+  } finally {
+    // Synthetic host denial affected only this private scope. Explicit fixture
+    // recovery restores its captured descriptor, without certifying the run.
+    denyRestore = false; Reflect.defineProperty(targetScope, 'showSaveFilePicker', picker); await f.dispose();
+  }
+});
+await check('repeated-collision-Promises-cannot-add-unbounded-drain-reactions', async () => {
+  const original = Object.getOwnPropertyDescriptor(Blob.prototype, 'arrayBuffer'), held = deferred();
+  let watches = 0, f;
+  Object.defineProperty(Blob.prototype, 'arrayBuffer', { ...original, value() { return held.promise; } });
+  try {
+    f = fixture({ scopeHook(scope) {
+      scope.Promise = { prototype: { then(...args) { watches++; return Reflect.apply(Promise.prototype.then, this, args); } } };
+      return scope;
+    } });
+    await f.members(); f.send(); const context = f.transfers.get('b:send');
+    f.channels.get('b').receive({ type: 'file-accept', transferId: context.transfer.offer.transferId });
+    for (let i = 0; i < 1000; i++) f.api.invoke('source-read', { ...context, file: context.transfer.source }, () => Promise.resolve(new ArrayBuffer(0)));
+    assert.ok(watches <= 3); assert.ok(f.api.snapshot().pendingDrainReactions <= 7);
+    held.resolve(new ArrayBuffer(1)); await flush(); assert.equal(f.api.snapshot().retainedDirections, 0);
+  } finally { held.resolve(new ArrayBuffer(1)); await f?.dispose(); Object.defineProperty(Blob.prototype, 'arrayBuffer', original); }
+});
+await check('partial-installation-restore-failure-preserves-outer-and-lower-diagnostic-guards', () => {
+  const originalRead = Object.getOwnPropertyDescriptor(Blob.prototype, 'arrayBuffer');
+  const originalSlice = Object.getOwnPropertyDescriptor(Blob.prototype, 'slice');
+  let taskScope;
+  try {
+    assert.throws(() => fixture({ restoreFailure: true, scopeHook(scope) {
+      taskScope = scope;
+      scope.Blob = { prototype: new Proxy(Blob.prototype, { defineProperty(target, key, descriptor) {
+        if (key === 'arrayBuffer' && descriptor.value === originalRead.value) throw Error('partial restore fixture');
+        return Reflect.defineProperty(target, key, descriptor);
+      } }) };
+      Object.defineProperty(scope, 'showSaveFilePicker', { ...Object.getOwnPropertyDescriptor(scope, 'showSaveFilePicker'), configurable: false });
+      return scope;
+    } }), /Expected configurable native showSaveFilePicker/);
+    assert.ok(taskScope[installKey]); assert.ok(taskScope[Symbol.for('ruansilver.verify.source-measurement')]);
+    const state = taskScope[installKey].snapshot(); assert.equal(state.valid, false); assert.equal(state.restored, false);
+  } finally {
+    Object.defineProperty(Blob.prototype, 'arrayBuffer', originalRead); Object.defineProperty(Blob.prototype, 'slice', originalSlice);
+    // No product or native work started in this intentionally failed private
+    // scope. Keep its failure report and remove only the fixture-owned guards.
+    if (taskScope) for (const name of ['product-measurement', 'source-measurement']) delete taskScope[Symbol.for(`ruansilver.verify.${name}`)];
+  }
+});
+await check('fully-stopped-installation-can-be-reinstalled-on-the-same-original-scope', async () => {
+  const f = fixture();
+  try {
+    assert.equal((await f.stop()).complete, true); f.restored();
+    const fresh = installTransferProductMeasurement(f.scope, { realmId: 'fresh' });
+    fresh.setTeardown(() => {}); fresh.stop(); assert.equal(fresh.snapshot().complete, true); f.restored();
+  } finally { await f.dispose(); }
+});
+
+for (const source of report.sources) {
+  const data = await readFile(source.path); assert.equal(data.length, source.sizeBytes);
+  assert.equal(createHash('sha256').update(data).digest('hex'), source.sha256);
+}
+const reportPath = path.join(out, 'report.json');
+await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+console.log(JSON.stringify({ reportPath, passed: report.passed, checks: report.checks.length }));
+if (!report.passed) process.exitCode = 1;

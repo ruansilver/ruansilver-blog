@@ -213,6 +213,7 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
       }
       case 'room-stop': {
         const mount = mountKeys.get(context.mount);
+        if (!mount) return;
         for (const room of rooms) if (room?.mount === mount && room.live) {
           if (!requireValue(room.generationNumber === context.generation)) return;
           closeRoom(room, 'room');

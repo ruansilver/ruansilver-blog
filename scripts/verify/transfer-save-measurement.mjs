@@ -161,7 +161,9 @@ export function installTransferSaveMeasurement(scope = globalThis) {
     for (const owner of slots) if (owner) {
       const state = owner.adapter.snapshot(); pending += state.pending; valid &&= state.valid;
       for (const name of OPERATIONS) mergeOperation(operations[name], state.operations[name], state.summary.operations[name]);
-      owners.push({ identity: { ...owner.identity }, live: owner.live, pending: state.pending, valid: state.valid });
+      const unknownPending = Object.values(state.operations).filter(operation => operation.current?.settlementObservable === false).length;
+      owners.push({ identity: { ...owner.identity }, live: owner.live, pending: state.pending,
+        knownPending: state.pending - unknownPending, unknownPending, valid: state.valid });
     }
     function numericValid(value) {
       return typeof value === 'number' ? Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
