@@ -51,8 +51,8 @@ export async function buildTransferProductBootstrap(root) {
 export async function verifyTransferProductBootstrapBrowser({ base, signed, out }) {
   const root = path.join(out, 'product-bootstrap');
   const compiled = await buildTransferProductBootstrap(root);
-  const report = { step: 'S141', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [],
-    boundary: 'Complete original Astro bootstrap, signed Pages/DO/room-session, native RTC and controller/dispatch/FileSave with exact file ACK ledger. Two intercepted disk FileChoosers and one synthetic DOM drop reuse the exact first File. Fixed live observations, zero injected delay. Small forward samples. Complete product lifecycle, text ledger/nonzero ACK scheduler, Chrome tree/IPC and S118 calibration remain separate.' };
+  const report = { step: 'S147', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [], textSamples: [],
+    boundary: 'Complete original Astro bootstrap, signed Pages/DO/room-session, native RTC and controller/dispatch/FileSave. Real bidirectional UI text shares pending file offers. Two intercepted disk FileChoosers and one synthetic DOM drop reuse the exact first File. Fixed live observations, explicit bounded nonzero ACK delay and zero write delay. Small forward file samples. Complete product lifecycle, Chrome tree/IPC and S118 calibration remain separate.' };
   let display, displayExit, isolation, context, browserRoot;
   let displayLog = '', displayErrors = '', stage = 'display', pageErrors = 0;
   const pages = [], contexts = [];
@@ -98,6 +98,10 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       await page.waitForSelector('#transfer-app[data-controller-ready=true]');
       const observed = await inspect(page);
       assert.equal(observed.counts.mounts, 1); assert.equal(observed.cleanupAttached, true); assert.equal(observed.state.valid, true);
+      assert.ok(observed.configuration.ackDelayMs > 0 && observed.configuration.ackDelayMs <= 100);
+      assert.equal(observed.configuration.writeDelayMs, 0);
+      report.configuration ??= observed.configuration;
+      assert.deepEqual(observed.configuration, report.configuration);
       return page;
     }
     const a = await pageFor('s136-source'), b = await pageFor('s136-receiver');
@@ -131,7 +135,41 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     assert.equal(new Set(report.draft.sourceIds).size, 3);
     assert.equal(await a.locator('[data-pending-files] li').count(), 3);
     check('two-real-FileChoosers-accumulate-and-synthetic-drop-reuses-exact-File-with-three-sourceIds', report.draft.exact);
-    await a.getByRole('button', { name: '发送', exact: true }).click();
+    async function submitText(sender, receiver, text, sequence, attachments = false) {
+      const before = await Promise.all([sender, receiver].map(inspect));
+      await sender.getByLabel('输入消息', { exact: true }).fill(text);
+      await sender.getByRole('button', { name: '发送', exact: true }).click();
+      const messageId = `${before[0].memberId}:${sequence}`;
+      await receiver.locator(`[data-message-id="${messageId}"] .transfer-message-text`).waitFor();
+      await sender.waitForFunction(id => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)
+        ?.textContent.includes('已确认接收'), messageId);
+      assert.equal(await receiver.locator(`[data-message-id="${messageId}"] .transfer-message-text`).textContent(), text);
+      assert.equal(await sender.getByLabel('输入消息', { exact: true }).inputValue(), '');
+      const [sent, received] = await Promise.all([sender, receiver].map(inspect));
+      assert.equal(sent.counts.uiTextSubmits, before[0].counts.uiTextSubmits + 1);
+      assert.equal(sent.counts.textSequences, sequence);
+      assert.equal(sent.counts.textNativeSend, sequence);
+      assert.equal(received.counts.textNativeAck, before[1].counts.textNativeAck + 1);
+      const peer = sent.state.textAcks.current.find(item => item.identity.memberId === sent.memberId
+        && item.identity.peerId === received.memberId);
+      assert.ok(peer);
+      const ledger = peer.ledger;
+      assert.equal(ledger.lastSequence, sequence); assert.equal(ledger.pending, 0);
+      assert.equal(ledger.counts.nativeSucceeded, sequence); assert.equal(ledger.counts.acknowledged, sequence);
+      for (const distribution of [ledger.feedback, ledger.submitToAck]) {
+        assert.equal(distribution.count, sequence); assert.equal(distribution.unavailable, 0);
+      }
+      for (const key of ['observed', 'feedback', 'accepted']) assert.equal(sent.state.textAcks.counts[key], sequence);
+      assert.ok([sent, received].every(item => item.exact && item.state.valid));
+      report.textSamples.push({ messageId, sequence, attachments, sender: sent, receiver: received });
+      check(`real-UI-submit-sequence-${messageId}-native-text-exact-peer-feedback-business-acceptance`, true);
+    }
+    await submitText(a, b, 'S147 正向原文 <&>\n附件独立提交', 1, true);
+    await b.locator('[data-direction=receive][data-file-phase=offered]').waitFor();
+    const coexistTransferId = await b.locator('[data-direction=receive][data-file-phase=offered]').getAttribute('data-transfer-id');
+    await submitText(b, a, 'S147 反向原文 — 等待保存时仍可聊天', 1);
+    assert.equal(await b.locator(`[data-transfer-id="${coexistTransferId}"]`).getAttribute('data-file-phase'), 'offered');
+    check('bidirectional-real-UI-text-coexists-with-original-file-offer-and-mixed-submit', true);
     for (let i = 0; i < 3; i++) {
       stage = `save-${i}`;
       const row = b.locator('[data-direction=receive][data-file-phase=offered]');
@@ -176,6 +214,17 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     assert.equal(sent.state.counts.ackObserved, 7); assert.equal(sent.state.counts.ackAccepted, 7);
     assert.equal(sent.state.fileAcks.feedback.count, 7); assert.equal(sent.state.fileAcks.feedback.unavailable, 0);
     assert.equal(received.state.counts.ackCalls, 7); assert.equal(received.state.counts.ackNativeSucceeded, 7);
+    assert.equal(received.counts.ackScheduledBeforeActual, 7); assert.equal(received.counts.ackNativeSend, 7);
+    const scheduling = received.state.ackScheduling;
+    for (const key of ['scheduled', 'invoked', 'succeeded', 'elapsedCount']) assert.equal(scheduling[key], 7);
+    assert.ok(scheduling.elapsedSumMs >= 7 * report.configuration.ackDelayMs);
+    for (const key of ['threw', 'uncertainTimers', 'restorationFailures', 'invalidDirections']) assert.equal(scheduling[key], 0);
+    assert.ok(Object.values(scheduling.failures).flatMap(Object.values).every(value => value === 0));
+    assert.equal(scheduling.current.length, 0);
+    assert.equal(received.firstAck.scheduled, 1); assert.equal(received.firstAck.actualSucceeded, 0);
+    assert.equal(received.firstAck.nativeSucceeded, 0);
+    assert.ok(received.firstAck.nativeAtMs > received.firstAck.scheduledAtMs);
+    check('seven-nonzero-ACKs-scheduled-before-direct-original-RTC-send-and-actual-success', true);
     assert.equal(received.state.counts.savedCalls, 3); assert.equal(received.state.counts.savedNativeSucceeded, 3);
     check('actual-file-native-send-exact-feedback-business-acceptance-and-receiver-ACK-saved-are-separated', true);
     assert.equal(sent.counts.sourceReads, 7); assert.equal(sent.counts.nativeReads, 7);
@@ -219,6 +268,11 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       assert.equal(observed.counts.unhandled, 0); assert.equal(observed.exact, true);
       assert.equal(observed.mountAborted, true); assert.equal(observed.state.authority.retained.sources, 0);
       assert.equal(observed.state.counts.teardownCalls, 1);
+      assert.equal(observed.state.textAcks.current.length, 0);
+      assert.equal(observed.state.textAcks.counts.nativeSucceeded, 1);
+      assert.equal(observed.state.textAcks.feedback.count, 1);
+      assert.equal(observed.state.textAcks.submitToAck.count, 1);
+      assert.equal(observed.state.textAcks.submitToAck.unavailable, 0);
     }
 
     stage = 'dual-cleanup';

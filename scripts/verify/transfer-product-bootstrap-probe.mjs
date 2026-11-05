@@ -8,11 +8,15 @@ const directions = new Array(9).fill(null);
 const peers = new Array(5).fill(null);
 const blobSources = new WeakMap(), streamHandles = new WeakMap(), selectedFiles = new WeakSet();
 const originals = [];
+const ackDelayMs = 30;
 const counts = { selections: 0, trustedSelections: 0, draftSources: 0, sameFileSources: 0,
   sourceReads: 0, nativeReads: 0, nativeSlices: 0, picker: 0, createWritable: 0,
   nativeWrite: 0, nativeClose: 0, nativeGetFile: 0, nativeAbort: 0,
   writeContinuations: 0, finishContinuations: 0, originalPromises: 0,
-  originalCalls: 0, mounts: 0, cleanupCalls: 0, failures: 0, unhandled: 0 };
+  originalCalls: 0, mounts: 0, cleanupCalls: 0, failures: 0, unhandled: 0,
+  uiTextSubmits: 0, textSequences: 0, textNativeSend: 0, textNativeAck: 0,
+  ackScheduledBeforeActual: 0, ackNativeSend: 0 };
+let firstAck = null;
 let exact = true, activation = true, invocation = null, saveSignal = null;
 let selected = [], cleanup = null, mountSignal = null, memberId = null;
 let restored = false, firstFailure = null, socket = null, approvedCancellation = null, measurement = null;
@@ -72,6 +76,27 @@ replace(FileSystemWritableFileStream.prototype, 'close', stream => {
   counts.nativeClose++;
 });
 replace(FileSystemWritableFileStream.prototype, 'abort', () => { counts.nativeAbort++; });
+replace(RTCDataChannel.prototype, 'send', (channel, args) => {
+  if (typeof args[0] !== 'string' || args[0].length > 32768) return;
+  let frame;
+  try { frame = JSON.parse(args[0]); } catch { return; }
+  if (frame.type === 'text' || frame.type === 'text-ack') {
+    requireExact(peers.some(peer => peer?.channel === channel), 'native-text-channel');
+    if (frame.type === 'text') requireExact(invocation?.name === 'text-send'
+      && invocation.context.channel === channel && invocation.context.sequence === frame.sequence, 'native-text-sequence');
+    counts[frame.type === 'text' ? 'textNativeSend' : 'textNativeAck']++;
+  }
+  if (frame.type === 'file-ack') {
+    const owner = directions.find(direction => direction?.transfer.offer.transferId === frame.transferId);
+    requireExact(peers.some(peer => peer?.fileChannel === channel) && owner?.transfer.live
+      && owner.transfer.direction === 'receive' && owner.transfer.writtenBytes === frame.writtenBytes
+      && invocation === null, 'delayed-original-native-ACK');
+    counts.ackNativeSend++;
+    if (firstAck?.transferId === frame.transferId && firstAck.writtenBytes === frame.writtenBytes) {
+      firstAck.nativeAtMs = performance.now();
+    }
+  }
+});
 const socketDescriptor = Object.getOwnPropertyDescriptor(window, 'WebSocket');
 const socketWrapper = new Proxy(socketDescriptor.value, { construct(target, args) {
   const result = Reflect.construct(target, args, target);
@@ -96,7 +121,7 @@ function unhandled() { counts.unhandled++; }
 document.addEventListener('change', selection, true);
 window.addEventListener('unhandledrejection', unhandled);
 measurement = installTransferProductMeasurement(window, {
-  realmId: `bootstrap-${crypto.randomUUID()}`, onFailure() { counts.failures++; },
+  realmId: `bootstrap-${crypto.randomUUID()}`, ackDelayMs, onFailure() { counts.failures++; },
 });
 if (!exact) measurement.stop();
 
@@ -118,6 +143,7 @@ function observeEvent(name, context) {
   }
   if (name === 'draft-clear') sources.fill(null);
   if (name === 'room-joined') memberId = context.room.memberId;
+  if (name === 'text-sequence') counts.textSequences++;
   if (name === 'peer-created') {
     const slot = peers.indexOf(null);
     requireExact(slot >= 0 && context.peer.pc instanceof RTCPeerConnection, 'native-peer');
@@ -180,6 +206,7 @@ export function invoke(name, context, call) {
   invocation = current;
   try {
     if (name === 'mount-draft') mountSignal = context.signal;
+    if (name === 'ui-text-submit') counts.uiTextSubmits++;
     if (name === 'source-read') { requireExact(context.file instanceof File && selectedFiles.has(context.file), 'source-file'); counts.sourceReads++; }
     if (name === 'save-open') saveSignal = context.signal;
   } catch { requireExact(false, 'invoke-observer'); }
@@ -191,6 +218,19 @@ export function invoke(name, context, call) {
       catch (error) { threw = true; originalThrow = error; throw error; }
     });
     requireExact(called === 1 && result === original, 'original-result');
+    if (name === 'file-send' && typeof context.data === 'string' && context.data.length <= 2048) {
+      const frame = JSON.parse(context.data);
+      if (frame.type === 'file-ack') {
+        const state = measurement.snapshot().ackScheduling;
+        requireExact(state.scheduled === state.succeeded + 1
+          && state.current.filter(item => item.state.scheduler.pending).length === 1,
+        'ACK-scheduled-before-original-native');
+        counts.ackScheduledBeforeActual++;
+        firstAck ??= { transferId: frame.transferId, writtenBytes: frame.writtenBytes,
+          scheduledAtMs: performance.now(), scheduled: state.scheduled, actualSucceeded: state.succeeded,
+          nativeSucceeded: counts.ackNativeSend, nativeAtMs: null };
+      }
+    }
     if (['source-read', 'save-open', 'save-write', 'save-close'].includes(name)) {
       requireExact(result instanceof Promise, 'original-public-promise'); counts.originalPromises++;
     }
@@ -230,7 +270,8 @@ function restore() {
 window.__transferProductBootstrap = {
   snapshot() {
     const state = measurement.snapshot();
-    return { state, counts: { ...counts }, memberId, exact, activation, firstFailure, restored,
+    return { state, counts: { ...counts }, configuration: { ackDelayMs, writeDelayMs: 0 },
+      firstAck: firstAck && { ...firstAck }, memberId, exact, activation, firstFailure, restored,
       selectedCount: selected.length, sourceIds: sources.filter(Boolean).map(source => source.sourceId),
       draftFirstAndLastSameFile: !!sources[0] && sources[0].file === sources.filter(Boolean).at(-1)?.file,
       mountAborted: mountSignal?.aborted ?? null, cleanupAttached: typeof cleanup === 'function',
