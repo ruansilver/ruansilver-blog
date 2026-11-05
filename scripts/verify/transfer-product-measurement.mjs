@@ -5,6 +5,7 @@ import { installTransferFileSaveDelay } from './transfer-file-save-delay.mjs';
 import { createFileAckLedger } from './transfer-ack-ledger.mjs';
 import { transferMeasurementFrame } from './transfer-measurement-summary.mjs';
 import { createTransferProductTextMeasurement } from './transfer-product-text-measurement.mjs';
+import { createTransferProductAckMeasurement } from './transfer-product-ack-measurement.mjs';
 
 const KEY = Symbol.for('ruansilver.verify.product-measurement');
 const ID_KEYS = ['realmId', 'memberId', 'peerId', 'transferId', 'sourceId', 'sinkId'];
@@ -13,17 +14,18 @@ const sameIdentity = (entry, owner) => ID_KEYS.every(key => entry.identity[key] 
 // Installed only in explicit instrumented verification builds. All identities
 // originate in the authority bridge. The lower modules retain their own timing
 // and native/public semantics, while one reservation covers either direction.
-export function installTransferProductMeasurement(scope = globalThis, { realmId, delayMs = 0,
+export function installTransferProductMeasurement(scope = globalThis, { realmId, delayMs = 0, ackDelayMs = 0,
   now, setTimer, clearTimer, onFailure = () => {} } = {}) {
   if (scope[KEY]) throw new Error('Product measurement already installed');
   if (typeof onFailure !== 'function') throw new TypeError('Expected failure observer');
+  if (!Number.isSafeInteger(ackDelayMs) || ackDelayMs < 0 || ackDelayMs > 2147483647) throw new TypeError('Expected bounded ACK delay');
   const then = scope.Promise.prototype.then;
   const slots = new Array(9).fill(null), tokens = new WeakMap(), signals = new WeakMap();
   // S122, S130, S127 and S125 each register one pagehide listener. The outer
   // listener owns shutdown so those layers cannot reap evidence prematurely.
   const deferredListeners = new Array(4).fill(null);
   const failures = Object.fromEntries(['installation', 'observer', 'binding', 'lower', 'restore',
-    'teardown', 'continuation', 'unsupported', 'numeric'].map(key => [key, 0]));
+    'teardown', 'continuation', 'unsupported', 'numeric', 'ack'].map(key => [key, 0]));
   const counts = { reserved: 0, released: 0, sourceRegistered: 0, sinkRegistered: 0,
     bound: 0, writeContinuations: 0, finishContinuations: 0, teardownRequests: 0, teardownCalls: 0,
     ackObserved: 0, ackAccepted: 0, unmatchedAcks: 0, staleAcks: 0, ackCalls: 0, ackNativeSucceeded: 0, ackNativeFailed: 0,
@@ -34,6 +36,15 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     nonAck: Object.fromEntries(['timeout', 'cancelled', 'error', 'peer-invalid', 'terminal', 'invalidated'].map(key => [key, 0])),
     feedback: { count: 0, unavailable: 0, sumMs: 0, minMs: null, maxMs: null, histogram: new Array(13).fill(0) } };
   const clock = now ?? (() => scope.performance.now());
+  const schedule = setTimer ?? ((callback, ms) => Reflect.apply(scope.setTimeout, scope, [callback, ms]));
+  const cancelTimer = clearTimer ?? (handle => Reflect.apply(scope.clearTimeout, scope, [handle]));
+  const ackTotals = { closedDirections: 0, invalidDirections: 0, uncertainTimers: 0, restorationFailures: 0,
+    scheduled: 0, invoked: 0, succeeded: 0, threw: 0,
+    calls: 0, rejected: 0, nativeInvoked: 0, nativeSucceeded: 0, nativeThrew: 0,
+    invalidated: 0, elapsedCount: 0, elapsedSumMs: 0, elapsedMaxMs: 0, overshootSumMs: 0, overshootMaxMs: 0 };
+  const ackFailures = { scheduler: Object.fromEntries(['collision', 'frame', 'authority', 'clock', 'timer',
+    'early', 'native', 'cleanup', 'closed'].map(key => [key, 0])),
+    method: { installation: 0, restore: 0, collision: 0, observer: 0 } };
   let source = null, save = null, authority = null, core = null, text = null;
   let installing = true, stopping = false, restored = false, draining = false, failed = false;
   let teardown = null, teardownRequested = false, teardownCalled = false, teardownPending = false;
@@ -63,14 +74,18 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     requestTeardown();
   }
   function invalidate(owner, reason = 'invalidated') {
-    owner.ackReleaseReason ??= reason;
-    if (owner.fileAck && !owner.sending) owner.fileAck.release(owner.ackReleaseReason);
-    core.invalidate(owner.token);
-    if (owner.lowerToken) {
-      if (owner.authority.identity.sourceId !== null) source.invalidateSource(owner.lowerToken);
-      else save.invalidateSink(owner.lowerToken);
-    }
     owner.invalidated = true;
+    owner.ackReleaseReason ??= reason;
+    owner.invalidating++;
+    try {
+      if (owner.ack && !owner.ackInvalidated) { owner.ackInvalidated = true; owner.ack.invalidate(); }
+      if (owner.fileAck && !owner.sending) owner.fileAck.release(owner.ackReleaseReason);
+      core.invalidate(owner.token);
+      if (owner.lowerToken) {
+        if (owner.authority.identity.sourceId !== null) source.invalidateSource(owner.lowerToken);
+        else save.invalidateSink(owner.lowerToken);
+      }
+    } finally { owner.invalidating--; }
   }
   function markUnknown(owner) {
     if (owner.unknown) return;
@@ -157,7 +172,8 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
       && (!states.saves || (states.saves.failures.restore === 0 && states.saves.failures.lowerStop === 0
         && states.saves.restoration.delayLayerRemoved && states.saves.public.failures.restore === 0
         && states.saves.public.failures.nativeStop === 0 && states.saves.public.native.failures.restore === 0));
-    if (restored && !failures.teardown && states.sources?.complete && states.saves?.complete && scope[KEY] === api) delete scope[KEY];
+    if (restored && !failures.teardown && core?.snapshot().complete
+      && states.sources?.complete && states.saves?.complete && scope[KEY] === api) delete scope[KEY];
   }
   function drain() {
     if (draining || installing) return;
@@ -165,11 +181,27 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     try {
       const states = lowerStates();
       for (const owner of slots) if (owner) {
-        if (owner.sending) continue;
+        if (owner.sending || owner.invalidating) continue;
+        const ack = owner.ack?.snapshot();
+        if (ack && !ack.valid) { markUnknown(owner); if (!failures.ack) fail('ack'); }
+        if (ack && (ack.busy || ack.scheduler.pending)) continue;
         const binding = owner.authority.binding;
         const ledger = owner.fileAck?.snapshot();
         if (ledger && (!ledger.closed || ledger.pending || ledger.capacity.retainedChannelReferences)) continue;
         if (!core.release(owner.token, binding, () => releaseLower(owner, states))) continue;
+        if (ack) {
+          ackTotals.closedDirections++;
+          if (!ack.valid) ackTotals.invalidDirections++;
+          if (ack.scheduler.timerUncertain) ackTotals.uncertainTimers++;
+          ackTotals.restorationFailures += ack.failures.restore;
+          for (const key of Object.keys(ackFailures.scheduler)) ackFailures.scheduler[key] += ack.scheduler.failures[key];
+          for (const key of Object.keys(ackFailures.method)) ackFailures.method[key] += ack.failures[key];
+          const sample = ack.scheduler.counts;
+          for (const key of Object.keys(sample).filter(key => !['elapsedMaxMs', 'overshootMaxMs'].includes(key))) ackTotals[key] += sample[key];
+          for (const key of ['elapsedMaxMs', 'overshootMaxMs']) ackTotals[key] = Math.max(ackTotals[key], sample[key]);
+          for (const key of ['invoked', 'succeeded', 'threw']) ackTotals[key] += ack.actual[key];
+          owner.ack = null;
+        }
         if (ledger) {
           fileAckTotals.closedDirections++;
           if (!ledger.valid) fileAckTotals.invalidDirections++;
@@ -201,9 +233,9 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     const slot = slots.indexOf(null);
     const owner = { slot, token, authority: envelope, lowerToken: null, signal: envelope.signal,
       sink: null, stream: null, handle: null, saveKey: null, abortMethod: null,
-      watched: new WeakMap(), watching: {}, unknown: false, invalidated: false, lowerReleased: false,
+      watched: new WeakMap(), watching: {}, unknown: false, invalidated: false, invalidating: 0, lowerReleased: false,
       writeContinuations: 0, finishContinuations: 0, fileAck: null, sending: false,
-      ackReleaseReason: null, observedAckBytes: null };
+      ackReleaseReason: null, observedAckBytes: null, ack: null, ackInvalidated: false };
     slots[slot] = owner; tokens.set(envelope.token, owner); signals.set(envelope.signal, owner); counts.reserved++;
     if (envelope.identity.sourceId !== null) {
       owner.fileAck = createFileAckLedger(envelope.identity, envelope.binding.channel,
@@ -214,6 +246,16 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
       finally { if (!source.releaseAuthorization(grant)) fail('lower'); }
       counts.sourceRegistered++;
     } else {
+      owner.ack = createTransferProductAckMeasurement(envelope, { delayMs: ackDelayMs, now: clock,
+        setTimer: schedule, clearTimer: cancelTimer, onChange() {
+          const state = owner.ack?.snapshot();
+          if (state && !state.valid) {
+            markUnknown(owner);
+            if (state.failures.restore && !failures.restore) fail('restore');
+            if (!failures.ack) fail('ack');
+          }
+          drain();
+        } });
       owner.lowerToken = save.registerSink(envelope.identity); counts.sinkRegistered++;
     }
     if (!owner.lowerToken) { markUnknown(owner); fail('lower'); }
@@ -329,11 +371,10 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
       if (chunk) {
         try { nativeSendAtMs = clock(); } catch { fail('observer'); }
       }
-      try { const result = call(); succeeded = true; return result; }
+      try { const result = ack ? owner.ack.invoke(context.data, call) : call(); succeeded = true; return result; }
       finally {
         if (chunk && !owner.fileAck.recordSend(envelope.identity, context.channel, context.data,
           { outcome: succeeded ? 'native-send' : 'native-error', nativeSendAtMs })) fail('continuation');
-        if (ack) counts[succeeded ? 'ackNativeSucceeded' : 'ackNativeFailed']++;
         if (saved) counts[succeeded ? 'savedNativeSucceeded' : 'savedNativeFailed']++;
       }
     } finally {
@@ -360,11 +401,26 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     const states = lowerStates(), directions = core?.snapshot(), graph = authority?.snapshot(), textAcks = text?.snapshot();
     const currentAcks = slots.filter(owner => owner?.fileAck).map(owner => ({
       generation: owner.authority.identity.generation, ledger: owner.fileAck.snapshot() }));
+    const ackScheduling = { ...ackTotals, failures: structuredClone(ackFailures), current: slots.filter(owner => owner?.ack).map(owner => ({
+      generation: owner.authority.identity.generation, state: owner.ack.snapshot() })) };
+    for (const entry of ackScheduling.current) {
+      const sample = entry.state.scheduler.counts;
+      for (const key of Object.keys(sample).filter(key => !['elapsedMaxMs', 'overshootMaxMs'].includes(key))) ackScheduling[key] += sample[key];
+      for (const key of ['elapsedMaxMs', 'overshootMaxMs']) ackScheduling[key] = Math.max(ackScheduling[key], sample[key]);
+      for (const key of ['invoked', 'succeeded', 'threw']) ackScheduling[key] += entry.state.actual[key];
+      for (const key of Object.keys(ackFailures.scheduler)) ackScheduling.failures.scheduler[key] += entry.state.scheduler.failures[key];
+      for (const key of Object.keys(ackFailures.method)) ackScheduling.failures.method[key] += entry.state.failures[key];
+    }
+    counts.ackNativeSucceeded = ackScheduling.succeeded;
+    counts.ackNativeFailed = ackScheduling.threw;
     const numericRangeValid = [...Object.values(counts), fileAckTotals.closedDirections, fileAckTotals.invalidDirections,
       ...Object.values(fileAckTotals.counts), ...Object.values(fileAckTotals.nonAck),
       ...fileAckTotals.feedback.histogram, fileAckTotals.feedback.count, fileAckTotals.feedback.unavailable]
       .every(value => Number.isSafeInteger(value) && value >= 0)
-      && Number.isFinite(fileAckTotals.feedback.sumMs) && fileAckTotals.feedback.sumMs <= Number.MAX_SAFE_INTEGER;
+      && Number.isFinite(fileAckTotals.feedback.sumMs) && fileAckTotals.feedback.sumMs <= Number.MAX_SAFE_INTEGER
+      && Object.entries(ackScheduling).filter(([key]) => !['current', 'failures'].includes(key))
+        .every(([, value]) => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER)
+      && Object.values(ackScheduling.failures).flatMap(Object.values).every(value => Number.isSafeInteger(value) && value >= 0);
     if (!numericRangeValid && !failures.numeric) fail('numeric');
     const valid = Boolean(numericRangeValid && !failed && Object.values(failures).every(value => value === 0)
       && !fileAckTotals.invalidDirections && currentAcks.every(entry => entry.ledger.valid)
@@ -380,8 +436,8 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
         fileLedgers: 9, filePendingPerDirection: 1, retainedHistoricalAckRecords: 0 },
       fileAcks: { ...fileAckTotals, counts: { ...fileAckTotals.counts }, nonAck: { ...fileAckTotals.nonAck },
         feedback: { ...fileAckTotals.feedback, histogram: [...fileAckTotals.feedback.histogram] }, current: currentAcks },
-      textAcks, directions, authority: graph, source: states.sources, save: states.saves,
-      limitations: 'Verification-build installation. Promise reactions mark handled and sample settlement. Text feedback is sampled in the original parsed pending-recipient branch before business acceptance. Submit is a single-use synchronous UI scope. Nonzero ACK scheduler, real-product text certification, complete product lifecycle, Chrome tree, total memory and large-file certification remain separate.' };
+      ackScheduling, textAcks, directions, authority: graph, source: states.sources, save: states.saves,
+      limitations: 'Verification-build installation. Promise reactions mark handled and sample settlement. Text feedback uses parsed pending-recipient scope. Nonzero ACKs use an independent original channel method. Real-product text/RTC certification, complete product lifecycle, Chrome tree, total memory and large-file certification remain separate.' };
   }
   const api = { event: (name, context) => authority.event(name, context),
     invoke: (name, context, call) => authority.invoke(name, context, call), setTeardown, stop, snapshot };
@@ -408,9 +464,7 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     if (stopping) throw new Error('Product measurement stopped during installation');
     source = installTransferSourceMeasurement(lowerScope);
     if (stopping) throw new Error('Product measurement stopped during installation');
-    save = installTransferFileSaveDelay(lowerScope, { delayMs, now,
-      setTimer: setTimer ?? ((callback, ms) => Reflect.apply(scope.setTimeout, scope, [callback, ms])),
-      clearTimer: clearTimer ?? (handle => Reflect.apply(scope.clearTimeout, scope, [handle])) });
+    save = installTransferFileSaveDelay(lowerScope, { delayMs, now, setTimer: schedule, clearTimer: cancelTimer });
     if (stopping) throw new Error('Product measurement stopped during installation');
     installing = false;
     return api;

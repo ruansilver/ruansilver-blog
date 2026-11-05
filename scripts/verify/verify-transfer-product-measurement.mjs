@@ -10,8 +10,8 @@ import { createTransferProductProbePlugin } from './transfer-product-probe.mjs';
 
 const out = path.resolve('output/transfer-product-measurement', `run-${process.pid}-${randomUUID()}`);
 await mkdir(out, { recursive: true });
-const report = { step: 'S144', passed: true, checks: [], sources: [],
-  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave and file/text ACK ledgers. Deterministic PC/channel/picker/stream boundaries. No actual room, browser GTK, full product lifecycle, nonzero ACK scheduling or memory certification.' };
+const report = { step: 'S146', passed: true, checks: [], sources: [],
+  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave, file/text ACK ledgers and nonzero ACK method boundary. Deterministic PC/channel/picker/stream boundaries. Actual RTC/UI/room certification belongs to S147.' };
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -86,9 +86,9 @@ function fixture(options = {}) {
     for (const symbol of ['product-measurement', 'source-measurement', 'file-save-delay', 'save-measurement']) assert.equal(scope[Symbol.for(`ruansilver.verify.${symbol}`)], undefined);
   }
   try {
-    f.api = installTransferProductMeasurement(scope, { realmId: 'fixture', delayMs: options.delayMs ?? 0,
+    f.api = installTransferProductMeasurement(scope, { realmId: 'fixture', delayMs: options.delayMs ?? 0, ackDelayMs: options.ackDelayMs ?? 0,
       now: options.now ? () => options.now(f) : undefined,
-      setTimer(callback, ms) { const token = ++f.nextTimer; timers.set(token, { callback, ms }); return token; },
+      setTimer(callback, ms) { const token = ++f.nextTimer; timers.set(token, { callback, ms }); options.setTimer?.(f); return token; },
       clearTimer(token) { if (options.clearThrows) throw Error('clear fixture'); timers.delete(token); } });
   } catch (error) { if (!options.restoreFailure) restored(); throw error; }
   globalThis.window = scope; globalThis.RTCPeerConnection = PC;
@@ -125,7 +125,9 @@ function fixture(options = {}) {
     { changed(snapshot) { if (snapshot.submitted) draft.remove(snapshot.sourceId); }, cleanupError() {} }));
   const teardown = async () => { f.rootCalls++; f.api.event('room-stop', { mount, generation: 1 });
     await Promise.allSettled([dispatch.dispose(), rtc.dispose()]); lifetime.abort(); };
-  if (!options.lateRoot) f.api.setTeardown(teardown);
+  // Nonzero fault scenarios use the same owned microtask as the real Astro
+  // consumer, so cleanup starts after the current product stack finishes.
+  if (!options.lateRoot) f.api.setTeardown(options.deferRoot ? () => Promise.resolve().then(teardown) : teardown);
   Object.assign(f, { scope, events, timers, rtc, dispatch, draft, lifetime, teardown, originals, context,
     submit(text = 'hello') { return f.api.invoke('ui-text-submit', { mount, generation: 1 }, () => rtc.sendText(text)); },
     textAck(sequence, peerId = 'b', channel = f.textChannels.get(peerId)) {
@@ -1032,6 +1034,118 @@ await check('text-remains-authoritative-when-only-the-file-channel-closes-or-err
       assert.equal(state.textAcks.nonAck['peer-invalid'], 0, mode);
     } finally { await f.dispose(); }
   }
+});
+
+await check('nonzero-ACK-counts-scheduling-separately-and-folds-after-actual-native-return', async () => {
+  const f = fixture({ ackDelayMs: 5 });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); const channel = f.channels.get('b');
+    f.write(id); await flush(); let state = f.api.snapshot();
+    assert.equal(state.counts.ackCalls, 1); assert.equal(state.ackScheduling.scheduled, 1);
+    assert.equal(state.counts.ackNativeSucceeded, 0); assert.equal(Object.hasOwn(channel, 'send'), false);
+    f.fire(); state = f.api.snapshot(); assert.equal(state.counts.ackNativeSucceeded, 1);
+    assert.equal(state.ackScheduling.invoked, 1); assert.equal(state.ackScheduling.current[0].state.scheduler.counts.nativeSucceeded, 1);
+    f.finish(id); await flush(); state = await f.stop();
+    assert.equal(state.complete, true); assert.equal(state.ackScheduling.closedDirections, 1);
+    assert.equal(state.ackScheduling.succeeded, 1); assert.equal(f.aborts, 0); f.restored(); report.nonzeroAck = state;
+  } finally { await f.dispose(); }
+});
+await check('write-and-ACK-delay-use-independent-slots-while-text-remains-confirmable', async () => {
+  const f = fixture({ delayMs: 2, ackDelayMs: 5 });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); f.write(id); await flush();
+    assert.equal(f.api.snapshot().counts.ackCalls, 0); f.fire(); await flush();
+    assert.equal(f.api.snapshot().ackScheduling.scheduled, 1); assert.equal(f.api.snapshot().counts.ackNativeSucceeded, 0);
+    f.submit('text during delayed ACK'); f.textAck(1);
+    assert.equal(f.api.snapshot().textAcks.counts.accepted, 1); f.fire(); f.finish(id); await flush();
+    const state = await f.stop(); assert.equal(state.complete, true); assert.equal(state.counts.ackNativeSucceeded, 1);
+  } finally { await f.dispose(); }
+});
+await check('file-channel-invalidation-cancels-ACK-timer-and-keeps-text-owner', async () => {
+  const f = fixture({ ackDelayMs: 5 });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); f.write(id); await flush();
+    const timer = [...f.timers.values()][0]; f.channels.get('b').close(); await flush();
+    f.timeMs += 20; timer.callback(); f.submit('healthy text'); f.textAck(1);
+    const state = await f.stop(); assert.equal(state.complete, true); assert.equal(state.counts.ackNativeSucceeded, 0);
+    assert.equal(state.ackScheduling.invalidated, 1); assert.equal(state.textAcks.counts.accepted, 1);
+  } finally { await f.dispose(); }
+});
+await check('ACK-unknown-timer-install-or-clear-keeps-unified-budget-and-reinstallation-guard', async () => {
+  for (const mode of ['install', 'clear']) {
+    const f = fixture({ ackDelayMs: 5, deferRoot: true, clearThrows: mode === 'clear',
+      setTimer() { if (mode === 'install') throw Error('timer installed then threw'); } });
+    try {
+      await f.members(); const id = f.offer(); await f.accept(id); f.write(id); await flush();
+      const timer = [...f.timers.values()][0]; const state = await f.stop();
+      assert.equal(state.valid, false, mode); assert.equal(state.directions.counters.tombstones, 1, mode);
+      assert.equal(state.ackScheduling.uncertainTimers, 1, mode); assert.equal(state.source.complete, true, mode);
+      assert.equal(state.save.complete, true, mode); assert.equal(f.scope[installKey], f.api, mode);
+      assert.throws(() => installTransferProductMeasurement(f.scope, { realmId: 'new' }), /already installed/);
+      f.timeMs += 20; timer.callback(); assert.equal(f.api.snapshot().counts.ackNativeSucceeded, 0);
+      report[`unknownAck${mode}`] = state;
+    } finally { await f.dispose(); }
+  }
+});
+await check('ACK-late-native-throw-triggers-owned-root-immediately-and-retains-failure', async () => {
+  const f = fixture({ ackDelayMs: 5, deferRoot: true });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); const channel = f.channels.get('b'), original = channel.send;
+    channel.send = function (wire) { if (JSON.parse(wire).type === 'file-ack') throw Error('private native failure'); return Reflect.apply(original, this, [wire]); };
+    f.write(id); await flush(); f.fire(); assert.equal(f.api.snapshot().counts.teardownCalls, 1); await flush(); assert.equal(f.rootCalls, 1);
+    const state = f.api.snapshot(); assert.equal(state.counts.ackNativeFailed, 1); assert.equal(state.counts.ackNativeSucceeded, 0);
+    assert.equal(state.ackScheduling.failures.scheduler.native, 1); assert.equal(state.directions.counters.tombstones, 1);
+    assert.equal(f.scope[installKey], f.api); assert.equal(state.valid, false);
+  } finally { await f.dispose(); }
+});
+await check('ACK-restore-failure-cannot-report-restored-or-drop-unified-guard', async () => {
+  const f = fixture({ ackDelayMs: 5, deferRoot: true, setTimer(f) {
+    const channel = f.channels.get('b'); Object.defineProperty(channel, 'send', { value: channel.send, configurable: false });
+  } });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); f.write(id); await flush();
+    const state = await f.stop(); assert.equal(state.restored, false); assert.equal(state.complete, false);
+    assert.ok(state.failures.restore); assert.equal(state.ackScheduling.restorationFailures, 1);
+    assert.equal(state.ackScheduling.failures.method.restore, 1); assert.equal(state.directions.counters.tombstones, 1);
+    assert.equal(f.scope[installKey], f.api); assert.equal(state.counts.ackNativeSucceeded, 0); report.ackRestoreFailure = state;
+  } finally { await f.dispose(); }
+});
+await check('ACK-early-fire-and-clock-reentry-suppress-native-send-with-owned-teardown', async () => {
+  for (const mode of ['early', 'clock']) {
+    let armed = false;
+    const f = fixture({ ackDelayMs: 25, deferRoot: true, now(f) {
+      if (armed && mode === 'clock') { f.transfers.get('b:receive').transfer.writtenBytes = 2; armed = false; }
+      return ++f.timeMs;
+    } });
+    try {
+      await f.members(); const id = f.offer(); await f.accept(id); f.write(id); await flush();
+      const [token, timer] = [...f.timers][0]; f.timers.delete(token);
+      if (mode === 'clock') { armed = true; f.timeMs += 30; }
+      timer.callback(); assert.equal(f.api.snapshot().counts.teardownCalls, 1); await flush(); assert.equal(f.rootCalls, 1); const state = f.api.snapshot();
+      assert.equal(state.counts.ackNativeSucceeded, 0); assert.equal(state.ackScheduling.invoked, 0);
+      assert.equal(state.ackScheduling.failures.scheduler[mode === 'early' ? 'early' : 'native'], 1);
+    } finally { await f.dispose(); }
+  }
+});
+await check('ACK-delay-rejects-invalid-options-before-acquiring-native-layers', () => {
+  for (const ackDelayMs of [-1, NaN, Infinity, 0.5, 2147483648]) assert.throws(() => fixture({ ackDelayMs }), TypeError);
+});
+await check('ACK-native-reentrant-close-holds-direction-until-the-original-method-returns', async () => {
+  const f = fixture({ ackDelayMs: 5 });
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); const channel = f.channels.get('b'), original = channel.send;
+    channel.send = function (wire) {
+      if (JSON.parse(wire).type === 'file-ack') {
+        channel.close(); const state = f.api.snapshot();
+        assert.equal(state.retainedDirections, 1); assert.equal(state.counts.ackNativeSucceeded, 0);
+        return;
+      }
+      return Reflect.apply(original, this, [wire]);
+    };
+    f.write(id); await flush(); f.fire(); await flush(); const state = await f.stop();
+    assert.equal(state.complete, true); assert.equal(state.ackScheduling.succeeded, 1);
+    assert.equal(state.ackScheduling.closedDirections, 1); assert.equal(state.retainedDirections, 0);
+  } finally { await f.dispose(); }
 });
 
 for (const source of report.sources) {
