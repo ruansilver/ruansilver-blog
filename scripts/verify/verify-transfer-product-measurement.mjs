@@ -10,8 +10,8 @@ import { createTransferProductProbePlugin } from './transfer-product-probe.mjs';
 
 const out = path.resolve('output/transfer-product-measurement', `run-${process.pid}-${randomUUID()}`);
 await mkdir(out, { recursive: true });
-const report = { step: 'S141', passed: true, checks: [], sources: [],
-  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave and file ACK ledger. Deterministic PC/channel/picker/stream boundaries. No actual room, browser GTK, full product lifecycle, text ledger, nonzero ACK scheduling or memory certification.' };
+const report = { step: 'S144', passed: true, checks: [], sources: [],
+  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave and file/text ACK ledgers. Deterministic PC/channel/picker/stream boundaries. No actual room, browser GTK, full product lifecycle, nonzero ACK scheduling or memory certification.' };
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -51,7 +51,7 @@ function fixture(options = {}) {
   const previousWindow = globalThis.window, previousPC = globalThis.RTCPeerConnection;
   const events = new EventTarget(), document = new EventTarget(), timers = new Map();
   const f = { timeMs: 0, nextTimer: 0, nativeWrites: 0, aborts: 0, sizeBytes: 1, rootCalls: 0,
-    channels: new Map(), transfers: new Map(), last: {}, streams: new WeakMap(), api: null };
+    channels: new Map(), textChannels: new Map(), peers: new Map(), transfers: new Map(), last: {}, streams: new WeakMap(), api: null };
   class Stream {
     write(bytes) { f.nativeWrites++; f.last.nativeBytes = bytes; f.last.nativeReceiver = this;
       return f.last.nativePromise = options.write?.(bytes) ?? Promise.resolve(); }
@@ -87,6 +87,7 @@ function fixture(options = {}) {
   }
   try {
     f.api = installTransferProductMeasurement(scope, { realmId: 'fixture', delayMs: options.delayMs ?? 0,
+      now: options.now ? () => options.now(f) : undefined,
       setTimer(callback, ms) { const token = ++f.nextTimer; timers.set(token, { callback, ms }); return token; },
       clearTimer(token) { if (options.clearThrows) throw Error('clear fixture'); timers.delete(token); } });
   } catch (error) { if (!options.restoreFailure) restored(); throw error; }
@@ -94,8 +95,10 @@ function fixture(options = {}) {
   globalThis[key] = {
     event(name, context) {
       f.api.event(name, context);
+      if (name === 'rtc-created') f.rtcKey = context.rtc;
       if (!f.last.failureEvent && !f.api.snapshot().authority.valid) f.last.failureEvent = name;
       if (name === 'channel-bound' && context.kind === 'file') f.channels.set(context.peer.id, context.channel);
+      if (name === 'channel-bound' && context.kind === 'text') { f.textChannels.set(context.peer.id, context.channel); f.peers.set(context.peer.id, context.peer); }
       if (name === 'transfer-created') f.transfers.set(`${context.memberId}:${context.transfer.direction}`, context);
       if (name === 'save-owned') f.last.sink = context.sink;
       if (name === 'save-cleanup') f.last.saveCleanup = context.promise;
@@ -117,13 +120,17 @@ function fixture(options = {}) {
   f.api.event('room-joined', context);
   let dispatch;
   const rtc = f.api.invoke('room-rtc', context, () => product.createRtcSession('a', () => true,
-    { states() {}, text() {}, sent() {}, file(event) { dispatch?.transfer(event); }, fileCleanupError() {} }));
+    { states() {}, text() {}, sent(message) { f.last.textStatus = message; }, file(event) { dispatch?.transfer(event); }, fileCleanupError() {} }));
   dispatch = f.api.invoke('room-dispatch', context, () => product.createFileDispatch(rtc.files,
     { changed(snapshot) { if (snapshot.submitted) draft.remove(snapshot.sourceId); }, cleanupError() {} }));
   const teardown = async () => { f.rootCalls++; f.api.event('room-stop', { mount, generation: 1 });
     await Promise.allSettled([dispatch.dispose(), rtc.dispose()]); lifetime.abort(); };
   if (!options.lateRoot) f.api.setTeardown(teardown);
-  Object.assign(f, { scope, events, timers, rtc, dispatch, draft, lifetime, teardown, originals,
+  Object.assign(f, { scope, events, timers, rtc, dispatch, draft, lifetime, teardown, originals, context,
+    submit(text = 'hello') { return f.api.invoke('ui-text-submit', { mount, generation: 1 }, () => rtc.sendText(text)); },
+    textAck(sequence, peerId = 'b', channel = f.textChannels.get(peerId)) {
+      channel.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'text-ack', sequence }) }));
+    },
     async members(ids = ['b']) { rtc.members([{ memberId: 'a' }, ...ids.map(memberId => ({ memberId }))]); await flush(); },
     send(file = new File(['x'], 'same.bin'), ids = ['b']) {
       draft.add([file]); const selected = draft.entries().at(-1); dispatch.submit([selected], ids); return selected;
@@ -556,7 +563,7 @@ await check('file-ledger-three-chunks-pairs-before-original-ACK-acceptance-and-f
     }
     assert.equal(t.state, 'waiting-saved');
     channel.receive({ type: 'file-saved', transferId: t.offer.transferId, sizeBytes: 32719, sha256: t.digest }); await flush();
-    const state = await f.stop(); report.fileAckNormal = state.fileAcks;
+    const state = await f.stop(); report.fileAckNormal = structuredClone(state.fileAcks);
     assert.equal(state.complete, true); assert.equal(state.fileAcks.closedDirections, 1);
     assert.equal(state.fileAcks.counts.nativeSucceeded, 3); assert.equal(state.fileAcks.counts.acknowledged, 3);
     assert.equal(state.fileAcks.counts.acknowledgedPayloadBytes, 32719);
@@ -761,6 +768,270 @@ await check('file-retired-ledgers-fold-into-fixed-counters-without-historical-re
     assert.equal(state.fileAcks.current.length, 0); assert.equal(state.fileAcks.feedback.histogram.length, 13);
     assert.equal(state.retainedDirections, 0); assert.equal(state.authority.retained.transfers, 0);
   } finally { await f.dispose(); }
+});
+
+await check('text-submit-scope-pairs-two-peers-and-never-leaks-to-direct-next-call', async () => {
+  const f = fixture();
+  try {
+    await f.members(['b', 'c']); assert.ok(f.submit().message);
+    for (const peer of ['b', 'c']) f.textAck(1, peer);
+    assert.ok(f.rtc.sendText('direct').message);
+    for (const peer of ['c', 'b']) f.textAck(2, peer);
+    const mid = f.api.snapshot().textAcks;
+    assert.equal(mid.counts.feedback, 4); assert.equal(mid.counts.accepted, 4);
+    for (const owner of mid.current) {
+      assert.equal(owner.ledger.counts.nativeSucceeded, 2); assert.equal(owner.ledger.pending, 0);
+      assert.equal(owner.ledger.feedback.count, 2); assert.equal(owner.ledger.submitToAck.count, 1);
+      assert.equal(owner.ledger.submitToAck.unavailable, 1);
+    }
+    const final = await f.stop(); report.textNormal = structuredClone(final.textAcks);
+    assert.equal(final.complete, true); assert.equal(final.textAcks.feedback.count, 4);
+    assert.equal(final.textAcks.submitToAck.count, 2); assert.equal(final.textAcks.submitToAck.unavailable, 2);
+    final.textAcks.feedback.histogram[0] = -1;
+    assert.ok(f.api.snapshot().textAcks.feedback.histogram[0] >= 0); f.restored();
+  } finally { await f.dispose(); }
+});
+await check('text-product32-pending-and33-busy-preserve-per-peer-ledger32', async () => {
+  const f = fixture();
+  try {
+    await f.members();
+    for (let i = 0; i < 32; i++) assert.ok(f.submit(`message ${i}`).message);
+    const channel = f.textChannels.get('b'), calls = channel.calls;
+    assert.equal(f.submit('overflow').error, 'busy'); assert.equal(channel.calls, calls);
+    assert.equal(f.api.snapshot().textAcks.current[0].ledger.pending, 32);
+    f.textAck(1); assert.ok(f.submit('room restored').message);
+    for (let i = 2; i <= 33; i++) f.textAck(i);
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.counts.nativeSucceeded, 33); assert.equal(state.textAcks.counts.accepted, 33);
+  } finally { await f.dispose(); }
+});
+await check('text-native-partial-failure-records-only-failed-target-without-contaminating-healthy-peer', async () => {
+  const f = fixture();
+  try {
+    await f.members(['b', 'c']); const error = new Error('native text sentinel');
+    f.textChannels.get('b').send = () => { throw error; };
+    const result = f.submit(); assert.equal(result.message.recipients[0].status, 'unavailable');
+    assert.equal(result.message.recipients[1].status, 'queued'); f.textAck(1, 'c');
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.counts.nativeFailed, 1); assert.equal(state.textAcks.counts.nativeSucceeded, 1);
+    assert.equal(state.textAcks.counts.accepted, 1);
+  } finally { await f.dispose(); }
+});
+await check('text-early-ACK-before-product-pending-and-duplicate-ACK-do-not-consume-new-slots', async () => {
+  const f = fixture();
+  try {
+    await f.members(); const channel = f.textChannels.get('b'), original = channel.send;
+    channel.send = function (data) { const result = Reflect.apply(original, this, [data]); f.textAck(JSON.parse(data).sequence); return result; };
+    assert.ok(f.submit().message); assert.equal(f.api.snapshot().textAcks.current[0].ledger.pending, 1);
+    assert.equal(f.api.snapshot().textAcks.counts.feedback, 0);
+    channel.send = original; f.textAck(1); f.textAck(1); f.textAck(999);
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.counts.observed, 4); assert.equal(state.textAcks.counts.feedback, 1);
+    assert.equal(state.textAcks.counts.accepted, 1);
+  } finally { await f.dispose(); }
+});
+await check('text-timeout-releases-exact-sequence-with-original10000ms-deadline-and-ignores-late-ACK', async () => {
+  const f = fixture(), originalTimer = globalThis.setTimeout; let fire, deadline;
+  try {
+    await f.members();
+    globalThis.setTimeout = (callback, ms, ...args) => {
+      if (ms === 10000) { fire = callback; deadline = ms; return 0; }
+      return originalTimer(callback, ms, ...args);
+    };
+    assert.ok(f.submit().message); globalThis.setTimeout = originalTimer;
+    assert.equal(deadline, 10000); fire();
+    assert.equal(f.last.textStatus.recipients[0].status, 'unconfirmed');
+    assert.equal(f.api.snapshot().textAcks.current[0].ledger.nonAck.timeout, 1);
+    f.textAck(1); assert.ok(f.submit('next').message); f.textAck(2);
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.nonAck.timeout, 1); assert.equal(state.textAcks.counts.accepted, 1);
+  } finally { globalThis.setTimeout = originalTimer; await f.dispose(); }
+});
+await check('text-all-owner-release-reasons-clear-references-and-preserve-queued-product-status', async () => {
+  for (const [mode, reason] of [['peer', 'peer-invalid'], ['close', 'peer-invalid'], ['error', 'error'],
+    ['failed', 'error'], ['room', 'cancelled'], ['mount', 'cancelled'], ['rtc', 'terminal'], ['stop', 'invalidated']]) {
+    const f = fixture();
+    try {
+      await f.members(); f.submit(); const channel = f.textChannels.get('b');
+      if (mode === 'peer') await f.members([]);
+      if (mode === 'close') channel.close();
+      if (mode === 'error') channel.dispatchEvent(new Event('error'));
+      if (mode === 'failed') f.rtc.signalFailed({ targetMemberId: 'b' });
+      if (mode === 'room') f.api.event('room-stop', { mount: f.context.mount, generation: 1 });
+      if (mode === 'mount') f.lifetime.abort();
+      if (mode === 'rtc') await f.rtc.dispose();
+      if (mode === 'stop') f.api.stop();
+      await flush(); const state = await f.stop();
+      assert.equal(state.complete, true, mode); assert.equal(state.textAcks.nonAck[reason], 1, mode);
+      assert.equal(state.textAcks.current.length, 0); assert.equal(state.authority.retained.peers, 0);
+      f.restored();
+    } finally { await f.dispose(); }
+  }
+});
+await check('text-native-send-synchronous-peer-close-records-success-before-retirement', async () => {
+  const f = fixture();
+  try {
+    await f.members(); const channel = f.textChannels.get('b'); let called = 0;
+    channel.send = function () { called++; this.close(); return 'native-result'; };
+    f.submit(); assert.equal(called, 1);
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.counts.nativeSucceeded, 1);
+    assert.equal(state.textAcks.nonAck['peer-invalid'], 1);
+  } finally { await f.dispose(); }
+});
+await check('text-native-send-synchronous-stop-holds-owner-until-return-and-clears-root', async () => {
+  const f = fixture({ lateRoot: true });
+  try {
+    await f.members(); const channel = f.textChannels.get('b'); let during;
+    channel.send = function () { f.api.stop(); during = f.api.snapshot(); return undefined; };
+    f.submit(); assert.equal(during.restored, false); assert.equal(during.textAcks.current[0].sending, true);
+    f.api.setTeardown(async () => { await Promise.resolve(); await f.teardown(); }); await flush();
+    const state = f.api.snapshot(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.counts.nativeSucceeded, 1); assert.equal(state.textAcks.nonAck.invalidated, 1);
+  } finally { await f.dispose(); }
+});
+await check('text-no-native-timestamp-and-no-submit-have-independent-unavailable-samples', async () => {
+  let sample = 0;
+  const f = fixture({ now: () => ++sample === 1 ? null : sample });
+  try {
+    await f.members(); f.rtc.sendText('missing native'); f.textAck(1);
+    f.submit('with both'); f.textAck(2);
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.feedback.count, 1); assert.equal(state.textAcks.feedback.unavailable, 1);
+    assert.equal(state.textAcks.submitToAck.count, 1); assert.equal(state.textAcks.submitToAck.unavailable, 1);
+  } finally { await f.dispose(); }
+});
+await check('text-replacement-peer-generation-and-old-channel-cannot-poison-new-owner', async () => {
+  const f = fixture();
+  try {
+    await f.members(); f.submit(); const oldPeer = f.peers.get('b'), oldChannel = f.textChannels.get('b');
+    const generation = f.api.snapshot().textAcks.current[0].identity.generation;
+    await f.members([]); await f.members(); f.submit('new generation');
+    const next = f.api.snapshot().textAcks.current[0]; assert.notEqual(next.identity.generation, generation);
+    const wire = JSON.stringify({ type: 'text-ack', sequence: 1 });
+    f.api.event('text-receive', { rtc: f.api.snapshot, peer: oldPeer, channel: oldChannel, data: wire });
+    f.textAck(2);
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.counts.accepted, 1); assert.equal(state.textAcks.nonAck['peer-invalid'], 1);
+    assert.equal(state.textAcks.counts.unmatched, 1);
+  } finally { await f.dispose(); }
+});
+await check('text-thousand-peer-replacements-fold-counters-with-fixed-owner-and-histogram-budgets', async () => {
+  const f = fixture();
+  try {
+    for (let i = 0; i < 1000; i++) {
+      await f.members(); f.submit(); f.textAck(i + 1); await f.members([]);
+      assert.equal(f.api.snapshot().textAcks.current.length, 0);
+    }
+    const state = await f.stop(); report.textCycles = state.textAcks;
+    assert.equal(state.complete, true); assert.equal(state.textAcks.counts.closedDirections, 1000);
+    assert.equal(state.textAcks.counts.accepted, 1000); assert.equal(state.textAcks.feedback.histogram.length, 13);
+    assert.equal(state.textAcks.capacity.retainedHistoricalRecords, 0); assert.equal(state.authority.peaks.peers, 1);
+  } finally { await f.dispose(); }
+});
+await check('text-original-native-result-and-throw-survive-exact-invoke-scope', async () => {
+  for (const throws of [false, true]) {
+    const f = fixture(), value = {}, reason = new Error('text original'); let calls = 0;
+    try {
+      await f.members(); const peer = f.peers.get('b'), channel = f.textChannels.get('b');
+      const send = () => f.api.invoke('text-call', { rtc: f.rtcKey }, () => {
+        f.api.event('text-sequence', { rtc: f.rtcKey, selfId: 'a', sequence: 1 });
+        return f.api.invoke('text-send', { rtc: f.rtcKey, peer, channel, sequence: 1,
+          data: JSON.stringify({ type: 'text', sequence: 1, text: 'original' }) }, () => {
+          calls++; if (throws) throw reason; return value;
+        });
+      });
+      if (throws) assert.throws(send, error => error === reason); else assert.equal(send(), value);
+      assert.equal(calls, 1); const state = await f.stop(); assert.equal(state.complete, true);
+      assert.equal(state.textAcks.counts.nativeSucceeded, throws ? 0 : 1);
+      assert.equal(state.textAcks.counts.nativeFailed, throws ? 1 : 0);
+    } finally { await f.dispose(); }
+  }
+});
+await check('text-wrong-rtc-peer-channel-PC-and-submit-generation-invalidate-without-skipping-original', async () => {
+  for (const mode of ['rtc', 'peer', 'channel', 'pc', 'generation', 'sequence']) {
+    const f = fixture(); let calls = 0;
+    try {
+      await f.members(); const peer = f.peers.get('b'), channel = f.textChannels.get('b');
+      if (mode === 'pc') peer.pc = { close() {} };
+      f.api.invoke('ui-text-submit', { mount: f.context.mount, generation: mode === 'generation' ? 2 : 1 }, () =>
+        f.api.invoke('text-call', { rtc: f.rtcKey }, () => {
+          f.api.event('text-sequence', { rtc: f.rtcKey, selfId: 'a', sequence: 1 });
+          return f.api.invoke('text-send', { rtc: mode === 'rtc' ? {} : f.rtcKey,
+            peer: mode === 'peer' ? {} : peer, channel: mode === 'channel' ? new Channel() : channel,
+            sequence: mode === 'sequence' ? 2 : 1, data: JSON.stringify({ type: 'text', sequence: 1, text: 'wrong' }) }, () => { calls++; });
+        }));
+      assert.equal(calls, 1, mode); await flush(); assert.equal(f.api.snapshot().valid, false, mode);
+    } finally { await f.dispose(); }
+  }
+});
+await check('text-submit-scope-unwinds-on-throw-and-consumes-only-one-nested-call', async () => {
+  const f = fixture(), reason = new Error('submit scope');
+  try {
+    await f.members();
+    assert.throws(() => f.api.invoke('ui-text-submit', { mount: f.context.mount, generation: 1 }, () => { throw reason; }), error => error === reason);
+    f.rtc.sendText('after throw'); f.textAck(1);
+    f.api.invoke('ui-text-submit', { mount: f.context.mount, generation: 1 }, () => {
+      f.rtc.sendText('matched'); f.rtc.sendText('same-stack unrelated');
+    });
+    f.textAck(2); f.textAck(3);
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.submitToAck.count, 1); assert.equal(state.textAcks.submitToAck.unavailable, 2);
+  } finally { await f.dispose(); }
+});
+await check('text-feedback-and-business-acceptance-have-distinct-original-sites', async () => {
+  let before = null, after = null;
+  const f = fixture({ onEvent(name, context, fixture) {
+    if (name === 'text-ack-feedback') before = fixture.api.snapshot().textAcks.counts;
+    if (name === 'text-ack-accepted') after = fixture.api.snapshot().textAcks.counts;
+  } });
+  try {
+    await f.members(); f.submit(); f.textAck(1);
+    assert.equal(before.feedback, 1); assert.equal(before.accepted, 0);
+    assert.equal(after.feedback, 1); assert.equal(after.accepted, 1);
+    assert.equal((await f.stop()).complete, true);
+  } finally { await f.dispose(); }
+});
+await check('text-clock-reentrant-direct-call-cannot-consume-the-upcoming-UI-submit-sample', async () => {
+  let reenter = true;
+  const f = fixture({ now(fixture) {
+    if (reenter && fixture.rtc) { reenter = false; fixture.rtc.sendText('clock reentry'); }
+    return ++fixture.timeMs;
+  } });
+  try {
+    await f.members(); f.submit('UI original'); f.textAck(1);
+    const early = f.api.snapshot().textAcks.current[0].ledger;
+    assert.equal(early.submitToAck.count, 0); assert.equal(early.submitToAck.unavailable, 1);
+    f.textAck(2);
+    const ledger = f.api.snapshot().textAcks.current[0].ledger;
+    assert.equal(ledger.submitToAck.count, 1); assert.equal(ledger.submitToAck.unavailable, 1);
+    // Sequence 1 is the direct clock-reentrant send. Sequence 2 is the UI call.
+    // Its submit timestamp precedes its native invocation and both ACK samples.
+    assert.equal(ledger.feedback.count, 2); assert.equal((await f.stop()).complete, true);
+  } finally { await f.dispose(); }
+});
+await check('text-disposed-original-sendText-keeps-unavailable-without-creating-a-new-owner', async () => {
+  const f = fixture();
+  try {
+    await f.members(); await f.rtc.dispose();
+    assert.equal(f.rtc.sendText('late call').error, 'unavailable');
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.textAcks.current.length, 0); assert.equal(state.textAcks.counts.nativeSucceeded, 0);
+  } finally { await f.dispose(); }
+});
+await check('text-remains-authoritative-when-only-the-file-channel-closes-or-errors', async () => {
+  for (const mode of ['close', 'error']) {
+    const f = fixture();
+    try {
+      await f.members(); f.submit('before file failure');
+      const fileChannel = f.channels.get('b');
+      if (mode === 'close') fileChannel.close(); else fileChannel.dispatchEvent(new Event('error'));
+      f.textAck(1); assert.ok(f.submit('after file failure').message); f.textAck(2);
+      const state = await f.stop(); assert.equal(state.complete, true, mode);
+      assert.equal(state.textAcks.counts.accepted, 2, mode);
+      assert.equal(state.textAcks.nonAck['peer-invalid'], 0, mode);
+    } finally { await f.dispose(); }
+  }
 });
 
 for (const source of report.sources) {

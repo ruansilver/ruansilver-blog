@@ -7,7 +7,7 @@ const object = value => value !== null && typeof value === 'object';
 // Verification-only identity bridge. It proves synchronous product provenance.
 // S140 owns native installation, unified reservation and lower cleanup proofs.
 export function createTransferProductAuthority({ realmId, onFailure = () => {},
-  onEvent = () => {}, onInvoke = (_name, _context, call) => call() } = {}) {
+  observeText = false, onEvent = () => {}, onInvoke = (_name, _context, call) => call() } = {}) {
   if (typeof realmId !== 'string' || !ID.test(realmId)
     || [onFailure, onEvent, onInvoke].some(value => typeof value !== 'function')) throw new TypeError('Invalid authority options');
   const then = Promise.prototype.then;
@@ -17,6 +17,7 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
   const scopes = new Array(LIMITS.scopes).fill(null);
   const mountKeys = new WeakMap(), draftKeys = new WeakMap(), rtcKeys = new WeakMap(), dispatchKeys = new WeakMap();
   const filesKeys = new WeakMap(), peerKeys = new WeakMap(), transferKeys = new WeakMap(), tokenKeys = new WeakMap();
+  const textKeys = new WeakMap();
   const failures = Object.fromEntries(['identity', 'capacity', 'scope', 'stale', 'observer', 'lifecycle', 'cleanup', 'invocation', 'numeric', 'teardown'].map(key => [key, 0]));
   const counts = { mounts: 0, rooms: 0, peers: 0, sources: 0, transfers: 0, released: 0, invalidated: 0, events: 0, invocations: 0 };
   const peaks = { mounts: 0, rooms: 0, peers: 0, sources: 0, transfers: 0, listeners: 0 };
@@ -28,6 +29,7 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
     failures[kind]++; closed = true;
     if (failing) return;
     failing = true;
+    if (observeText) for (const peer of peers) if (peer) closePeer(peer, 'failure');
     for (const owner of transfers) if (owner) invalidate(owner, 'failure');
     if (!notified) {
       notified = true;
@@ -81,6 +83,7 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
   function closePeer(peer, reason) {
     if (!peer.live) return;
     peer.live = false; unlisten(peer);
+    if (peer.textAuthority) emit('text-direction-invalidated', { reason }, peer.textAuthority);
     for (const owner of transfers) if (owner?.peer === peer) invalidate(owner, reason);
   }
   function closeRoom(room, reason) {
@@ -99,7 +102,7 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
     for (const source of sources) if (source?.mount === mount && source.draft) dropSource(source, 'draft');
   }
   function reap() {
-    for (const peer of peers) if (peer && !peer.live && !transfers.some(owner => owner?.peer === peer)) {
+    for (const peer of peers) if (peer && !peer.live && !peer.textAuthority && !transfers.some(owner => owner?.peer === peer)) {
       unlisten(peer); peerKeys.delete(peer.peer);
       if (peer.files) filesKeys.delete(peer.files);
       peers[peer.slot] = null; peer.peer = null; peer.pc = null; peer.files = null;
@@ -193,6 +196,15 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
     const frame = transferMeasurementFrame(context.channel, context.data);
     return transfers.find(owner => owner?.peer === peer && owner.transfer.offer.transferId === frame.transferId) ?? null;
   }
+  function textFor(context) {
+    const peer = peerKeys.get(context.peer);
+    // Original callbacks ignore retired peers. A deliberately replayed old event
+    // has no authority and cannot resolve through a replacement member ID.
+    if (!peer) return null;
+    if (!requireValue(peer.room.rtc === context.rtc && peer.text === context.channel
+      && peer.pc === context.peer.pc && peer.text === context.peer.channel)) return null;
+    return peer.textAuthority;
+  }
   function handleEvent(name, context) {
     let authority = null;
     switch (name) {
@@ -275,7 +287,22 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
           && !peers.some(value => value && (value.file === context.channel || value.text === context.channel)))) return;
         if (!requireValue(!closed && !stopped && peer.live && peer.room?.live, 'stale')) return;
         peer[kind] = context.channel;
-        for (const event of ['close', 'error']) listen(peer, context.channel, event, () => closePeer(peer, `channel-${event}`));
+        if (observeText && kind === 'text') {
+          const token = Object.freeze({});
+          const generation = `${peer.room.generation}:${peer.ordinal}`;
+          const identity = Object.freeze({ realmId, memberId: peer.room.memberId, peerId: peer.id, generation });
+          peer.textAuthority = { kind: 'text', token, identity,
+            binding: Object.freeze({ rtc: peer.room.rtc, peer: peer.peer, pc: peer.pc, channel: peer.text, generation }),
+            current: () => current(peer) && peer.text === peer.peer?.channel };
+          textKeys.set(token, peer); authority = peer.textAuthority;
+        }
+        for (const event of ['close', 'error']) listen(peer, context.channel, event, () => {
+          if (observeText && kind === 'file') {
+            // The original file-session stops its own channel. RTC text remains
+            // alive until its channel, PC or peer lifetime actually fails.
+            for (const owner of transfers) if (owner?.peer === peer) invalidate(owner, `channel-${event}`);
+          } else closePeer(peer, `channel-${event}`);
+        });
         break;
       }
       case 'files-created': {
@@ -286,6 +313,30 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
       case 'peer-close': {
         const peer = peerKeys.get(context.peer);
         if (peer && requireValue(peer.room.rtc === context.rtc)) closePeer(peer, 'peer'); break;
+      }
+      case 'peer-failed': {
+        if (!observeText) break;
+        const peer = peerKeys.get(context.peer);
+        if (peer && requireValue(peer.room.rtc === context.rtc)) closePeer(peer, 'error'); break;
+      }
+      case 'text-sequence': {
+        if (!observeText) break;
+        const call = scope('text-call');
+        if (!requireValue(call?.room?.rtc === context.rtc && call.room.memberId === context.selfId
+          && !call.sequence && Number.isSafeInteger(context.sequence) && context.sequence > (call.room.textSequence ?? 0), 'scope')) return;
+        call.sequence = context.sequence; call.room.textSequence = context.sequence; break;
+      }
+      case 'text-receive': case 'text-ack-feedback': case 'text-ack-accepted':
+        if (observeText) authority = textFor(context); break;
+      case 'text-timeout': {
+        if (!observeText) break;
+        const room = rtcKeys.get(context.rtc);
+        if (!requireValue(room && Number.isSafeInteger(context.sequence) && context.sequence > 0)) return;
+        for (const peer of peers) if (peer?.room === room && peer.textAuthority
+          && context.message.recipients.some(recipient => recipient.memberId === peer.id && recipient.status === 'queued')) {
+          emit('text-release', { sequence: context.sequence, reason: 'timeout' }, peer.textAuthority);
+        }
+        return;
       }
       case 'rtc-dispose': {
         const room = rtcKeys.get(context.rtc); if (room) closeRoom(room, 'rtc'); break;
@@ -338,6 +389,26 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
           }
         }
       } else if (name === 'room-rtc' || name === 'room-dispatch') value = roomFor(context);
+      else if (observeText && name === 'ui-text-submit') {
+        const mount = mountKeys.get(context.mount);
+        const room = rooms.find(room => room?.live && room.mount === mount && room.generationNumber === context.generation);
+        if (requireValue(!stopped && !closed && mount?.live && room?.current()
+          && !stopped && !closed && mount.live && room.live, 'scope')) {
+          value = { room, consumed: false, ready: false, submittedAtMs: null }; authority = value;
+        }
+      } else if (observeText && name === 'text-call') {
+        const room = rtcKeys.get(context.rtc), submission = scope('ui-text-submit');
+        if (!stopped && !closed && room?.live && room.current() && !stopped && !closed && room.live) {
+          const matched = submission?.room === room && submission.ready && !submission.consumed;
+          if (matched) submission.consumed = true;
+          value = { room, sequence: null, submission: matched ? submission : null };
+        }
+      } else if (observeText && name === 'text-send') {
+        const call = scope('text-call'), envelope = textFor(context);
+        if (requireValue(envelope?.current() && call?.room.rtc === context.rtc && call.sequence === context.sequence, 'scope')) {
+          authority = { ...envelope, submittedAtMs: call.submission?.submittedAtMs ?? null };
+        }
+      }
       else if (name === 'dispatch-offer') {
         const source = sourceFor(context, 'dispatch'), room = dispatchKeys.get(context.dispatch);
         const peer = peers.find(peer => peer?.room === room && peer.id === context.memberId && peer.live);
@@ -360,7 +431,7 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
     try {
       try { if (canPush) onInvoke(name, context, call, authority); } catch (reason) { if (!threw || reason !== error) fail('observer'); }
       if (!called) { try { call(); } catch { /* Rethrow the original below. */ } }
-    } finally { if (canPush) scopes[--depth] = null; }
+    } finally { if (canPush) scopes[--depth] = null; reap(); }
     if (!threw && name === 'room-rtc' && value) {
       try { if (requireValue(object(result) && object(result.files))) value.rtcApi = result; }
       catch { fail('identity'); }
@@ -384,6 +455,13 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
     for (const mount of mounts) if (mount) closeMount(mount, 'stop');
     reap();
   }
+  function releaseText(token) {
+    const peer = textKeys.get(token);
+    if (!peer || peer.live || peer.textAuthority?.token !== token) return false;
+    peer.textAuthority.binding = null;
+    peer.textAuthority = null; textKeys.delete(token);
+    return true;
+  }
   function snapshot() {
     const retained = { mounts: mounts.filter(Boolean).length, rooms: rooms.filter(Boolean).length,
       peers: peers.filter(Boolean).length, sources: sources.filter(Boolean).length, transfers: transfers.filter(Boolean).length,
@@ -395,5 +473,5 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
       retained, counts: { ...counts }, peaks: { ...peaks }, failures: { ...failures }, capacity: { ...LIMITS, liveMounts: 1, liveRooms: 1, livePeers: 5 }, numericRangeValid,
       limitations: 'Identity indices only. release requires settled original transfer cleanup and caller confirmation that the identity graph can be dropped. No native installation, lower release, unified owner budget, saved/ACK or full product certification. Promise reactions mark handled.' };
   }
-  return { event, invoke, release, stop, snapshot };
+  return { event, invoke, release, releaseText, stop, snapshot };
 }

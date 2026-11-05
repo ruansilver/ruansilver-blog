@@ -4,6 +4,7 @@ import { installTransferSourceMeasurement } from './transfer-source-measurement.
 import { installTransferFileSaveDelay } from './transfer-file-save-delay.mjs';
 import { createFileAckLedger } from './transfer-ack-ledger.mjs';
 import { transferMeasurementFrame } from './transfer-measurement-summary.mjs';
+import { createTransferProductTextMeasurement } from './transfer-product-text-measurement.mjs';
 
 const KEY = Symbol.for('ruansilver.verify.product-measurement');
 const ID_KEYS = ['realmId', 'memberId', 'peerId', 'transferId', 'sourceId', 'sinkId'];
@@ -33,7 +34,7 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     nonAck: Object.fromEntries(['timeout', 'cancelled', 'error', 'peer-invalid', 'terminal', 'invalidated'].map(key => [key, 0])),
     feedback: { count: 0, unavailable: 0, sumMs: 0, minMs: null, maxMs: null, histogram: new Array(13).fill(0) } };
   const clock = now ?? (() => scope.performance.now());
-  let source = null, save = null, authority = null, core = null;
+  let source = null, save = null, authority = null, core = null, text = null;
   let installing = true, stopping = false, restored = false, draining = false, failed = false;
   let teardown = null, teardownRequested = false, teardownCalled = false, teardownPending = false;
 
@@ -141,7 +142,7 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     return true;
   }
   function finishStop() {
-    if (!stopping || installing || restored || teardownPending || slots.some(Boolean)
+    if (!stopping || installing || restored || teardownPending || slots.some(Boolean) || text?.snapshot().current.length
       || (teardownRequested && !teardownCalled && !failures.installation)) return;
     // Reverse installation order. Unknown core tombstones remain permanently
     // invalid even when all known lower references can be discarded.
@@ -238,6 +239,7 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
   }
   function onEvent(name, context, envelope) {
     try {
+      text?.event(name, context, envelope);
       if (name === 'transfer-created' && envelope) { reserve(envelope); return; }
       const owner = envelope ? tokens.get(envelope.token) : signals.get(context.signal);
       if (name === 'file-receive' && typeof context.data === 'string' && context.data.length <= 2048
@@ -284,6 +286,10 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     } catch { fail('observer'); }
   }
   function onInvoke(name, context, call, envelope) {
+    if (name === 'text-send' || name === 'ui-text-submit') {
+      try { return text.invoke(name, context, call, envelope); }
+      finally { drain(); }
+    }
     const owner = envelope && tokens.get(envelope.token);
     if (!owner) {
       if (name === 'file-send' && transferMeasurementFrame(context.channel, context.data).type === 'file-chunk') fail('binding');
@@ -351,7 +357,7 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
   }
   function snapshot() {
     drain();
-    const states = lowerStates(), directions = core?.snapshot(), graph = authority?.snapshot();
+    const states = lowerStates(), directions = core?.snapshot(), graph = authority?.snapshot(), textAcks = text?.snapshot();
     const currentAcks = slots.filter(owner => owner?.fileAck).map(owner => ({
       generation: owner.authority.identity.generation, ledger: owner.fileAck.snapshot() }));
     const numericRangeValid = [...Object.values(counts), fileAckTotals.closedDirections, fileAckTotals.invalidDirections,
@@ -362,10 +368,10 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     if (!numericRangeValid && !failures.numeric) fail('numeric');
     const valid = Boolean(numericRangeValid && !failed && Object.values(failures).every(value => value === 0)
       && !fileAckTotals.invalidDirections && currentAcks.every(entry => entry.ledger.valid)
-      && directions?.valid && graph?.valid && states.sources?.valid && states.saves?.valid);
+      && textAcks?.valid && directions?.valid && graph?.valid && states.sources?.valid && states.saves?.valid);
     return { stopping, restored, valid,
       complete: stopping && restored && valid && teardownCalled && !teardownPending && directions.complete
-        && states.sources.complete && states.saves.complete && graph.retained.transfers === 0,
+        && textAcks.complete && states.sources.complete && states.saves.complete && graph.retained.transfers === 0,
       counts: { ...counts }, failures: { ...failures }, numericRangeValid,
       teardown: { requested: teardownRequested, attached: !!teardown, called: teardownCalled, pending: teardownPending },
       retainedDirections: slots.filter(Boolean).length, deferredPagehideListeners: deferredListeners.filter(Boolean).length,
@@ -374,8 +380,8 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
         fileLedgers: 9, filePendingPerDirection: 1, retainedHistoricalAckRecords: 0 },
       fileAcks: { ...fileAckTotals, counts: { ...fileAckTotals.counts }, nonAck: { ...fileAckTotals.nonAck },
         feedback: { ...fileAckTotals.feedback, histogram: [...fileAckTotals.feedback.histogram] }, current: currentAcks },
-      directions, authority: graph, source: states.sources, save: states.saves,
-      limitations: 'Verification-build installation. Promise reactions mark handled and sample settlement. File feedback precedes parsing and business acceptance has a separate original site. Text ledger, nonzero ACK scheduler, complete product lifecycle, Chrome tree, total memory and large-file certification remain separate.' };
+      textAcks, directions, authority: graph, source: states.sources, save: states.saves,
+      limitations: 'Verification-build installation. Promise reactions mark handled and sample settlement. Text feedback is sampled in the original parsed pending-recipient branch before business acceptance. Submit is a single-use synchronous UI scope. Nonzero ACK scheduler, real-product text certification, complete product lifecycle, Chrome tree, total memory and large-file certification remain separate.' };
   }
   const api = { event: (name, context) => authority.event(name, context),
     invoke: (name, context, call) => authority.invoke(name, context, call), setTeardown, stop, snapshot };
@@ -396,7 +402,8 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
   try {
     Object.defineProperty(scope, KEY, { configurable: true, value: api });
     core = createTransferDirectionOwners({ onFailure: () => fail('lower') });
-    authority = createTransferProductAuthority({ realmId, onFailure: () => fail('binding'), onEvent, onInvoke });
+    authority = createTransferProductAuthority({ realmId, observeText: true, onFailure: () => fail('binding'), onEvent, onInvoke });
+    text = createTransferProductTextMeasurement({ now: clock, release: token => authority.releaseText(token), onFailure: () => fail('continuation') });
     scope.addEventListener('pagehide', stop);
     if (stopping) throw new Error('Product measurement stopped during installation');
     source = installTransferSourceMeasurement(lowerScope);
