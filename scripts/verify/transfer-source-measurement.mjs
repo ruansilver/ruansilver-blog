@@ -4,6 +4,7 @@ import { createTransferNativeMeasurement } from './transfer-native-measurement.m
 // later step; this installer cannot infer source/peer ownership from a File.
 const OWNER_CAPACITY = 9;
 const SELECTION_CAPACITY = 32;
+const sourceIdPattern = /^[A-Za-z0-9:_-]{1,128}$/;
 const READ_BYTES_MAX = 16356;
 const installationKey = Symbol.for('ruansilver.verify.source-measurement');
 const sumKeys = ['started', 'settled', 'rejected', 'threw', 'collisions', 'invalidSettles',
@@ -33,10 +34,14 @@ export function installTransferSourceMeasurement(scope = globalThis) {
   }
   const slots = new Array(OWNER_CAPACITY).fill(null);
   const tokens = new WeakMap();
+  const authorizations = new Array(SELECTION_CAPACITY).fill(null);
+  const authorizationTokens = new WeakMap();
   let provenance = new WeakMap();
   let selected = [];
   let context = null, stopped = false, installed = false, peakOwners = 0, releasedOwners = 0, slices = 0, sliceInvocations = 0, sliceThrew = 0;
-  const failures = Object.fromEntries(['selection', 'identity', 'capacity', 'context', 'stale', 'readSize', 'adapter', 'restore'].map((key) => [key, 0]));
+  let peakAuthorizations = 0, releasedAuthorizations = 0;
+  const failures = Object.fromEntries(['selection', 'identity', 'capacity', 'context', 'stale', 'readSize', 'adapter', 'restore',
+    'authorization', 'authorizationCapacity'].map((key) => [key, 0]));
   const completedRead = freshRead();
   const adapterKeys = ['collisions', 'bypassed', 'unsupportedResults', 'observationFailures', 'clockFailures', 'invalidCalls'];
   const completedAdapter = Object.fromEntries(adapterKeys.map((key) => [key, 0]));
@@ -115,20 +120,48 @@ export function installTransferSourceMeasurement(scope = globalThis) {
     }
     return owner.adapter.invoke('read', readDescriptor.value, this, args, bytes);
   }
-  function registerSource(file, identity) {
+  // Trusted product hooks explicitly assert this exact draft File/sourceId.
+  // This path also covers cumulative selections and non-input draft entries.
+  // It does not change the default most-recent-change registration rule.
+  function authorizeSource(file, sourceId) {
+    if (stopped || !(file instanceof scope.File) || typeof sourceId !== 'string' || !sourceIdPattern.test(sourceId)
+      || authorizations.some(entry => entry?.sourceId === sourceId)) { failures.authorization++; return null; }
+    const slot = authorizations.indexOf(null);
+    if (slot < 0) { failures.authorizationCapacity++; return null; }
+    const token = Object.freeze({});
+    const entry = { slot, token, file, sourceId };
+    authorizations[slot] = entry; authorizationTokens.set(token, entry);
+    peakAuthorizations = Math.max(peakAuthorizations, authorizations.filter(Boolean).length);
+    return token;
+  }
+  function releaseAuthorization(token) {
+    const entry = authorizationTokens.get(token);
+    if (!entry) return false;
+    authorizationTokens.delete(token); authorizations[entry.slot] = null;
+    entry.file = null; entry.sourceId = null; releasedAuthorizations++;
+    // Registered transfers independently own their original File until release.
+    return true;
+  }
+  function registerSource(file, identity, authorization) {
     reap();
-    if (stopped || !selected.includes(file)) { failures.identity++; return null; }
+    let adapter;
+    try { adapter = createTransferNativeMeasurement(identity, { now: () => scope.performance.now() }); }
+    catch { failures.identity++; return null; }
+    // Read caller identity getters once, before checking state or reserving a
+    // slot. A getter can synchronously revoke a grant or stop this installation.
+    const ownerIdentity = adapter.snapshot().identity;
+    const entry = authorizationTokens.get(authorization);
+    const permitted = authorization === undefined ? selected.includes(file)
+      : entry && entry.file === file && entry.sourceId === ownerIdentity.sourceId;
+    if (stopped || !permitted || ownerIdentity.sinkId !== null || !ownerIdentity.sourceId) { failures.identity++; return null; }
     const slot = slots.indexOf(null);
     if (slot < 0) { failures.capacity++; return null; }
     // Duplicate composite owners cannot create two observations for one source.
     const keys = ['realmId', 'memberId', 'peerId', 'transferId', 'sourceId'];
-    if (identity?.sinkId != null || !identity?.sourceId || slots.some((owner) => owner
-      && keys.every((key) => owner.identity[key] === identity[key]))) { failures.identity++; return null; }
-    let adapter;
-    try { adapter = createTransferNativeMeasurement(identity, { now: () => scope.performance.now() }); }
-    catch { failures.identity++; return null; }
+    if (slots.some((owner) => owner
+      && keys.every((key) => owner.identity[key] === ownerIdentity[key]))) { failures.identity++; return null; }
     const token = Object.freeze({});
-    const owner = { slot, file, adapter, live: true, identity: adapter.snapshot().identity };
+    const owner = { slot, file, adapter, live: true, identity: ownerIdentity };
     tokens.set(token, owner); slots[slot] = owner;
     peakOwners = Math.max(peakOwners, slots.filter(Boolean).length);
     return token;
@@ -144,6 +177,7 @@ export function installTransferSourceMeasurement(scope = globalThis) {
   function stop() {
     if (stopped) return;
     stopped = true; context = null; selected = [];
+    for (const entry of authorizations) if (entry) releaseAuthorization(entry.token);
     scope.document.removeEventListener('change', select, { capture: true });
     scope.removeEventListener('pagehide', stop);
     for (const owner of slots) if (owner?.live) {
@@ -176,20 +210,23 @@ export function installTransferSourceMeasurement(scope = globalThis) {
       owners.push({ identity: { ...owner.identity }, live: owner.live, pending: state.pending,
         valid: state.valid, concurrencyExact: state.operations.read.concurrencyExact });
     }
-    const finiteTotals = [...Object.values(read).filter((value) => typeof value === 'number'), ...read.histogram];
+    const finiteTotals = [...Object.values(read).filter((value) => typeof value === 'number'), ...read.histogram,
+      peakAuthorizations, releasedAuthorizations];
     const numericRangeValid = finiteTotals.every((value) => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER);
     valid &&= numericRangeValid;
     if (stopped && pending === 0 && slots.every((owner) => owner === null) && failures.restore === 0 && scope[installationKey] === api) delete scope[installationKey];
     return { scope: 'native source-read installation; caller-provided identity, no production authority or FileSave exposure',
       installed, stopped, valid, complete: stopped && pending === 0 && valid, pending, selectedFiles: selected.length,
+      authorizedSources: authorizations.filter(Boolean).length, peakAuthorizations, releasedAuthorizations,
       owners, peakOwners, releasedOwners, slices, sliceInvocations, sliceThrew, failures: { ...failures },
       read: { ...Object.fromEntries(Object.entries(read).filter(([key]) => key !== 'peakInFlight')),
         perOwnerPeakInFlight: read.peakInFlight }, adapterRead, numericRangeValid,
       capacity: { ownerSlots: OWNER_CAPACITY, selectedFiles: SELECTION_CAPACITY, readBytesMax: READ_BYTES_MAX,
+        authorizedSources: SELECTION_CAPACITY,
         retainedPayloadBytes: 0, provenance: 'weak keys only; metadata per externally live slice, no strong Blob or Promise history' },
-      limitations: 'Identity comes from explicit synchronous withSource, not product discovery. S115 then reactions mark Promise handled; duration is reaction time. S115 productExposed is not used as FileSave exposure. No private owner or whole-process memory measurement.' };
+      limitations: 'Identity and optional File/sourceId authorization are trusted caller assertions. Default registration uses only the latest change. S115 then reactions mark Promise handled; duration is reaction time. S115 productExposed is not used as FileSave exposure. No private owner or whole-process memory measurement.' };
   }
-  const api = { registerSource, withSource, releaseSource, stop, snapshot };
+  const api = { authorizeSource, releaseAuthorization, registerSource, withSource, releaseSource, stop, snapshot };
   // Install transactionally: partial installation must not leave a prototype or
   // listener behind. No timer/await occurs between call and native invocation.
   try {
