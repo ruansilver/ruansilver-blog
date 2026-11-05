@@ -118,6 +118,8 @@ const sources = {
         "      stage = 'receive-transfer';\n      __transferProbe.event('finish-continuation', { files: __probeFiles, transfer: t, sink: t.sink, saved });\n      control({ version: 1, type: 'file-saved'"],
       ['  function receive(data: unknown): void {\n    if (disposed) return;',
         "  function receive(data: unknown): void {\n    if (disposed) return;\n    __transferProbe.event('file-receive', { files: __probeFiles, memberId, channel, data });"],
+      ['          t.writtenBytes = frame.writtenBytes; t.expectedAck = null;',
+        "          t.writtenBytes = frame.writtenBytes; t.expectedAck = null;\n          __transferProbe.event('file-ack-accepted', { files: __probeFiles, transfer: t, writtenBytes: frame.writtenBytes });"],
       ['    disposed = true; listening.abort();',
         "    __transferProbe.event('files-dispose', { files: __probeFiles });\n    disposed = true; listening.abort();"],
     ],

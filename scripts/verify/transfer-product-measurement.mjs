@@ -2,6 +2,8 @@ import { createTransferProductAuthority } from './transfer-product-authority.mjs
 import { createTransferDirectionOwners } from './transfer-direction-owners.mjs';
 import { installTransferSourceMeasurement } from './transfer-source-measurement.mjs';
 import { installTransferFileSaveDelay } from './transfer-file-save-delay.mjs';
+import { createFileAckLedger } from './transfer-ack-ledger.mjs';
+import { transferMeasurementFrame } from './transfer-measurement-summary.mjs';
 
 const KEY = Symbol.for('ruansilver.verify.product-measurement');
 const ID_KEYS = ['realmId', 'memberId', 'peerId', 'transferId', 'sourceId', 'sinkId'];
@@ -22,7 +24,15 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
   const failures = Object.fromEntries(['installation', 'observer', 'binding', 'lower', 'restore',
     'teardown', 'continuation', 'unsupported', 'numeric'].map(key => [key, 0]));
   const counts = { reserved: 0, released: 0, sourceRegistered: 0, sinkRegistered: 0,
-    bound: 0, writeContinuations: 0, finishContinuations: 0, teardownRequests: 0, teardownCalls: 0 };
+    bound: 0, writeContinuations: 0, finishContinuations: 0, teardownRequests: 0, teardownCalls: 0,
+    ackObserved: 0, ackAccepted: 0, unmatchedAcks: 0, staleAcks: 0, ackCalls: 0, ackNativeSucceeded: 0, ackNativeFailed: 0,
+    savedCalls: 0, savedNativeSucceeded: 0, savedNativeFailed: 0 };
+  const fileAckTotals = { closedDirections: 0, invalidDirections: 0,
+    counts: { nativeSucceeded: 0, nativeFailed: 0, sentPayloadBytes: 0, acknowledged: 0,
+      acknowledgedPayloadBytes: 0, released: 0 },
+    nonAck: Object.fromEntries(['timeout', 'cancelled', 'error', 'peer-invalid', 'terminal', 'invalidated'].map(key => [key, 0])),
+    feedback: { count: 0, unavailable: 0, sumMs: 0, minMs: null, maxMs: null, histogram: new Array(13).fill(0) } };
+  const clock = now ?? (() => scope.performance.now());
   let source = null, save = null, authority = null, core = null;
   let installing = true, stopping = false, restored = false, draining = false, failed = false;
   let teardown = null, teardownRequested = false, teardownCalled = false, teardownPending = false;
@@ -51,7 +61,9 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     }
     requestTeardown();
   }
-  function invalidate(owner) {
+  function invalidate(owner, reason = 'invalidated') {
+    owner.ackReleaseReason ??= reason;
+    if (owner.fileAck && !owner.sending) owner.fileAck.release(owner.ackReleaseReason);
     core.invalidate(owner.token);
     if (owner.lowerToken) {
       if (owner.authority.identity.sourceId !== null) source.invalidateSource(owner.lowerToken);
@@ -152,8 +164,25 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     try {
       const states = lowerStates();
       for (const owner of slots) if (owner) {
+        if (owner.sending) continue;
         const binding = owner.authority.binding;
+        const ledger = owner.fileAck?.snapshot();
+        if (ledger && (!ledger.closed || ledger.pending || ledger.capacity.retainedChannelReferences)) continue;
         if (!core.release(owner.token, binding, () => releaseLower(owner, states))) continue;
+        if (ledger) {
+          fileAckTotals.closedDirections++;
+          if (!ledger.valid) fileAckTotals.invalidDirections++;
+          for (const key of Object.keys(fileAckTotals.counts)) fileAckTotals.counts[key] += ledger.counts[key];
+          for (const key of Object.keys(fileAckTotals.nonAck)) fileAckTotals.nonAck[key] += ledger.nonAck[key];
+          const total = fileAckTotals.feedback, sample = ledger.feedback;
+          total.count += sample.count; total.unavailable += sample.unavailable; total.sumMs += sample.sumMs;
+          if (sample.count) {
+            total.minMs = Math.min(total.minMs ?? sample.minMs, sample.minMs);
+            total.maxMs = Math.max(total.maxMs ?? sample.maxMs, sample.maxMs);
+          }
+          sample.histogram.forEach((value, index) => { total.histogram[index] += value; });
+          owner.fileAck = null;
+        }
         // The bridge clears the envelope. It must be the last release.
         if (!authority.release(owner.authority.token)) { fail('lower'); continue; }
         signals.delete(owner.signal); tokens.delete(owner.authority.token);
@@ -172,9 +201,12 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     const owner = { slot, token, authority: envelope, lowerToken: null, signal: envelope.signal,
       sink: null, stream: null, handle: null, saveKey: null, abortMethod: null,
       watched: new WeakMap(), watching: {}, unknown: false, invalidated: false, lowerReleased: false,
-      writeContinuations: 0, finishContinuations: 0 };
+      writeContinuations: 0, finishContinuations: 0, fileAck: null, sending: false,
+      ackReleaseReason: null, observedAckBytes: null };
     slots[slot] = owner; tokens.set(envelope.token, owner); signals.set(envelope.signal, owner); counts.reserved++;
     if (envelope.identity.sourceId !== null) {
+      owner.fileAck = createFileAckLedger(envelope.identity, envelope.binding.channel,
+        { sizeBytes: envelope.binding.transfer.offer.sizeBytes, now: clock });
       const grant = source.authorizeSource(envelope.file, envelope.identity.sourceId);
       if (!grant) { markUnknown(owner); fail('lower'); return; }
       try { owner.lowerToken = source.registerSource(envelope.file, envelope.identity, grant); }
@@ -208,8 +240,28 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     try {
       if (name === 'transfer-created' && envelope) { reserve(envelope); return; }
       const owner = envelope ? tokens.get(envelope.token) : signals.get(context.signal);
+      if (name === 'file-receive' && typeof context.data === 'string' && context.data.length <= 2048
+        && transferMeasurementFrame(context.channel, context.data).type === 'file-ack') {
+        counts.ackObserved++;
+        if (!owner) { counts.unmatchedAcks++; return; }
+        if (owner.invalidated || !envelope.current()) { counts.staleAcks++; return; }
+        const t = envelope.binding.transfer;
+        if (!owner.fileAck || t.direction !== 'send'
+          || t.state !== 'transferring' || !t.waiter || owner.sending
+          || transferMeasurementFrame(context.channel, context.data).writtenBytes !== t.expectedAck) { fail('continuation'); return; }
+        if (!owner.fileAck.recordAck(envelope.identity, context.channel, context.data)) { fail('continuation'); return; }
+        owner.observedAckBytes = owner.fileAck.snapshot().acknowledgedBytes;
+      }
       if (!owner) return;
-      if (name === 'direction-invalidated' || name === 'save-abort' || name === 'save-failure') invalidate(owner);
+      if (name === 'file-ack-accepted') {
+        if (!owner.fileAck || owner.invalidated || owner.observedAckBytes !== context.writtenBytes
+          || context.writtenBytes !== envelope.binding.transfer.writtenBytes) { fail('continuation'); return; }
+        owner.observedAckBytes = null; counts.ackAccepted++;
+      }
+      if (name === 'direction-invalidated') invalidate(owner,
+        ['cancelled', 'error', 'terminal'].includes(context.reason) ? context.reason
+          : context.reason.startsWith('peer') || context.reason.startsWith('channel') ? 'peer-invalid' : 'invalidated');
+      if (name === 'save-abort' || name === 'save-failure') invalidate(owner);
       if (name === 'save-created') {
         if (owner.saveKey || owner.authority.identity.sinkId === null) { markUnknown(owner); fail('binding'); return; }
         owner.saveKey = context.save; owner.handle = context.handle; owner.stream = context.stream;
@@ -233,7 +285,11 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
   }
   function onInvoke(name, context, call, envelope) {
     const owner = envelope && tokens.get(envelope.token);
-    if (!owner) return call();
+    if (!owner) {
+      if (name === 'file-send' && transferMeasurementFrame(context.channel, context.data).type === 'file-chunk') fail('binding');
+      return call();
+    }
+    if (name === 'file-send') return sendFile(owner, context, call);
     const operation = { 'source-read': 'read', 'save-open': 'open', 'save-write': 'write', 'save-close': 'close' }[name];
     if (!operation) return call();
     const result = core.invoke(owner.token, envelope.binding, operation, () => {
@@ -249,6 +305,36 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
       return call();
     });
     lowerStates(); watch(owner, operation, result); return result;
+  }
+  function sendFile(owner, context, call) {
+    const frame = transferMeasurementFrame(context.channel, context.data);
+    const chunk = frame.type === 'file-chunk', ack = frame.type === 'file-ack', saved = frame.type === 'file-saved';
+    if (!chunk && !ack && !saved) return call();
+    if (owner.sending) { fail('continuation'); return call(); }
+    const envelope = owner.authority, t = envelope.binding.transfer;
+    if (owner.invalidated || !envelope.current() || (chunk ? !owner.fileAck : t.direction !== 'receive')
+      || (ack && (frame.writtenBytes !== t.writtenBytes || !owner.writeContinuations))
+      || (saved && !owner.finishContinuations)) { fail('continuation'); return call(); }
+    owner.sending = true;
+    let nativeSendAtMs = null, succeeded = false;
+    if (ack) counts.ackCalls++;
+    if (saved) counts.savedCalls++;
+    try {
+      if (chunk) {
+        try { nativeSendAtMs = clock(); } catch { fail('observer'); }
+      }
+      try { const result = call(); succeeded = true; return result; }
+      finally {
+        if (chunk && !owner.fileAck.recordSend(envelope.identity, context.channel, context.data,
+          { outcome: succeeded ? 'native-send' : 'native-error', nativeSendAtMs })) fail('continuation');
+        if (ack) counts[succeeded ? 'ackNativeSucceeded' : 'ackNativeFailed']++;
+        if (saved) counts[succeeded ? 'savedNativeSucceeded' : 'savedNativeFailed']++;
+      }
+    } finally {
+      owner.sending = false;
+      if (owner.ackReleaseReason) owner.fileAck?.release(owner.ackReleaseReason);
+      drain();
+    }
   }
   function setTeardown(call) {
     if (typeof call !== 'function' || teardown) throw new TypeError('Expected one owned root teardown');
@@ -266,9 +352,16 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
   function snapshot() {
     drain();
     const states = lowerStates(), directions = core?.snapshot(), graph = authority?.snapshot();
-    const numericRangeValid = Object.values(counts).every(value => Number.isSafeInteger(value) && value >= 0);
+    const currentAcks = slots.filter(owner => owner?.fileAck).map(owner => ({
+      generation: owner.authority.identity.generation, ledger: owner.fileAck.snapshot() }));
+    const numericRangeValid = [...Object.values(counts), fileAckTotals.closedDirections, fileAckTotals.invalidDirections,
+      ...Object.values(fileAckTotals.counts), ...Object.values(fileAckTotals.nonAck),
+      ...fileAckTotals.feedback.histogram, fileAckTotals.feedback.count, fileAckTotals.feedback.unavailable]
+      .every(value => Number.isSafeInteger(value) && value >= 0)
+      && Number.isFinite(fileAckTotals.feedback.sumMs) && fileAckTotals.feedback.sumMs <= Number.MAX_SAFE_INTEGER;
     if (!numericRangeValid && !failures.numeric) fail('numeric');
     const valid = Boolean(numericRangeValid && !failed && Object.values(failures).every(value => value === 0)
+      && !fileAckTotals.invalidDirections && currentAcks.every(entry => entry.ledger.valid)
       && directions?.valid && graph?.valid && states.sources?.valid && states.saves?.valid);
     return { stopping, restored, valid,
       complete: stopping && restored && valid && teardownCalled && !teardownPending && directions.complete
@@ -277,9 +370,12 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
       teardown: { requested: teardownRequested, attached: !!teardown, called: teardownCalled, pending: teardownPending },
       retainedDirections: slots.filter(Boolean).length, deferredPagehideListeners: deferredListeners.filter(Boolean).length,
       pendingDrainReactions: slots.reduce((sum, owner) => sum + (owner ? Object.values(owner.watching).filter(Boolean).length : 0), 0),
-      capacity: { directionsIncludingUnknown: 9, drainReactionsPerDirection: 7, deferredPagehideListeners: 4 },
+      capacity: { directionsIncludingUnknown: 9, drainReactionsPerDirection: 7, deferredPagehideListeners: 4,
+        fileLedgers: 9, filePendingPerDirection: 1, retainedHistoricalAckRecords: 0 },
+      fileAcks: { ...fileAckTotals, counts: { ...fileAckTotals.counts }, nonAck: { ...fileAckTotals.nonAck },
+        feedback: { ...fileAckTotals.feedback, histogram: [...fileAckTotals.feedback.histogram] }, current: currentAcks },
       directions, authority: graph, source: states.sources, save: states.saves,
-      limitations: 'Verification-build installation. Promise reactions mark handled and sample settlement. Continuations count exact original business sites. No ACK ledger/scheduler, complete product/GTK chain, Chrome tree, total memory or large-file certification.' };
+      limitations: 'Verification-build installation. Promise reactions mark handled and sample settlement. File feedback precedes parsing and business acceptance has a separate original site. Text ledger, nonzero ACK scheduler, complete product lifecycle, Chrome tree, total memory and large-file certification remain separate.' };
   }
   const api = { event: (name, context) => authority.event(name, context),
     invoke: (name, context, call) => authority.invoke(name, context, call), setTeardown, stop, snapshot };

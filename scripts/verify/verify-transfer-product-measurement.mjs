@@ -10,8 +10,8 @@ import { createTransferProductProbePlugin } from './transfer-product-probe.mjs';
 
 const out = path.resolve('output/transfer-product-measurement', `run-${process.pid}-${randomUUID()}`);
 await mkdir(out, { recursive: true });
-const report = { step: 'S140', passed: true, checks: [], sources: [],
-  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave. Deterministic PC/channel/picker/stream boundaries. No actual room, browser GTK, full product lifecycle, ACK ledger or memory certification.' };
+const report = { step: 'S141', passed: true, checks: [], sources: [],
+  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave and file ACK ledger. Deterministic PC/channel/picker/stream boundaries. No actual room, browser GTK, full product lifecycle, text ledger, nonzero ACK scheduling or memory certification.' };
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -536,6 +536,230 @@ await check('fully-stopped-installation-can-be-reinstalled-on-the-same-original-
     assert.equal((await f.stop()).complete, true); f.restored();
     const fresh = installTransferProductMeasurement(f.scope, { realmId: 'fresh' });
     fresh.setTeardown(() => {}); fresh.stop(); assert.equal(fresh.snapshot().complete, true); f.restored();
+  } finally { await f.dispose(); }
+});
+
+await check('file-ledger-three-chunks-pairs-before-original-ACK-acceptance-and-folds-all-samples', async () => {
+  const f = fixture();
+  try {
+    await f.members(); f.send(new File([new Uint8Array(32719)], 'three.bin'));
+    const t = f.transfers.get('b:send').transfer, channel = f.channels.get('b');
+    channel.receive({ type: 'file-accept', transferId: t.offer.transferId }); await flush();
+    for (const writtenBytes of [16356, 32712, 32719]) {
+      let state = f.api.snapshot(); const ledger = state.fileAcks.current[0].ledger;
+      assert.equal(ledger.pending, 1); assert.equal(ledger.nextOffsetBytes, writtenBytes);
+      assert.equal(ledger.counts.acknowledged, state.counts.ackAccepted);
+      channel.receive({ type: 'file-ack', transferId: t.offer.transferId, writtenBytes });
+      state = f.api.snapshot(); assert.equal(state.counts.ackObserved, state.counts.ackAccepted);
+      assert.equal(state.fileAcks.current[0].ledger.pending, 0);
+      await flush();
+    }
+    assert.equal(t.state, 'waiting-saved');
+    channel.receive({ type: 'file-saved', transferId: t.offer.transferId, sizeBytes: 32719, sha256: t.digest }); await flush();
+    const state = await f.stop(); report.fileAckNormal = state.fileAcks;
+    assert.equal(state.complete, true); assert.equal(state.fileAcks.closedDirections, 1);
+    assert.equal(state.fileAcks.counts.nativeSucceeded, 3); assert.equal(state.fileAcks.counts.acknowledged, 3);
+    assert.equal(state.fileAcks.counts.acknowledgedPayloadBytes, 32719);
+    assert.equal(state.fileAcks.feedback.count, 3); assert.equal(state.fileAcks.feedback.unavailable, 0);
+    assert.equal(state.fileAcks.current.length, 0); assert.equal(state.capacity.retainedHistoricalAckRecords, 0);
+    state.fileAcks.feedback.histogram[0] = -1;
+    assert.ok(f.api.snapshot().fileAcks.feedback.histogram[0] >= 0); f.restored();
+  } finally { await f.dispose(); }
+});
+await check('file-native-throw-records-only-failure-and-preserves-original-reason', async () => {
+  const reason = new Error('native sentinel'), f = fixture();
+  try {
+    await f.members(); f.send(); const context = f.transfers.get('b:send'); let calls = 0;
+    const wire = product.encodeFileChunk(context.transfer.offer.transferId, 0, new Uint8Array([1]));
+    assert.throws(() => f.api.invoke('file-send', { ...context, data: wire }, () => { calls++; throw reason; }), error => error === reason);
+    assert.equal(calls, 1); const ledger = f.api.snapshot().fileAcks.current[0].ledger;
+    assert.equal(ledger.counts.nativeFailed, 1); assert.equal(ledger.counts.nativeSucceeded, 0);
+    assert.equal(ledger.pending, 0); assert.equal(ledger.nextOffsetBytes, 0);
+  } finally { await f.dispose(); }
+});
+await check('file-send-return-and-stack-survive-synchronous-cancel-and-fold-after-native-return', async () => {
+  const f = fixture();
+  try {
+    await f.members(); f.send(); const context = f.transfers.get('b:send'); let calls = 0, inside = false;
+    const wire = product.encodeFileChunk(context.transfer.offer.transferId, 0, new Uint8Array([1])), value = {};
+    const result = f.api.invoke('file-send', { ...context, data: wire }, () => {
+      calls++; inside = true; void f.rtc.files.cancel('b', context.transfer.offer.transferId);
+      const state = f.api.snapshot(); assert.equal(state.retainedDirections, 1);
+      assert.equal(state.fileAcks.current[0].ledger.closed, false);
+      return value;
+    });
+    assert.equal(result, value); assert.equal(calls, 1); assert.equal(inside, true); await flush();
+    const state = await f.stop(); assert.equal(state.complete, true);
+    assert.equal(state.fileAcks.counts.nativeSucceeded, 1); assert.equal(state.fileAcks.counts.released, 1);
+    assert.equal(state.fileAcks.nonAck.cancelled, 1); assert.equal(state.fileAcks.closedDirections, 1);
+  } finally { await f.dispose(); }
+});
+await check('file-ledgers-same-File-two-peers-have-independent-ACKs-and-old-ACK-cannot-enter-new-source', async () => {
+  const f = fixture();
+  try {
+    await f.members(['b', 'c']); const file = new File(['x'], 'same.bin');
+    const first = f.send(file, ['b', 'c']), second = f.send(file, ['b', 'c']);
+    const old = new Map(['b', 'c'].map(id => [id, f.transfers.get(`${id}:send`).transfer.offer.transferId]));
+    for (const id of ['b', 'c']) f.channels.get(id).receive({ type: 'file-accept', transferId: old.get(id) });
+    await flush();
+    f.channels.get('c').receive({ type: 'file-ack', transferId: old.get('c'), writtenBytes: 1 }); await flush();
+    assert.equal(f.api.snapshot().fileAcks.current.find(entry => entry.ledger.identity.peerId === 'b').ledger.pending, 1);
+    await f.dispatch.cancel(first.sourceId, 'c'); await f.dispatch.cancel(first.sourceId, 'b'); await flush();
+    const next = f.transfers.get('b:send').transfer;
+    assert.notEqual(next.offer.transferId, old.get('b'));
+    f.channels.get('b').receive({ type: 'file-ack', transferId: old.get('b'), writtenBytes: 1 });
+    const state = f.api.snapshot(); assert.equal(state.valid, true); assert.equal(state.counts.unmatchedAcks, 1);
+    assert.equal(state.fileAcks.current.find(entry => entry.ledger.identity.transferId === next.offer.transferId).ledger.pending, 0);
+    await f.dispatch.cancel(second.sourceId, 'b'); await f.dispatch.cancel(second.sourceId, 'c'); await flush();
+    assert.equal((await f.stop()).complete, true);
+  } finally { await f.dispose(); }
+});
+await check('file-zero-source-has-no-native-chunk-or-feedback-sample', async () => {
+  const f = fixture();
+  try {
+    await f.members(); f.send(new File([], 'zero.bin')); const t = f.transfers.get('b:send').transfer;
+    f.channels.get('b').receive({ type: 'file-accept', transferId: t.offer.transferId }); await flush();
+    f.channels.get('b').receive({ type: 'file-saved', transferId: t.offer.transferId, sizeBytes: 0, sha256: t.digest }); await flush();
+    const state = await f.stop(); assert.equal(state.complete, true); assert.equal(state.fileAcks.closedDirections, 1);
+    assert.equal(state.fileAcks.counts.nativeSucceeded, 0); assert.equal(state.fileAcks.feedback.count, 0);
+  } finally { await f.dispose(); }
+});
+await check('file-wrong-or-extra-ACK-fields-never-become-business-accepted-samples', async () => {
+  for (const extra of [{ writtenBytes: 2 }, { version: 2 }, { extra: true }]) {
+    const f = fixture();
+    try {
+      await f.members(); f.send(); const t = f.transfers.get('b:send').transfer;
+      f.channels.get('b').receive({ type: 'file-accept', transferId: t.offer.transferId }); await flush();
+      f.channels.get('b').receive({ type: 'file-ack', transferId: t.offer.transferId, writtenBytes: 1, ...extra }); await flush();
+      const state = await f.stop(); assert.equal(state.valid, false); assert.equal(state.counts.ackAccepted, 0);
+      assert.equal(state.fileAcks.counts.acknowledged, 0); assert.equal(state.fileAcks.feedback.count, 0);
+    } finally { await f.dispose(); }
+  }
+});
+await check('file-foreign-files-member-channel-cannot-authorize-ledger-but-original-call-still-runs', async () => {
+  for (const wrong of ['files', 'memberId', 'channel']) {
+    const f = fixture();
+    try {
+      await f.members(); f.send(); const context = f.transfers.get('b:send'); let calls = 0;
+      const wire = product.encodeFileChunk(context.transfer.offer.transferId, 0, new Uint8Array([1]));
+      const value = {}, forged = { ...context, data: wire, [wrong]: wrong === 'memberId' ? 'foreign' : {} };
+      assert.equal(f.api.invoke('file-send', forged, () => { calls++; return value; }), value);
+      assert.equal(calls, 1); await flush(); assert.equal(f.api.snapshot().valid, false);
+      assert.equal(f.api.snapshot().fileAcks.counts.nativeSucceeded, 0);
+    } finally { await f.dispose(); }
+  }
+});
+await check('file-receiver-ACK-and-saved-call-native-outcomes-are-separate-from-write-and-finish', async () => {
+  const f = fixture();
+  try {
+    await f.members(); const id = f.offer(); await f.accept(id); f.write(id); await flush(); f.finish(id); await flush();
+    const state = await f.stop(); assert.equal(state.complete, true);
+    for (const key of ['writeContinuations', 'finishContinuations', 'ackCalls', 'ackNativeSucceeded', 'savedCalls', 'savedNativeSucceeded']) assert.equal(state.counts[key], 1);
+    assert.equal(state.counts.ackNativeFailed, 0); assert.equal(state.fileAcks.closedDirections, 0);
+  } finally { await f.dispose(); }
+});
+await check('file-clock-throw-keeps-original-native-return-and-explicit-unavailable-feedback', async () => {
+  let broken = false;
+  const f = fixture({ scopeHook(scope) { const original = scope.performance.now;
+    scope.performance.now = () => { if (broken) throw Error('clock sentinel'); return original(); }; return scope; } });
+  try {
+    await f.members(); f.send(); const context = f.transfers.get('b:send'); let calls = 0; const value = {};
+    const wire = product.encodeFileChunk(context.transfer.offer.transferId, 0, new Uint8Array([1])); broken = true;
+    assert.equal(f.api.invoke('file-send', { ...context, data: wire }, () => { calls++; broken = false; return value; }), value);
+    assert.equal(calls, 1); await flush(); assert.equal(f.api.snapshot().valid, false);
+    assert.equal(f.api.snapshot().fileAcks.counts.nativeSucceeded, 1);
+  } finally { broken = false; await f.dispose(); }
+});
+await check('file-duplicate-ACK-and-synchronous-ACK-before-send-return-invalidate-without-false-success', async () => {
+  for (const early of [false, true]) {
+    const f = fixture({ lateRoot: true });
+    try {
+      // Match the real bootstrap's single owned teardown microtask. A synthetic
+      // synchronous root can let the original pump rearm its progress timer.
+      f.api.setTeardown(() => Promise.resolve().then(f.teardown));
+      await f.members(); const channel = f.channels.get('b'), original = channel.send;
+      if (early) channel.send = function (data) {
+        Reflect.apply(original, this, [data]);
+        if (data instanceof ArrayBuffer) {
+          const t = f.transfers.get('b:send').transfer;
+          this.receive({ type: 'file-ack', transferId: t.offer.transferId, writtenBytes: 1 });
+        }
+      };
+      f.send(); const t = f.transfers.get('b:send').transfer;
+      channel.receive({ type: 'file-accept', transferId: t.offer.transferId }); await flush();
+      if (!early) {
+        channel.receive({ type: 'file-ack', transferId: t.offer.transferId, writtenBytes: 1 });
+        channel.receive({ type: 'file-ack', transferId: t.offer.transferId, writtenBytes: 1 }); await flush();
+      }
+      const state = await f.stop(); assert.equal(state.valid, false);
+      assert.equal(state.counts.ackAccepted, early ? 0 : 1);
+      assert.equal(state.fileAcks.counts.acknowledged, early ? 0 : 1);
+    } finally { await f.dispose(); }
+  }
+});
+await check('file-late-ACK-for-retired-owner-with-held-native-read-is-ignored-without-closing-healthy-root', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(Blob.prototype, 'arrayBuffer'), held = deferred(); let f;
+  Object.defineProperty(Blob.prototype, 'arrayBuffer', { ...descriptor, value() { return held.promise; } });
+  try {
+    f = fixture(); await f.members(); const selected = f.send();
+    const t = f.transfers.get('b:send').transfer, channel = f.channels.get('b');
+    channel.receive({ type: 'file-accept', transferId: t.offer.transferId }); await flush();
+    const cancelled = f.dispatch.cancel(selected.sourceId, 'b');
+    assert.equal(f.api.snapshot().retainedDirections, 1);
+    channel.receive({ type: 'file-ack', transferId: t.offer.transferId, writtenBytes: 1 });
+    let state = f.api.snapshot();
+    assert.equal(state.valid, true); assert.equal(state.teardown.called, false);
+    assert.equal(state.counts.staleAcks, 1); assert.equal(state.counts.ackAccepted, 0);
+    held.resolve(new ArrayBuffer(1)); await cancelled; await flush(); state = await f.stop();
+    assert.equal(state.complete, true); assert.equal(state.fileAcks.closedDirections, 1);
+  } finally { held.resolve(new ArrayBuffer(1)); await f?.dispose(); Object.defineProperty(Blob.prototype, 'arrayBuffer', descriptor); }
+});
+await check('file-native-send-channel-close-and-root-stop-release-first-reason-after-success', async () => {
+  for (const kind of ['channel', 'stop', 'signal']) {
+    const f = fixture();
+    try {
+      await f.members(); f.send(); const context = f.transfers.get('b:send'), value = {};
+      const wire = product.encodeFileChunk(context.transfer.offer.transferId, 0, new Uint8Array([1]));
+      const result = f.api.invoke('file-send', { ...context, data: wire }, () => {
+        if (kind === 'channel') context.channel.close();
+        else if (kind === 'signal') context.transfer.lifetime.abort();
+        else f.api.stop();
+        assert.equal(f.api.snapshot().fileAcks.current[0].ledger.closed, false);
+        return value;
+      });
+      assert.equal(result, value); const state = await f.stop();
+      assert.equal(state.complete, true); assert.equal(state.fileAcks.counts.nativeSucceeded, 1);
+      assert.equal(state.fileAcks.nonAck[kind === 'channel' ? 'peer-invalid' : 'invalidated'], 1);
+    } finally { await f.dispose(); }
+  }
+});
+await check('file-clock-reentrant-stop-cannot-release-ledger-before-native-result', async () => {
+  let stopDuringClock = false, f;
+  f = fixture({ scopeHook(scope) { const original = scope.performance.now;
+    scope.performance.now = () => { if (stopDuringClock) { stopDuringClock = false; f.api.stop(); } return original(); }; return scope; } });
+  try {
+    await f.members(); f.send(); const context = f.transfers.get('b:send'), value = {};
+    const wire = product.encodeFileChunk(context.transfer.offer.transferId, 0, new Uint8Array([1]));
+    stopDuringClock = true;
+    assert.equal(f.api.invoke('file-send', { ...context, data: wire }, () => value), value);
+    await flush(); const state = f.api.snapshot(); assert.equal(state.complete, true);
+    assert.equal(state.fileAcks.counts.nativeSucceeded, 1); assert.equal(state.fileAcks.nonAck.invalidated, 1);
+  } finally { await f.dispose(); }
+});
+await check('file-retired-ledgers-fold-into-fixed-counters-without-historical-records', async () => {
+  const f = fixture();
+  try {
+    await f.members();
+    for (let i = 0; i < 100; i++) {
+      const selected = f.send(); const context = f.transfers.get('b:send');
+      const wire = product.encodeFileChunk(context.transfer.offer.transferId, 0, new Uint8Array([1]));
+      f.api.invoke('file-send', { ...context, data: wire }, () => undefined);
+      await f.dispatch.cancel(selected.sourceId, 'b'); await flush(); await f.dispatch.close(selected.sourceId);
+    }
+    const state = await f.stop(); assert.equal(state.complete, true); assert.equal(state.fileAcks.closedDirections, 100);
+    assert.equal(state.fileAcks.counts.nativeSucceeded, 100); assert.equal(state.fileAcks.nonAck.cancelled, 100);
+    assert.equal(state.fileAcks.current.length, 0); assert.equal(state.fileAcks.feedback.histogram.length, 13);
+    assert.equal(state.retainedDirections, 0); assert.equal(state.authority.retained.transfers, 0);
   } finally { await f.dispose(); }
 });
 

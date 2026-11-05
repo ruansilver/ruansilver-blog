@@ -1,3 +1,5 @@
+import { transferMeasurementFrame } from './transfer-measurement-summary.mjs';
+
 const ID = /^[A-Za-z0-9:_-]{1,128}$/;
 const LIMITS = { mounts: 10, rooms: 10, peers: 14, transfers: 9, draftSources: 32, dispatchSources: 32, scopes: 8 };
 const object = value => value !== null && typeof value === 'object';
@@ -182,6 +184,15 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
     if (!requireValue(owner && filesKeys.get(context.files) === owner.peer)) return null;
     return owner;
   }
+  function wireTransfer(context) {
+    const peer = filesKeys.get(context.files);
+    if (!requireValue(peer && context.memberId === peer.id && context.channel === peer.file)) return null;
+    // Inspect only a bounded transient header. Unknown offers, busy replies and
+    // late controls can legitimately have no current transfer in this graph.
+    if (typeof context.data === 'string' && context.data.length > 2048) return null;
+    const frame = transferMeasurementFrame(context.channel, context.data);
+    return transfers.find(owner => owner?.peer === peer && owner.transfer.offer.transferId === frame.transferId) ?? null;
+  }
   function handleEvent(name, context) {
     let authority = null;
     switch (name) {
@@ -284,8 +295,14 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
       }
       case 'transfer-created': authority = createTransfer(context)?.authority; break;
       case 'transfer-retire': {
-        const owner = transferFor(context); if (owner) { invalidate(owner, 'terminal'); authority = owner.authority; } break;
+        const owner = transferFor(context);
+        if (owner) {
+          invalidate(owner, { cancelled: 'cancelled', failed: 'error' }[context.state] ?? 'terminal');
+          authority = owner.authority;
+        }
+        break;
       }
+      case 'file-receive': authority = wireTransfer(context)?.authority; break;
       case 'transfer-cleanup': {
         const owner = transferFor(context); if (!owner) return;
         authority = owner.authority;
@@ -325,7 +342,8 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
         const source = sourceFor(context, 'dispatch'), room = dispatchKeys.get(context.dispatch);
         const peer = peers.find(peer => peer?.room === room && peer.id === context.memberId && peer.live);
         if (requireValue(source && source.source === context.source && peer && current(peer), 'scope')) value = { source, peer };
-      } else if (context.transfer && context.files) {
+      } else if (name === 'file-send') authority = wireTransfer(context)?.authority;
+      else if (context.transfer && context.files) {
         const owner = transferFor(context); authority = owner?.authority;
         if (owner && name === 'source-read') requireValue(owner.live && authority.current() && context.file === owner.file, 'stale');
       }

@@ -39,7 +39,7 @@ export async function buildTransferProductBootstrap(root) {
     builder.onResolve({ filter: /^\.\.\/lib\/transfer\/transfer-controller$/ }, () => ({ path: consumer }));
   } }, createTransferProductProbePlugin({ probeModule: consumer, onSource: source => sources.push(source) })] });
   assert.equal(sources.length, 6);
-  assert.equal(sources.reduce((total, source) => total + source.sites, 0), 49);
+  assert.equal(sources.reduce((total, source) => total + source.sites, 0), 50);
   await mkdir(root, { recursive: true });
   await writeFile(path.join(root, 'bootstrap.ts'), bootstrap);
   await writeFile(path.join(root, 'instrumented.js'), built.outputFiles[0].text);
@@ -51,8 +51,8 @@ export async function buildTransferProductBootstrap(root) {
 export async function verifyTransferProductBootstrapBrowser({ base, signed, out }) {
   const root = path.join(out, 'product-bootstrap');
   const compiled = await buildTransferProductBootstrap(root);
-  const report = { step: 'S136', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [],
-    boundary: 'Complete original Astro bootstrap, signed Pages/DO/room-session, native RTC and controller/dispatch/FileSave. Two intercepted disk FileChoosers and one synthetic DOM drop reuse the exact first File. Fixed live observations, zero injected delay. Small forward samples. Complete product lifecycle, ACK ledger/scheduler, Chrome tree/IPC and S118 calibration remain separate.' };
+  const report = { step: 'S141', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [],
+    boundary: 'Complete original Astro bootstrap, signed Pages/DO/room-session, native RTC and controller/dispatch/FileSave with exact file ACK ledger. Two intercepted disk FileChoosers and one synthetic DOM drop reuse the exact first File. Fixed live observations, zero injected delay. Small forward samples. Complete product lifecycle, text ledger/nonzero ACK scheduler, Chrome tree/IPC and S118 calibration remain separate.' };
   let display, displayExit, isolation, context, browserRoot;
   let displayLog = '', displayErrors = '', stage = 'display', pageErrors = 0;
   const pages = [], contexts = [];
@@ -169,6 +169,15 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     report.sourceAfter = await Promise.all(sourcePaths.map(diskHash));
     assert.deepEqual(report.sourceAfter, before);
     const [sent, received] = report.beforeStop;
+    assert.equal(sent.state.fileAcks.closedDirections, 3);
+    assert.equal(sent.state.fileAcks.current.length, 0);
+    for (const key of ['nativeSucceeded', 'acknowledged']) assert.equal(sent.state.fileAcks.counts[key], 7);
+    for (const key of ['sentPayloadBytes', 'acknowledgedPayloadBytes']) assert.equal(sent.state.fileAcks.counts[key], 65445);
+    assert.equal(sent.state.counts.ackObserved, 7); assert.equal(sent.state.counts.ackAccepted, 7);
+    assert.equal(sent.state.fileAcks.feedback.count, 7); assert.equal(sent.state.fileAcks.feedback.unavailable, 0);
+    assert.equal(received.state.counts.ackCalls, 7); assert.equal(received.state.counts.ackNativeSucceeded, 7);
+    assert.equal(received.state.counts.savedCalls, 3); assert.equal(received.state.counts.savedNativeSucceeded, 3);
+    check('actual-file-native-send-exact-feedback-business-acceptance-and-receiver-ACK-saved-are-separated', true);
     assert.equal(sent.counts.sourceReads, 7); assert.equal(sent.counts.nativeReads, 7);
     assert.equal(sent.state.source.read.inputBytes, 65445);
     assert.equal(received.counts.writeContinuations, 7); assert.equal(received.counts.finishContinuations, 3);
