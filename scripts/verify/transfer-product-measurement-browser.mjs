@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, rm, statfs, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, rm, statfs, writeFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -20,14 +20,27 @@ export function ownedSampleQuality(summary) {
 async function diskHash(file) {
   const hash = createHash('sha256');
   let sizeBytes = 0;
-  for await (const bytes of createReadStream(file, { highWaterMark: 65536 })) { sizeBytes += bytes.length; hash.update(bytes); }
+  for await (const bytes of createReadStream(file, { highWaterMark: 262144 })) { sizeBytes += bytes.length; hash.update(bytes); }
   return { sizeBytes, sha256: hash.digest('hex') };
+}
+async function diskFixture(file, sizeBytes) {
+  const handle = await open(file, 'wx');
+  const chunk = Buffer.alloc(262144);
+  for (let index = 0; index < chunk.length; index++) chunk[index] = (index * 71 + 3) % 256;
+  try {
+    for (let offset = 0; offset < sizeBytes; offset += chunk.length) {
+      const length = Math.min(chunk.length, sizeBytes - offset);
+      const result = await handle.write(chunk, 0, length, offset);
+      assert.equal(result.bytesWritten, length);
+    }
+  } finally { await handle.close(); }
 }
 
 export async function verifyTransferProductMeasurementBrowser({ base, signed, out, runtimeRoots, scenario = 'normal' }) {
+  const calibration = scenario === 'calibration';
   const root = path.join(out, 'product-measurement');
   await mkdir(root);
-  const report = { step: 'S117', scenario, passed: false, experimentComplete: false, phases: [], resources: {},
+  const report = { step: calibration ? 'S118' : 'S117', scenario, passed: false, experimentComplete: false, phases: [], resources: {},
     sampling: { runSamples: 0, ownedIncompleteSamples: 0, rawIncompleteSamples: 0, memoryMissing: 0, cpuMissing: 0, ioMissing: 0 },
     scheduling: { targetPeriodMs: 1000, ticks: 0, lateCycles: 0, missedCycles: 0, maxLatenessMs: 0 },
     boundary: 'Complete original Astro, bounded bootstrap measurement with explicit 30ms ACK feedback, real disk File/GTK smoke. Periodic realm/ACK counters are sampled progress, not an exact per-event latency ledger. S118 retains 1MiB/16MiB/reverse/in-progress text calibration.' };
@@ -35,6 +48,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
   let display, displayExit, isolation, server, browser, sampler, compiled;
   let phase = 'preflight', pageErrors = 0, progressSamples = 0;
   let lastSummary = null;
+  let sampleId = null;
   const inspect = page => page.evaluate(() => window.__transferProductBootstrap.snapshot());
   async function progress(boundary, sample = false) {
     const realms = [];
@@ -44,12 +58,14 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       const state = value.state;
       realms.push({ ...realm, memberId: value.memberId, exact: value.exact, valid: state.valid,
         nativeCloseTiming: value.nativeCloseTiming,
+        fileTiming: value.fileTiming, fileProgress: value.fileProgress,
         counts: value.counts, retainedDirections: state.retainedDirections,
         pendingFileAcks: state.fileAcks.current.map(item => ({ generation: item.generation, ledger: item.ledger })),
         fileAcks: state.fileAcks.counts, textAcks: state.textAcks.counts,
         complete: state.complete, restored: state.restored });
     }
-    const result = await sampler.request(sample ? 'sample' : 'mark', { progress: { phase, boundary, atMs: performance.now(), realms } });
+    const result = await sampler.request(sample ? 'sample' : 'mark', {
+      progress: { phase: sampleId ? `${sampleId}/${phase}` : phase, boundary, atMs: performance.now(), realms } });
     if (sample) {
       lastSummary = result; progressSamples++;
       if (report.phases.some(item => item.name === phase)) {
@@ -67,7 +83,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
   }
   async function runPhase(name, work, minimumMs = 0) {
     phase = name;
-    const timing = { name, startedAtMs: performance.now(), minimumMs, completed: false };
+    const timing = { name, sampleId, startedAtMs: performance.now(), minimumMs, completed: false };
     report.phases.push(timing);
     await progress('start');
     let finished = false, failure;
@@ -97,11 +113,170 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       timing.finishedAtMs = performance.now();
     }
   }
+  async function runCalibration() {
+    report.cases = [];
+    for (const [index, sizeBytes, senderIndex] of [[0, 1048576, 0], [1, 16777216, 0], [2, 1048576, 1]]) {
+      sampleId = `calibration-${index + 1}`;
+      const sender = pages[senderIndex], receiver = pages[1 - senderIndex];
+      const sample = { sampleId, sizeBytes, senderIndex, configuration: { ackDelayMs: 0, writeDelayMs: 0 }, text: [] };
+      report.cases.push(sample);
+      sample.claimsRemainingMs = Math.min(...report.authorizations.map(item => item.exp * 1000 - Date.now()));
+      sample.caseBudgetMs = 150000; // 45s warmup/idle + 30s GTK + 60s saved wait + 15s hash/cleanup margin.
+      assert.ok(sample.claimsRemainingMs > sample.caseBudgetMs, 'claims must cover the complete case budget');
+      const sourceDisk = await statfs(root), targetDisk = await statfs(isolation.root);
+      sample.preflight = { sourceFreeBytes: sourceDisk.bavail * sourceDisk.bsize,
+        targetFreeBytes: targetDisk.bavail * targetDisk.bsize, requiredBytes: 2 * 1024 ** 3 + 5 * sizeBytes };
+      assert.ok(sample.preflight.sourceFreeBytes >= sample.preflight.requiredBytes);
+      assert.ok(sample.preflight.targetFreeBytes >= sample.preflight.requiredBytes);
+      const sourcePath = path.join(root, `${sampleId}-source.bin`);
+      const target = path.join(isolation.root, `${sampleId}-received.bin`);
+      await diskFixture(sourcePath, sizeBytes);
+      sample.sourceBefore = await diskHash(sourcePath);
+      sample.before = await Promise.all(pages.map(inspect));
+      assert.ok(sample.before.every(item => item.configuration.ackDelayMs === 0 && item.state.retainedDirections === 0));
+      await runPhase('warmup', async () => {}, 15000);
+      let finished = false;
+      async function textWorker(direction) {
+        const from = pages[direction], to = pages[1 - direction];
+        const summary = { direction, periodMs: 2000, phaseOffsetMs: direction * 1000, submitted: 0,
+          acknowledged: 0, inProgress: 0, advancingPeriods: 0, advancedDuringAck: 0,
+          rejected: 0, missed: 0, peakPending: 0, maxLatenessMs: 0 };
+        sample.text.push(summary);
+        let deadline = performance.now() + direction * 1000;
+        let previousProgressBytes = 0;
+        while (!finished) {
+          if (performance.now() < deadline) { await wait(Math.min(50, deadline - performance.now())); continue; }
+          const scheduledAtMs = deadline;
+          const startedAtMs = performance.now();
+          summary.maxLatenessMs = Math.max(summary.maxLatenessMs, startedAtMs - deadline);
+          const before = await inspect(from);
+          if (!before.fileProgress.some(item => item.transferId === sample.transferId && item.live && item.state === 'transferring')) break;
+          const sequence = before.counts.textSequences + 1;
+          const text = `S118 ${sampleId} ${direction} ${sequence} 传输进展中的原文 <&>`;
+          const peerBefore = before.state.textAcks.current.find(item => item.identity.peerId === sample.members[1 - direction]);
+          try {
+            await from.getByLabel('输入消息', { exact: true }).fill(text);
+            await from.getByRole('button', { name: '发送', exact: true }).click();
+            summary.submitted++;
+            const messageId = `${before.memberId}:${sequence}`;
+            await to.locator(`[data-message-id="${messageId}"] .transfer-message-text`).waitFor();
+            await from.waitForFunction(id => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)
+              ?.textContent.includes('已确认接收'), messageId, { timeout: 10000 });
+            assert.equal(await to.locator(`[data-message-id="${messageId}"] .transfer-message-text`).textContent(), text);
+            const after = await inspect(from);
+            const peer = after.state.textAcks.current.find(item => item.identity.peerId === sample.members[1 - direction]);
+            assert.equal(peer.ledger.lastSequence, sequence);
+            assert.equal(peer.ledger.pending, 0);
+            assert.equal(peer.ledger.counts.acknowledged, peerBefore.ledger.counts.acknowledged + 1);
+            assert.equal(peer.ledger.submitToAck.count, peerBefore.ledger.submitToAck.count + 1);
+            assert.equal(peer.ledger.submitToAck.unavailable, 0);
+            assert.ok(after.exact && after.state.valid);
+            const timing = after.textTiming;
+            assert.equal(timing.sequence, sequence);
+            assert.equal(timing.peerId, sample.members[1 - direction]);
+            assert.ok(timing.ackedAtMs >= timing.nativeAtMs && timing.nativeAtMs >= timing.submittedAtMs);
+            const fileAtSubmit = timing.fileAtSubmit.find(item => item.transferId === sample.transferId);
+            const fileAtAck = timing.fileAtAck.find(item => item.transferId === sample.transferId);
+            const inProgress = fileAtSubmit?.live && fileAtSubmit.state === 'transferring'
+              && fileAtSubmit.writtenBytes > 0 && fileAtSubmit.writtenBytes < sizeBytes;
+            const advancingPeriod = inProgress && fileAtSubmit.writtenBytes > previousProgressBytes;
+            const advancedDuringAck = inProgress && fileAtAck?.writtenBytes > fileAtSubmit.writtenBytes;
+            summary.acknowledged++; summary.inProgress += Number(inProgress);
+            summary.advancingPeriods += Number(advancingPeriod); summary.advancedDuringAck += Number(advancedDuringAck);
+            if (inProgress) previousProgressBytes = fileAtSubmit.writtenBytes;
+            summary.peakPending = Math.max(summary.peakPending, peer.ledger.counts.peakPending);
+            const row = { sampleId, direction, messageId, sequence, identity: peer.identity, scheduledAtMs, startedAtMs,
+              timing, inProgress, advancingPeriod, advancedDuringAck,
+              submitToAckMs: peer.ledger.submitToAck.sumMs - peerBefore.ledger.submitToAck.sumMs,
+              feedbackMs: peer.ledger.feedback.sumMs - peerBefore.ledger.feedback.sumMs, pending: peer.ledger.pending };
+            const line = JSON.stringify(row) + '\n';
+            assert.ok(Buffer.byteLength(line) <= 65536);
+            await appendFile(path.join(root, `text-${direction}.jsonl`), line);
+          } catch (error) { summary.rejected++; throw error; }
+          deadline += 2000;
+          if (performance.now() >= deadline + 2000) summary.missed++;
+        }
+      }
+      await runPhase('transfer', async () => {
+        const chooser = sender.waitForEvent('filechooser');
+        await sender.getByRole('button', { name: '添加附件', exact: true }).click();
+        await (await chooser).setFiles(sourcePath);
+        await sender.getByRole('button', { name: '发送', exact: true }).click();
+        const row = receiver.locator('[data-direction=receive][data-file-phase=offered]');
+        await row.waitFor();
+        sample.transferId = await row.getAttribute('data-transfer-id');
+        sample.members = (await Promise.all(pages.map(inspect))).map(item => item.memberId);
+        sample.identities = (await Promise.all(pages.map(inspect))).map(item => item.state.directions.owners
+          .find(owner => owner.identity.transferId === sample.transferId).identity);
+        await receiver.bringToFront();
+        await row.locator('[data-action=accept-file]').click();
+        const dialog = await promisify(execFile)('python3', ['scripts/verify/x11-file-dialog.py', '--run-pid', String(process.pid),
+          '--display', isolation.display, '--action', 'save', '--path', target,
+          '--screenshot', path.join(isolation.root, `${sampleId}-picker.png`)], { timeout: 30000 });
+        sample.dialog = JSON.parse(dialog.stdout);
+        await writeFile(path.join(root, `${sampleId}-picker.png`), await readFile(path.join(isolation.root, `${sampleId}-picker.png`)));
+        const workers = [textWorker(0), textWorker(1)];
+        for (const worker of workers) worker.catch(() => {});
+        const saved = [
+          receiver.locator(`[data-transfer-id="${sample.transferId}"][data-file-phase=saved]`).waitFor({ timeout: 60000 }),
+          sender.locator(`[data-message-id="file-source:${sample.identities[senderIndex].sourceId}"][data-file-phase=saved]`).waitFor({ timeout: 60000 }),
+        ];
+        let failure;
+        try {
+          await Promise.all(saved);
+        } catch (error) { failure = error; }
+        finally {
+          finished = true;
+          const outcomes = await Promise.allSettled(workers);
+          await Promise.allSettled(saved);
+          failure ??= outcomes.find(item => item.status === 'rejected')?.reason;
+        }
+        if (failure) throw failure;
+      });
+      await runPhase('close-hash', async () => {
+        sample.sourceAfter = await diskHash(sourcePath);
+        sample.received = await diskHash(target);
+        assert.deepEqual(sample.sourceBefore, sample.sourceAfter);
+        assert.deepEqual(sample.sourceBefore, sample.received);
+        sample.saved = await Promise.all(pages.map(inspect));
+        assert.ok(sample.saved.every(item => item.exact && item.activation && item.state.valid && item.counts.nativeAbort === 0));
+        const sent = sample.saved[senderIndex], received = sample.saved[1 - senderIndex];
+        const close = received.nativeCloseTiming;
+        assert.deepEqual(close.identity, sample.identities[1 - senderIndex]);
+        assert.equal(close.ordinal, sample.before[1 - senderIndex].counts.nativeClose + 1);
+        assert.equal(close.status, 'resolved');
+        assert.ok(close.settledAtMs >= close.invokedAtMs);
+        assert.equal(sent.counts.nativeClose, sample.before[senderIndex].counts.nativeClose);
+        assert.equal(sent.fileTiming.transferId, sample.transferId);
+        assert.equal(sent.fileTiming.acknowledgedBytes, sizeBytes);
+        assert.equal(sent.fileTiming.terminal, 'saved');
+        assert.equal(sent.fileTiming.sha256, sample.sourceBefore.sha256);
+        assert.equal(received.fileTiming.sha256, sample.sourceBefore.sha256);
+        assert.ok(sent.fileTiming.lastAckAtMs > sent.fileTiming.firstChunkAtMs);
+        sample.payloadDurationMs = sent.fileTiming.lastAckAtMs - sent.fileTiming.firstChunkAtMs;
+        sample.payloadMiBPerSecond = sizeBytes / 1024 ** 2 / (sample.payloadDurationMs / 1000);
+        sample.payloadTimingBasis = 'Same source realm: first successful native send return observer to last business-accepted exact ACK. Native invocation/feedback endpoints remain a separate S109 refinement.';
+        assert.equal(received.state.ackScheduling.scheduled, 0);
+        assert.equal(received.state.ackScheduling.succeeded, received.counts.ackNativeSend);
+        if (sizeBytes === 16777216) assert.ok(sample.text.every(item => item.inProgress >= 2 && item.advancingPeriods >= 2),
+          'bidirectional text across multiple real file progress periods');
+        assert.ok(sample.text.every(item => item.submitted === item.acknowledged && !item.rejected && !item.missed && item.peakPending <= 1));
+      });
+      await runPhase('post-save-idle', async () => {}, 30000);
+      sample.passed = true;
+    }
+    assert.ok(report.phases.every(item => item.ownedValidSamples > 0));
+    report.experimentComplete = report.sampling.ownedIncompleteSamples === 0;
+  }
   try {
     const disk = await statfs(root);
     report.preflight = { freeBytes: disk.bavail * disk.bsize, requiredBytes: 2 * 1024 ** 3 + 3 * 32719,
       memory: (await readFile('/proc/meminfo', 'utf8')).split('\n').filter(line => /^(MemAvailable|MemTotal):/.test(line)),
-      expectedBrowserBudgetMs: 180000, targetPeriodMs: 1000 };
+      expectedBrowserBudgetMs: calibration ? 240000 : 180000, targetPeriodMs: 1000 };
+    if (calibration) {
+      report.preflight.requiredBytes = 2 * 1024 ** 3 + 5 * (1048576 + 16777216 + 1048576);
+      report.boundary = 'S118 fixed 1MiB/16MiB forward and 1MiB reverse calibration, explicit zero write/ACK delay. Real disk File/GTK, exact source/receiver/host hashes and in-progress real UI text. Finite 1Hz owned samples retain missing metrics and exit gaps. S109 retains steady delay matrix and ten progressing text periods.';
+    }
     assert.ok(report.preflight.freeBytes >= report.preflight.requiredBytes);
     compiled = await buildTransferProductBootstrap(root);
     report.build = compiled.evidence;
@@ -144,7 +319,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     report.registration = sampler.registration;
     await progress('registered', true);
     browser = await chromium.connect(server.wsEndpoint());
-    for (const subject of ['s117-source', 's117-receiver']) {
+    for (const subject of [calibration ? 's118-a' : 's117-source', calibration ? 's118-b' : 's117-receiver']) {
       const token = await signed({ sub: subject });
       const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
       assert.ok(claims.exp * 1000 - Date.now() > report.preflight.expectedBrowserBudgetMs);
@@ -152,10 +327,11 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       report.authorizations.push({ subject, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: 300, productLeaseSeconds: 3600 });
       const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
       contexts.push(context);
-      await context.addInitScript(() => {
+      await context.addInitScript(enabled => {
         window.__transferProcessMeasurement = true;
+        window.__transferProcessCalibration = enabled;
         window.__transferProcessRealmId = `process-${crypto.randomUUID()}`;
-      });
+      }, calibration);
       context.setDefaultTimeout(20000);
       await context.route(`${base}${compiled.evidence.originalAsset.path}`, route => route.fulfill({ contentType: 'text/javascript', body: compiled.content }));
       const page = await context.newPage();
@@ -172,6 +348,9 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     await receiver.getByLabel('房间码', { exact: true }).fill(roomCode);
     await receiver.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+    if (calibration) {
+      await runCalibration();
+    } else {
     await runPhase('warmup', async () => {}, 15000);
     const sourcePath = path.join(root, 'source.bin');
     await writeFile(sourcePath, Buffer.from(Array.from({ length: 32719 }, (_, index) => (index * 71 + 3) % 256)));
@@ -227,6 +406,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       assert.equal(cancelled.counts.nativeAbort, 1);
       assert.equal(cancelled.counts.nativeWrite, 0);
       report.skippedPhases = ['close-hash', 'post-save-idle'];
+    }
     }
     report.finalStates = await Promise.all(pages.map(inspect));
     assert.ok(report.authorizations.every(item => Date.now() < item.exp * 1000));

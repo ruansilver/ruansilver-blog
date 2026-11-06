@@ -10,6 +10,13 @@ async function check(name, call) {
   try { await call(); report.checks.push({ name, passed: true }); }
   catch (error) { report.passed = false; report.checks.push({ name, passed: false, error: error.stack }); }
 }
+await check('calibration-explicit-boolean-enables-zero-delay-with-default-thirty-preserved', () => {
+  const configuration = source.slice(source.indexOf('const calibration ='), source.indexOf('\nconst nativeCloseTiming'));
+  const read = new Function('window', configuration + '; return { calibration, ackDelayMs };');
+  assert.deepEqual(read({}), { calibration: false, ackDelayMs: 30 });
+  assert.deepEqual(read({ __transferProcessCalibration: 'true' }), { calibration: false, ackDelayMs: 30 });
+  assert.deepEqual(read({ __transferProcessCalibration: true }), { calibration: true, ackDelayMs: 0 });
+});
 const replaceSource = source.slice(source.indexOf('function replace('), source.indexOf('\nreplace(Blob.prototype'));
 await check('native-sentinel-observer-throw-keeps-exact-native-result-and-original-throw', () => {
   let failures = 0, calls = 0;
@@ -26,22 +33,32 @@ await check('opt-in-native-close-clock-keeps-original-result-throw-and-disabled-
   const start = source.indexOf("replace(FileSystemWritableFileStream.prototype, 'close'");
   const end = source.indexOf("\nreplace(FileSystemWritableFileStream.prototype, 'abort'", start);
   for (const enabled of [false, true]) {
-    for (const rejected of [false, true]) {
-      const reason = new Error('native-close-fixture');
-      let resolve, reject, reactions = 0;
-      const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-      const then = promise.then;
-      promise.then = function (...args) { reactions++; return Reflect.apply(then, this, args); };
-      class Stream { close() { return promise; } }
-      const stream = new Stream(), transfer = {}, handle = {};
-      const counts = { nativeClose: 0 }, timing = { invokedAtMs: null, settledAtMs: null, status: null };
-      const install = new Function('originals', 'requireExact', 'FileSystemWritableFileStream', 'directions', 'invocation', 'streamHandles', 'counts', 'window', 'nativeCloseTiming', replaceSource + source.slice(start, end));
-      install([], value => assert.ok(value), Stream, [{ transfer, stream, handle }], { name: 'save-close', context: { transfer } }, new Map([[stream, handle]]), counts, { __transferProcessMeasurement: enabled }, timing);
-      assert.equal(stream.close(), promise); assert.equal(reactions, Number(enabled));
-      if (rejected) reject(reason); else resolve();
-      if (rejected) await assert.rejects(promise, error => error === reason); else await promise;
-      assert.equal(timing.status, enabled ? rejected ? 'rejected' : 'resolved' : null);
-      if (enabled) assert.ok(timing.settledAtMs >= timing.invokedAtMs);
+    for (const calibration of [false, true]) {
+      for (const rejected of [false, true]) {
+        const reason = new Error('native-close-fixture');
+        let resolve, reject, reactions = 0;
+        const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+        const then = promise.then;
+        promise.then = function (...args) { reactions++; return Reflect.apply(then, this, args); };
+        class Stream { close() { return promise; } }
+        const identity = { realmId: 'measurement-realm', transferId: 'fixture-transfer', sinkId: 'fixture-sink' };
+        const stream = new Stream(), transfer = { offer: { transferId: identity.transferId } }, handle = {};
+        const counts = { nativeClose: 0 }, timing = { invokedAtMs: null, settledAtMs: null, status: null };
+        const install = new Function('originals', 'requireExact', 'FileSystemWritableFileStream', 'directions', 'invocation', 'streamHandles', 'counts', 'window', 'nativeCloseTiming', 'measurement', replaceSource + source.slice(start, end));
+        install([], value => assert.ok(value), Stream, [{ transfer, stream, handle }], { name: 'save-close', context: { transfer } }, new Map([[stream, handle]]), counts,
+          { __transferProcessMeasurement: enabled, __transferProcessCalibration: calibration, __transferProcessRealmId: 'process-realm' }, timing,
+          { snapshot: () => ({ directions: { owners: [{ identity }] } }) });
+        assert.equal(stream.close(), promise); assert.equal(reactions, Number(enabled));
+        if (rejected) reject(reason); else resolve();
+        if (rejected) await assert.rejects(promise, error => error === reason); else await promise;
+        assert.equal(timing.status, enabled ? rejected ? 'rejected' : 'resolved' : null);
+        if (enabled) assert.ok(timing.settledAtMs >= timing.invokedAtMs);
+        if (enabled && calibration) {
+          assert.deepEqual(timing.identity, identity); assert.notEqual(timing.identity, identity);
+          assert.equal(timing.ordinal, 1); assert.equal(timing.processRealmId, 'process-realm');
+          assert.equal(timing.timeOrigin, performance.timeOrigin);
+        } else assert.equal(timing.identity, undefined);
+      }
     }
   }
   const reason = new Error('native-close-sync');
@@ -51,6 +68,25 @@ await check('opt-in-native-close-clock-keeps-original-result-throw-and-disabled-
   replace(ThrowingStream.prototype, 'close', () => { observed = true; });
   assert.throws(() => new ThrowingStream().close(), error => error === reason);
   assert.equal(observed, false);
+});
+await check('calibration-failure-waits-both-original-text-workers-before-teardown', async () => {
+  const browser = await readFile('scripts/verify/transfer-product-measurement-browser.mjs', 'utf8');
+  const start = browser.indexOf('        const workers = [textWorker(0), textWorker(1)];');
+  const end = browser.indexOf('        if (failure) throw failure;', start) + '        if (failure) throw failure;'.length;
+  assert.ok(start >= 0 && end > start);
+  const run = new Function('textWorker', 'receiver', 'sender', 'sample',
+    'return (async () => { let finished = false; const senderIndex = 0; ' + browser.slice(start, end) + ' })();');
+  const reason = new Error('text-worker-failed');
+  let finishSecond, settled = false;
+  const second = new Promise(resolve => { finishSecond = resolve; });
+  const page = { locator: () => ({ waitFor: () => Promise.resolve() }) };
+  const pending = run(index => index ? second : Promise.reject(reason), page, page,
+    { transferId: 'fixture', identities: [{ sourceId: 'source' }] });
+  pending.then(() => { settled = true; }, () => { settled = true; });
+  for (let index = 0; index < 20; index++) await Promise.resolve();
+  assert.equal(settled, false);
+  finishSecond();
+  await assert.rejects(pending, error => error === reason);
 });
 const selectionSource = source.slice(source.indexOf('function selection(event)'), source.indexOf('\nfunction unhandled()'));
 await check('selection-bounds-work-before-reading-an-oversized-FileList', () => {

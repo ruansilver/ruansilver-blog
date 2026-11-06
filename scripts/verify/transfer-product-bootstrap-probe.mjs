@@ -1,5 +1,6 @@
 import { mountTransferPage as mountProductPage } from '../../src/lib/transfer/transfer-controller.ts';
 import { installTransferProductMeasurement } from './transfer-product-measurement.mjs';
+import { transferMeasurementFrame } from './transfer-measurement-summary.mjs';
 
 // This module is substituted for the controller import only in the verification
 // copy of the complete Astro bootstrap. Production never imports this module.
@@ -11,8 +12,14 @@ const retiringPeers = new WeakSet(), revokedSockets = new WeakSet();
 const blobSources = new WeakMap(), streamHandles = new WeakMap(), selectedFiles = new WeakSet();
 const originals = [];
 const installedDescriptors = [];
-const ackDelayMs = 30;
+const calibration = window.__transferProcessCalibration === true;
+const ackDelayMs = calibration ? 0 : 30;
 const nativeCloseTiming = { invokedAtMs: null, settledAtMs: null, status: null };
+let fileTiming = null, textTiming = null;
+function fileProgress() {
+  return directions.filter(Boolean).map(({ transfer: t }) => ({ transferId: t.offer.transferId,
+    direction: t.direction, state: t.state, live: t.live, sizeBytes: t.offer.sizeBytes, writtenBytes: t.writtenBytes }));
+}
 const counts = { selections: 0, trustedSelections: 0, draftSources: 0, sameFileSources: 0,
   sourceReads: 0, nativeReads: 0, nativeSlices: 0, picker: 0, createWritable: 0,
   nativeWrite: 0, nativeClose: 0, nativeGetFile: 0, nativeAbort: 0,
@@ -87,7 +94,15 @@ replace(FileSystemWritableFileStream.prototype, 'close', (stream, _args, promise
   requireExact(owner?.stream === stream && streamHandles.get(stream) === owner?.handle && invocation?.name === 'save-close', 'native-close-lineage');
   counts.nativeClose++;
   if (window.__transferProcessMeasurement === true) {
+    if (window.__transferProcessCalibration === true) {
+      const measured = measurement.snapshot().directions.owners.find(item => item.identity.transferId === owner.transfer.offer.transferId);
+      nativeCloseTiming.ordinal = counts.nativeClose;
+      nativeCloseTiming.identity = { ...measured.identity };
+      nativeCloseTiming.processRealmId = window.__transferProcessRealmId;
+      nativeCloseTiming.timeOrigin = performance.timeOrigin;
+    }
     nativeCloseTiming.invokedAtMs = performance.now();
+    nativeCloseTiming.settledAtMs = null;
     nativeCloseTiming.status = 'pending';
     promise.then(() => { nativeCloseTiming.settledAtMs = performance.now(); nativeCloseTiming.status = 'resolved'; },
       () => { nativeCloseTiming.settledAtMs = performance.now(); nativeCloseTiming.status = 'rejected'; });
@@ -95,6 +110,13 @@ replace(FileSystemWritableFileStream.prototype, 'close', (stream, _args, promise
 });
 replace(FileSystemWritableFileStream.prototype, 'abort', () => { counts.nativeAbort++; });
 replace(RTCDataChannel.prototype, 'send', (channel, args) => {
+  if (calibration) {
+    const metadata = transferMeasurementFrame(channel, args[0]);
+    if (metadata.type === 'file-chunk' && fileTiming?.transferId === metadata.transferId) {
+      fileTiming.firstChunkAtMs ??= performance.now();
+      fileTiming.chunks++;
+    }
+  }
   if (typeof args[0] !== 'string' || args[0].length > 32768) return;
   let frame;
   try { frame = JSON.parse(args[0]); } catch { return; }
@@ -103,13 +125,21 @@ replace(RTCDataChannel.prototype, 'send', (channel, args) => {
     if (frame.type === 'text') requireExact(invocation?.name === 'text-send'
       && invocation.context.channel === channel && invocation.context.sequence === frame.sequence, 'native-text-sequence');
     counts[frame.type === 'text' ? 'textNativeSend' : 'textNativeAck']++;
+    if (calibration && frame.type === 'text') {
+      requireExact(textTiming?.sequence === frame.sequence, 'calibration-text-sequence');
+      textTiming.nativeAtMs = performance.now();
+      textTiming.peerId = peers.find(peer => peer?.channel === channel)?.id;
+    }
   }
   if (frame.type === 'file-ack') {
     const owner = directions.find(direction => direction?.transfer.offer.transferId === frame.transferId);
     requireExact(peers.some(peer => peer?.fileChannel === channel) && owner?.transfer.live
       && owner.transfer.direction === 'receive' && owner.transfer.writtenBytes === frame.writtenBytes
-      && invocation === null, 'delayed-original-native-ACK');
+      && (ackDelayMs === 0 ? invocation?.name === 'file-send'
+        && invocation.context.channel === channel && invocation.context.data === args[0] : invocation === null), 'original-native-ACK-stack');
     counts.ackNativeSend++;
+    if (ackDelayMs === 0) firstAck ??= { transferId: frame.transferId, writtenBytes: frame.writtenBytes,
+      scheduledAtMs: null, scheduled: 0, actualSucceeded: 0, nativeSucceeded: counts.ackNativeSend, nativeAtMs: performance.now() };
     if (firstAck?.transferId === frame.transferId && firstAck.writtenBytes === frame.writtenBytes) {
       firstAck.nativeAtMs = performance.now();
     }
@@ -194,6 +224,12 @@ function observeEvent(name, context) {
   if (name === 'draft-clear') { sources.fill(null); selected = []; }
   if (name === 'room-joined') memberId = context.room.memberId;
   if (name === 'text-sequence') counts.textSequences++;
+  if (calibration && name === 'text-sequence') textTiming.sequence = context.sequence;
+  if (calibration && name === 'text-ack-accepted') {
+    requireExact(textTiming?.sequence === context.sequence && textTiming.peerId === context.peer.id, 'calibration-text-ACK');
+    textTiming.ackedAtMs = performance.now();
+    textTiming.fileAtAck = fileProgress();
+  }
   if (name === 'rtc-dispose' && socket) revokedSockets.add(socket);
   if (name === 'peer-close') {
     retiringPeers.add(context.peer);
@@ -206,9 +242,20 @@ function observeEvent(name, context) {
     if (slot >= 0) peers[slot] = context.peer;
   }
   if (name === 'transfer-created') {
+    if (calibration) fileTiming = { transferId: context.transfer.offer.transferId, direction: context.transfer.direction,
+      sizeBytes: context.transfer.offer.sizeBytes, offerAtMs: performance.now(), firstChunkAtMs: null,
+      lastAckAtMs: null, acknowledgedBytes: 0, chunks: 0, terminalAtMs: null, terminal: null };
     const slot = directions.indexOf(null);
     if (slot >= 0) directions[slot] = { transfer: context.transfer, signal: context.transfer.lifetime.signal,
       sink: null, stream: null, handle: null, save: null };
+  }
+  if (calibration && name === 'file-ack-accepted' && fileTiming?.transferId === context.transfer.offer.transferId) {
+    fileTiming.lastAckAtMs = performance.now();
+    fileTiming.acknowledgedBytes = context.writtenBytes;
+  }
+  if (calibration && name === 'transfer-retire' && fileTiming?.transferId === context.transfer.offer.transferId) {
+    fileTiming.terminalAtMs = performance.now(); fileTiming.terminal = context.state;
+    fileTiming.sha256 = context.transfer.digest;
   }
   if (name === 'save-created' || name === 'save-owned') {
     const owner = directions.find(direction => direction?.signal === context.signal);
@@ -269,7 +316,15 @@ export function invoke(name, context, call) {
         requireExact(mount <= counts.mounts, 'mount-abort-owner');
       }, { once: true });
     }
-    if (name === 'ui-text-submit') counts.uiTextSubmits++;
+    if (name === 'ui-text-submit') {
+      counts.uiTextSubmits++;
+      if (calibration) {
+        requireExact(!textTiming || textTiming.ackedAtMs !== null, 'calibration-single-text-slot');
+        textTiming = { submittedAtMs: performance.now(), sequence: null, peerId: null, nativeAtMs: null,
+          ackedAtMs: null, timeOrigin: performance.timeOrigin, processRealmId: window.__transferProcessRealmId,
+          fileAtSubmit: fileProgress(), fileAtAck: null };
+      }
+    }
     if (name === 'source-read') { requireExact(context.file instanceof File && selectedFiles.has(context.file), 'source-file'); counts.sourceReads++; }
     if (name === 'save-open') saveSignal = context.signal;
   } catch { requireExact(false, 'invoke-observer'); }
@@ -285,10 +340,14 @@ export function invoke(name, context, call) {
       const frame = JSON.parse(context.data);
       if (frame.type === 'file-ack') {
         const state = measurement.snapshot().ackScheduling;
-        requireExact(state.scheduled === state.succeeded + 1
-          && state.current.filter(item => item.state.scheduler.pending).length === 1,
-        'ACK-scheduled-before-original-native');
-        counts.ackScheduledBeforeActual++;
+        if (ackDelayMs === 0) {
+          requireExact(state.scheduled === 0 && state.succeeded === counts.ackNativeSend
+            && state.current.every(item => !item.state.scheduler.pending && item.state.scheduler.pendingTimers === 0), 'ACK-synchronous-zero-delay');
+        } else {
+          requireExact(state.scheduled === state.succeeded + 1
+            && state.current.filter(item => item.state.scheduler.pending).length === 1, 'ACK-scheduled-before-original-native');
+          counts.ackScheduledBeforeActual++;
+        }
         firstAck ??= { transferId: frame.transferId, writtenBytes: frame.writtenBytes,
           scheduledAtMs: performance.now(), scheduled: state.scheduled, actualSucceeded: state.succeeded,
           nativeSucceeded: counts.ackNativeSend, nativeAtMs: null };
@@ -361,6 +420,8 @@ window.__transferProductBootstrap = {
     reapPeers();
     const state = measurement.snapshot();
     return { state, counts: { ...counts }, nativeCloseTiming: { ...nativeCloseTiming }, configuration: { ackDelayMs, writeDelayMs: 0 },
+      ...(calibration ? { fileTiming: fileTiming && { ...fileTiming }, fileProgress: fileProgress(),
+        textTiming: textTiming && structuredClone(textTiming) } : {}),
       firstAck: firstAck && { ...firstAck }, memberId, exact, activation, firstFailure, restored,
       reinstallationFailed,
       lifecycle: { ...lifecycle }, guardInstalled: window[guardKey] === measurement,

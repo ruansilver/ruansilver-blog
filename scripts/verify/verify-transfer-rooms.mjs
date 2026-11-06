@@ -28,7 +28,7 @@ let stage = 'setup';
 async function runLauncher() {
 const withBrowser = process.argv.includes('--browser');
 const withProductBootstrap = process.argv.includes('--product-bootstrap');
-const measurementModes = ['--product-measurement', '--product-measurement-cancel', '--product-measurement-startup-failure'].filter(mode => process.argv.includes(mode));
+const measurementModes = ['--product-calibration', '--product-measurement', '--product-measurement-cancel', '--product-measurement-startup-failure'].filter(mode => process.argv.includes(mode));
 const withSignaling = process.argv.includes('--signaling');
 const withRtc = process.argv.includes('--rtc');
 const withMesh = process.argv.includes('--mesh');
@@ -301,7 +301,7 @@ try {
     const runtimeRoots = await Promise.all(processes.map(item => item.identity));
     report.runtime.processRoots = runtimeRoots;
     report.productMeasurement = await verifyTransferProductMeasurementBrowser({ base, signed, out, runtimeRoots,
-      scenario: measurementModes[0].endsWith('startup-failure') ? 'startup-failure' : measurementModes[0].endsWith('cancel') ? 'cancel' : 'normal' });
+      scenario: measurementModes[0] === '--product-calibration' ? 'calibration' : measurementModes[0].endsWith('startup-failure') ? 'startup-failure' : measurementModes[0].endsWith('cancel') ? 'cancel' : 'normal' });
   }
   if (withRtcUi) { stage = 'rtcUi'; report.rtcUi = await verifyRtcUiBrowser({ base, signed, out }); }
   if (withRtcLifecycle) { stage = 'lifecycle'; report.lifecycle = await verifyRtcLifecycleBrowser({ base, signed, out }); }
