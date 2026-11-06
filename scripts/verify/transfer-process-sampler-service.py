@@ -35,7 +35,7 @@ def serve(input_stream, output_stream, sampler_factory=module.Sampler):
                 progress = request["progress"]
                 if not isinstance(progress, dict) or set(progress) != {"phase", "boundary", "atMs", "realms"}:
                     raise ValueError("invalid-progress")
-                if not isinstance(progress["realms"], list) or len(progress["realms"]) > 2:
+                if not isinstance(progress["realms"], list) or len(progress["realms"]) > 6:
                     raise ValueError("realm-capacity")
                 sampler._event("progress", nextSample=sampler.sample_count + 1 if operation == "sample" else None, **progress)
                 result = sampler.sample() if operation == "sample" else {"marked": True}

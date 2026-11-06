@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { open, readFile, stat, writeFile } from 'node:fs/promises';
+import { open, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { freemem } from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -10,6 +11,8 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { installFileVisibilityProbe } from './transfer-file-visibility.mjs';
 import { installNativeFileUiObservation, verifyNativeFileUi } from './transfer-file-product-native-ui.mjs';
+import { fileMeshObservationScript, verifyFileMeshNative } from './transfer-file-mesh-native.mjs';
+import { processIdentity, startTransferProcessSampler } from './transfer-process-sampler-client.mjs';
 
 // Normal operations preserve native Promise/handle/stream identity. Explicit faults
 // record actual native work separately from what the product receives.
@@ -239,14 +242,15 @@ function observeNativeProduct(scenario) {
   window.addEventListener('unhandledrejection', (event) => state.unhandled.push(event.reason?.name ?? 'unknown'));
 }
 
-export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success' }) {
+export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success', runtimeRoots = [] }) {
+  const mesh = ['mesh-normal', 'mesh-faults'].includes(scenario);
   const narrowUi = {
     'narrow-ui-dark-320': { theme: 'dark', width: 320, height: 844 },
     'narrow-ui-dark-390': { theme: 'dark', width: 390, height: 844 },
     'narrow-ui-light-320': { theme: 'light', width: 320, height: 844 },
     'narrow-ui-light-390': { theme: 'light', width: 390, height: 844 },
   }[scenario];
-  assert.ok(['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
+  assert.ok(mesh || ['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
   const exec = promisify(execFile), root = path.join(out, 'file-product-native');
   const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ownerExit = new Promise((resolve) => displayOwner.once('exit', (code, signal) => resolve({ code, signal })));
@@ -255,7 +259,26 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
   const lines = createInterface({ input: displayOwner.stdout });
   const contexts = [], pages = [], errors = [];
   const report = { scenario, checks: [], samples: [], cancellations: [], faults: [], dialogs: [], texts: [], captures: [], boundary: 'Actual signed local product + native RTC + product attach/filechooser.setFiles(owned host path) + native GTK save/cancel. No permission bypass. Faults explicitly inject method rejection/size getter/end digest or hold picker/createWritable/read/write/close after native settle before product exposure; actual native/product/finally work is separate. A picker exposure gate is not an OS dialog still pending. Source chooser is intercepted, not OS dialog interaction. Not full lifecycle, full S044, 20GB, mobile, total memory or cloud acceptance.' };
-  let browser, stage = 'display', failure;
+  let browser, server, sampler, sampleWorker, stage = 'display', failure, samplingStopped = false;
+  async function meshSample(boundary) {
+    const realms = await Promise.all(pages.map(page => page.evaluate(() => ({
+      realmId: window.__nativeProduct.realmId, timeOrigin: performance.timeOrigin, nowMs: performance.now(),
+      memberId: window.__nativeProduct.memberId, liveStreams: window.__nativeProduct.liveStreamCount,
+      filePhases: [...document.querySelectorAll('[data-message-id][data-file-phase]')].reduce((counts, row) => {
+        counts[row.dataset.filePhase] = (counts[row.dataset.filePhase] ?? 0) + 1;
+        return counts;
+      }, {}),
+    }))));
+    const summary = await sampler.request('sample', { progress: { phase: stage, boundary, atMs: performance.now(), realms } });
+    const quality = report.sampling;
+    quality.samples++;
+    quality.ownedIncompleteSamples += Number(summary.total.missingMemoryCount > 0 || summary.total.missingIoCount > 0 || summary.total.missingCpuCount > 0);
+    quality.rawIncompleteSamples += Number(!summary.complete);
+    quality.memoryMissing += summary.total.missingMemoryCount;
+    quality.ioMissing += summary.total.missingIoCount;
+    quality.cpuMissing += summary.total.missingCpuCount;
+    return summary;
+  }
   async function diskHash(file) {
     const hash = createHash('sha256'); let sizeBytes = 0;
     for await (const bytes of createReadStream(file, { highWaterMark: 256 * 1024 })) { hash.update(bytes); sizeBytes += bytes.length; }
@@ -2575,19 +2598,60 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     const first = await Promise.race([once(lines, 'line').then(([line]) => JSON.parse(line)),
       ownerExit.then(() => { throw new Error('Owned display failed before readiness'); })]);
     report.isolation = first;
-    browser = await chromium.launch({ channel: 'chrome', headless: false,
+    const launchOptions = { channel: 'chrome', headless: false,
       env: { ...process.env, DISPLAY: first.display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/transfer-native-isolated-no-bus', GTK_USE_PORTAL: '0' },
-      args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] });
-    for (const sub of (scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
+      args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] };
+    if (mesh) {
+      const disk = await statfs(root);
+      report.preflight = { startedAtMs: Date.now(), expectedBrowserBudgetMs: 2400000, explicitClaimsSeconds: 2700,
+        productLeaseSeconds: 3600, availableMemoryBytes: freemem(), availableDiskBytes: disk.bavail * disk.bsize,
+        plannedFixtureDiskBytes: 512 * 1024 ** 2, exclusiveDisplay: first.display,
+        contention: 'One mesh experiment at a time. No heavy regressions during transfer.' };
+      assert.ok(report.preflight.availableMemoryBytes > 1024 ** 3);
+      assert.ok(report.preflight.availableDiskBytes > report.preflight.plannedFixtureDiskBytes);
+      server = await chromium.launchServer(launchOptions);
+      const browserRoot = await processIdentity(server.process().pid, 'browser');
+      assert.ok(browserRoot);
+      const args = (await readFile(`/proc/${browserRoot.pid}/cmdline`, 'utf8')).split('\0');
+      const profile = args.find(argument => argument.startsWith('--user-data-dir='))?.slice(16);
+      assert.ok(profile);
+      report.resources = { browserRoot, profile, displayProcess: await processIdentity(displayOwner.pid, 'Node-driver') };
+      sampler = await startTransferProcessSampler(path.join(root, 'process-samples'), [await processIdentity(process.pid, 'Node-driver'), ...runtimeRoots, browserRoot]);
+      report.resources.sampler = sampler.identity;
+      report.registration = sampler.registration;
+      report.sampling = { samples: 0, ownedIncompleteSamples: 0, rawIncompleteSamples: 0, memoryMissing: 0, ioMissing: 0, cpuMissing: 0,
+        targetPeriodMs: 1000, maxCycleMs: 0, boundary: 'Serialized awaited /proc samples. Gaps and disappearing identities remain in raw ledgers.' };
+      browser = await chromium.connect(server.wsEndpoint());
+      await meshSample('registered');
+    } else browser = await chromium.launch(launchOptions);
+    for (const sub of (mesh ? ['native-a', 'native-b', 'native-c', 'native-d', 'native-e', 'native-f'] : scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
+      const token = await signed({ sub, exp: Math.floor(Date.now() / 1000) + (mesh ? 2700 : 900) });
+      if (mesh) {
+        const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
+        assert.ok(claims.exp * 1000 - Date.now() > report.preflight.expectedBrowserBudgetMs);
+        report.authorizations ??= [];
+        report.authorizations.push({ subject: sub, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: 300, explicitLifetimeSeconds: 2700, productLeaseSeconds: 3600 });
+      }
       const context = await browser.newContext({ viewport: narrowUi ? { width: narrowUi.width, height: narrowUi.height } : { width: 1280, height: 820 },
-        extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
+        extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
       contexts.push(context); context.setDefaultTimeout(20000);
       await context.addInitScript({ content: `(${installFileVisibilityProbe})();\n(${observeNativeProduct})(${JSON.stringify(scenario)});` });
+      if (mesh) await context.addInitScript({ content: fileMeshObservationScript });
       if (narrowUi) await context.addInitScript({ content: `localStorage.setItem('rs-theme', ${JSON.stringify(narrowUi.theme)});(${installNativeFileUiObservation})();` });
       const page = await context.newPage(); pages.push(page); page.on('pageerror', (error) => errors.push(error.name));
       await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#transfer-app[data-controller-ready=true]');
       assert.equal(await page.evaluate(() => window.__nativeProduct.nativePickerAvailable), true);
+    }
+    if (mesh) {
+      sampleWorker = (async () => {
+        while (!samplingStopped) {
+          const started = performance.now();
+          await meshSample('periodic');
+          report.sampling.maxCycleMs = Math.max(report.sampling.maxCycleMs, performance.now() - started);
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+      })().catch(error => { report.sampling.failure = error.message; });
     }
     stage = 'join'; const [a, b] = pages;
     await a.getByRole('button', { name: '创建房间', exact: true }).click();
@@ -2596,7 +2660,10 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await b.getByLabel('房间码', { exact: true }).fill(code);
     await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
-    if (narrowUi) {
+    if (mesh) {
+      await verifyFileMeshNative({ pages, report, root, row, offerFile, fixture, diskHash, prepareReceive, capture, dialog,
+        setStage: value => { stage = value; }, mode: scenario.slice('mesh-'.length) });
+    } else if (narrowUi) {
       await verifyNativeFileUi({ source: a, good: b, target: pages[2], report, root, row, fixture, diskHash, prepareReceive, capture, dialog, setStage: (value) => { stage = value; }, ui: narrowUi });
     } else if (scenario === 'multi-target') {
       await multiTargetMatrix(a, b, pages[2]);
@@ -2654,7 +2721,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     }
     report.passed = true;
   } catch (error) {
-    failure = error; report.failure = { stage, name: error.name, assertionLine: Number(error.stack?.match(/transfer-file-product-native-browser\.mjs:(\d+)/)?.[1]) || undefined };
+    failure = error; report.failure = { stage, name: error.name, ...(mesh ? { message: error.message, stack: error.stack } : {}), assertionLine: Number(error.stack?.match(/transfer-file-product-native-browser\.mjs:(\d+)/)?.[1]) || undefined };
     report.failureState = await Promise.all(pages.map(async (page) => page.evaluate(() => ({
       screen: document.querySelector('#transfer-app')?.dataset.screen, connection: document.querySelector('#transfer-app')?.dataset.connection,
       selected: window.__nativeProduct.selected, reads: window.__nativeProduct.reads, diagnostics: window.__nativeProduct.diagnostics,
@@ -2669,11 +2736,11 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       finally { clearTimeout(timer); }
     };
     report.cleanupErrors = [];
-    const cleanup = async (name, work) => { try { await bounded(work, name); } catch (error) { report.cleanupErrors.push({ stage: name, name: error.name }); } };
+    const cleanup = async (name, work) => { try { return await bounded(work, name); } catch (error) { report.cleanupErrors.push({ stage: name, name: error.name }); } };
     report.finallyNativeCleanup = [];
     for (const page of pages) {
       try {
-        const allowed = narrowUi ? report.expectedFinallySinks ?? [] : scenario === 'multi-target' ? [] : scenario === 'multi-attachment' ? [] : ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
+        const allowed = mesh ? [] : narrowUi ? report.expectedFinallySinks ?? [] : scenario === 'multi-target' ? [] : scenario === 'multi-attachment' ? [] : ['active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? report.expectedFinallySinks ?? [] : undefined;
         const result = await bounded(page.evaluate((allowed) => window.__nativeProduct.forceCleanup(allowed), allowed), 'original-native-abort');
         if (narrowUi) result.createdMemberId = await page.evaluate(() => window.__nativeProduct.memberId);
         report.finallyNativeCleanup.push(result);
@@ -2714,8 +2781,47 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       try { assert.deepEqual(actual, report.expectedFinallySinks); report.finallyWhitelist = { expected: report.expectedFinallySinks, actual, exactMatch: true }; }
       catch { report.cleanupErrors.push({ stage: 'original-native-abort-whitelist', name: 'AssertionError' }); }
     }
+    samplingStopped = true;
+    if (sampleWorker) {
+      try { await bounded(sampleWorker, 'mesh-sampling-worker'); }
+      catch (error) {
+        report.sampling.failure = error.message;
+        sampler.fail(error); sampler.child.kill('SIGTERM');
+        await cleanup('mesh-sampler-forced-exit', sampler.exited);
+      }
+    }
+    if (sampler) await cleanup('final-live-sample', meshSample('before-browser-close'));
     for (const context of contexts) await cleanup('context-close', context.close());
-    if (browser) await cleanup('browser-close', browser.close());
+    if (server) await cleanup('browser-server-close', server.close());
+    else if (browser) await cleanup('browser-close', browser.close());
+    if (sampler) {
+      try {
+        const deadline = performance.now() + 5000;
+        do {
+          report.exitSample = await bounded(sampler.request('sample', { progress: { phase: 'cleanup', boundary: 'browser-exited', atMs: performance.now(), realms: [] } }), 'browser-tree-sample');
+          if (report.exitSample.browserIdentities.length === 0) break;
+          await new Promise(resolve => setTimeout(resolve, 100));
+        } while (performance.now() < deadline);
+        report.resources.browserTreeExited = report.exitSample.browserIdentities.length === 0;
+      } catch (error) {
+        report.cleanupErrors.push({ stage: 'browser-tree-exit', name: error.name });
+        sampler.fail(error); sampler.child.kill('SIGTERM');
+      }
+      report.samplerStop = await cleanup('mesh-sampler-stop', sampler.stop());
+      if (!report.samplerStop) { sampler.child.kill('SIGTERM'); await cleanup('mesh-sampler-exit', sampler.exited); }
+      const remaining = await cleanup('browser-root-postcheck', processIdentity(report.resources.browserRoot.pid, 'browser'));
+      report.resources.browserRootExited = remaining === undefined ? null : !remaining || remaining.startTicks !== report.resources.browserRoot.startTicks;
+      if (report.resources.browserRootExited && report.resources.browserTreeExited) {
+        await cleanup('profile-remove', rm(report.resources.profile, { recursive: true, force: true }));
+        try { await stat(report.resources.profile); report.resources.profileRemoved = false; }
+        catch (error) { report.resources.profileRemoved = error.code === 'ENOENT'; }
+      }
+      if (!report.samplerStop?.transportComplete || !report.resources.browserRootExited || !report.resources.browserTreeExited
+        || !report.resources.profileRemoved || report.sampling.failure) report.cleanupErrors.push({ stage: 'mesh-resource-receipt', name: 'Error' });
+      if (report.passed && report.finallyNativeCleanup.some(item => item.operations.length || item.liveStreamsRemaining)) {
+        report.cleanupErrors.push({ stage: 'mesh-unexpected-finally-abort', name: 'Error' });
+      }
+    }
     displayOwner.stdin.end();
     try { report.displayExit = await bounded(ownerExit, 'display-close', 15000); }
     catch (error) { displayOwner.kill('SIGTERM'); report.displayExit = await bounded(ownerExit, 'display-terminate', 15000); report.cleanupErrors.push({ stage: 'display-close', name: error.name }); }

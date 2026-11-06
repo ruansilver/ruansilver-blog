@@ -41,6 +41,38 @@ await check('real-service-single-slot-unbounded-producer-backpressure-and-actual
     report.normal = result;
   } finally { await client.stop(); }
 });
+await check('real-service-preserves-six-realms-through-mark-sample-and-stop', async () => {
+  const client = await startTransferProcessSampler(path.join(out, 'six-realms'), roots);
+  const realms = Array.from({ length: 6 }, (_, index) => ({ realmId: `fixture-realm-${index}`, memberId: `fixture-member-${index}`, nowMs: index }));
+  try {
+    await client.request('mark', { progress: { ...progress, realms } });
+    await client.request('sample', { progress: { ...progress, realms } });
+    const result = await client.stop();
+    assert.equal(result.transportComplete, true);
+    assert.equal(result.receipt.samples, 1);
+    assert.equal(result.metrics.pendingPeak, 1);
+    assert.equal(result.exit.code, 0);
+    const events = (await readFile(path.join(out, 'six-realms/events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const recorded = events.filter(event => event.event === 'progress');
+    assert.equal(recorded.length, 2);
+    for (const event of recorded) assert.deepEqual(event.realms, realms);
+    report.sixRealms = { realmCount: realms.length, progressEvents: recorded.length, result };
+  } finally { await client.stop(); }
+});
+await check('real-service-rejects-seventh-realm-before-writing-progress-and-waits', async () => {
+  const client = await startTransferProcessSampler(path.join(out, 'seven-realms'), roots);
+  try {
+    const realms = Array.from({ length: 7 }, (_, index) => ({ realmId: `fixture-realm-${index}` }));
+    await assert.rejects(client.request('sample', { progress: { ...progress, realms } }), /sampler-realm-capacity/);
+    const result = await client.stop();
+    assert.equal(result.transportComplete, false);
+    assert.equal(result.exit.code, 1);
+    assert.equal(result.failure, 'sampler-realm-capacity');
+    const events = (await readFile(path.join(out, 'seven-realms/events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(events.filter(event => event.event === 'progress').length, 0);
+    report.seventhRealm = { realmCount: realms.length, progressEvents: 0, result };
+  } finally { await client.stop(); }
+});
 await check('zero-samples-cannot-certify-measurement', async () => {
   const client = await startTransferProcessSampler(path.join(out, 'zero'), roots);
   const result = await client.stop();

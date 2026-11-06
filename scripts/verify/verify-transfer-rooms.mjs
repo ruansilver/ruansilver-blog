@@ -49,6 +49,7 @@ const withFileProductNativeNarrowUiDark320 = process.argv.includes('--file-produ
 const withFileProductNativeNarrowUiDark390 = process.argv.includes('--file-product-native-narrow-ui-dark-390');
 const withFileProductNativeNarrowUiLight320 = process.argv.includes('--file-product-native-narrow-ui-light-320');
 const withFileProductNativeNarrowUiLight390 = process.argv.includes('--file-product-native-narrow-ui-light-390');
+const fileMeshModes = ['--file-product-native-mesh-normal', '--file-product-native-mesh-faults'].filter(mode => process.argv.includes(mode));
 const withFileProductNativeMultiTarget = process.argv.includes('--file-product-native-multi-target');
 const withFileProductNativeMultiAttachment = process.argv.includes('--file-product-native-multi-attachment');
 const withFileProductNativeRootRetiredIncoming = process.argv.includes('--file-product-native-root-retired-incoming');
@@ -108,7 +109,7 @@ function start(name, args) {
   let log = '';
   child.stdout.on('data', (data) => { log += data; });
   child.stderr.on('data', (data) => { log += data; });
-  processes.push({ child, name, log: () => log, identity: measurementModes.length ? processIdentity(child.pid, 'wrangler-workerd') : null });
+  processes.push({ child, name, log: () => log, identity: (measurementModes.length || fileMeshModes.length) ? processIdentity(child.pid, 'wrangler-workerd') : null });
   return child;
 }
 async function ready(url, child) {
@@ -279,11 +280,19 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
-  if ([...measurementModes, withProductBootstrap, withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320, withFileProductNativeNarrowUiDark390, withFileProductNativeNarrowUiLight320, withFileProductNativeNarrowUiLight390].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if ([...measurementModes, ...fileMeshModes, withProductBootstrap, withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320, withFileProductNativeNarrowUiDark390, withFileProductNativeNarrowUiLight320, withFileProductNativeNarrowUiLight390].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
   if (withFileProductNativeNarrowUiDark320) { stage = 'fileProductNativeNarrowUiDark320'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-dark-320' }); }
   if (withFileProductNativeNarrowUiDark390) { stage = 'fileProductNativeNarrowUiDark390'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-dark-390' }); }
   if (withFileProductNativeNarrowUiLight320) { stage = 'fileProductNativeNarrowUiLight320'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-light-320' }); }
   if (withFileProductNativeNarrowUiLight390) { stage = 'fileProductNativeNarrowUiLight390'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-light-390' }); }
+  if (fileMeshModes.length) {
+    stage = 'fileProductNativeMesh';
+    const runtimeRoots = await Promise.all(processes.map(item => item.identity));
+    assert.ok(runtimeRoots.every(Boolean));
+    report.runtime.processRoots = runtimeRoots;
+    report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, runtimeRoots,
+      scenario: fileMeshModes[0].slice('--file-product-native-'.length) });
+  }
   if (withFileProductNativeMultiTarget) { stage = 'fileProductNativeMultiTarget'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'multi-target' }); }
   if (withFileProductNativeMultiAttachment) { stage = 'fileProductNativeMultiAttachment'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'multi-attachment' }); }
   if (withFileProductNativeRootRetiredIncoming) { stage = 'fileProductNativeRootRetiredIncoming'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'root-retired-incoming' }); }
