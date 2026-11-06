@@ -25,6 +25,17 @@ export const TRANSFER_PROGRESSIVE_CASES = [
   { id: '1gb-baseline', sizeBytes: 1000000000, writeDelayMs: 0, ackDelayMs: 0 },
   { id: '1gb-write-25', sizeBytes: 1000000000, writeDelayMs: 25, ackDelayMs: 0 },
 ];
+export function resumeContinuityPlan(scenario) {
+  if (!['resume-long', 'resume-smoke'].includes(scenario)) return null;
+  const long = scenario === 'resume-long';
+  const sizeBytes = long ? 1073741824 : 33554432;
+  const writeDelayMs = 60;
+  return { id: scenario, sizeBytes, writeDelayMs, ackDelayMs: 0,
+    chunks: Math.ceil(sizeBytes / 16356), minimumPayloadMs: Math.ceil(sizeBytes / 16356) * writeDelayMs,
+    caseBudgetMs: long ? 5400000 : 300000, initialClaimsSeconds: long ? 3900 : 90,
+    disconnectAfterMs: long ? 120000 : 25000, refreshAfterMs: long ? 3300000 : 35000,
+    refreshedClaimsSeconds: 5400, textPeriodMs: 10000, realHourRequired: long };
+}
 export function progressiveCaseBudget(configuration) {
   const measuredMiBPerSecond = configuration.writeDelayMs ? 0.514995 : 3.1988;
   const estimatedPayloadMs = configuration.sizeBytes / 1024 ** 2 / measuredMiBPerSecond * 1000;
@@ -95,6 +106,7 @@ async function diskFixture(file, sizeBytes) {
 
 export async function verifyTransferProductMeasurementBrowser({ base, signed, out, runtimeRoots, scenario = 'normal', referenceReport }) {
   const progressive = TRANSFER_PROGRESSIVE_CASES.find(item => scenario === `progressive-${item.id}`);
+  const resumePlan = resumeContinuityPlan(scenario);
   let control = null;
   if (scenario === 'text-control') {
     assert.ok(referenceReport, 'text-only control requires a successful file report');
@@ -102,14 +114,15 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     control = { ...textControlPlan(JSON.parse(content)), referenceReport: path.resolve(referenceReport),
       referenceSha256: createHash('sha256').update(content).digest('hex') };
   }
-  const progressiveBudget = progressive ? progressiveCaseBudget(progressive) : control
+  const progressiveBudget = resumePlan ? { caseBudgetMs: resumePlan.caseBudgetMs, estimatedPayloadMs: resumePlan.minimumPayloadMs }
+    : progressive ? progressiveCaseBudget(progressive) : control
     ? { caseBudgetMs: Math.ceil(control.durationMs + control.closeHashDurationMs + 120000), estimatedPayloadMs: null } : null;
-  const delayCase = progressive ?? (control ? { id: 'text-control', writeDelayMs: 0, ackDelayMs: 0 }
+  const delayCase = resumePlan ?? progressive ?? (control ? { id: 'text-control', writeDelayMs: 0, ackDelayMs: 0 }
     : TRANSFER_DELAY_CASES.find(item => scenario === `delay-${item.id}`));
   const calibration = scenario === 'calibration' || !!delayCase;
   const root = path.join(out, 'product-measurement');
   await mkdir(root);
-  const report = { step: progressiveBudget ? 'S110' : delayCase ? 'S109' : calibration ? 'S118' : 'S117', scenario, passed: false, experimentComplete: false, phases: [], resources: {},
+  const report = { step: resumePlan ? 'S007' : progressiveBudget ? 'S110' : delayCase ? 'S109' : calibration ? 'S118' : 'S117', scenario, passed: false, experimentComplete: false, phases: [], resources: {},
     control, independentRun: { driverPid: process.pid, repeatPolicy: 'Each invocation owns a fresh runtime, profile, contexts and room' },
     sampling: { runSamples: 0, ownedIncompleteSamples: 0, rawIncompleteSamples: 0, memoryMissing: 0, cpuMissing: 0, ioMissing: 0 },
     scheduling: { targetPeriodMs: 1000, ticks: 0, lateCycles: 0, missedCycles: 0, maxLatenessMs: 0 },
@@ -122,7 +135,59 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
   let lastSummary = null;
   let sampleId = null;
   const inspect = page => page.evaluate(() => window.__transferProductBootstrap.snapshot());
+  async function observeResume() {
+    const resume = report.resumeContinuity;
+    if (!resume || phase !== 'transfer') return;
+    const elapsedMs = performance.now() - report.roomConnectionStartedMonotonicMs;
+    if (!resume.disconnectedAtMs && elapsedMs >= resumePlan.disconnectAfterMs) {
+      resume.beforeDisconnect = await inspect(pages[0]);
+      assert.ok(resume.beforeDisconnect.fileProgress.some(item => item.live && item.state === 'transferring' && item.writtenBytes > 0));
+      await pages[0].evaluate(() => window.__transferProductBootstrap.closeRoomSocket());
+      resume.disconnectedAtMs = Date.now();
+    }
+    if (!resume.refreshedAtMs && elapsedMs >= resumePlan.refreshAfterMs) {
+      report.renewedAuthorizations = [];
+      for (const [index, context] of contexts.entries()) {
+        const subject = report.authorizations[index].subject;
+        const exp = Math.floor(Date.now() / 1000) + resumePlan.refreshedClaimsSeconds;
+        const token = await signed({ sub: subject, exp });
+        await context.setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': token });
+        report.renewedAuthorizations.push({ subject, exp, issuedAtMs: Date.now() });
+      }
+      resume.refreshedAtMs = Date.now();
+      resume.beforeRefresh = await Promise.all(pages.map(inspect));
+    }
+    const states = await Promise.all(pages.map(page => page.evaluate(() => ({
+      continuity: window.__transferProductBootstrap.resumeContinuity(),
+      fileProgress: window.__transferProductBootstrap.snapshot().fileProgress }))));
+    for (const [direction, state] of states.entries()) {
+      const continuity = state.continuity;
+      assert.ok(continuity.sameMember && continuity.samePeers && continuity.sameChannels && continuity.channelsOpen
+        && continuity.transferIdsPreserved, 'resume preserves the original member, native paths and transfer');
+      const initial = report.authorizations[direction];
+      const active = state.fileProgress.find(item => item.live && item.state === 'transferring');
+      const accepted = continuity.acceptances;
+      const latest = accepted.at(-1);
+      const previous = resume.lastAcceptances[direction];
+      if (latest && latest.socketGeneration !== previous) {
+        resume.lastAcceptances[direction] = latest.socketGeneration;
+        resume.events.push({ direction, elapsedMs, observedAtMs: Date.now(), acceptance: latest,
+          writtenBytes: active?.writtenBytes ?? null, continuity });
+        await writeFile(path.join(root, 'resume-events.json'), JSON.stringify(resume, null, 2) + '\n');
+      }
+      if (active && Date.now() > initial.exp * 1000) {
+        const prior = resume.afterInitialClaims[direction];
+        resume.afterInitialClaims[direction] = { firstWrittenBytes: prior?.firstWrittenBytes ?? active.writtenBytes,
+          firstObservedAtMs: prior?.firstObservedAtMs ?? Date.now(), writtenBytes: active.writtenBytes,
+          observedAtMs: Date.now(), authorizationExpiresAtMs: latest?.authorizationExpiresAtMs };
+      }
+      if (active && Date.now() > resume.originalAuthorizationExpiresAtMs[direction]) {
+        resume.afterOriginalLease[direction] ??= { observedAtMs: Date.now(), writtenBytes: active.writtenBytes };
+      }
+    }
+  }
   async function progress(boundary, sample = false) {
+    if (sample && resumePlan) await observeResume();
     const realms = [];
     if (delayCase && sample) {
       for (const [direction, page] of pages.entries()) {
@@ -164,7 +229,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       const state = value.state;
       realms.push({ ...realm, heapUsage, memberId: value.memberId, exact: value.exact, valid: state.valid,
         nativeCloseTiming: value.nativeCloseTiming, nativeGetFileTiming: value.nativeGetFileTiming,
-        fileTiming: value.fileTiming, fileProgress: value.fileProgress,
+        fileTiming: value.fileTiming, fileProgress: value.fileProgress, resumeMetadata: value.resumeMetadata,
         counts: value.counts, retainedDirections: state.retainedDirections,
         pendingFileAcks: state.fileAcks.current.map(item => ({ generation: item.generation, ledger: item.ledger })),
         fileAcks: state.fileAcks.counts, textAcks: state.textAcks.counts,
@@ -213,6 +278,12 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       if (failure) throw failure;
       await progress('end', true);
       timing.completed = true;
+    } catch (error) {
+      if (resumePlan) {
+        report.observerFailureClosedContexts = true;
+        await Promise.allSettled(contexts.map(context => context.close()));
+      }
+      throw error;
     } finally {
       await working;
       timing.workFailure = failure?.message ?? null;
@@ -222,6 +293,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
   async function runCalibration() {
     report.cases = [];
     const sizeEstimate = progressiveBudget ?? (delayCase && delayCaseSize(delayCase));
+    if (resumePlan) sizeEstimate.sizeBytes = resumePlan.sizeBytes;
     if (progressive) sizeEstimate.sizeBytes = progressive.sizeBytes;
     if (control) sizeEstimate.sizeBytes = 0;
     const plans = delayCase ? [[0, sizeEstimate.sizeBytes, 0]] : [[0, 1048576, 0], [1, 16777216, 0], [2, 1048576, 1]];
@@ -232,8 +304,8 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       report.cases.push(sample);
       sample.claimsRemainingMs = Math.min(...report.authorizations.map(item => item.exp * 1000 - Date.now()));
       sample.caseBudgetMs = progressiveBudget?.caseBudgetMs ?? (delayCase ? 240000 : 150000);
-      assert.ok(sample.claimsRemainingMs > sample.caseBudgetMs, 'claims must cover the complete case budget');
-      if (progressiveBudget) {
+      if (!resumePlan) assert.ok(sample.claimsRemainingMs > sample.caseBudgetMs, 'claims must cover the complete case budget');
+      if (progressiveBudget && !resumePlan) {
         sample.leaseRemainingMs = report.roomConnectionStartedAtMs + 3600000 - Date.now();
         assert.ok(sample.leaseRemainingMs > sample.caseBudgetMs, 'original room lease must cover the complete case budget');
       }
@@ -261,7 +333,8 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       let finished = false;
       async function textWorker(direction) {
         const from = pages[direction], to = pages[1 - direction];
-        const summary = { direction, periodMs: 2000, phaseOffsetMs: direction * 1000, submitted: 0,
+        const periodMs = resumePlan?.textPeriodMs ?? 2000;
+        const summary = { direction, periodMs, phaseOffsetMs: direction * 1000, submitted: 0,
           acknowledged: 0, inProgress: 0, advancingPeriods: 0, advancedDuringAck: 0,
           rejected: 0, missed: 0, peakPending: 0, maxLatenessMs: 0 };
         sample.text.push(summary);
@@ -329,9 +402,9 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
             assert.ok(Buffer.byteLength(line) <= 65536);
             await appendFile(path.join(root, `text-${direction}.jsonl`), line);
           } catch (error) { summary.rejected++; throw error; }
-          deadline += 2000;
-          const missed = Math.floor(Math.max(0, performance.now() - deadline) / 2000);
-          summary.missed += missed; deadline += missed * 2000;
+          deadline += periodMs;
+          const missed = Math.floor(Math.max(0, performance.now() - deadline) / periodMs);
+          summary.missed += missed; deadline += missed * periodMs;
         }
         summary.endedReason ??= control ? 'matched-submit-count' : 'file-workers-stopped';
       }
@@ -367,6 +440,18 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
           '--screenshot', path.join(isolation.root, `${sampleId}-picker.png`)], { timeout: 30000 });
         sample.dialog = JSON.parse(dialog.stdout);
         await writeFile(path.join(root, `${sampleId}-picker.png`), await readFile(path.join(isolation.root, `${sampleId}-picker.png`)));
+        if (resumePlan) {
+          await Promise.all(pages.map(page => page.evaluate(() => window.__transferProductBootstrap.captureResumeContinuity())));
+          const initialStates = await Promise.all(pages.map(inspect));
+          if (resumePlan.realHourRequired) for (const [direction, state] of initialStates.entries()) {
+            const accepted = state.resumeMetadata.acceptances[0];
+            assert.ok(Math.abs(accepted.authorizationExpiresAtMs - accepted.observedEpochMs - 3600000) < 5000);
+            assert.ok(accepted.authorizationExpiresAtMs < report.authorizations[direction].exp * 1000);
+          }
+          report.resumeContinuity = { plan: resumePlan, events: [], lastAcceptances: [null, null],
+            originalAuthorizationExpiresAtMs: initialStates.map(item => item.resumeMetadata.acceptances[0].authorizationExpiresAtMs),
+            afterOriginalLease: [null, null], afterInitialClaims: [null, null] };
+        }
         sample.textWorkerStartedAfterTransferMs = performance.now() - report.phases.at(-1).startedAtMs;
         const workers = [textWorker(0), textWorker(1)];
         for (const worker of workers) worker.catch(() => {});
@@ -446,7 +531,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
           sample.steady = { durationPassed: sample.payloadDurationMs >= 30000,
             textPassed: sample.text.every(item => item.inProgress >= 10 && item.advancingPeriods >= 10) };
           sample.steady.forwardToS110 = !sample.steady.durationPassed || !sample.steady.textPassed;
-          const requiresSteady = progressive ? sizeBytes === 1000000000 || progressive.writeDelayMs > 0 : delayCase.id !== 'baseline';
+          const requiresSteady = resumePlan ? resumePlan.realHourRequired : progressive ? sizeBytes === 1000000000 || progressive.writeDelayMs > 0 : delayCase.id !== 'baseline';
           if (requiresSteady) assert.ok(sample.steady.durationPassed && sample.steady.textPassed, 'steady delay evidence');
           assert.equal(received.state.save.delay.counts.nativeResolved, sample.configuration.writeDelayMs ? received.counts.nativeWrite : 0);
           assert.equal(received.state.save.delay.counts.scheduled, sample.configuration.writeDelayMs ? received.counts.nativeWrite : 0);
@@ -462,6 +547,41 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
         if (sizeBytes === 16777216) assert.ok(sample.text.every(item => item.inProgress >= 2 && item.advancingPeriods >= 2),
           'bidirectional text across multiple real file progress periods');
         assert.ok(sample.text.every(item => item.submitted === item.acknowledged && !item.rejected && !item.missed && item.peakPending <= 1));
+        if (resumePlan) {
+          const resume = report.resumeContinuity;
+          resume.final = await Promise.all(pages.map(page => page.evaluate(() => window.__transferProductBootstrap.resumeContinuity())));
+          assert.ok(resume.disconnectedAtMs && resume.refreshedAtMs);
+          assert.ok(sample.payloadDurationMs >= resumePlan.minimumPayloadMs);
+          assert.equal(received.counts.nativeWrite - sample.before[1 - senderIndex].counts.nativeWrite, resumePlan.chunks);
+          for (const [direction, state] of resume.final.entries()) {
+            assert.ok(state.sameMember && state.samePeers && state.sameChannels && state.channelsOpen && state.transferIdsPreserved);
+            assert.ok(state.acceptances.length >= (direction === 0 ? 3 : 2));
+            const initial = state.acceptances[0];
+            assert.equal(initial.type, 'join-accepted');
+            for (const [index, accepted] of state.acceptances.entries()) {
+              assert.equal(accepted.memberId, initial.memberId);
+              assert.equal(accepted.rtcGeneration, initial.rtcGeneration);
+              if (index) {
+                assert.equal(accepted.type, 'resume-accepted');
+                assert.ok(accepted.socketGeneration > state.acceptances[index - 1].socketGeneration);
+              }
+            }
+            if (direction === 0) assert.ok(state.acceptances.some(item => item.type === 'resume-accepted'
+              && item.observedEpochMs >= resume.disconnectedAtMs && item.observedEpochMs < resume.refreshedAtMs),
+            'forced disconnect recovers before later credential refresh');
+            const fresh = state.acceptances.find(item => item.type === 'resume-accepted'
+              && item.observedEpochMs >= resume.refreshedAtMs
+              && item.authorizationExpiresAtMs > report.authorizations[direction].exp * 1000);
+            assert.ok(fresh, 'automatic rotation accepts updated same-subject credentials');
+            const afterClaims = resume.afterInitialClaims[direction];
+            assert.ok(afterClaims && afterClaims.writtenBytes > afterClaims.firstWrittenBytes,
+              'original credentials expire during continuing real file progress');
+            if (resumePlan.realHourRequired) assert.ok(resume.afterOriginalLease[direction]);
+          }
+          resume.actualElapsedMs = performance.now() - report.roomConnectionStartedMonotonicMs;
+          if (resumePlan.realHourRequired) assert.ok(resume.actualElapsedMs > 3600000);
+          await writeFile(path.join(root, 'resume-events.json'), JSON.stringify(resume, null, 2) + '\n');
+        }
       });
       await runPhase('post-save-idle', async () => {}, 30000);
       sample.elapsedMs = performance.now() - caseStartedAtMs;
@@ -485,12 +605,13 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       report.boundary = 'S109 isolated real disk delay case, original product settings, exact source-realm invocation/feedback and UI text, native selected-path getStats, finite owned sampling with explicit gaps. Baseline steady gaps pass forward to S110.';
     }
     if (progressiveBudget) {
-      report.preflight.requiredBytes = 2 * 1024 ** 3 + 5 * (progressive?.sizeBytes ?? 0);
+      report.preflight.requiredBytes = 2 * 1024 ** 3 + 5 * (resumePlan?.sizeBytes ?? progressive?.sizeBytes ?? 0);
       report.preflight.expectedBrowserBudgetMs = progressiveBudget.caseBudgetMs + 60000;
       report.boundary = control
         ? 'S110 matched text-only real UI/RTC control, no file offered or file I/O. Full raw sampling and actual DOM history retained.'
         : 'S110 exact-size native disk File, isolated repeat, original product lease, explicit zero ACK and selected write delay. Full raw owned sampling and actual DOM text history retained.';
     }
+    if (resumePlan) report.boundary = 'S007 real disk File/GTK and original RTC continuity through abnormal WS close, natural production rotation and controlled signed-claim replacement. Real-hour acceptance applies only to resume-long. External Access/TURN remains M07.';
     assert.ok(report.preflight.freeBytes >= report.preflight.requiredBytes);
     compiled = await buildTransferProductBootstrap(root);
     report.build = compiled.evidence;
@@ -534,10 +655,10 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     await progress('registered', true);
     browser = await chromium.connect(server.wsEndpoint());
     for (const subject of [calibration ? 's118-a' : 's117-source', calibration ? 's118-b' : 's117-receiver']) {
-      const lifetimeSeconds = progressiveBudget ? Math.ceil(report.preflight.expectedBrowserBudgetMs / 1000) + 120 : delayCase ? 600 : null;
+      const lifetimeSeconds = resumePlan?.initialClaimsSeconds ?? (progressiveBudget ? Math.ceil(report.preflight.expectedBrowserBudgetMs / 1000) + 120 : delayCase ? 600 : null);
       const token = await signed({ sub: subject, ...(lifetimeSeconds ? { exp: Math.floor(Date.now() / 1000) + lifetimeSeconds } : {}) });
       const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
-      assert.ok(claims.exp * 1000 - Date.now() > report.preflight.expectedBrowserBudgetMs);
+      if (!resumePlan) assert.ok(claims.exp * 1000 - Date.now() > report.preflight.expectedBrowserBudgetMs);
       report.authorizations ??= [];
       report.authorizations.push({ subject, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: 300, explicitCaseLifetimeSeconds: lifetimeSeconds, productLeaseSeconds: 3600 });
       const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
@@ -566,6 +687,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     const [source, receiver] = pages;
     phase = 'room';
     report.roomConnectionStartedAtMs = Date.now(); // Conservative lower bound before either original WS is opened.
+    report.roomConnectionStartedMonotonicMs = performance.now();
     await source.getByRole('button', { name: '创建房间', exact: true }).click();
     await source.waitForSelector('#transfer-app[data-screen=chat]');
     const roomCode = await source.locator('[data-action=copy-code]').textContent();
@@ -634,7 +756,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     }
     }
     report.finalStates = await Promise.all(pages.map(inspect));
-    assert.ok(report.authorizations.every(item => Date.now() < item.exp * 1000));
+    assert.ok((resumePlan ? report.renewedAuthorizations : report.authorizations).every(item => Date.now() < item.exp * 1000));
     assert.equal(pageErrors, 0);
     assert.ok(lastSummary.groups.browser.ownedCount >= 1);
     assert.ok(lastSummary.groups.renderer.ownedCount >= 2);

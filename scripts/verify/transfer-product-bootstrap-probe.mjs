@@ -8,7 +8,7 @@ const sources = new Array(32).fill(null);
 const directions = new Array(9).fill(null);
 // Match the authority bound, including peers retained by retiring directions.
 const peers = new Array(14).fill(null);
-const retiringPeers = new WeakSet(), revokedSockets = new WeakSet();
+const retiringPeers = new WeakSet();
 const blobSources = new WeakMap(), streamHandles = new WeakMap(), selectedFiles = new WeakSet();
 const originals = [];
 const installedDescriptors = [];
@@ -44,6 +44,9 @@ let exact = true, activation = true, invocation = null, saveSignal = null;
 let selected = [], mountOwner = null, mountSignal = null, memberId = null;
 let restored = false, firstFailure = null, socket = null, approvedCancellation = null, measurement = null;
 let reinstallationFailed = false;
+let resumeBaseline = null;
+const resumeAcceptances = new Array(32).fill(null);
+let resumeAcceptanceCount = 0;
 const timerScheduling = { scheduled: 0, rearmed: 0, fired: 0, cancelled: 0, pending: 0, peakPending: 0 };
 function scheduleAtMinimum(callback, delayMs) {
   const deadlineAtMs = performance.now() + delayMs;
@@ -227,10 +230,23 @@ const socketDescriptor = Object.getOwnPropertyDescriptor(window, 'WebSocket');
 const socketWrapper = new Proxy(socketDescriptor.value, { construct(target, args) {
   const result = Reflect.construct(target, args, target);
   requireExact(socket === null || socket.readyState === WebSocket.CLOSED
-    || (socket.readyState === WebSocket.CLOSING && revokedSockets.has(socket)), 'single-room-socket');
+    || socket.readyState === WebSocket.CLOSING, 'single-room-socket');
   socket = result;
-  counts.socketsCreated++;
+  const socketGeneration = ++counts.socketsCreated;
   result.addEventListener('close', () => { counts.socketsClosed++; }, { once: true });
+  result.addEventListener('message', ({ data }) => {
+    let frame;
+    try { frame = JSON.parse(data); } catch { return; }
+    if (!frame || !['join-accepted', 'resume-accepted'].includes(frame.type)) return;
+    const slot = resumeAcceptanceCount++;
+    requireExact(slot < resumeAcceptances.length, 'resume-metadata-capacity');
+    if (slot >= resumeAcceptances.length) return;
+    resumeAcceptances[slot] = { type: frame.type, socketGeneration, memberId: frame.memberId,
+      rtcGeneration: frame.members?.find(member => member.memberId === frame.memberId)?.rtcGeneration ?? null,
+      leaseExpiresAtMs: frame.leaseExpiresAtMs ?? null,
+      authorizationExpiresAtMs: frame.authorizationExpiresAtMs ?? null,
+      observedAtMs: performance.now(), observedEpochMs: Date.now() };
+  });
   return result;
 } });
 Object.defineProperty(window, 'WebSocket', { ...socketDescriptor, value: socketWrapper });
@@ -313,7 +329,6 @@ function observeEvent(name, context) {
     textTiming.ackedAtMs = performance.now();
     textTiming.fileAtAck = fileProgress();
   }
-  if (name === 'rtc-dispose' && socket) revokedSockets.add(socket);
   if (name === 'peer-close') {
     retiringPeers.add(context.peer);
     queueMicrotask(reapPeers);
@@ -540,8 +555,51 @@ function restore() {
   document.removeEventListener('change', selection, true);
   window.removeEventListener('unhandledrejection', unhandled);
   sources.fill(null); directions.fill(null); peers.fill(null); selected = [];
+  resumeBaseline = null;
   mountOwner = null; mountSignal = null; saveSignal = null; socket = null; restored = true;
   counts.sentinelRestores++; lifecycle.lastSentinelRestore = ++lifecycle.sequence;
+}
+function resumeMetadata() {
+  return { socketGeneration: counts.socketsCreated, acceptedCount: resumeAcceptanceCount,
+    acceptances: resumeAcceptances.filter(Boolean).map(value => ({ ...value })) };
+}
+function resumeContinuity() {
+  if (!resumeBaseline) return { captured: false, ...resumeMetadata() };
+  const currentPeers = peers.filter(peer => peer && !retiringPeers.has(peer));
+  const currentTransfers = directions.filter(Boolean).map(direction => direction.transfer);
+  return { captured: true, sameMember: memberId === resumeBaseline.memberId,
+    samePeers: currentPeers.length === resumeBaseline.peers.length
+      && resumeBaseline.peers.every(value => currentPeers.includes(value.peer) && value.peer.pc === value.pc),
+    sameChannels: resumeBaseline.peers.every(value => value.peer.channel === value.channel
+      && value.peer.fileChannel === value.fileChannel),
+    channelsOpen: resumeBaseline.peers.every(value => value.channel?.readyState === 'open'
+      && value.fileChannel?.readyState === 'open'),
+    transferIdsPreserved: resumeBaseline.transfers.every(value => value.transfer.offer.transferId === value.transferId
+      && currentTransfers.every(transfer => transfer.offer.transferId !== value.transferId || transfer === value.transfer)),
+    baselineMemberId: resumeBaseline.memberId, memberId,
+    baselineSocketGeneration: resumeBaseline.socketGeneration,
+    socketsCreated: counts.socketsCreated,
+    transferIds: resumeBaseline.transfers.map(value => value.transferId),
+    remainingTransferIds: currentTransfers.map(transfer => transfer.offer.transferId),
+    ...resumeMetadata() };
+}
+function captureResumeContinuity() {
+  if (resumeBaseline) throw new Error('Resume continuity already captured');
+  const currentPeers = peers.filter(peer => peer && !retiringPeers.has(peer));
+  const currentTransfers = directions.filter(Boolean).map(direction => direction.transfer);
+  if (!memberId || !currentPeers.length || !currentTransfers.length
+    || currentPeers.some(peer => peer.channel?.readyState !== 'open' || peer.fileChannel?.readyState !== 'open')) {
+    throw new Error('Expected joined native peers, open channels and an active transfer');
+  }
+  resumeBaseline = { memberId, socketGeneration: counts.socketsCreated,
+    peers: currentPeers.map(peer => ({ peer, pc: peer.pc, channel: peer.channel, fileChannel: peer.fileChannel })),
+    transfers: currentTransfers.map(transfer => ({ transfer, transferId: transfer.offer.transferId })) };
+  return resumeContinuity();
+}
+function closeRoomSocket() {
+  if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Expected one open room socket');
+  socket.close(4000, 'verify-resume-continuity');
+  return { socketGeneration: counts.socketsCreated, invokedAtMs: performance.now(), invokedEpochMs: Date.now() };
 }
 window.__transferProductBootstrap = {
   snapshot() {
@@ -551,6 +609,7 @@ window.__transferProductBootstrap = {
       ...(calibration ? { fileTiming: fileTiming && structuredClone(fileTiming), fileProgress: fileProgress(),
         textTiming: textTiming && structuredClone(textTiming) } : {}),
       firstAck: firstAck && { ...firstAck }, memberId, exact, activation, firstFailure, restored,
+      resumeMetadata: resumeMetadata(),
       reinstallationFailed,
       lifecycle: { ...lifecycle }, guardInstalled: window[guardKey] === measurement,
       sentinelOwned: !restored,
@@ -583,6 +642,7 @@ window.__transferProductBootstrap = {
       || owner.identity.sinkId !== identity.sinkId) throw new TypeError('Expected exact member/transfer/sink approval');
     approvedCancellation = Object.freeze({ memberId: identity.memberId, transferId: identity.transferId, sinkId: identity.sinkId });
   },
+  captureResumeContinuity, resumeContinuity, closeRoomSocket,
   async readStats() {
     const atMs = performance.now();
     if (statsBusy || atMs - statsReadAtMs < 1000) return { skipped: true, reason: statsBusy ? 'busy' : 'period' };

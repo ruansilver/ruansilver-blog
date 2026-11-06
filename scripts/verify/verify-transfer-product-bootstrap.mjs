@@ -71,6 +71,24 @@ await check('progressive-sizes-and-complete-budgets-preserve-original-lease', as
   assert.ok(TRANSFER_PROGRESSIVE_CASES[1].sizeBytes % 16356 > 0, 'retain the exact partial final chunk');
   assert.throws(() => progressiveCaseBudget({ sizeBytes: 20000000000, writeDelayMs: 25 }));
 });
+await check('resume-long-requires-real-hour-original-claims-expiry-and-registered-refresh', async () => {
+  const { resumeContinuityPlan } = await import('./transfer-product-measurement-browser.mjs');
+  const long = resumeContinuityPlan('resume-long');
+  assert.equal(long.sizeBytes, 1073741824);
+  assert.equal(long.chunks, 65649);
+  assert.equal(long.minimumPayloadMs, 3938940);
+  assert.ok(long.minimumPayloadMs > long.initialClaimsSeconds * 1000);
+  assert.ok(long.refreshAfterMs < 3600000 && long.refreshAfterMs > long.disconnectAfterMs);
+  assert.ok(long.caseBudgetMs > long.minimumPayloadMs + 120000);
+  assert.equal(long.realHourRequired, true);
+  assert.equal(long.ackDelayMs, 0);
+  const smoke = resumeContinuityPlan('resume-smoke');
+  assert.equal(smoke.realHourRequired, false);
+  assert.ok(smoke.minimumPayloadMs > smoke.initialClaimsSeconds * 1000);
+  assert.ok(smoke.refreshAfterMs > smoke.disconnectAfterMs);
+  assert.ok(smoke.refreshAfterMs < smoke.initialClaimsSeconds * 500);
+  assert.equal(resumeContinuityPlan('calibration'), null);
+});
 await check('matched-control-requires-successful-exact-file-evidence-and-actual-text-counts', async () => {
   const { textControlPlan } = await import('./transfer-product-measurement-browser.mjs');
   const reference = { step: 'S110', passed: true, cases: [{ passed: true, sampleId: '16m-baseline', sizeBytes: 16777216,
@@ -260,7 +278,7 @@ function mountFixture({ entries = [], failReinstall = false } = {}) {
   };
   const fixture = new Function('installTransferProductMeasurement', 'window', 'counts', 'lifecycle', 'mountProductPage',
     'document', 'originals', 'let measurement, mountOwner, restored = false, reinstallationFailed = false; const ackDelayMs = 30, writeDelayMs = 0, delayCase = null, exact = true, installedDescriptors = []; '
-    + 'const sources = [], directions = [], peers = []; let selected, mountSignal, saveSignal, socket; '
+    + 'const sources = [], directions = [], peers = []; let selected, mountSignal, saveSignal, socket, resumeBaseline; '
     + 'const guardKey = Symbol.for("test.bootstrap.guard"); function selection() {} function unhandled() {} '
     + 'function requireExact(value) { if (!value) measurement.stop(); } '
     + descriptorSource + '\n' + installSource + '\n' + mountSource + '\n' + restoreSource + '\ninstallMeasurement(); return { mountTransferPage, restore, '
