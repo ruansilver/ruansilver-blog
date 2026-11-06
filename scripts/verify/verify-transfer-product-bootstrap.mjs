@@ -22,6 +22,36 @@ await check('native-sentinel-observer-throw-keeps-exact-native-result-and-origin
   assert.equal(calls, 1); assert.equal(failures, 1);
   assert.throws(() => target.failure(), error => error === nativeError);
 });
+await check('opt-in-native-close-clock-keeps-original-result-throw-and-disabled-reactions', async () => {
+  const start = source.indexOf("replace(FileSystemWritableFileStream.prototype, 'close'");
+  const end = source.indexOf("\nreplace(FileSystemWritableFileStream.prototype, 'abort'", start);
+  for (const enabled of [false, true]) {
+    for (const rejected of [false, true]) {
+      const reason = new Error('native-close-fixture');
+      let resolve, reject, reactions = 0;
+      const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+      const then = promise.then;
+      promise.then = function (...args) { reactions++; return Reflect.apply(then, this, args); };
+      class Stream { close() { return promise; } }
+      const stream = new Stream(), transfer = {}, handle = {};
+      const counts = { nativeClose: 0 }, timing = { invokedAtMs: null, settledAtMs: null, status: null };
+      const install = new Function('originals', 'requireExact', 'FileSystemWritableFileStream', 'directions', 'invocation', 'streamHandles', 'counts', 'window', 'nativeCloseTiming', replaceSource + source.slice(start, end));
+      install([], value => assert.ok(value), Stream, [{ transfer, stream, handle }], { name: 'save-close', context: { transfer } }, new Map([[stream, handle]]), counts, { __transferProcessMeasurement: enabled }, timing);
+      assert.equal(stream.close(), promise); assert.equal(reactions, Number(enabled));
+      if (rejected) reject(reason); else resolve();
+      if (rejected) await assert.rejects(promise, error => error === reason); else await promise;
+      assert.equal(timing.status, enabled ? rejected ? 'rejected' : 'resolved' : null);
+      if (enabled) assert.ok(timing.settledAtMs >= timing.invokedAtMs);
+    }
+  }
+  const reason = new Error('native-close-sync');
+  class ThrowingStream { close() { throw reason; } }
+  let observed = false;
+  const replace = new Function('originals', 'requireExact', replaceSource + '; return replace;')([], () => {});
+  replace(ThrowingStream.prototype, 'close', () => { observed = true; });
+  assert.throws(() => new ThrowingStream().close(), error => error === reason);
+  assert.equal(observed, false);
+});
 const selectionSource = source.slice(source.indexOf('function selection(event)'), source.indexOf('\nfunction unhandled()'));
 await check('selection-bounds-work-before-reading-an-oversized-FileList', () => {
   class Input { type = 'file'; }

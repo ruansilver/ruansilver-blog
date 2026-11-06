@@ -387,14 +387,17 @@ def classification_and_metadata():
     for pid, args, expected in [(1, b"chrome\0--type=renderer\0private-token-value\0", "renderer"),
                                 (2, b"chrome\0--type\0utility\0", "utility"),
                                 (3, b"chrome\0--type=gpu-process\0", "GPU"),
-                                (4, b"chrome\0--type=future-private-type\0", "other-browser")]:
+                                (4, b"chrome\0--type=future-private-type\0", "other-browser"),
+                                (5, b"/opt/chrome --type=renderer --other=1\0", "renderer"),
+                                (6, b"/opt/chrome --type=utility --other=1\0", "utility"),
+                                (7, b"/opt/chrome --type=gpu-process --other=1\0", "GPU")]:
         directory = fake / str(pid)
         directory.mkdir()
         (directory / "exe").symlink_to("/synthetic/chrome")
         (directory / "cmdline").write_bytes(args)
         assert reader.classify(pid, "browser") == expected
         assert reader.classify(pid, "wrangler-workerd") == "wrangler-workerd"
-    return {"browserChildGroups": 4, "rawCommandNotReturned": True}
+    return {"browserChildGroups": 7, "rewrittenProcessTitles": 3, "rawCommandNotReturned": True}
 
 check("bounded metadata classification uses only fixed groups", classification_and_metadata)
 

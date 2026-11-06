@@ -126,7 +126,8 @@ class ProcReader:
         executable = Path(os.readlink(self.proc_root / str(pid) / "exe")).name
         if not executable:
             raise ValueError("missing-executable")
-        arguments = self._read(pid, "cmdline").split("\0")
+        # Chrome may rewrite argv into one space-delimited process title.
+        arguments = self._read(pid, "cmdline").replace("\0", " ").split()
         process_type = None
         for index, argument in enumerate(arguments):
             if argument.startswith("--type="):

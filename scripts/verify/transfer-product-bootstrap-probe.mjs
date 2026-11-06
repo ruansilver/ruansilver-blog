@@ -12,6 +12,7 @@ const blobSources = new WeakMap(), streamHandles = new WeakMap(), selectedFiles 
 const originals = [];
 const installedDescriptors = [];
 const ackDelayMs = 30;
+const nativeCloseTiming = { invokedAtMs: null, settledAtMs: null, status: null };
 const counts = { selections: 0, trustedSelections: 0, draftSources: 0, sameFileSources: 0,
   sourceReads: 0, nativeReads: 0, nativeSlices: 0, picker: 0, createWritable: 0,
   nativeWrite: 0, nativeClose: 0, nativeGetFile: 0, nativeAbort: 0,
@@ -81,10 +82,16 @@ replace(FileSystemWritableFileStream.prototype, 'write', (stream, args) => {
     && args[0].byteLength === invocation.context.bytes.byteLength, 'native-write-lineage');
   counts.nativeWrite++;
 });
-replace(FileSystemWritableFileStream.prototype, 'close', stream => {
+replace(FileSystemWritableFileStream.prototype, 'close', (stream, _args, promise) => {
   const owner = directions.find(direction => direction?.transfer === invocation?.context.transfer);
   requireExact(owner?.stream === stream && streamHandles.get(stream) === owner?.handle && invocation?.name === 'save-close', 'native-close-lineage');
   counts.nativeClose++;
+  if (window.__transferProcessMeasurement === true) {
+    nativeCloseTiming.invokedAtMs = performance.now();
+    nativeCloseTiming.status = 'pending';
+    promise.then(() => { nativeCloseTiming.settledAtMs = performance.now(); nativeCloseTiming.status = 'resolved'; },
+      () => { nativeCloseTiming.settledAtMs = performance.now(); nativeCloseTiming.status = 'rejected'; });
+  }
 });
 replace(FileSystemWritableFileStream.prototype, 'abort', () => { counts.nativeAbort++; });
 replace(RTCDataChannel.prototype, 'send', (channel, args) => {
@@ -353,7 +360,7 @@ window.__transferProductBootstrap = {
   snapshot() {
     reapPeers();
     const state = measurement.snapshot();
-    return { state, counts: { ...counts }, configuration: { ackDelayMs, writeDelayMs: 0 },
+    return { state, counts: { ...counts }, nativeCloseTiming: { ...nativeCloseTiming }, configuration: { ackDelayMs, writeDelayMs: 0 },
       firstAck: firstAck && { ...firstAck }, memberId, exact, activation, firstFailure, restored,
       reinstallationFailed,
       lifecycle: { ...lifecycle }, guardInstalled: window[guardKey] === measurement,
