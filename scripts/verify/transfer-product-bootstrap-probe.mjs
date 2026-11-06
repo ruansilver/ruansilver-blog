@@ -367,6 +367,9 @@ window.__transferProductBootstrap = {
       mountAborted: mountSignal?.aborted ?? null, cleanupAttached: typeof mountOwner?.cleanup === 'function',
       socketClosed: socket === null || socket.readyState === WebSocket.CLOSED,
       liveDirections: directions.filter(Boolean).length,
+      peersRevoked: peers.every(peer => !peer || (peer.pc.connectionState === 'closed'
+        && (!peer.channel || ['closing', 'closed'].includes(peer.channel.readyState))
+        && (!peer.fileChannel || ['closing', 'closed'].includes(peer.fileChannel.readyState)))),
       peersClosed: peers.every(peer => !peer || (peer.pc.connectionState === 'closed'
         && (!peer.channel || peer.channel.readyState === 'closed') && (!peer.fileChannel || peer.fileChannel.readyState === 'closed'))),
     };

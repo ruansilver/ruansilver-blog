@@ -10,7 +10,7 @@ import { createTransferProductProbePlugin } from './transfer-product-probe.mjs';
 
 const out = path.resolve('output/transfer-product-measurement', `run-${process.pid}-${randomUUID()}`);
 await mkdir(out, { recursive: true });
-const report = { step: 'S154', passed: true, checks: [], sources: [],
+const report = { step: 'S151', passed: true, checks: [], sources: [],
   scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave, file/text ACK ledgers and nonzero ACK method boundary. Deterministic PC/channel/picker/stream boundaries. Includes held read/open/write/close/getFile, original native/proxy/public/started success windows, normal terminals and independent FileSave late-commit callbacks. Actual browser generations and original parent totals belong to S150/S151.' };
 const deferred = () => {
   let resolve, reject;
@@ -31,7 +31,7 @@ export const invoke = (name, context, call) => globalThis[key] ? globalThis[key]
 const entry = `export { createFileDraft } from './src/lib/transfer/file-draft.ts';
 export { createFileDispatch } from './src/lib/transfer/file-dispatch.ts';
 export { createRtcSession } from './src/lib/transfer/rtc-session.ts';
-export { createFileSession } from './src/lib/transfer/file-session.ts';
+export { createFileSession, FILE_PROGRESS_TIMEOUT_MS } from './src/lib/transfer/file-session.ts';
 export { encodeFileChunk } from './src/lib/transfer/file-protocol.ts';`;
 const built = await build({ stdin: { contents: entry, resolveDir: process.cwd() }, bundle: true, write: false,
   platform: 'node', format: 'esm', plugins: [createTransferProductProbePlugin({ probeModule: consumer,
@@ -1499,6 +1499,54 @@ await check('original-progress-timer-releases-pending-file-ACK-as-timeout-and-is
     assert.equal(state.textAcks.counts.accepted, 1); assert.equal(state.counts.ackAccepted, 0);
     assert.equal(timers.size, 0); f.restored();
   } finally { await f?.dispose(); globalThis.setTimeout = setTimer; globalThis.clearTimeout = clearTimer; }
+});
+
+if (process.argv.includes('--real-progress-timeout')) await check('real-120000ms-original-watch-releases-pending-ACK-and-preserves-next-owner', async () => {
+  const nativeSetTimeout = globalThis.setTimeout, nativeClearTimeout = globalThis.clearTimeout;
+  const expired = deferred();
+  let f, deadline, startedAtMs, startedAtNs;
+  const evidence = { deadlineMs: product.FILE_PROGRESS_TIMEOUT_MS, timerReplacement: false,
+    boundary: 'Original production watch and real Node timer. Deterministic PC/channel and one unacknowledged real File block.' };
+  try {
+    assert.equal(product.FILE_PROGRESS_TIMEOUT_MS, 120000);
+    f = fixture({ onEvent(name, context, state) {
+      if (name !== 'file-progress-timeout') return;
+      evidence.callbackAtMs = Date.now();
+      evidence.elapsedMs = Number(process.hrtime.bigint() - startedAtNs) / 1e6;
+      evidence.transferId = context.transfer.offer.transferId;
+      evidence.liveBeforeOriginalFailure = context.transfer.live && !context.transfer.lifetime.signal.aborted;
+      evidence.ledgerAtCallback = state.api.snapshot().fileAcks.current[0].ledger;
+      expired.resolve();
+    } });
+    await f.members(); f.send();
+    const t = f.transfers.get('b:send').transfer, channel = f.channels.get('b');
+    startedAtMs = Date.now(); startedAtNs = process.hrtime.bigint();
+    channel.receive({ type: 'file-accept', transferId: t.offer.transferId }); await flush();
+    evidence.startedAtMs = startedAtMs; evidence.before = f.api.snapshot();
+    assert.equal(evidence.before.fileAcks.current[0].ledger.pending, 1);
+    assert.equal(globalThis.setTimeout, nativeSetTimeout); assert.equal(globalThis.clearTimeout, nativeClearTimeout);
+    await Promise.race([expired.promise, new Promise((_, reject) => {
+      deadline = nativeSetTimeout(() => reject(new Error('Original progress watch exceeded 145000ms')), 145000);
+    })]);
+    nativeClearTimeout(deadline); await flush();
+    evidence.overshootMs = evidence.elapsedMs - evidence.deadlineMs;
+    assert.ok(evidence.elapsedMs >= 119999 && evidence.elapsedMs < 145000);
+    assert.equal(evidence.liveBeforeOriginalFailure, true);
+    assert.equal(evidence.ledgerAtCallback.nonAck.timeout, 1);
+    assert.equal(evidence.ledgerAtCallback.nonAck.error, 0);
+    assert.equal(t.state, 'failed'); assert.equal(t.live, false); assert.equal(t.timer, null);
+    assert.equal(f.api.snapshot().fileAcks.nonAck.timeout, 1);
+    channel.receive({ type: 'file-ack', transferId: t.offer.transferId, writtenBytes: 1 });
+    assert.equal(f.api.snapshot().counts.unmatchedAcks, 1);
+    f.send(); const next = f.transfers.get('b:send').transfer;
+    assert.notEqual(next, t); assert.equal(next.live, true);
+    f.submit('healthy after real 120 seconds'); f.textAck(1);
+    evidence.final = await f.stop();
+    assert.equal(evidence.final.complete, true); assert.equal(evidence.final.fileAcks.nonAck.timeout, 1);
+    assert.equal(evidence.final.fileAcks.nonAck.error, 0); assert.equal(evidence.final.counts.ackAccepted, 0);
+    assert.equal(evidence.final.textAcks.counts.accepted, 1); f.restored();
+    report.realProgressTimeout = evidence;
+  } finally { nativeClearTimeout(deadline); await f?.dispose(); }
 });
 
 await check('ordinary-failed-retirement-with-TimeoutError-releases-pending-ACK-as-error', async () => {

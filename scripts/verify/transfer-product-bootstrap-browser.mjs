@@ -51,7 +51,7 @@ export async function buildTransferProductBootstrap(root) {
 export async function verifyTransferProductBootstrapBrowser({ base, signed, out }) {
   const root = path.join(out, 'product-bootstrap');
   const compiled = await buildTransferProductBootstrap(root);
-  const report = { step: 'S150', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [], textSamples: [],
+  const report = { step: 'S151', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [], textSamples: [],
     boundary: 'Complete original Astro bootstrap, signed Pages/DO/room-session, native RTC and controller/dispatch/FileSave. Realm-owned sentinels and measurement span normal room/mount generations. Original synchronous Astro cleanup, bounded retirement, complete stop/restore/reinstallation and bidirectional small native saves are observed separately from the native held-I/O owner matrices. Chrome tree/IPC and S118 calibration remain separate.' };
   let display, displayExit, isolation, context, browserRoot;
   let displayLog = '', displayErrors = '', stage = 'display', pageErrors = 0;
@@ -472,6 +472,104 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     report.generationFinal = await Promise.all([f, g].map(inspect));
     assert.ok(report.generationFinal.every(item => item.exact && item.counts.failures === 0 && item.counts.unhandled === 0));
     check('full-drain-lower-and-sentinel-restore-precedes-new-installation-and-healthy-native-save', true);
+
+    report.realmLosses = [];
+    for (const action of ['reload', 'page-close']) {
+      stage = `realm-${action}`;
+      let owner = await pageFor(`s151-${action}-owner`);
+      const survivor = await pageFor(`s151-${action}-survivor`);
+      await owner.getByRole('button', { name: '创建房间', exact: true }).click();
+      await owner.waitForSelector('#transfer-app[data-screen=chat]');
+      const oldRoomCode = await owner.locator('[data-action=copy-code]').textContent();
+      await survivor.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
+      await survivor.getByRole('button', { name: '加入', exact: true }).click();
+      await Promise.all([owner, survivor].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+      await owner.bringToFront();
+      const chooser = owner.waitForEvent('filechooser');
+      await owner.getByRole('button', { name: '添加附件', exact: true }).click();
+      await (await chooser).setFiles(sourcePaths[1]);
+      await owner.getByRole('button', { name: '发送', exact: true }).click();
+      const row = survivor.locator('[data-direction=receive][data-file-phase=offered]');
+      await row.waitFor();
+      const transferId = await row.getAttribute('data-transfer-id');
+      const before = await Promise.all([owner, survivor].map(inspect));
+      assert.ok(before.every(item => item.state.retainedDirections === 1 && item.guardInstalled));
+      const storageKey = `s151-${action}-${transferId}`;
+      await owner.evaluate(({ storageKey, action }) => {
+        window.__s151OldRealm = crypto.randomUUID();
+        window.addEventListener('pagehide', event => {
+          const storage = action === 'reload' ? sessionStorage : localStorage;
+          storage.setItem(storageKey, JSON.stringify({ trusted: event.isTrusted, persisted: event.persisted,
+            atMs: Date.now(), realm: window.__s151OldRealm, snapshot: window.__transferProductBootstrap.snapshot() }));
+        }, { once: true });
+      }, { storageKey, action });
+      const triggerAtMs = Date.now();
+      let closedAtMs;
+      if (action === 'reload') await owner.reload({ waitUntil: 'domcontentloaded' });
+      else {
+        const previous = owner, index = pages.indexOf(previous);
+        assert.ok(index >= 0);
+        const closed = previous.waitForEvent('close').then(() => Date.now());
+        await previous.close({ runBeforeUnload: true }); closedAtMs = await closed;
+        assert.equal(previous.isClosed(), true);
+        owner = await previous.context().newPage(); pages[index] = owner;
+        owner.on('pageerror', () => { pageErrors++; });
+        await owner.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
+      }
+      await owner.waitForSelector('#transfer-app[data-controller-ready=true][data-screen=lobby]');
+      const handoff = await owner.evaluate(({ storageKey, action }) => {
+        const storage = action === 'reload' ? sessionStorage : localStorage;
+        const value = storage.getItem(storageKey); storage.removeItem(storageKey);
+        return { pagehide: value && JSON.parse(value), removed: storage.getItem(storageKey) === null,
+          oldRealmPresent: Object.hasOwn(window, '__s151OldRealm'), navigationType: performance.getEntriesByType('navigation')[0]?.type };
+      }, { storageKey, action });
+      const hidden = handoff.pagehide;
+      const realmLoss = { action, transferId, oldRoomCode, before, triggerAtMs, closedAtMs, handoff,
+        oldRealmPostDestructionObservation: 'unavailable',
+        boundary: 'Original Astro and measurement owner with an offered File. The pagehide snapshot retains cleanup facts observed before realm destruction. Native live-I/O windows are recorded separately by owner-reload/page-close and deterministic S154.' };
+      report.realmLosses.push(realmLoss);
+      assert.ok(hidden.trusted && !hidden.persisted && hidden.atMs >= triggerAtMs);
+      if (closedAtMs) assert.ok(hidden.atMs <= closedAtMs);
+      assert.equal(handoff.removed, true); assert.equal(handoff.oldRealmPresent, false);
+      assert.equal(handoff.navigationType, action === 'reload' ? 'reload' : 'navigate');
+      assert.equal(hidden.snapshot.memberId, before[0].memberId);
+      assert.equal(hidden.snapshot.mountAborted, true); assert.equal(hidden.snapshot.peersRevoked, true);
+      assert.equal(hidden.snapshot.state.stopping, true); assert.equal(hidden.snapshot.exact, true);
+      const fresh = await inspect(owner);
+      assert.equal(fresh.memberId, null); assert.equal(fresh.counts.mounts, 1); assert.equal(fresh.counts.installations, 1);
+      assert.equal(fresh.state.retainedDirections, 0); assert.ok(fresh.guardInstalled && fresh.installationIntact && fresh.state.valid);
+      assert.equal(fresh.selectedCount, 0); assert.deepEqual(fresh.sourceIds, []);
+      assert.equal(fresh.retainedPeers, 0); assert.equal(fresh.pendingSockets, 0);
+      for (const name of ['sourceReads', 'picker', 'nativeWrite', 'nativeClose', 'nativeAbort']) assert.equal(fresh.counts[name], 0);
+      await survivor.waitForFunction(() => {
+        const item = window.__transferProductBootstrap.snapshot();
+        return item.state.retainedDirections === 0 && item.retainedPeers === 0;
+      });
+      const terminal = await inspect(survivor);
+      assert.equal(terminal.memberId, before[1].memberId); assert.ok(terminal.exact && terminal.state.valid);
+      assert.ok(['failed', 'cancelled'].includes(await survivor.locator(`[data-transfer-id="${transferId}"]`).getAttribute('data-file-phase')));
+      await survivor.getByRole('button', { name: '退出房间', exact: true }).click();
+      await survivor.waitForSelector('#transfer-app[data-screen=lobby]');
+      await owner.getByRole('button', { name: '创建房间', exact: true }).click();
+      await owner.waitForSelector('#transfer-app[data-screen=chat]');
+      const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
+      await survivor.getByLabel('房间码', { exact: true }).fill(newRoomCode);
+      await survivor.getByRole('button', { name: '加入', exact: true }).click();
+      await Promise.all([owner, survivor].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+      const texts = [await generationText(owner, survivor, `S151 ${action} forward`),
+        await generationText(survivor, owner, `S151 ${action} reverse`)];
+      const save = await generationSave(owner, survivor, `realm-${action}`);
+      assert.notEqual(save.transferId, transferId);
+      await Promise.all([owner, survivor].map(page => page.evaluate(() => window.__transferProductBootstrap.stop())));
+      await Promise.all([owner, survivor].map(page => page.waitForFunction(() => {
+        const item = window.__transferProductBootstrap.snapshot();
+        return item.state.complete && item.peersClosed && item.socketClosed && item.retainedPeers === 0 && item.pendingSockets === 0;
+      })));
+      const final = await Promise.all([owner, survivor].map(inspect));
+      assert.ok(final.every(item => item.exact && !item.guardInstalled && item.counts.failures === 0 && item.counts.unhandled === 0));
+      Object.assign(realmLoss, { newRoomCode, fresh, terminal, texts, save, final });
+      check(`original-Astro-${action}-trusted-pagehide-new-realm-owner-and-healthy-native-save`, true);
+    }
 
     for (const page of pages) await page.evaluate(() => window.__transferProductBootstrap.restore());
     report.restored = await Promise.all(pages.map(inspect));
