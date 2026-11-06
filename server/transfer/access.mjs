@@ -50,7 +50,7 @@ export async function verifyAccess(request, env) {
       requiredClaims: ['iss', 'aud', 'exp', 'sub'],
     });
     if (typeof payload.sub !== 'string' || !payload.sub.trim() || payload.sub.length > 256) throw new Error();
-    return { sub: payload.sub, expiresAt: payload.exp * 1000 };
+    return { sub: payload.sub, expiresAt: payload.exp * 1000, issuer: config.issuer, audience: config.audience };
   } catch (error) {
     // A broken key service must not be confused with an authentication success.
     if (error instanceof TypeError || ['ERR_JWKS_TIMEOUT', 'ERR_JWKS_INVALID', 'ERR_JOSE_GENERIC'].includes(error.code)) {

@@ -28,7 +28,7 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
       const frame = JSON.parse(payload);
-      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'leave', 'rename'].includes(frame.type)) {
+      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'resume', 'leave', 'rename'].includes(frame.type)) {
         errors.push({ alias, name: 'Unexpected outbound WS schema' });
       }
     }));
@@ -141,7 +141,7 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
   async function nativeCount(page, messageId, remoteId, type, direction) {
     return page.evaluate(({ number, remoteId, type, direction }) => window.__mesh.frames.filter((frame) =>
       frame.sequence === number && frame.remoteMemberId === remoteId && frame.channelKind === 'text' && frame.type === type && frame.direction === direction).length,
-    { number: Number(messageId.split(':')[1]), remoteId, type, direction });
+    { number: Number(messageId.split(':').at(-1)), remoteId, type, direction });
   }
   async function confirmDirections(source, recipients, id) {
     const sourceId = await selfId(source);

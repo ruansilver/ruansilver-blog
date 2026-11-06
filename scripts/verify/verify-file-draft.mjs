@@ -19,7 +19,7 @@ export { createFileDraft } from './src/lib/transfer/file-draft.ts';`, resolveDir
     builder.onResolve({ filter: /^\.\/room-session$/ }, (args) => args.importer.endsWith('/transfer-controller.ts')
       ? { path: 'room-failure', namespace: 'room-fixture' } : undefined);
     builder.onLoad({ filter: /.*/, namespace: 'room-fixture' }, () => ({ contents:
-      `export function createRoomSession(callbacks) { window.__roomCallbacks = callbacks;
+      `export function readResumableRoomCode() { return null; } export function createRoomSession(callbacks) { window.__roomCallbacks = callbacks;
        return { dispose() {}, sendSignal() { return false; }, rename() { return Promise.resolve('unavailable'); } }; }`, loader: 'js' }));
     builder.onLoad({ filter: /.*/, namespace: 'observation' }, () => ({ contents:
       `import { createFileDraft as create } from ${JSON.stringify(draftPath)};

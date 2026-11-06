@@ -70,6 +70,21 @@ for (const [kind, observe] of [['rtc', observeRtc], ['mesh', observeMesh]]) {
     catch (error) { report.passed = false; report.checks.push({ observer: kind, name, passed: false, errorName: error.name }); }
   }
 }
+try {
+  const { state, pc } = setup(observeMesh, 'mesh');
+  const targetMemberId = '00000000-0000-4000-8000-000000000007';
+  const sdp = 'v=0\r\no=- 1234 2 IN IP4 127.0.0.1\r\na=ice-ufrag:fixture-origin\r\n';
+  pc.localDescription = { type: 'offer', sdp: `${sdp}a=candidate:fixture\r\n` };
+  Object.getPrototypeOf(window.WebSocket.prototype).send = function () {};
+  new window.WebSocket().send(JSON.stringify({ type: 'rtc-signal', targetMemberId,
+    description: { type: 'offer', sdp } }));
+  assert.equal(state.pairs[0].remoteMemberId, targetMemberId);
+  assert.deepEqual(state.errors, []);
+  report.checks.push({ observer: 'mesh', name: 'local-description-identity-survives-ICE-gathering-before-routed-send', passed: true });
+} catch (error) {
+  report.passed = false;
+  report.checks.push({ observer: 'mesh', name: 'local-description-identity-survives-ICE-gathering-before-routed-send', passed: false, errorName: error.name });
+}
 delete globalThis.window;
 await writeFile(path.join(out, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
 console.log(JSON.stringify({ passed: report.passed, checks: report.checks.length, reportPath: path.join(out, 'report.json') }));

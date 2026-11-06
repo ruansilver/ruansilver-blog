@@ -36,8 +36,12 @@ export function isRtcSignalPayload(value) {
 }
 
 export function readRtcSignal(value, identityKey) {
-  if (!exactKeys(value, ['type', identityKey, 'description', 'candidate']) || value.type !== 'rtc-signal'
-    || !isMemberId(value[identityKey])) return null;
+  if (!exactKeys(value, ['type', identityKey, 'description', 'candidate', 'fromRtcGeneration', 'targetRtcGeneration'])
+    || value.type !== 'rtc-signal' || !isMemberId(value[identityKey])) return null;
+  const hasGeneration = Object.hasOwn(value, 'fromRtcGeneration');
+  if (hasGeneration !== Object.hasOwn(value, 'targetRtcGeneration')
+    || (hasGeneration && (!isMemberId(value.fromRtcGeneration) || !isMemberId(value.targetRtcGeneration)))) return null;
   const payload = Object.fromEntries(Object.entries(value).filter(([key]) => ['description', 'candidate'].includes(key)));
-  return isRtcSignalPayload(payload) ? { [identityKey]: value[identityKey], ...payload } : null;
+  return isRtcSignalPayload(payload) ? { [identityKey]: value[identityKey], ...payload,
+    ...(hasGeneration ? { fromRtcGeneration: value.fromRtcGeneration, targetRtcGeneration: value.targetRtcGeneration } : {}) } : null;
 }

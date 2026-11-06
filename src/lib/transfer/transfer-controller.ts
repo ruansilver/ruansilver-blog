@@ -1,6 +1,6 @@
 import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode } from './room-code.mjs';
-import { createRoomSession, type RoomMember, type RoomSession } from './room-session';
+import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
 import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
 import { createFileDispatch, FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
@@ -22,7 +22,7 @@ export function detectFileSaveCapabilities() {
 
 // The initial view is a display input for isolated UI tests and future service integration.
 // Production calls this without chat data and cannot fabricate room membership.
-export function mountTransferPage(root: HTMLElement, initialView?: TransferView): () => void {
+export function mountTransferPage(root: HTMLElement, initialView?: TransferView): (reason?: 'leave' | 'pagehide') => void {
   if (root.dataset.controllerReady === 'true') return () => {};
   root.dataset.controllerReady = 'true';
   const lifetime = new AbortController();
@@ -252,7 +252,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     if (isNew) renderMessages(root, view); else updateFileMessage(root, message);
   }
-  function stopRoom(): void {
+  function stopRoom(preserveResume = false): void {
     operationGeneration++;
     const dispatch = fileDispatch, rtc = rtcSession, room = roomSession;
     fileDispatch = null; rtcSession = null; roomSession = null;
@@ -263,7 +263,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     // then observe the root barrier including retired incoming owners.
     if (dispatch) observeFileWork('dispatch-dispose', () => dispatch.dispose());
     if (rtc) observeFileWork('rtc-dispose', () => rtc.dispose());
-    room?.dispose();
+    room?.dispose(preserveResume);
+    delete root.dataset.signaling;
   }
   function requestRoom(roomCode?: string): void {
     if (roomSession || signal.aborted) return;
@@ -311,7 +312,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             const message = view.messages.find((message) => message.id === incomingMessageId(event));
             if (message?.file) { message.file.cleanup = 'failed'; updateFileMessage(root, message); }
           },
-        });
+        }, room.members.find(member => member.memberId === room.memberId)?.rtcGeneration);
         fileDispatch = createFileDispatch(rtcSession.files, {
           changed: (snapshot) => { if (current()) updateSource(snapshot); },
           cleanupError: () => { if (current()) showComposeNotice('传输资源清理失败，请退出房间后重试'); },
@@ -345,6 +346,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       },
       signal: (data) => { if (current()) rtcSession?.receive(data); },
       signalFailed: (error) => { if (current()) rtcSession?.signalFailed(error); },
+      signaling: (state) => {
+        if (!current() || view.screen !== 'chat') return;
+        const recovering = root.dataset.signaling === 'reconnecting';
+        root.dataset.signaling = state;
+        if (state === 'reconnecting') showComposeNotice('正在恢复房间连接，现有传输可继续');
+        else if (recovering) showComposeNotice('房间连接已恢复');
+      },
     }, roomCode);
   }
   function deliveryText(message: TextSend, chat: ChatView): string {
@@ -690,8 +698,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.querySelector<HTMLButtonElement>('[data-action="latest"]')!.hidden = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
   }, { signal, capture: true });
 
-  return () => {
-    stopRoom();
+  const resumableRoomCode = !initialView && readResumableRoomCode(sharedRoomCode ?? undefined);
+  if (resumableRoomCode) requestRoom(resumableRoomCode);
+
+  return (reason) => {
+    stopRoom(reason === 'pagehide');
     lifetime.abort();
     clearFeedback();
     if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);

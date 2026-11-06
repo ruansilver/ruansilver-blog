@@ -25,7 +25,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
       const frame = JSON.parse(payload);
-      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'leave', 'rename'].includes(frame.type)) {
+      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'resume', 'leave', 'rename'].includes(frame.type)) {
         errors.push({ alias, name: 'Unexpected outbound WS schema' });
       }
     }));
@@ -123,7 +123,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
       for (const row of rows) assert.equal(row.text, expected.get(page).get(row.id));
       const sourceIds = new Set(rows.map(({ id }) => id.split(':')[0]));
       for (const sourceId of sourceIds) {
-        const numbers = rows.filter(({ id }) => id.startsWith(`${sourceId}:`)).map(({ id }) => Number(id.split(':')[1]));
+        const numbers = rows.filter(({ id }) => id.startsWith(`${sourceId}:`)).map(({ id }) => Number(id.split(':').at(-1)));
         assert.deepEqual(numbers, [...numbers].sort((a, b) => a - b));
       }
       assert.equal(await page.locator('.transfer-message-text img, .transfer-message-text script').count(), 0);
@@ -215,7 +215,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
           }
           await broadcast(group[0], group, 'new member receives future only');
           assert.equal(await replacement.locator('[data-message-id]').count(), 1);
-          assert.ok(Number((await replacement.locator('[data-message-id]').getAttribute('data-message-id')).split(':')[1]) > 1);
+          assert.ok(Number((await replacement.locator('[data-message-id]').getAttribute('data-message-id')).split(':').at(-1)) > 1);
           await verifyMessages(group);
           report.departed = { memberId: departedId, observations: await snapshot(departed) };
         });
@@ -237,7 +237,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
       for (const { page } of pages) {
         const { selfId: id, frames } = await page.evaluate(() => ({ selfId: window.__mesh.selfId, frames: window.__mesh.frames }));
         for (const messageId of expected.get(page).keys()) {
-          const [sourceId, sequenceText] = messageId.split(':');
+          const sourceId = messageId.split(':')[0], sequenceText = messageId.split(':').at(-1);
           const sequence = Number(sequenceText);
           const directions = report.directions.filter((item) => item.messageId === messageId && (sourceId === id || item.targetId === id));
           for (const { targetId } of directions) {

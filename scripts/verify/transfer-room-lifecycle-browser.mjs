@@ -72,7 +72,7 @@ export async function verifyRoomLifecycleBrowser({ base, report, check, pageFor,
     assert.equal(await page.evaluate(() => window.__navigationSentinel), 'same-document');
     await page.waitForSelector('#transfer-app', { state: 'detached' });
   }
-  await check('real joined soft navigation releases membership; return and repeated page events mount exactly once', async () => {
+  await check('real soft navigation releases membership; repeated page events resume once with a fresh RTC realm', async () => {
     const page = await pageFor('lifecycle-navigation'); await joinCode(page, code); await screen(page, 'chat'); await count(anchor, 2);
     await navigateAway(page); await count(anchor, 1);
     await page.evaluate(() => { const link = document.createElement('a'); link.href = '/transfer/'; document.body.append(link); link.click(); });
@@ -85,11 +85,9 @@ export async function verifyRoomLifecycleBrowser({ base, report, check, pageFor,
     await page.getByLabel('房间码', { exact: true }).fill(code); await page.getByRole('button', { name: '加入', exact: true }).click();
     await screen(page, 'chat'); await count(anchor, 2); assert.equal(joins, 1);
     await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
-    await count(anchor, 1);
+    await count(anchor, 2);
     await page.evaluate(() => { for (let index = 0; index < 3; index++) window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
-    await screen(page, 'lobby');
-    await page.getByLabel('房间码', { exact: true }).fill(code); await page.getByRole('button', { name: '加入', exact: true }).click();
-    await screen(page, 'chat'); await count(anchor, 2); assert.equal(joins, 2);
+    await screen(page, 'chat'); await count(anchor, 2); assert.equal(joins, 1);
     await exit(page); await count(anchor, 1); await page.context().close();
   });
   for (const action of ['cancel', 'navigate']) {
@@ -189,17 +187,27 @@ export async function verifyRoomLifecycleBrowser({ base, report, check, pageFor,
     await page.getByLabel('我的昵称', { exact: true }).press('Escape'); await page.getByRole('button', { name: '关闭成员', exact: true }).click();
     await exit(page); await count(anchor, 1); await page.context().close();
   });
-  await check('network gate: abnormal WS close during rename settles the page and frees actual membership', async () => {
+  await check('network gate: abnormal WS close settles rename and resumes the same membership', async () => {
     const page = await pageFor('lifecycle-abnormal');
+    let dropped = false;
     await page.routeWebSocket('**/api/transfer/rooms/*/ws', (route) => {
       const server = route.connectToServer();
-      route.onMessage((message) => { if (JSON.parse(message).type === 'rename') { server.close(); route.close({ code: 1011, reason: 'test-network-failure' }); } else server.send(message); });
+      route.onMessage((message) => {
+        if (!dropped && JSON.parse(message).type === 'rename') {
+          dropped = true; server.close(); route.close({ code: 1011, reason: 'test-network-failure' });
+        } else server.send(message);
+      });
     });
     await joinCode(page, code); await screen(page, 'chat'); await count(anchor, 2);
     await page.getByRole('button', { name: '成员，2/6', exact: true }).click(); await page.getByRole('button', { name: '修改我的昵称', exact: true }).click();
     await page.getByLabel('我的昵称', { exact: true }).fill('中断'); await page.getByRole('button', { name: '保存', exact: true }).click();
-    await screen(page, 'error'); assert.match(await page.locator('[data-connection-label]').textContent(), /暂时无法连接/);
-    await count(anchor, 1); assert.equal(await page.locator('[data-rename-form]').count(), 0); await page.context().close();
+    await page.waitForFunction(() => document.querySelector('[data-rename-form] [role="status"]')?.textContent.includes('暂时无法修改昵称'));
+    await page.waitForSelector('#transfer-app[data-screen="chat"][data-signaling="connected"]');
+    await count(anchor, 2);
+    assert.ok(dropped && page.roomSockets.length >= 2);
+    await page.getByLabel('我的昵称', { exact: true }).press('Escape');
+    await page.getByRole('button', { name: '关闭成员', exact: true }).click();
+    await exit(page); await count(anchor, 1); await page.context().close();
   });
   report.lifecycleBoundary = 'Native delayed 101 via raw loopback proxy; delayed 201/ack and rename responses via explicit network gates. pagehide/pageshow are synthetic browser events; soft navigation is the actual Astro router. Server slots observed on a real anchor.';
   await exit(anchor); await joinCode(anchor, code); await screen(anchor, 'error');

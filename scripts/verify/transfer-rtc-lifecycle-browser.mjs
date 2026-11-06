@@ -79,7 +79,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
       let frame; try { frame = JSON.parse(payload); } catch { errors.push({ alias, name: 'NonJsonWS' }); return; }
-      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'leave', 'rename'].includes(frame.type)) {
+      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'resume', 'leave', 'rename'].includes(frame.type)) {
         errors.push({ alias, name: 'UnexpectedWSSchema' });
       }
     }));
@@ -161,7 +161,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       const parts = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.split('；');
       return parts?.length === n && parts.every((part) => part.endsWith('：已确认接收'));
     }, { id, n: group.length - 1 });
-    const sequence = Number(id.split(':')[1]);
+    const sequence = Number(id.split(':').at(-1));
     for (const target of group.filter((page) => page !== source)) {
       const targetId = await selfId(target);
       for (const [page, remoteMemberId, type, direction] of [[source, targetId, 'text', 'sent'], [target, sourceId, 'text', 'received'],

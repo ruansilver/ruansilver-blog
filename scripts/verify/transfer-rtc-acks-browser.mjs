@@ -19,7 +19,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
   }
   const count = (page, n) => page.waitForFunction((n) => document.querySelector('[data-member-count]')?.textContent === `${n}/6`, n);
   const selfId = async (page) => { const id = await page.evaluate(() => window.__mesh.selfId); pagesById.set(id, page); return id; };
-  const sequence = (id) => Number(id.split(':')[1]);
+  const sequence = (id) => Number(id.split(':').at(-1));
   async function pageFor(alias) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: Math.floor(Date.now() / 1000) + 900 }) } });
@@ -29,7 +29,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
       let frame; try { frame = JSON.parse(payload); } catch { errors.push({ alias, name: 'NonJsonWS' }); return; }
-      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'leave', 'rename'].includes(frame.type)) {
+      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'resume', 'leave', 'rename'].includes(frame.type)) {
         errors.push({ alias, name: 'UnexpectedWSSchema' });
       }
     }));

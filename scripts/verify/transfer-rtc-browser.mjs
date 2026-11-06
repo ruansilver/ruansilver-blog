@@ -29,7 +29,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       if (frame.type === 'rtc-signal') {
         assert.ok(readRtcSignal(frame, 'targetMemberId'));
         signals.push({ type: frame.description?.type ?? (frame.candidate === null ? 'ice-end' : 'candidate'), bytes: Buffer.byteLength(payload), atMs: Date.now() });
-      } else assert.ok(['join', 'leave', 'rename'].includes(frame.type));
+      } else assert.ok(['join', 'resume', 'leave', 'rename'].includes(frame.type));
     }));
     return page;
   }

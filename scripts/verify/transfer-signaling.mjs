@@ -105,7 +105,9 @@ export async function verifySignaling({ base, signed, out, connect, frame, send,
       assert.ok(Buffer.byteLength(JSON.stringify(wire(largeOffer))) > 1024);
       for (const payload of [realOffer, realAnswer, realCandidate, emptyIce, { candidate: { candidate: '' } }, largeOffer]) {
         send(a.socket, wire(payload));
-        assert.deepEqual(await frame(b.socket, 'rtc-signal'), { type: 'rtc-signal', fromMemberId: a.accepted.memberId, ...payload });
+        assert.deepEqual(await frame(b.socket, 'rtc-signal'), { type: 'rtc-signal', fromMemberId: a.accepted.memberId, ...payload,
+          fromRtcGeneration: a.accepted.members.find(member => member.memberId === a.accepted.memberId).rtcGeneration,
+          targetRtcGeneration: b.accepted.members.find(member => member.memberId === b.accepted.memberId).rtcGeneration });
       }
       send(b.socket, wire(realCandidate, a.accepted.memberId));
       assert.equal((await frame(a.socket, 'rtc-signal')).fromMemberId, targetMemberId);
@@ -211,10 +213,18 @@ export async function verifySignaling({ base, signed, out, connect, frame, send,
         close() { this.readyState = WebSocket.CLOSED; }, send(value) { if (fails) throw new Error('forced-send-failure'); this.frames.push(JSON.parse(value)); },
       });
       const peers = [socket(1), socket(2, true), socket(3)];
-      const ctx = { getWebSockets: () => peers, storage: {
+      const resetRoom = () => storage.set('room', { hasJoined: true, members: peers.filter(peer => peer.state.phase === 'joined').map(peer => {
+        peer.state.connectionId = crypto.randomUUID();
+        return { memberId: peer.state.memberId, displayName: peer.state.displayName,
+          connectionId: peer.state.connectionId, authorizationExpiresAtMs: peer.state.expiresAtMs,
+          rtcGeneration: peer.state.memberId, suspendedUntilAtMs: null, tokenHash: null, legacy: true };
+      }) });
+      const ctx = { getWebSockets: () => peers, blockConcurrencyWhile: work => work(), storage: {
+        transaction: async work => work(),
         get: async (key) => structuredClone(storage.get(key)), put: async (key, value) => storage.set(key, structuredClone(value)),
         setAlarm: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => storage.clear(),
       } };
+      resetRoom();
       const membership = new RoomMembership(ctx, {});
       await membership.webSocketMessage(peers[0], JSON.stringify(wire(realOffer, id(2))));
       assert.equal(peers[1].state.phase, 'left'); assert.equal(peers[0].state.phase, 'joined');
@@ -224,16 +234,19 @@ export async function verifySignaling({ base, signed, out, connect, frame, send,
       assert.doesNotMatch(metadata, /description|candidate|sdp|ice-ufrag|fingerprint/);
       const failedSource = socket(8, true), survivor = socket(9);
       peers.splice(0, peers.length, failedSource, survivor);
+      resetRoom();
       await membership.webSocketMessage(failedSource, JSON.stringify({ ...wire(emptyIce, id(9)), text: 'forbidden' }));
       assert.equal(failedSource.state.phase, 'left');
       assert.deepEqual(survivor.frames.find(({ type }) => type === 'peer-list').members.map(({ memberId }) => memberId), [id(9)]);
       const pending = socket(10), sender = socket(11);
       pending.state.phase = 'pending'; peers.splice(0, peers.length, pending, sender);
+      resetRoom();
       await membership.webSocketMessage(sender, JSON.stringify(wire(emptyIce, id(10))));
       noSignals(pending); assert.equal(sender.frames.find(({ type }) => type === 'rtc-signal-error').error, 'target-unavailable');
       for (const mode of ['second-count', 'second-bytes', 'minute-count', 'minute-bytes']) {
         const sender = socket(4), target = socket(5);
         peers.splice(0, peers.length, sender, target);
+        resetRoom();
         const [window, dimension] = mode.split('-');
         sender.state.signalBudget = { [window]: { atMs: Date.now(),
           count: dimension === 'count' ? (window === 'second' ? 64 : 256) : 0,
@@ -244,6 +257,7 @@ export async function verifySignaling({ base, signed, out, connect, frame, send,
       }
       const expired = socket(6), target = socket(7);
       expired.state.expiresAtMs = Date.now() - 1; peers.splice(0, peers.length, expired, target);
+      resetRoom();
       await membership.webSocketMessage(expired, JSON.stringify(wire(realCandidate, id(7))));
       noSignals(target); assert.equal(expired.state.phase, 'left');
       report.focused = 'Node fixtures force send failures, attachment reconstruction and minute budget boundaries; not observed production hibernation.';
@@ -257,7 +271,9 @@ export async function verifySignaling({ base, signed, out, connect, frame, send,
     await check('signaling browser: native production RoomSession sends real offer and receives real answer/ICE; observer receives none', async () => {
       assert.equal(await first.evaluate(({ target, payload }) => window.session.sendSignal(target, payload), { target: secondRoom.memberId, payload: realOffer }), true);
       await second.waitForFunction(() => window.events.signals.length === 1);
-      assert.deepEqual(await second.evaluate(() => window.events.signals[0]), { fromMemberId: firstRoom.memberId, ...realOffer });
+      assert.deepEqual(await second.evaluate(() => window.events.signals[0]), { fromMemberId: firstRoom.memberId, ...realOffer,
+        fromRtcGeneration: firstRoom.members.find(member => member.memberId === firstRoom.memberId).rtcGeneration,
+        targetRtcGeneration: secondRoom.members.find(member => member.memberId === secondRoom.memberId).rtcGeneration });
       assert.equal(await second.evaluate(({ target, payload }) => window.session.sendSignal(target, payload), { target: firstRoom.memberId, payload: realCandidate }), true);
       await first.waitForFunction(() => window.events.signals.length === 1);
       assert.equal(await second.evaluate(({ target, payload }) => window.session.sendSignal(target, payload), { target: firstRoom.memberId, payload: realAnswer }), true);

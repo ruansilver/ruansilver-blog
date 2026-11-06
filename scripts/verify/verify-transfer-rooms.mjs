@@ -11,6 +11,8 @@ import { hasEmptyRequestBody } from '../../server/transfer/request-body.mjs';
 import { generateRoomCode, normalizeRoomCode } from '../../server/transfer/room-code.mjs';
 import { verifyRoomBrowser } from './transfer-room-browser.mjs';
 import { verifySignaling } from './transfer-signaling.mjs';
+import { verifyRoomResume } from './transfer-room-resume.mjs';
+import { verifyRoomResumeBrowser } from './transfer-room-resume-browser.mjs';
 import { verifyRtcBrowser } from './transfer-rtc-browser.mjs';
 import { verifyRtcMeshBrowser } from './transfer-rtc-mesh-browser.mjs';
 import { verifyRtcFaultsBrowser } from './transfer-rtc-faults-browser.mjs';
@@ -27,6 +29,7 @@ import { processIdentity } from './transfer-process-sampler-client.mjs';
 let stage = 'setup';
 async function runLauncher() {
 const withBrowser = process.argv.includes('--browser');
+const withResumeBrowser = process.argv.includes('--resume-browser');
 const withProductBootstrap = process.argv.includes('--product-bootstrap');
 const measurementModes = [...TRANSFER_DELAY_CASES.map(item => `--product-delay-${item.id}`),
   ...TRANSFER_PROGRESSIVE_CASES.map(item => `--product-progressive-${item.id}`), '--product-text-control',
@@ -202,8 +205,10 @@ try {
   await check('focused lifecycle/allocator branches: collision retry, live marker immutable, failed final broadcast cannot revive', async () => {
     const values = new Map();
     const context = {
+      blockConcurrencyWhile: work => work(),
       storage: {
-        get: async (key) => values.get(key), put: async (key, value) => values.set(key, structuredClone(value)),
+        transaction: async work => work(),
+        get: async (key) => structuredClone(values.get(key)), put: async (key, value) => values.set(key, structuredClone(value)),
         setAlarm: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => values.clear(),
       },
       getWebSockets: () => [],
@@ -238,7 +243,9 @@ try {
     });
     const peers = [socket(true, false), socket(false, true)];
     context.getWebSockets = () => peers;
-    values.set('room', { ...marker, hasJoined: true });
+    const legacyMarker = { ...marker, hasJoined: true };
+    delete legacyMarker.members;
+    values.set('room', structuredClone(legacyMarker));
     assert.equal(await fixture.reconcile(), null);
     assert.equal(values.size, 0);
     assert.equal(fixture.members().length, 0);
@@ -246,7 +253,7 @@ try {
     let expiredReplies = 0;
     expired.send = () => expiredReplies++;
     context.getWebSockets = () => [expired, live];
-    values.set('room', { ...marker, hasJoined: true });
+    values.set('room', structuredClone(legacyMarker));
     await fixture.webSocketMessage(expired, '{"type":"ping"}');
     assert.equal(expired.state.phase, 'left');
     assert.equal(expiredReplies, 0);
@@ -318,6 +325,7 @@ try {
       scenario: /^--product-(delay-|progressive-|text-control$)/.test(measurementModes[0]) ? measurementModes[0].slice('--product-'.length) : measurementModes[0] === '--product-calibration' ? 'calibration' : measurementModes[0].endsWith('startup-failure') ? 'startup-failure' : measurementModes[0].endsWith('cancel') ? 'cancel' : 'normal' });
   }
   if (withRtcUi) { stage = 'rtcUi'; report.rtcUi = await verifyRtcUiBrowser({ base, signed, out }); }
+  if (withResumeBrowser) { stage = 'resumeBrowser'; report.resumeBrowser = await verifyRoomResumeBrowser({ base, signed, out }); }
   if (withRtcLifecycle) { stage = 'lifecycle'; report.lifecycle = await verifyRtcLifecycleBrowser({ base, signed, out }); }
   if (withLimits) { stage = 'limits'; report.limits = await verifyRtcLimitsBrowser({ base, signed, out }); }
   if (withBrowser) { stage = 'browser'; report.browser = await verifyRoomBrowser({ base, signed, out }); }
@@ -329,6 +337,7 @@ try {
   const token = await signed();
   let roomCode;
   let abandonedRoom;
+  let expiredAuthorizationRoom;
   await check('real signed Pages POST allocates canonical random room codes; no client selection', async () => {
     const created = await createRoom(base, token);
     assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -420,10 +429,11 @@ try {
     await leave(otherRoom.socket);
     assert.equal((await connect(base, token, code)).status, 410);
   });
-  await check('active close releases one place; final explicit exit invalidates code and closes pending', async () => {
+  await verifyRoomResume({ base, signed, connect, frame, send, join, leave, createRoom, check, report });
+  await check('explicit leave releases one place; final explicit exit invalidates code and closes pending', async () => {
     report.releaseStage = 'peer-close';
     const departed = members.pop().socket;
-    const closed = event(departed, 'close'); departed.close(); await closed;
+    await leave(departed);
     report.releaseStage = 'peer-close-snapshot';
     await frame(members[0].socket, 'peer-list', (item) => item.members.length === 5);
     report.releaseStage = 'replacement-join';
@@ -444,6 +454,7 @@ try {
   await check('bounded pending count, initial packet validation and pending timeout; no member slot consumed', async () => {
     const code = (await createRoom(base, await signed({ sub: 'pending-tests' }))).body.roomCode;
     const pending = await Promise.all(Array.from({ length: 13 }, (_, i) => connect(base, token, code)));
+    report.pendingStatuses = pending.map(({ status }) => status);
     assert.equal(pending.filter(({ status }) => status === 101).length, 12);
     assert.equal(pending.filter(({ status }) => status === 429).length, 1);
     const opened = pending.filter(({ socket }) => socket);
@@ -455,6 +466,7 @@ try {
     send(opened[4].socket, { type: 'rename', displayName: 'before-join' });
     await Promise.all(closed);
     const admitted = await join(base, await signed({ sub: 'after-pending' }), code);
+    report.admittedAfterPendingCount = admitted.accepted.members.length;
     assert.equal(admitted.accepted.members.length, 1);
     await leave(admitted.socket);
   });
@@ -470,7 +482,7 @@ try {
       assert.equal((await connect(base, credential, code)).status, 410);
     }
   });
-  await check('real idle JWT alarm expiry releases members; message expiry separately covered by focused fixture', async () => {
+  await check('real idle JWT alarm expiry closes old sockets and gives only a finite reauthorization reservation', async () => {
     const credential = await signed({ sub: 'jwt-expiry' });
     const code = (await createRoom(base, credential)).body.roomCode;
     const now = Math.floor(Date.now() / 1000);
@@ -484,7 +496,11 @@ try {
     send(late.socket, { type: 'ping' });
     await frame(late.socket, 'pong');
     await lateClosed; report.expiry.lateClosedAtMs = Date.now();
-    assert.equal((await connect(base, credential, code)).status, 410);
+    const retained = await fetch(`${base}/api/transfer/rooms/${code}/ws`, {
+      headers: { 'Cf-Access-Jwt-Assertion': credential },
+    });
+    assert.equal(retained.status, 426);
+    expiredAuthorizationRoom = code;
   });
   await check('new empty room expires after finite real TTL; first join prevents stale empty-room alarm', async () => {
     const observation = report.emptyRoomTtl = { phase: 'create', startedAtMs: Date.now() };
@@ -502,6 +518,8 @@ try {
     observation.phase = 'abandoned-room'; observation.activePongAtMs = Date.now();
     assert.equal((await connect(base, token, abandonedRoom)).status, 410);
     assert.equal((await connect(base, token, abandonedRoom)).status, 410);
+    assert.equal((await connect(base, token, expiredAuthorizationRoom)).status, 410);
+    report.expiry.reservationReclaimedAtMs = Date.now();
     report.emptyRoomCheckedAtMs = Date.now();
     await leave(active.socket);
     observation.phase = 'complete';
@@ -509,7 +527,9 @@ try {
   report.passed = true;
 } catch (error) {
   report.passed = false;
-  report.failure = { stage, name: error.name };
+  const location = error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim();
+  const scalar = value => ['number', 'boolean'].includes(typeof value) ? value : undefined;
+  report.failure = { stage, name: error.name, location, actual: scalar(error.actual), expected: scalar(error.expected) };
   console.error(`RTC launcher failed at ${stage} (${error.name}); see metadata report`); process.exitCode = 1;
 } finally {
   stage = 'launcher-cleanup';

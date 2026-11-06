@@ -12,20 +12,20 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const hash = source => createHash('sha256').update(source).digest('hex');
 const sources = {
   'transfer-controller.ts': {
-    sha256: '1d4c711cea1cabfc9c5b2e7b0592f870c85a0e4e2a988244fd6b871dbe0d7e90',
+    sha256: '31e1697dc345a194df40940b6775c5e7a9663d2fdfb58bd490a2816dd373c8dd',
     edits: [
       ['  const lifetime = new AbortController();',
         "  const __probeMount = {};\n  const lifetime = new AbortController();"],
       ['  const fileDraft = createFileDraft();',
         "  const fileDraft = __transferProbe.invoke('mount-draft', { mount: __probeMount, signal }, () => createFileDraft());"],
-      ['  function stopRoom(): void {\n    operationGeneration++;',
-        "  function stopRoom(): void {\n    __transferProbe.event('room-stop', { mount: __probeMount, generation: operationGeneration });\n    operationGeneration++;"],
+      ['  function stopRoom(preserveResume = false): void {\n    operationGeneration++;',
+        "  function stopRoom(preserveResume = false): void {\n    __transferProbe.event('room-stop', { mount: __probeMount, generation: operationGeneration });\n    operationGeneration++;"],
       ["      joined: (room) => {\n        if (!current()) return;",
         "      joined: (room) => {\n        if (!current()) return;\n        __transferProbe.event('room-joined', { mount: __probeMount, room, generation, current, signal });"],
       ['        rtcSession = createRtcSession(room.memberId,',
         "        rtcSession = __transferProbe.invoke('room-rtc', { mount: __probeMount, room, generation, current, signal }, () => createRtcSession(room.memberId,"],
-      ['        });\n        fileDispatch = createFileDispatch(rtcSession.files,',
-        '        }));\n        fileDispatch = createFileDispatch(rtcSession.files,'],
+      ['        }, room.members.find(member => member.memberId === room.memberId)?.rtcGeneration);\n        fileDispatch = createFileDispatch(rtcSession.files,',
+        '        }, room.members.find(member => member.memberId === room.memberId)?.rtcGeneration));\n        fileDispatch = createFileDispatch(rtcSession.files,'],
       ['        fileDispatch = createFileDispatch(rtcSession.files,',
         "        fileDispatch = __transferProbe.invoke('room-dispatch', { mount: __probeMount, room, generation, current, signal }, () => createFileDispatch(rtcSession.files,"],
       ['        });\n        rtcSession.members(room.members);',
@@ -67,7 +67,7 @@ const sources = {
     ],
   },
   'rtc-session.ts': {
-    sha256: '64adfdac375ab454e6f784ba17f1b1a5df9dd3a92cc76e17b463aae1b29a27f2',
+    sha256: '41c59ce1ca690bd16197e6f125a90baa4ec96f8258c4cb771d3d9bef08bc5cff',
     edits: [
       ['  let disposed = false;',
         "  const __probeRtc = {};\n  __transferProbe.event('rtc-created', { rtc: __probeRtc, selfId });\n  let disposed = false;"],

@@ -22,11 +22,11 @@ export class TransferRoom extends DurableObject {
   }
   webSocketClose(socket) {
     return socket.deserializeAttachment()?.kind === 'room'
-      ? this.room.release(socket) : this.probe.webSocketClose(socket);
+      ? this.room.disconnect(socket) : this.probe.webSocketClose(socket);
   }
   webSocketError(socket) {
     return socket.deserializeAttachment()?.kind === 'room'
-      ? this.room.release(socket) : this.probe.webSocketError(socket);
+      ? this.room.disconnect(socket) : this.probe.webSocketError(socket);
   }
   async alarm() {
     if (!await this.room.alarm()) await this.probe.alarm();

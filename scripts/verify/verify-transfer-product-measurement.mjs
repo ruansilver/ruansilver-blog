@@ -2418,7 +2418,7 @@ await check('text-all-owner-release-reasons-clear-references-and-preserve-queued
       if (mode === 'peer') await f.members([]);
       if (mode === 'close') channel.close();
       if (mode === 'error') channel.dispatchEvent(new Event('error'));
-      if (mode === 'failed') f.rtc.signalFailed({ targetMemberId: 'b' });
+      if (mode === 'failed') f.rtc.signalFailed({ targetMemberId: 'b', error: 'invalid-signal' });
       if (mode === 'room') f.api.event('room-stop', { mount: f.context.mount, generation: 1 });
       if (mode === 'mount') f.lifetime.abort();
       if (mode === 'rtc') await f.rtc.dispose();

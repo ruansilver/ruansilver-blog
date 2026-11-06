@@ -68,11 +68,15 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       roomCode = await first.locator('[data-action="copy-code"]').textContent();
       assert.match(roomCode, /^Room-\d{12}$/);
       assert.equal(creates.length, 1); assert.equal(creates[0].method(), 'POST'); assert.equal(creates[0].postData(), null);
-      assert.deepEqual(frames, [{ type: 'join' }]);
+      assert.equal(frames.length, 1);
+      assert.equal(frames[0].type, 'join');
+      assert.ok(typeof frames[0].nextResumeToken === 'string' && /^[a-f0-9]{64}$/.test(frames[0].nextResumeToken));
       assert.equal(await first.locator('#transfer-app').getAttribute('data-connection'), 'joined');
       assert.equal(await first.locator('[data-connection-label]').textContent(), '等待成员加入');
       const state = await first.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
-      assert.doesNotMatch(JSON.stringify(state), /eyJ|memberId|roomCode/);
+      assert.doesNotMatch(JSON.stringify(state.local), /eyJ|memberId|roomCode|resumeToken/);
+      assert.ok(Object.keys(state.session).every(key => key === 'rs-transfer-resume'));
+      assert.ok(JSON.parse(state.session['rs-transfer-resume']).roomCode === roomCode);
       const shot = path.join(out, 'real-one-member.png'); await first.screenshot({ path: shot }); report.screenshots.push(shot);
     });
     await check('existing HTTP diagnostic returns readable 426 and exposes no member data', async () => {
@@ -234,15 +238,20 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     await verifyRoomLifecycleBrowser(helpers);
     for (const frame of sentFrames) {
       if (frame.type === 'rtc-signal') { assert.ok(readRtcSignal(frame, 'targetMemberId')); continue; }
-      assert.ok(['join', 'leave', 'rename'].includes(frame.type));
-      assert.deepEqual(Object.keys(frame).sort(), frame.type === 'rename' ? ['displayName', 'type'] : ['type']);
+      const keys = { join: ['type', 'nextResumeToken'], resume: ['type', 'resumeToken', 'nextResumeToken', 'rebuildRtc'],
+        leave: ['type'], rename: ['type', 'displayName'] }[frame.type];
+      assert.ok(keys && Object.keys(frame).every(key => keys.includes(key)));
     }
     report.checkedClientFrames = sentFrames.length;
     assert.deepEqual(errors, []);
     report.passed = true;
     return report;
   } catch (error) {
-    report.passed = false; report.failure = { stage, name: error.name }; throw new Error(`Room browser verification failed (${error.name}); see metadata report`);
+    const location = error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim();
+    const scalar = value => ['number', 'boolean'].includes(typeof value) ? value : undefined;
+    report.passed = false;
+    report.failure = { stage, name: error.name, location, actual: scalar(error.actual), expected: scalar(error.expected) };
+    throw new Error(`Room browser verification failed (${error.name}); see metadata report`);
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
     await browser.close();

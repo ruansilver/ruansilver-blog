@@ -10,6 +10,10 @@ export function observeMesh() {
     && channels.every((dc) => dc.readyState === 'open' && dc.ordered && dc.maxRetransmits === null && dc.maxPacketLifeTime === null);
   const descriptions = new Map();
   const parse = (data) => { try { return JSON.parse(data); } catch { return null; } };
+  const descriptionIdentity = (sdp) => {
+    const lines = typeof sdp === 'string' ? sdp.split(/\r?\n/).filter(line => /^(?:o=|a=ice-ufrag:)/.test(line)) : [];
+    return lines.length === 2 ? lines.join('\n') : null;
+  };
   function bind(pair, id) {
     if (pair.remoteMemberId && pair.remoteMemberId !== id) { state.errors.push({ type: 'ambiguous-peer' }); return; }
     pair.remoteMemberId = id;
@@ -76,8 +80,8 @@ export function observeMesh() {
       this.addEventListener('message', ({ data }) => {
         const frame = parse(data);
         if (!frame) return;
-        if (frame.type === 'join-accepted') state.selfId = frame.memberId;
-        if (frame.type === 'join-accepted' || frame.type === 'peer-list') state.members = frame.members;
+        if (frame.type === 'join-accepted' || frame.type === 'resume-accepted') state.selfId = frame.memberId;
+        if (frame.type === 'join-accepted' || frame.type === 'resume-accepted' || frame.type === 'peer-list') state.members = frame.members;
         if (frame.type === 'rtc-signal' && frame.description) descriptions.set(frame.description.sdp, frame.fromMemberId);
         if (frame.type === 'rtc-signal-error') state.errors.push({ type: frame.type, targetMemberId: frame.targetMemberId,
           error: frame.error, atMs: Date.now() });
@@ -87,7 +91,9 @@ export function observeMesh() {
       const frame = parse(data);
       if (!frame) return super.send(data);
       if (frame.type === 'rtc-signal' && frame.description) {
-        const pairs = state.pairs.filter(({ pc }) => pc.localDescription?.sdp === frame.description.sdp);
+        const identity = descriptionIdentity(frame.description.sdp);
+        const pairs = state.pairs.filter(({ pc }) => pc.localDescription?.sdp === frame.description.sdp
+          || (identity && descriptionIdentity(pc.localDescription?.sdp) === identity));
         if (pairs.length === 1) bind(pairs[0], frame.targetMemberId);
         else state.errors.push({ type: 'ambiguous-local-description' });
         if (state.faults[frame.targetMemberId]?.badSdp) {

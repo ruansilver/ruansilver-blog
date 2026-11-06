@@ -1,4 +1,4 @@
-import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError } from './room-session';
+import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError, RtcSignal } from './room-session';
 import type { ConnectionState } from './connection-view';
 import { createFileSession, type FileSaveFactory, type FileTransfer } from './file-session';
 
@@ -13,6 +13,8 @@ export type TextRecipient = { memberId: string; status: 'queued' | 'confirmed' |
 export type TextSend = { id: string; recipients: TextRecipient[] };
 type Peer = {
   id: string; pc: RTCPeerConnection; channel: RTCDataChannel | null; lifetime: AbortController;
+  rtcGeneration: string | undefined;
+  isOnline: boolean;
   state: ConnectionState; timer: ReturnType<typeof setTimeout> | null;
   tail: Promise<void>; queued: number; candidates: (RTCIceCandidateInit | null)[];
   lastSequence: number; windowAtMs: number; frames: number; bytes: number;
@@ -27,7 +29,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   sent: (message: TextSend) => void;
   file?: (event: FileTransfer) => void;
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
-}) {
+}, selfRtcGeneration?: string) {
   let disposed = false;
   let sequence = 0;
   let memberIds = new Set<string>();
@@ -47,6 +49,8 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     });
   }
   const alive = (peer: Peer) => !disposed && !peer.lifetime.signal.aborted && peers.get(peer.id) === peer;
+  const textId = (memberId: string, rtcGeneration: string | undefined, number: number) =>
+    rtcGeneration ? `${memberId}:${rtcGeneration}:${number}` : `${memberId}:${number}`;
   const snapshot = (message: TextSend): TextSend => ({ id: message.id, recipients: message.recipients.map((recipient) => ({ ...recipient })) });
   function publish(): void {
     if (!disposed) callbacks.states(new Map(Array.from(memberIds, (id) => [id, peers.get(id)?.state ?? 'failed'])));
@@ -87,7 +91,9 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       .catch(() => fail(peer)).finally(() => { peer.queued--; });
   }
   function signal(peer: Peer, payload: RtcSignalPayload): void {
-    if (alive(peer) && !sendSignal(peer.id, payload)) fail(peer);
+    // A signaling rotation has no replay queue. Keep an established data path
+    // and let an unfinished negotiation use its existing connection deadline.
+    if (alive(peer)) sendSignal(peer.id, payload);
   }
   function syncState(peer: Peer): void {
     if (!alive(peer)) return;
@@ -147,7 +153,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
         if (frame.sequence < peer.lastSequence) return;
         if (frame.sequence > peer.lastSequence) {
           peer.lastSequence = frame.sequence;
-          callbacks.text({ id: `${peer.id}:${frame.sequence}`, senderId: peer.id, text: frame.text });
+          callbacks.text({ id: textId(peer.id, peer.rtcGeneration, frame.sequence), senderId: peer.id, text: frame.text });
         }
         if (alive(peer) && channel.readyState === 'open' && channel.bufferedAmount <= BUFFER_MAX_BYTES) {
           try { channel.send(JSON.stringify({ type: 'text-ack', sequence: frame.sequence })); } catch { fail(peer); }
@@ -156,13 +162,14 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     }, options);
     syncState(peer);
   }
-  function addPeer(id: string): void {
+  function addPeer(member: RoomMember): void {
+    const { memberId: id, rtcGeneration } = member;
     let pc: RTCPeerConnection;
     try { pc = new RTCPeerConnection(); } catch {
       // Unsupported native RTC is visible for this member; no fake connected state.
       return;
     }
-    const peer: Peer = { id, pc, channel: null, lifetime: new AbortController(), state: 'joined',
+    const peer: Peer = { id, rtcGeneration, isOnline: member.isOnline !== false, pc, channel: null, lifetime: new AbortController(), state: 'joined',
       timer: null, tail: Promise.resolve(), queued: 0, candidates: [], lastSequence: 0,
       windowAtMs: Date.now(), frames: 0, bytes: 0, fileChannel: null, files: null };
     peers.set(id, peer);
@@ -186,13 +193,21 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     if (disposed) return;
     const ids = new Set(members.filter(({ memberId }) => memberId !== selfId).map(({ memberId }) => memberId));
     memberIds = ids;
-    for (const [id, peer] of peers) if (!ids.has(id)) { closePeer(peer); peers.delete(id); }
-    for (const id of ids) if (!peers.has(id)) addPeer(id);
+    for (const [id, peer] of peers) {
+      const member = members.find(member => member.memberId === id);
+      if (!member || (member.rtcGeneration !== undefined && member.rtcGeneration !== peer.rtcGeneration)
+        || (member.isOnline !== false && !peer.isOnline && peer.state !== 'connected')) {
+        closePeer(peer); peers.delete(id);
+      } else peer.isOnline = member.isOnline !== false;
+    }
+    for (const member of members) if (ids.has(member.memberId) && member.isOnline !== false && !peers.has(member.memberId)) addPeer(member);
     publish();
   }
-  function receive(data: RtcSignalPayload & { fromMemberId: string }): void {
+  function receive(data: RtcSignal): void {
     const peer = peers.get(data.fromMemberId);
     if (!peer) return;
+    if ((data.fromRtcGeneration !== undefined && data.fromRtcGeneration !== peer.rtcGeneration)
+      || (data.targetRtcGeneration !== undefined && data.targetRtcGeneration !== selfRtcGeneration)) return;
     enqueue(peer, async () => {
       if ('description' in data) {
         const { description } = data;
@@ -217,7 +232,8 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   }
   function signalFailed(error: RtcSignalError): void {
     const peer = error.targetMemberId && peers.get(error.targetMemberId);
-    if (peer) fail(peer);
+    // A suspended member may still own a healthy P2P path during recovery.
+    if (peer && error.error === 'invalid-signal') fail(peer);
   }
   function sendText(text: string): { message?: TextSend; error?: 'too-long' | 'unavailable' | 'busy' } {
     if (!text.trim() || disposed || !memberIds.size) return { error: 'unavailable' };
@@ -226,7 +242,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     const number = ++sequence;
     const frame = JSON.stringify({ type: 'text', sequence: number, text });
     const frameBytes = encoder.encode(frame).byteLength;
-    const message: TextSend = { id: `${selfId}:${number}`, recipients: [] };
+    const message: TextSend = { id: textId(selfId, selfRtcGeneration, number), recipients: [] };
     for (const id of memberIds) {
       const peer = peers.get(id);
       let status: TextRecipient['status'] = 'unavailable';

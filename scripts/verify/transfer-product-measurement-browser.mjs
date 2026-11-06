@@ -288,7 +288,8 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
             await from.getByLabel('输入消息', { exact: true }).fill(text);
             await from.getByRole('button', { name: '发送', exact: true }).click();
             summary.submitted++;
-            const messageId = `${before.memberId}:${sequence}`;
+            const messageId = await from.locator('.transfer-message-text').filter({ hasText: text })
+              .evaluate(element => element.closest('[data-message-id]').dataset.messageId);
             await to.locator(`[data-message-id="${messageId}"] .transfer-message-text`).waitFor();
             await from.waitForFunction(id => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)
               ?.textContent.includes('已确认接收'), messageId, { timeout: 10000 });

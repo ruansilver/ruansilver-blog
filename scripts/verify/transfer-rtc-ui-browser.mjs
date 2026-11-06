@@ -31,7 +31,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
       let frame; try { frame = JSON.parse(payload); } catch { errors.push({ alias, name: 'NonJsonWS' }); return; }
-      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'leave', 'rename'].includes(frame.type)) {
+      if (frame.type === 'rtc-signal' ? !readRtcSignal(frame, 'targetMemberId') : !['join', 'resume', 'leave', 'rename'].includes(frame.type)) {
         errors.push({ alias, name: 'UnexpectedWSSchema' });
       }
     }));
@@ -280,7 +280,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     await check('every recorded broadcast and ACK traverses the authoritative native channel exactly once', async () => {
       for (const item of report.broadcasts) {
         const source = await Promise.all(pages.map(async ({ page }) => ({ page, id: await selfId(page) })));
-        const sourcePage = source.find((p) => p.id === item.sourceId).page, sequence = Number(item.messageId.split(':')[1]);
+        const sourcePage = source.find((p) => p.id === item.sourceId).page, sequence = Number(item.messageId.split(':').at(-1));
         for (const targetId of item.targetIds) {
           const targetPage = source.find((p) => p.id === targetId).page;
           for (const [page, remoteId, own] of [[sourcePage, targetId, true], [targetPage, item.sourceId, false]]) {

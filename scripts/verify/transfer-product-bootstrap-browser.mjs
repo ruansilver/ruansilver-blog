@@ -139,7 +139,8 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       const before = await Promise.all([sender, receiver].map(inspect));
       await sender.getByLabel('输入消息', { exact: true }).fill(text);
       await sender.getByRole('button', { name: '发送', exact: true }).click();
-      const messageId = `${before[0].memberId}:${sequence}`;
+      const messageId = await sender.locator('.transfer-message-text').filter({ hasText: text })
+        .evaluate(element => element.closest('[data-message-id]').dataset.messageId);
       await receiver.locator(`[data-message-id="${messageId}"] .transfer-message-text`).waitFor();
       await sender.waitForFunction(id => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)
         ?.textContent.includes('已确认接收'), messageId);
@@ -324,7 +325,8 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       const before = await inspect(sender);
       await sender.getByLabel('输入消息', { exact: true }).fill(label);
       await sender.getByRole('button', { name: '发送', exact: true }).click();
-      const messageId = `${before.memberId}:1`;
+      const messageId = await sender.locator('.transfer-message-text').filter({ hasText: label })
+        .evaluate(element => element.closest('[data-message-id]').dataset.messageId);
       await receiver.locator(`[data-message-id="${messageId}"] .transfer-message-text`).waitFor();
       await sender.waitForFunction(id => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)
         ?.textContent.includes('已确认接收'), messageId);

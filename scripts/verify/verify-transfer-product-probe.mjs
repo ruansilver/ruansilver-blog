@@ -439,7 +439,7 @@ await check('real-FileChooser-controller-source-and-native-read-Promise-through-
     builder.onResolve({ filter: /^\.\/room-session$/ }, args => args.importer.endsWith('/transfer-controller.ts')
       ? { path: 'room', namespace: 'probe-room-fixture' } : undefined);
     builder.onLoad({ filter: /.*/, namespace: 'probe-room-fixture' }, () => ({ loader: 'js', contents:
-      `export function createRoomSession(callbacks) { window.fixtureRoomCallbacks = callbacks; return { dispose() {}, sendSignal() { return false; } }; }` }));
+      `export function readResumableRoomCode() { return null; } export function createRoomSession(callbacks) { window.fixtureRoomCallbacks = callbacks; return { dispose() {}, sendSignal() { return false; } }; }` }));
   } };
   const browserBundle = await build({ ...options, platform: 'browser', plugins: [roomFixture, createTransferProductProbePlugin({ probeModule })] });
   const sourceInit = await build({ stdin: { contents: `export { installTransferSourceMeasurement } from './scripts/verify/transfer-source-measurement.mjs';`, resolveDir: process.cwd() },

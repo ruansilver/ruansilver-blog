@@ -10,15 +10,15 @@ import '../styles/transfer.css';
   </main>
   <script>
     import { mountTransferPage } from '../lib/transfer/transfer-controller';
-    let cleanupTransfer: (() => void) | null = null;
+    let cleanupTransfer: ((reason?: 'leave' | 'pagehide') => void) | null = null;
     function mountTransfer(): void {
       const root = document.getElementById('transfer-app');
       if (root?.dataset.controllerReady === 'true') return;
       cleanupTransfer?.();
       cleanupTransfer = root ? mountTransferPage(root) : null;
     }
-    function cleanupPage(): void {
-      cleanupTransfer?.();
+    function cleanupPage(event: Event): void {
+      cleanupTransfer?.(event.type === 'pagehide' ? 'pagehide' : 'leave');
       cleanupTransfer = null;
     }
     document.addEventListener('astro:before-swap', cleanupPage);
