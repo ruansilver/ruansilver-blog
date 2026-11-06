@@ -3,13 +3,14 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import path from 'node:path';
+import { TRANSFER_DELAY_CASES } from './transfer-product-measurement-browser.mjs';
 
 const out = path.resolve('output/transfer-launcher-evidence', `run-${process.pid}`);
 await mkdir(out, { recursive: true });
 const report = { method: 'Actual launcher CLI, every mode. Explicit Node assert preload forces an early failure before workers/browser launch; no claim of five runtime ports on this early path.', checks: [], passed: true };
 const marker = 'private-error-message-54';
 const preload = `import assert from 'node:assert/strict'; assert.equal = () => { throw new Error('${marker}'); };`;
-for (const mode of ['', '--product-calibration', '--product-measurement', '--product-measurement-cancel', '--product-measurement-startup-failure', '--product-bootstrap', '--browser', '--signaling', '--rtc', '--mesh', '--faults', '--limits', '--acks', '--rtc-lifecycle', '--rtc-ui', '--file-product', '--file-product-native', '--file-product-native-cancel', '--file-product-native-faults', '--file-product-native-active-cancel', '--file-product-native-peer-lifecycle', '--file-product-native-owner-cross-room', '--file-product-native-owner-soft-navigation', '--file-product-native-owner-reload', '--file-product-native-owner-page-close', '--file-product-native-root-bidirectional', '--file-product-native-root-retired-incoming', '--file-product-native-multi-attachment', '--file-product-native-multi-target', '--file-product-native-narrow-ui-dark-320', '--file-product-native-narrow-ui-dark-390', '--file-product-native-narrow-ui-light-320', '--file-product-native-narrow-ui-light-390']) {
+for (const mode of [...TRANSFER_DELAY_CASES.map(item => `--product-delay-${item.id}`), '', '--product-calibration', '--product-measurement', '--product-measurement-cancel', '--product-measurement-startup-failure', '--product-bootstrap', '--browser', '--signaling', '--rtc', '--mesh', '--faults', '--limits', '--acks', '--rtc-lifecycle', '--rtc-ui', '--file-product', '--file-product-native', '--file-product-native-cancel', '--file-product-native-faults', '--file-product-native-active-cancel', '--file-product-native-peer-lifecycle', '--file-product-native-owner-cross-room', '--file-product-native-owner-soft-navigation', '--file-product-native-owner-reload', '--file-product-native-owner-page-close', '--file-product-native-root-bidirectional', '--file-product-native-root-retired-incoming', '--file-product-native-multi-attachment', '--file-product-native-multi-target', '--file-product-native-narrow-ui-dark-320', '--file-product-native-narrow-ui-dark-390', '--file-product-native-narrow-ui-light-320', '--file-product-native-narrow-ui-light-390']) {
   try {
     const args = ['--import', `data:text/javascript;base64,${Buffer.from(preload).toString('base64')}`, 'scripts/verify/verify-transfer-rooms.mjs', ...(mode ? [mode] : [])];
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -44,7 +45,8 @@ for (const mode of ['', '--product-calibration', '--product-measurement', '--pro
   } catch (error) { report.passed = false; report.checks.push({ mode: mode || 'default', passed: false, name: error.name }); }
 }
 try {
-  const preloadCollision = `import fs from 'node:fs'; import path from 'node:path'; const out=path.resolve('output/transfer-rooms', 'run-'+process.pid); fs.mkdirSync(out,{recursive:true}); fs.writeFileSync(path.join(out,'stale-report.json'),'${marker}');`;
+  const preloadCollision = `import fs from 'node:fs'; import path from 'node:path';
+ const out=path.resolve('output/transfer-rooms', 'run-'+process.pid); fs.mkdirSync(out,{recursive:true}); fs.writeFileSync(path.join(out,'stale-report.json'),'${marker}');`;
   const child = spawn(process.execPath, ['--import', `data:text/javascript;base64,${Buffer.from(preloadCollision).toString('base64')}`, 'scripts/verify/verify-transfer-rooms.mjs'], { stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', (data) => { output += data; }); child.stderr.on('data', (data) => { output += data; });

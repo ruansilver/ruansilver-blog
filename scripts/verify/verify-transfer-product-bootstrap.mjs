@@ -16,8 +16,116 @@ await check('calibration-explicit-boolean-enables-zero-delay-with-default-thirty
   assert.deepEqual(read({}), { calibration: false, ackDelayMs: 30 });
   assert.deepEqual(read({ __transferProcessCalibration: 'true' }), { calibration: false, ackDelayMs: 30 });
   assert.deepEqual(read({ __transferProcessCalibration: true }), { calibration: true, ackDelayMs: 0 });
+  assert.deepEqual(read({ __transferProcessCalibration: true, __transferProcessDelayCase: { ackDelayMs: 100, writeDelayMs: 25 } }),
+    { calibration: true, ackDelayMs: 100 });
+  assert.throws(() => read({ __transferProcessDelayCase: { ackDelayMs: -1 } }), TypeError);
+});
+await check('selected-path-stats-projects-native-fields-missing-values-and-throttles-original-PC', async () => {
+  const start = source.indexOf('  async readStats() {');
+  const end = source.indexOf('  stop: () => measurement.stop()', start);
+  let nowMs = 2000, calls = 0;
+  const reports = new Map([
+    ['transport', { type: 'transport', selectedCandidatePairId: 'pair' }],
+    ['pair', { id: 'pair', localCandidateId: 'local', remoteCandidateId: 'remote', state: 'succeeded',
+      nominated: true, timestamp: 1234, currentRoundTripTime: 0.002 }],
+    ['local', { candidateType: 'host', protocol: 'udp', address: 'excluded-private-address' }],
+    ['remote', { candidateType: 'host', protocol: 'udp' }],
+  ]);
+  const peer = { id: 'peer', pc: { async getStats() { calls++; return reports; } } };
+  const api = new Function('peers', 'retiringPeers', 'performance', 'window',
+    'let statsReadAtMs = -Infinity, statsBusy = false; return {' + source.slice(start, end) + '};')(
+    [peer], new WeakSet(), { now: () => nowMs, timeOrigin: 1000 }, { __transferProcessRealmId: 'realm' });
+  const first = await api.readStats();
+  assert.equal(first.peers[0].pairId, 'pair');
+  assert.equal(first.peers[0].currentRoundTripTimeSeconds, 0.002);
+  assert.deepEqual(first.peers[0].missing, []);
+  assert.equal(JSON.stringify(first).includes('excluded-private-address'), false);
+  assert.equal((await api.readStats()).reason, 'period');
+  assert.equal(calls, 1);
+  nowMs += 1000;
+  reports.delete('transport');
+  const missing = await api.readStats();
+  assert.equal(missing.peers[0].pairId, null);
+  assert.ok(missing.peers[0].missing.includes('currentRoundTripTimeSeconds'));
+  assert.equal(calls, 2);
+});
+await check('delay-sizes-retain-diagnostic-cap-and-declare-baseline-steady-gap', async () => {
+  const { TRANSFER_DELAY_CASES, delayCaseSize } = await import('./transfer-product-measurement-browser.mjs');
+  assert.equal(TRANSFER_DELAY_CASES.length, 6);
+  for (const configuration of TRANSFER_DELAY_CASES) {
+    const result = delayCaseSize(configuration);
+    assert.equal(result.sizeBytes % 16356, 0);
+    assert.ok(result.sizeBytes > 0 && result.sizeBytes <= 100000000);
+    assert.equal(result.estimatedPayloadMs >= 30000, configuration.id !== 'baseline');
+  }
+});
+await check('browser-delay-minimum-rearms-early-clock-ticks-and-cancels-one-owned-timer', () => {
+  const start = source.indexOf('const timerScheduling =');
+  const end = source.indexOf('\nfunction requireExact(', start);
+  let nowMs = 100, calls = 0, handle = 0;
+  const timers = new Map();
+  const window = { setTimeout(callback, ms) { const id = ++handle; timers.set(id, { callback, ms }); return id; },
+    clearTimeout(id) { timers.delete(id); } };
+  const api = new Function('window', 'performance', 'requireExact', source.slice(start, end)
+    + '; return { scheduleAtMinimum, cancelMinimumTimer, timerScheduling };')(window, { now: () => nowMs },
+    value => assert.ok(value));
+  const fire = () => { const [id, timer] = timers.entries().next().value; timers.delete(id); timer.callback(); return timer.callback; };
+  const first = api.scheduleAtMinimum(() => calls++, 5);
+  nowMs = 104.9;
+  fire();
+  assert.equal(calls, 0); assert.equal(timers.size, 1); assert.equal(api.timerScheduling.rearmed, 1);
+  nowMs = 105;
+  const stale = fire(); stale();
+  assert.equal(calls, 1); assert.equal(timers.size, 0); assert.equal(api.timerScheduling.pending, 0);
+  api.cancelMinimumTimer(first);
+  const second = api.scheduleAtMinimum(() => calls++, 25);
+  nowMs = 129.9; fire();
+  assert.equal(timers.size, 1);
+  api.cancelMinimumTimer(second);
+  assert.equal(timers.size, 0); assert.equal(calls, 1);
+  assert.equal(api.timerScheduling.pending, 0); assert.equal(api.timerScheduling.peakPending, 1);
+});
+await check('browser-delay-rearm-failure-releases-own-slot-before-failing-outer-observer', () => {
+  const start = source.indexOf('const timerScheduling =');
+  const end = source.indexOf('\nfunction requireExact(', start);
+  let nowMs = 100, callback, sets = 0;
+  const window = { setTimeout(fn) { if (++sets === 2) throw new Error('timer-failure'); callback = fn; return 1; } };
+  const reason = new Error('outer-stop-failure');
+  const api = new Function('window', 'performance', 'requireExact', source.slice(start, end)
+    + '; return { scheduleAtMinimum, timerScheduling };')(window, { now: () => nowMs },
+    () => { throw reason; });
+  const slot = api.scheduleAtMinimum(() => assert.fail('native call'), 5);
+  nowMs = 104.9;
+  assert.throws(callback, error => error === reason);
+  assert.equal(slot.live, false); assert.equal(slot.callback, null); assert.equal(slot.handle, null);
+  assert.equal(api.timerScheduling.pending, 0); assert.equal(api.timerScheduling.cancelled, 1);
 });
 const replaceSource = source.slice(source.indexOf('function replace('), source.indexOf('\nreplace(Blob.prototype'));
+await check('delayed-native-write-requires-exact-pending-owner-generation-size-and-one-invocation', () => {
+  const start = source.indexOf("replace(FileSystemWritableFileStream.prototype, 'write'");
+  const end = source.indexOf("\nreplace(FileSystemWritableFileStream.prototype, 'close'", start);
+  for (const fault of [null, 'generation', 'size', 'duplicate', 'inactive', 'missing']) {
+    class Stream { write() { return Promise.resolve(); } }
+    const stream = new Stream(), handle = {}, bytes = new Uint8Array(7);
+    const identity = { realmId: 'realm', memberId: 'member', peerId: 'peer', transferId: 'transfer',
+      sourceId: null, sinkId: 'sink', generation: 'generation' };
+    const owner = { stream, handle, signal: { aborted: false }, sink: {},
+      transfer: { live: fault !== 'inactive', state: 'transferring', direction: 'receive' },
+      pendingWrite: fault === 'missing' ? null : { identity, sizeBytes: fault === 'size' ? 8 : 7,
+        nativeInvoked: fault === 'duplicate', inputs: new WeakSet() } };
+    const lower = { identity: { ...identity }, generation: fault === 'generation' ? 'wrong' : 'generation',
+      live: true, bound: true, phase: 'calling', pendingDelay: 1, pendingPublic: 1, knownNativePending: 1 };
+    const failures = [], counts = { nativeWrite: 0 };
+    new Function('originals', 'requireExact', 'FileSystemWritableFileStream', 'directions', 'invocation',
+      'streamHandles', 'counts', 'writeDelayMs', 'measurement', replaceSource + source.slice(start, end))(
+      [], (value, reason) => { if (!value) failures.push(reason); }, Stream, [owner], null,
+      new Map([[stream, handle]]), counts, 25, { snapshot: () => ({ save: { owners: [lower] } }) });
+    const promise = stream.write(bytes);
+    assert.ok(promise instanceof Promise);
+    assert.equal(failures.length === 0, fault === null, String(fault));
+    assert.equal(counts.nativeWrite, 1);
+  }
+});
 await check('native-sentinel-observer-throw-keeps-exact-native-result-and-original-throw', () => {
   let failures = 0, calls = 0;
   const replace = new Function('originals', 'requireExact', replaceSource + '; return replace;')([], value => { if (!value) failures++; });
@@ -75,7 +183,7 @@ await check('calibration-failure-waits-both-original-text-workers-before-teardow
   const end = browser.indexOf('        if (failure) throw failure;', start) + '        if (failure) throw failure;'.length;
   assert.ok(start >= 0 && end > start);
   const run = new Function('textWorker', 'receiver', 'sender', 'sample',
-    'return (async () => { let finished = false; const senderIndex = 0; ' + browser.slice(start, end) + ' })();');
+    'return (async () => { let finished = false; const senderIndex = 0, delayCase = null; ' + browser.slice(start, end) + ' })();');
   const reason = new Error('text-worker-failed');
   let finishSecond, settled = false;
   const second = new Promise(resolve => { finishSecond = resolve; });
@@ -120,7 +228,7 @@ function mountFixture({ entries = [], failReinstall = false } = {}) {
     layers.push(layer); return layer;
   };
   const fixture = new Function('installTransferProductMeasurement', 'window', 'counts', 'lifecycle', 'mountProductPage',
-    'document', 'originals', 'let measurement, mountOwner, restored = false, reinstallationFailed = false; const ackDelayMs = 30, exact = true, installedDescriptors = []; '
+    'document', 'originals', 'let measurement, mountOwner, restored = false, reinstallationFailed = false; const ackDelayMs = 30, writeDelayMs = 0, delayCase = null, exact = true, installedDescriptors = []; '
     + 'const sources = [], directions = [], peers = []; let selected, mountSignal, saveSignal, socket; '
     + 'const guardKey = Symbol.for("test.bootstrap.guard"); function selection() {} function unhandled() {} '
     + 'function requireExact(value) { if (!value) measurement.stop(); } '

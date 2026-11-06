@@ -10,6 +10,23 @@ import { buildTransferProductBootstrap } from './transfer-product-bootstrap-brow
 import { processIdentity, startTransferProcessSampler } from './transfer-process-sampler-client.mjs';
 
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+export const TRANSFER_DELAY_CASES = [
+  { id: 'baseline', writeDelayMs: 0, ackDelayMs: 0 },
+  { id: 'write-5', writeDelayMs: 5, ackDelayMs: 0 },
+  { id: 'write-25', writeDelayMs: 25, ackDelayMs: 0 },
+  { id: 'ack-25', writeDelayMs: 0, ackDelayMs: 25 },
+  { id: 'ack-100', writeDelayMs: 0, ackDelayMs: 100 },
+  { id: 'combined-25-100', writeDelayMs: 25, ackDelayMs: 100 },
+];
+export function delayCaseSize(configuration) {
+  const chunkBytes = 16356, baselineBytesPerSecond = 3.51 * 1024 ** 2;
+  const chunkPeriodMs = chunkBytes / baselineBytesPerSecond * 1000
+    + configuration.writeDelayMs + configuration.ackDelayMs;
+  const chunks = Math.floor(Math.min(45000 / chunkPeriodMs, 100000000 / chunkBytes));
+  return { sizeBytes: chunks * chunkBytes, estimatedPayloadMs: chunks * chunkPeriodMs,
+    targetMs: 45000, minimumSteadyMs: 30000, diagnosticCapBytes: 100000000,
+    baselineBytesPerSecond, basis: 'S118 16MiB measured ~3.51MiB/s plus configured per-chunk delay; estimate only' };
+}
 export function ownedSampleQuality(summary) {
   return { memoryMissing: summary.total.missingMemoryCount, cpuMissing: summary.total.missingCpuCount,
     ioMissing: summary.total.missingIoCount,
@@ -37,10 +54,11 @@ async function diskFixture(file, sizeBytes) {
 }
 
 export async function verifyTransferProductMeasurementBrowser({ base, signed, out, runtimeRoots, scenario = 'normal' }) {
-  const calibration = scenario === 'calibration';
+  const delayCase = TRANSFER_DELAY_CASES.find(item => scenario === `delay-${item.id}`);
+  const calibration = scenario === 'calibration' || !!delayCase;
   const root = path.join(out, 'product-measurement');
   await mkdir(root);
-  const report = { step: calibration ? 'S118' : 'S117', scenario, passed: false, experimentComplete: false, phases: [], resources: {},
+  const report = { step: delayCase ? 'S109' : calibration ? 'S118' : 'S117', scenario, passed: false, experimentComplete: false, phases: [], resources: {},
     sampling: { runSamples: 0, ownedIncompleteSamples: 0, rawIncompleteSamples: 0, memoryMissing: 0, cpuMissing: 0, ioMissing: 0 },
     scheduling: { targetPeriodMs: 1000, ticks: 0, lateCycles: 0, missedCycles: 0, maxLatenessMs: 0 },
     boundary: 'Complete original Astro, bounded bootstrap measurement with explicit 30ms ACK feedback, real disk File/GTK smoke. Periodic realm/ACK counters are sampled progress, not an exact per-event latency ledger. S118 retains 1MiB/16MiB/reverse/in-progress text calibration.' };
@@ -52,12 +70,34 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
   const inspect = page => page.evaluate(() => window.__transferProductBootstrap.snapshot());
   async function progress(boundary, sample = false) {
     const realms = [];
+    if (delayCase && sample) {
+      for (const [direction, page] of pages.entries()) {
+        const { stats, fileProgress } = await page.evaluate(async () => ({
+          stats: await window.__transferProductBootstrap.readStats(),
+          fileProgress: window.__transferProductBootstrap.snapshot().fileProgress }));
+        const line = JSON.stringify({ sampleId, phase, boundary, direction, stats, fileProgress }) + '\n';
+        assert.ok(Buffer.byteLength(line) <= 65536);
+        await appendFile(path.join(root, 'stats.jsonl'), line);
+        report.pathStats ??= { samples: 0, selectedPairs: 0, rttAvailable: 0, skipped: 0,
+          directions: [0, 1].map(direction => ({ direction, connected: 0, progressing: 0 })) };
+        report.pathStats.skipped += Number(stats.skipped);
+        if (!stats.skipped) for (const peer of stats.peers) {
+          report.pathStats.samples++; report.pathStats.selectedPairs += Number(peer.pairId !== null);
+          report.pathStats.rttAvailable += Number(peer.currentRoundTripTimeSeconds !== null);
+          if (peer.pairId !== null && peer.currentRoundTripTimeSeconds !== null) {
+            report.pathStats.directions[direction].connected++;
+            report.pathStats.directions[direction].progressing += Number(phase === 'transfer' && fileProgress.some(item =>
+              item.live && item.state === 'transferring' && item.writtenBytes > 0 && item.writtenBytes < item.sizeBytes));
+          }
+        }
+      }
+    }
     for (const page of pages) {
       const { value, realm } = await page.evaluate(() => ({ value: window.__transferProductBootstrap.snapshot(),
         realm: { realmId: window.__transferProcessRealmId, timeOrigin: performance.timeOrigin, nowMs: performance.now() } }));
       const state = value.state;
       realms.push({ ...realm, memberId: value.memberId, exact: value.exact, valid: state.valid,
-        nativeCloseTiming: value.nativeCloseTiming,
+        nativeCloseTiming: value.nativeCloseTiming, nativeGetFileTiming: value.nativeGetFileTiming,
         fileTiming: value.fileTiming, fileProgress: value.fileProgress,
         counts: value.counts, retainedDirections: state.retainedDirections,
         pendingFileAcks: state.fileAcks.current.map(item => ({ generation: item.generation, ledger: item.ledger })),
@@ -115,25 +155,31 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
   }
   async function runCalibration() {
     report.cases = [];
-    for (const [index, sizeBytes, senderIndex] of [[0, 1048576, 0], [1, 16777216, 0], [2, 1048576, 1]]) {
-      sampleId = `calibration-${index + 1}`;
+    const sizeEstimate = delayCase && delayCaseSize(delayCase);
+    const plans = delayCase ? [[0, sizeEstimate.sizeBytes, 0]] : [[0, 1048576, 0], [1, 16777216, 0], [2, 1048576, 1]];
+    for (const [index, sizeBytes, senderIndex] of plans) {
+      sampleId = delayCase ? delayCase.id : `calibration-${index + 1}`;
       const sender = pages[senderIndex], receiver = pages[1 - senderIndex];
-      const sample = { sampleId, sizeBytes, senderIndex, configuration: { ackDelayMs: 0, writeDelayMs: 0 }, text: [] };
+      const sample = { sampleId, sizeBytes, senderIndex, configuration: delayCase ?? { ackDelayMs: 0, writeDelayMs: 0 }, sizeEstimate, text: [] };
       report.cases.push(sample);
       sample.claimsRemainingMs = Math.min(...report.authorizations.map(item => item.exp * 1000 - Date.now()));
-      sample.caseBudgetMs = 150000; // 45s warmup/idle + 30s GTK + 60s saved wait + 15s hash/cleanup margin.
+      sample.caseBudgetMs = delayCase ? 240000 : 150000; // 45s warmup/idle + 30s GTK + 60s saved wait + 15s hash/cleanup margin.
       assert.ok(sample.claimsRemainingMs > sample.caseBudgetMs, 'claims must cover the complete case budget');
       const sourceDisk = await statfs(root), targetDisk = await statfs(isolation.root);
       sample.preflight = { sourceFreeBytes: sourceDisk.bavail * sourceDisk.bsize,
         targetFreeBytes: targetDisk.bavail * targetDisk.bsize, requiredBytes: 2 * 1024 ** 3 + 5 * sizeBytes };
       assert.ok(sample.preflight.sourceFreeBytes >= sample.preflight.requiredBytes);
       assert.ok(sample.preflight.targetFreeBytes >= sample.preflight.requiredBytes);
+      await writeFile(path.join(root, 'case-registration.json'), JSON.stringify({ ...sample,
+        authorizations: report.authorizations, registeredAtMs: Date.now() }, null, 2) + '\n');
+      const caseStartedAtMs = performance.now();
       const sourcePath = path.join(root, `${sampleId}-source.bin`);
       const target = path.join(isolation.root, `${sampleId}-received.bin`);
       await diskFixture(sourcePath, sizeBytes);
       sample.sourceBefore = await diskHash(sourcePath);
       sample.before = await Promise.all(pages.map(inspect));
-      assert.ok(sample.before.every(item => item.configuration.ackDelayMs === 0 && item.state.retainedDirections === 0));
+      assert.ok(sample.before.every(item => item.configuration.ackDelayMs === sample.configuration.ackDelayMs
+        && item.configuration.writeDelayMs === sample.configuration.writeDelayMs && item.state.retainedDirections === 0));
       await runPhase('warmup', async () => {}, 15000);
       let finished = false;
       async function textWorker(direction) {
@@ -144,15 +190,20 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
         sample.text.push(summary);
         let deadline = performance.now() + direction * 1000;
         let previousProgressBytes = 0;
+        summary.startGate = 'after native GTK helper returned';
+        summary.firstSubmittedAtMs = null;
+        summary.endedReason = null;
         while (!finished) {
           if (performance.now() < deadline) { await wait(Math.min(50, deadline - performance.now())); continue; }
           const scheduledAtMs = deadline;
           const startedAtMs = performance.now();
           summary.maxLatenessMs = Math.max(summary.maxLatenessMs, startedAtMs - deadline);
           const before = await inspect(from);
-          if (!before.fileProgress.some(item => item.transferId === sample.transferId && item.live && item.state === 'transferring')) break;
+          const active = before.fileProgress.find(item => item.transferId === sample.transferId);
+          if (!active?.live || ['waiting-saved', 'saving'].includes(active.state)) { summary.endedReason = active?.state ?? 'retired'; break; }
+          if (active.state !== 'transferring') { await wait(50); continue; }
           const sequence = before.counts.textSequences + 1;
-          const text = `S118 ${sampleId} ${direction} ${sequence} 传输进展中的原文 <&>`;
+          const text = `${report.step} ${sampleId} ${direction} ${sequence} 传输进展中的原文 <&>`;
           const peerBefore = before.state.textAcks.current.find(item => item.identity.peerId === sample.members[1 - direction]);
           try {
             await from.getByLabel('输入消息', { exact: true }).fill(text);
@@ -174,7 +225,9 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
             const timing = after.textTiming;
             assert.equal(timing.sequence, sequence);
             assert.equal(timing.peerId, sample.members[1 - direction]);
-            assert.ok(timing.ackedAtMs >= timing.nativeAtMs && timing.nativeAtMs >= timing.submittedAtMs);
+            assert.ok(timing.ackedAtMs >= timing.feedbackAtMs && timing.feedbackAtMs >= timing.nativeAtMs
+              && timing.nativeAtMs >= timing.submittedAtMs);
+            summary.firstSubmittedAtMs ??= timing.submittedAtMs;
             const fileAtSubmit = timing.fileAtSubmit.find(item => item.transferId === sample.transferId);
             const fileAtAck = timing.fileAtAck.find(item => item.transferId === sample.transferId);
             const inProgress = fileAtSubmit?.live && fileAtSubmit.state === 'transferring'
@@ -187,6 +240,9 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
             summary.peakPending = Math.max(summary.peakPending, peer.ledger.counts.peakPending);
             const row = { sampleId, direction, messageId, sequence, identity: peer.identity, scheduledAtMs, startedAtMs,
               timing, inProgress, advancingPeriod, advancedDuringAck,
+              nativeFeedbackMs: timing.feedbackAtMs - timing.nativeAtMs,
+              nativeToAcceptedMs: timing.ackedAtMs - timing.nativeAtMs,
+              feedbackBasis: 'feedbackMs uses measurement-ledger send-call clock; nativeFeedbackMs uses original prototype invocation',
               submitToAckMs: peer.ledger.submitToAck.sumMs - peerBefore.ledger.submitToAck.sumMs,
               feedbackMs: peer.ledger.feedback.sumMs - peerBefore.ledger.feedback.sumMs, pending: peer.ledger.pending };
             const line = JSON.stringify(row) + '\n';
@@ -194,7 +250,8 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
             await appendFile(path.join(root, `text-${direction}.jsonl`), line);
           } catch (error) { summary.rejected++; throw error; }
           deadline += 2000;
-          if (performance.now() >= deadline + 2000) summary.missed++;
+          const missed = Math.floor(Math.max(0, performance.now() - deadline) / 2000);
+          summary.missed += missed; deadline += missed * 2000;
         }
       }
       await runPhase('transfer', async () => {
@@ -218,8 +275,8 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
         const workers = [textWorker(0), textWorker(1)];
         for (const worker of workers) worker.catch(() => {});
         const saved = [
-          receiver.locator(`[data-transfer-id="${sample.transferId}"][data-file-phase=saved]`).waitFor({ timeout: 60000 }),
-          sender.locator(`[data-message-id="file-source:${sample.identities[senderIndex].sourceId}"][data-file-phase=saved]`).waitFor({ timeout: 60000 }),
+          receiver.locator(`[data-transfer-id="${sample.transferId}"][data-file-phase=saved]`).waitFor({ timeout: delayCase ? Math.max(1, sample.caseBudgetMs - (performance.now() - caseStartedAtMs) - 35000) : 60000 }),
+          sender.locator(`[data-message-id="file-source:${sample.identities[senderIndex].sourceId}"][data-file-phase=saved]`).waitFor({ timeout: delayCase ? Math.max(1, sample.caseBudgetMs - (performance.now() - caseStartedAtMs) - 35000) : 60000 }),
         ];
         let failure;
         try {
@@ -253,16 +310,46 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
         assert.equal(sent.fileTiming.sha256, sample.sourceBefore.sha256);
         assert.equal(received.fileTiming.sha256, sample.sourceBefore.sha256);
         assert.ok(sent.fileTiming.lastAckAtMs > sent.fileTiming.firstChunkAtMs);
-        sample.payloadDurationMs = sent.fileTiming.lastAckAtMs - sent.fileTiming.firstChunkAtMs;
+        sample.payloadDurationMs = delayCase
+          ? sent.fileTiming.lastFeedbackAtMs - sent.fileTiming.firstChunkInvokedAtMs
+          : sent.fileTiming.lastAckAtMs - sent.fileTiming.firstChunkAtMs;
         sample.payloadMiBPerSecond = sizeBytes / 1024 ** 2 / (sample.payloadDurationMs / 1000);
         sample.payloadTimingBasis = 'Same source realm: first successful native send return observer to last business-accepted exact ACK. Native invocation/feedback endpoints remain a separate S109 refinement.';
-        assert.equal(received.state.ackScheduling.scheduled, 0);
+        assert.equal(received.state.ackScheduling.scheduled, sample.configuration.ackDelayMs ? received.counts.ackNativeSend : 0);
         assert.equal(received.state.ackScheduling.succeeded, received.counts.ackNativeSend);
+        if (delayCase) {
+          assert.equal(sent.fileTiming.feedbackBytes, sizeBytes);
+          assert.equal(sent.fileTiming.nativeFeedback.count, sent.fileTiming.chunks);
+          assert.equal(sent.fileTiming.pendingChunk, null);
+          assert.ok(sent.fileTiming.lastAckAtMs >= sent.fileTiming.lastFeedbackAtMs);
+          assert.ok(sent.fileTiming.firstChunkAtMs >= sent.fileTiming.firstChunkInvokedAtMs);
+          const getFile = received.nativeGetFileTiming;
+          assert.deepEqual(getFile.identity, sample.identities[1 - senderIndex]);
+          assert.equal(getFile.status, 'resolved');
+          assert.ok(getFile.invokedAtMs >= close.settledAtMs && getFile.settledAtMs >= getFile.invokedAtMs);
+          sample.payloadTimingBasis = 'Same source realm, first successful native chunk invocation to last exact ACK receive-entry. Business acceptance and successful native return remain separate endpoints.';
+          sample.steady = { durationPassed: sample.payloadDurationMs >= 30000,
+            textPassed: sample.text.every(item => item.inProgress >= 10 && item.advancingPeriods >= 10) };
+          sample.steady.forwardToS110 = !sample.steady.durationPassed || !sample.steady.textPassed;
+          if (delayCase.id !== 'baseline') assert.ok(sample.steady.durationPassed && sample.steady.textPassed, 'steady delay evidence');
+          assert.equal(received.state.save.delay.counts.nativeResolved, sample.configuration.writeDelayMs ? received.counts.nativeWrite : 0);
+          assert.equal(received.state.save.delay.counts.scheduled, sample.configuration.writeDelayMs ? received.counts.nativeWrite : 0);
+          assert.ok(report.pathStats.directions.every(item => item.connected > 0 && item.progressing > 0),
+            'each original PC has selected path and RTT during actual file progress');
+          sample.text.forEach(item => {
+            const own = sample.saved[item.direction].fileTiming;
+            item.acceptToFirstSubmitMs = item.firstSubmittedAtMs === null ? null : item.firstSubmittedAtMs - own.acceptAtMs;
+            item.firstChunkToFirstSubmitMs = item.direction === senderIndex && item.firstSubmittedAtMs !== null
+              ? item.firstSubmittedAtMs - own.firstChunkInvokedAtMs : null;
+          });
+        }
         if (sizeBytes === 16777216) assert.ok(sample.text.every(item => item.inProgress >= 2 && item.advancingPeriods >= 2),
           'bidirectional text across multiple real file progress periods');
         assert.ok(sample.text.every(item => item.submitted === item.acknowledged && !item.rejected && !item.missed && item.peakPending <= 1));
       });
       await runPhase('post-save-idle', async () => {}, 30000);
+      sample.elapsedMs = performance.now() - caseStartedAtMs;
+      assert.ok(sample.elapsedMs <= sample.caseBudgetMs, 'complete case fits registered budget');
       sample.passed = true;
     }
     assert.ok(report.phases.every(item => item.ownedValidSamples > 0));
@@ -272,10 +359,14 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     const disk = await statfs(root);
     report.preflight = { freeBytes: disk.bavail * disk.bsize, requiredBytes: 2 * 1024 ** 3 + 3 * 32719,
       memory: (await readFile('/proc/meminfo', 'utf8')).split('\n').filter(line => /^(MemAvailable|MemTotal):/.test(line)),
-      expectedBrowserBudgetMs: calibration ? 240000 : 180000, targetPeriodMs: 1000 };
+      expectedBrowserBudgetMs: delayCase ? 300000 : calibration ? 240000 : 180000, targetPeriodMs: 1000 };
     if (calibration) {
       report.preflight.requiredBytes = 2 * 1024 ** 3 + 5 * (1048576 + 16777216 + 1048576);
       report.boundary = 'S118 fixed 1MiB/16MiB forward and 1MiB reverse calibration, explicit zero write/ACK delay. Real disk File/GTK, exact source/receiver/host hashes and in-progress real UI text. Finite 1Hz owned samples retain missing metrics and exit gaps. S109 retains steady delay matrix and ten progressing text periods.';
+    }
+    if (delayCase) {
+      report.preflight.requiredBytes = 2 * 1024 ** 3 + 5 * delayCaseSize(delayCase).sizeBytes;
+      report.boundary = 'S109 isolated real disk delay case, original product settings, exact source-realm invocation/feedback and UI text, native selected-path getStats, finite owned sampling with explicit gaps. Baseline steady gaps pass forward to S110.';
     }
     assert.ok(report.preflight.freeBytes >= report.preflight.requiredBytes);
     compiled = await buildTransferProductBootstrap(root);
@@ -320,18 +411,19 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     await progress('registered', true);
     browser = await chromium.connect(server.wsEndpoint());
     for (const subject of [calibration ? 's118-a' : 's117-source', calibration ? 's118-b' : 's117-receiver']) {
-      const token = await signed({ sub: subject });
+      const token = await signed({ sub: subject, ...(delayCase ? { exp: Math.floor(Date.now() / 1000) + 600 } : {}) });
       const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
       assert.ok(claims.exp * 1000 - Date.now() > report.preflight.expectedBrowserBudgetMs);
       report.authorizations ??= [];
-      report.authorizations.push({ subject, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: 300, productLeaseSeconds: 3600 });
+      report.authorizations.push({ subject, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: 300, explicitCaseLifetimeSeconds: delayCase ? 600 : null, productLeaseSeconds: 3600 });
       const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
       contexts.push(context);
-      await context.addInitScript(enabled => {
+      await context.addInitScript(({ enabled, configuration }) => {
         window.__transferProcessMeasurement = true;
         window.__transferProcessCalibration = enabled;
+        if (configuration) window.__transferProcessDelayCase = configuration;
         window.__transferProcessRealmId = `process-${crypto.randomUUID()}`;
-      }, calibration);
+      }, { enabled: calibration, configuration: delayCase });
       context.setDefaultTimeout(20000);
       await context.route(`${base}${compiled.evidence.originalAsset.path}`, route => route.fulfill({ contentType: 'text/javascript', body: compiled.content }));
       const page = await context.newPage();
@@ -349,6 +441,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     await receiver.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     if (calibration) {
+      if (delayCase) await progress('connected', true);
       await runCalibration();
     } else {
     await runPhase('warmup', async () => {}, 15000);

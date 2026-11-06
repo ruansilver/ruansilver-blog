@@ -13,9 +13,17 @@ const blobSources = new WeakMap(), streamHandles = new WeakMap(), selectedFiles 
 const originals = [];
 const installedDescriptors = [];
 const calibration = window.__transferProcessCalibration === true;
-const ackDelayMs = calibration ? 0 : 30;
+const delayCase = window.__transferProcessDelayCase;
+const ackDelayMs = delayCase?.ackDelayMs ?? (calibration ? 0 : 30);
+const writeDelayMs = delayCase?.writeDelayMs ?? 0;
+if (![ackDelayMs, writeDelayMs].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 100)) {
+  throw new TypeError('Expected explicit bounded measurement delays');
+}
 const nativeCloseTiming = { invokedAtMs: null, settledAtMs: null, status: null };
+const nativeGetFileTiming = {};
+const feedbackUpperMs = [0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 5000, Infinity];
 let fileTiming = null, textTiming = null;
+let statsReadAtMs = -Infinity, statsBusy = false;
 function fileProgress() {
   return directions.filter(Boolean).map(({ transfer: t }) => ({ transferId: t.offer.transferId,
     direction: t.direction, state: t.state, live: t.live, sizeBytes: t.offer.sizeBytes, writtenBytes: t.writtenBytes }));
@@ -36,6 +44,44 @@ let exact = true, activation = true, invocation = null, saveSignal = null;
 let selected = [], mountOwner = null, mountSignal = null, memberId = null;
 let restored = false, firstFailure = null, socket = null, approvedCancellation = null, measurement = null;
 let reinstallationFailed = false;
+const timerScheduling = { scheduled: 0, rearmed: 0, fired: 0, cancelled: 0, pending: 0, peakPending: 0 };
+function scheduleAtMinimum(callback, delayMs) {
+  const deadlineAtMs = performance.now() + delayMs;
+  const slot = { callback, handle: null, live: true };
+  timerScheduling.scheduled++; timerScheduling.pending++;
+  timerScheduling.peakPending = Math.max(timerScheduling.peakPending, timerScheduling.pending);
+  function fire() {
+    if (!slot.live) return;
+    slot.handle = null;
+    const remainingMs = deadlineAtMs - performance.now();
+    if (remainingMs > 0) {
+      timerScheduling.rearmed++;
+      try { slot.handle = window.setTimeout(fire, Math.max(1, Math.ceil(remainingMs))); }
+      catch {
+        slot.live = false; slot.callback = null;
+        timerScheduling.pending--; timerScheduling.cancelled++;
+        requireExact(false, 'minimum-timer-rearm');
+      }
+      return;
+    }
+    const invoke = slot.callback;
+    slot.live = false; slot.callback = null;
+    timerScheduling.pending--; timerScheduling.fired++;
+    invoke();
+  }
+  try { slot.handle = window.setTimeout(fire, delayMs); }
+  catch (error) {
+    slot.live = false; slot.callback = null; timerScheduling.pending--;
+    throw error;
+  }
+  return slot;
+}
+function cancelMinimumTimer(slot) {
+  if (!slot.live) return;
+  slot.live = false; slot.callback = null;
+  timerScheduling.pending--; timerScheduling.cancelled++;
+  window.clearTimeout(slot.handle); slot.handle = null;
+}
 
 function requireExact(value, reason) {
   if (value) return;
@@ -52,8 +98,9 @@ function replace(target, name, observe) {
   while (!Object.hasOwn(target, name)) target = Object.getPrototypeOf(target);
   const descriptor = Object.getOwnPropertyDescriptor(target, name);
   const wrapper = function (...args) {
+    const invokedAtMs = performance.now();
     const result = Reflect.apply(descriptor.value, this, args);
-    try { observe(this, args, result); }
+    try { observe(this, args, result, invokedAtMs); }
     catch { requireExact(false, 'native-observer'); }
     return result;
   };
@@ -80,16 +127,41 @@ replace(window, 'showSaveFilePicker', () => {
   counts.picker++;
 });
 replace(FileSystemFileHandle.prototype, 'createWritable', () => { counts.createWritable++; });
-replace(FileSystemFileHandle.prototype, 'getFile', () => { counts.nativeGetFile++; });
+replace(FileSystemFileHandle.prototype, 'getFile', (handle, _args, promise, invokedAtMs) => {
+  counts.nativeGetFile++;
+  if (!calibration) return;
+  const owner = directions.find(direction => direction?.handle === handle);
+  requireExact(owner?.transfer.live && owner.transfer.state === 'saving', 'native-getFile-owner');
+  const measured = measurement.snapshot().directions.owners.find(item => item.identity.transferId === owner.transfer.offer.transferId);
+  Object.assign(nativeGetFileTiming, { identity: { ...measured.identity }, ordinal: counts.nativeGetFile,
+    processRealmId: window.__transferProcessRealmId, timeOrigin: performance.timeOrigin,
+    invokedAtMs, settledAtMs: null, status: 'pending' });
+  promise.then(() => { nativeGetFileTiming.settledAtMs = performance.now(); nativeGetFileTiming.status = 'resolved'; },
+    () => { nativeGetFileTiming.settledAtMs = performance.now(); nativeGetFileTiming.status = 'rejected'; });
+});
 replace(FileSystemWritableFileStream.prototype, 'write', (stream, args) => {
-  const owner = directions.find(direction => direction?.transfer === invocation?.context.transfer);
-  requireExact(owner?.stream === stream && streamHandles.get(stream) === owner?.handle && invocation?.name === 'save-write'
-    && args.length === 1 && args[0] instanceof Uint8Array
-    && args[0] !== invocation.context.bytes
-    && args[0].byteLength === invocation.context.bytes.byteLength, 'native-write-lineage');
+  const owner = directions.find(direction => direction?.stream === stream);
+  const pending = owner?.pendingWrite;
+  let lineage;
+  if (writeDelayMs === 0) {
+    lineage = owner?.transfer === invocation?.context.transfer && invocation?.name === 'save-write'
+      && args[0] !== invocation.context.bytes && args[0]?.byteLength === invocation.context.bytes.byteLength;
+  } else {
+    const lower = pending && measurement.snapshot().save.owners.find(item =>
+      Object.keys(pending.identity).every(key => key === 'generation' || item.identity[key] === pending.identity[key])
+      && item.generation === pending.identity.generation);
+    lineage = invocation === null && owner?.transfer.live && owner.transfer.direction === 'receive'
+      && owner.transfer.state === 'transferring' && !owner.signal.aborted && pending && !pending.nativeInvoked
+      && !pending.inputs.has(args[0]) && args[0]?.byteLength === pending.sizeBytes
+      && lower?.live && lower.bound && lower.phase === 'calling' && lower.pendingDelay === 1
+      && lower.pendingPublic === 1 && lower.knownNativePending === 1;
+    if (pending) pending.nativeInvoked = true;
+  }
+  requireExact(lineage && streamHandles.get(stream) === owner?.handle
+    && args.length === 1 && args[0] instanceof Uint8Array, 'native-write-lineage');
   counts.nativeWrite++;
 });
-replace(FileSystemWritableFileStream.prototype, 'close', (stream, _args, promise) => {
+replace(FileSystemWritableFileStream.prototype, 'close', (stream, _args, promise, invokedAtMs) => {
   const owner = directions.find(direction => direction?.transfer === invocation?.context.transfer);
   requireExact(owner?.stream === stream && streamHandles.get(stream) === owner?.handle && invocation?.name === 'save-close', 'native-close-lineage');
   counts.nativeClose++;
@@ -101,7 +173,7 @@ replace(FileSystemWritableFileStream.prototype, 'close', (stream, _args, promise
       nativeCloseTiming.processRealmId = window.__transferProcessRealmId;
       nativeCloseTiming.timeOrigin = performance.timeOrigin;
     }
-    nativeCloseTiming.invokedAtMs = performance.now();
+    nativeCloseTiming.invokedAtMs = invokedAtMs;
     nativeCloseTiming.settledAtMs = null;
     nativeCloseTiming.status = 'pending';
     promise.then(() => { nativeCloseTiming.settledAtMs = performance.now(); nativeCloseTiming.status = 'resolved'; },
@@ -109,12 +181,18 @@ replace(FileSystemWritableFileStream.prototype, 'close', (stream, _args, promise
   }
 });
 replace(FileSystemWritableFileStream.prototype, 'abort', () => { counts.nativeAbort++; });
-replace(RTCDataChannel.prototype, 'send', (channel, args) => {
+replace(RTCDataChannel.prototype, 'send', (channel, args, _result, invokedAtMs) => {
   if (calibration) {
     const metadata = transferMeasurementFrame(channel, args[0]);
+    if (fileTiming?.transferId === metadata.transferId) {
+      const key = { 'file-offer': 'nativeOfferAtMs', 'file-accept': 'nativeAcceptAtMs', 'file-saved': 'nativeSavedAtMs' }[metadata.type];
+      if (key) fileTiming[key] = invokedAtMs;
+    }
     if (metadata.type === 'file-chunk' && fileTiming?.transferId === metadata.transferId) {
+      fileTiming.firstChunkInvokedAtMs ??= invokedAtMs;
       fileTiming.firstChunkAtMs ??= performance.now();
       fileTiming.chunks++;
+      fileTiming.pendingChunk = { expectedBytes: metadata.offsetBytes + metadata.bytes - 28, nativeAtMs: invokedAtMs };
     }
   }
   if (typeof args[0] !== 'string' || args[0].length > 32768) return;
@@ -127,7 +205,7 @@ replace(RTCDataChannel.prototype, 'send', (channel, args) => {
     counts[frame.type === 'text' ? 'textNativeSend' : 'textNativeAck']++;
     if (calibration && frame.type === 'text') {
       requireExact(textTiming?.sequence === frame.sequence, 'calibration-text-sequence');
-      textTiming.nativeAtMs = performance.now();
+      textTiming.nativeAtMs = invokedAtMs;
       textTiming.peerId = peers.find(peer => peer?.channel === channel)?.id;
     }
   }
@@ -173,7 +251,9 @@ document.addEventListener('change', selection, true);
 window.addEventListener('unhandledrejection', unhandled);
 function installMeasurement() {
   measurement = installTransferProductMeasurement(window, {
-    realmId: `bootstrap-${crypto.randomUUID()}`, ackDelayMs, onFailure() { counts.failures++; },
+    realmId: `bootstrap-${crypto.randomUUID()}`, ackDelayMs, delayMs: writeDelayMs,
+    ...(delayCase ? { setTimer: scheduleAtMinimum, clearTimer: cancelMinimumTimer } : {}),
+    onFailure() { counts.failures++; },
   });
   counts.installations++;
   lifecycle.lastInstallation = ++lifecycle.sequence;
@@ -225,6 +305,9 @@ function observeEvent(name, context) {
   if (name === 'room-joined') memberId = context.room.memberId;
   if (name === 'text-sequence') counts.textSequences++;
   if (calibration && name === 'text-sequence') textTiming.sequence = context.sequence;
+  if (calibration && name === 'text-ack-feedback' && textTiming?.sequence === context.sequence) {
+    textTiming.feedbackAtMs = performance.now();
+  }
   if (calibration && name === 'text-ack-accepted') {
     requireExact(textTiming?.sequence === context.sequence && textTiming.peerId === context.peer.id, 'calibration-text-ACK');
     textTiming.ackedAtMs = performance.now();
@@ -243,11 +326,37 @@ function observeEvent(name, context) {
   }
   if (name === 'transfer-created') {
     if (calibration) fileTiming = { transferId: context.transfer.offer.transferId, direction: context.transfer.direction,
-      sizeBytes: context.transfer.offer.sizeBytes, offerAtMs: performance.now(), firstChunkAtMs: null,
+      sizeBytes: context.transfer.offer.sizeBytes, processRealmId: window.__transferProcessRealmId,
+      timeOrigin: performance.timeOrigin, offerAtMs: performance.now(), firstChunkAtMs: null, firstChunkInvokedAtMs: null,
+      lastFeedbackAtMs: null, feedbackBytes: null, acceptAtMs: null, pendingChunk: null,
+      nativeFeedback: { count: 0, sumMs: 0, minMs: null, maxMs: null, histogram: new Array(13).fill(0),
+        upperBoundsMs: feedbackUpperMs.map(value => Number.isFinite(value) ? value : null) },
       lastAckAtMs: null, acknowledgedBytes: 0, chunks: 0, terminalAtMs: null, terminal: null };
     const slot = directions.indexOf(null);
     if (slot >= 0) directions[slot] = { transfer: context.transfer, signal: context.transfer.lifetime.signal,
       sink: null, stream: null, handle: null, save: null };
+  }
+  if (calibration && name === 'file-receive' && fileTiming) {
+    const frame = transferMeasurementFrame(context.channel, context.data);
+    const owner = directions.find(direction => direction?.transfer.offer.transferId === frame.transferId);
+    if (fileTiming.transferId === frame.transferId && owner?.transfer.direction === 'send') {
+      if (frame.type === 'file-accept') fileTiming.acceptAtMs = performance.now();
+      if (frame.type === 'file-saved' && owner.transfer.state === 'waiting-saved') fileTiming.savedFeedbackAtMs = performance.now();
+      if (frame.type === 'file-ack' && owner.transfer.live && owner.transfer.state === 'transferring'
+        && frame.writtenBytes === owner.transfer.expectedAck) {
+        fileTiming.lastFeedbackAtMs = performance.now(); fileTiming.feedbackBytes = frame.writtenBytes;
+        requireExact(fileTiming.pendingChunk?.expectedBytes === frame.writtenBytes, 'native-feedback-offset');
+        if (fileTiming.pendingChunk?.expectedBytes === frame.writtenBytes) {
+          const durationMs = fileTiming.lastFeedbackAtMs - fileTiming.pendingChunk.nativeAtMs;
+          const stats = fileTiming.nativeFeedback;
+          stats.count++; stats.sumMs += durationMs;
+          stats.minMs = Math.min(stats.minMs ?? durationMs, durationMs);
+          stats.maxMs = Math.max(stats.maxMs ?? durationMs, durationMs);
+          stats.histogram[feedbackUpperMs.findIndex(upper => durationMs <= upper)]++;
+          fileTiming.pendingChunk = null;
+        }
+      }
+    }
   }
   if (calibration && name === 'file-ack-accepted' && fileTiming?.transferId === context.transfer.offer.transferId) {
     fileTiming.lastAckAtMs = performance.now();
@@ -325,8 +434,21 @@ export function invoke(name, context, call) {
           fileAtSubmit: fileProgress(), fileAtAck: null };
       }
     }
+    if (calibration && name === 'save-close' && fileTiming?.transferId === context.transfer.offer.transferId) {
+      fileTiming.digestVerifiedAtMs = performance.now();
+    }
     if (name === 'source-read') { requireExact(context.file instanceof File && selectedFiles.has(context.file), 'source-file'); counts.sourceReads++; }
-    if (name === 'save-open') saveSignal = context.signal;
+    if (name === 'save-open') {
+      saveSignal = context.signal;
+      if (calibration && fileTiming?.transferId === context.transfer.offer.transferId) fileTiming.acceptAtMs = performance.now();
+    }
+    if (name === 'save-write' && writeDelayMs > 0) {
+      const owner = directions.find(direction => direction?.transfer === context.transfer);
+      const measured = measurement.snapshot().directions.owners.find(item => item.identity.transferId === context.transfer.offer.transferId);
+      requireExact(owner?.sink === context.sink && !owner.pendingWrite && measured, 'pending-native-write-owner');
+      owner.pendingWrite = { identity: { ...measured.identity }, sizeBytes: context.bytes.byteLength,
+        offsetBytes: context.offsetBytes, nativeInvoked: false, inputs: new WeakSet([context.bytes]) };
+    }
   } catch { requireExact(false, 'invoke-observer'); }
   let original, originalThrow, threw = false, called = 0;
   try {
@@ -355,6 +477,12 @@ export function invoke(name, context, call) {
     }
     if (['source-read', 'save-open', 'save-write', 'save-close'].includes(name)) {
       requireExact(result instanceof Promise, 'original-public-promise'); counts.originalPromises++;
+    }
+    if (name === 'save-write' && writeDelayMs > 0) {
+      const owner = directions.find(direction => direction?.transfer === context.transfer);
+      const pending = owner.pendingWrite;
+      const clear = () => { if (owner.pendingWrite === pending) owner.pendingWrite = null; };
+      result.then(clear, clear);
     }
     if (name === 'source-read') requireExact(result === current.nativePromise, 'original-native-read-promise');
     return result;
@@ -419,8 +547,8 @@ window.__transferProductBootstrap = {
   snapshot() {
     reapPeers();
     const state = measurement.snapshot();
-    return { state, counts: { ...counts }, nativeCloseTiming: { ...nativeCloseTiming }, configuration: { ackDelayMs, writeDelayMs: 0 },
-      ...(calibration ? { fileTiming: fileTiming && { ...fileTiming }, fileProgress: fileProgress(),
+    return { state, counts: { ...counts }, timerScheduling: { ...timerScheduling }, nativeCloseTiming: { ...nativeCloseTiming }, nativeGetFileTiming: structuredClone(nativeGetFileTiming), configuration: { ackDelayMs, writeDelayMs },
+      ...(calibration ? { fileTiming: fileTiming && structuredClone(fileTiming), fileProgress: fileProgress(),
         textTiming: textTiming && structuredClone(textTiming) } : {}),
       firstAck: firstAck && { ...firstAck }, memberId, exact, activation, firstFailure, restored,
       reinstallationFailed,
@@ -454,6 +582,28 @@ window.__transferProductBootstrap = {
     if (approvedCancellation || !owner || owner.identity.memberId !== identity.memberId
       || owner.identity.sinkId !== identity.sinkId) throw new TypeError('Expected exact member/transfer/sink approval');
     approvedCancellation = Object.freeze({ memberId: identity.memberId, transferId: identity.transferId, sinkId: identity.sinkId });
+  },
+  async readStats() {
+    const atMs = performance.now();
+    if (statsBusy || atMs - statsReadAtMs < 1000) return { skipped: true, reason: statsBusy ? 'busy' : 'period' };
+    statsReadAtMs = atMs; statsBusy = true;
+    try {
+      const result = [];
+      for (const peer of peers) if (peer && !retiringPeers.has(peer)) {
+        const reports = await peer.pc.getStats();
+        const transport = [...reports.values()].find(item => item.type === 'transport' && item.selectedCandidatePairId);
+        const pair = reports.get(transport?.selectedCandidatePairId);
+        const local = reports.get(pair?.localCandidateId), remote = reports.get(pair?.remoteCandidateId);
+        const fields = { pairId: pair?.id ?? null, state: pair?.state ?? null, nominated: pair?.nominated ?? null,
+          timestamp: pair?.timestamp ?? null, localCandidateType: local?.candidateType ?? null,
+          remoteCandidateType: remote?.candidateType ?? null, localProtocol: local?.protocol ?? null,
+          remoteProtocol: remote?.protocol ?? null, currentRoundTripTimeSeconds: pair?.currentRoundTripTime ?? null };
+        result.push({ peerId: peer.id, processRealmId: window.__transferProcessRealmId,
+          timeOrigin: performance.timeOrigin, invokedAtMs: atMs, observedAtMs: performance.now(), ...fields,
+          missing: Object.keys(fields).filter(key => fields[key] === null) });
+      }
+      return { skipped: false, peers: result };
+    } finally { statsBusy = false; }
   },
   stop: () => measurement.stop(), restore,
 };
