@@ -2552,11 +2552,11 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
   }
   async function faultMatrix(source, target) {
     const cases = [
-      { id: 'unsupported', unsupported: true, stage: 'receive-accept', name: 'NotSupportedError' },
-      { id: 'picker-denied', fault: { picker: 'NotAllowedError' }, stage: 'receive-accept', name: 'NotAllowedError' },
+      { id: 'unsupported', unsupported: true, stage: 'receive-accept', name: 'NotSupportedError', hint: '当前浏览器不支持直接保存文件' },
+      { id: 'picker-denied', fault: { picker: 'NotAllowedError' }, stage: 'receive-accept', name: 'NotAllowedError', hint: '未获得文件保存权限，请检查权限后让发送方重试' },
       { id: 'source-read', read: 'NotFoundError', stage: 'source-read', name: 'NotFoundError' },
-      { id: 'create-writable', fault: { createWritable: 'NotAllowedError' }, stage: 'receive-accept', name: 'NotAllowedError' },
-      { id: 'write', fault: { write: 'QuotaExceededError' }, stage: 'receive-write', name: 'QuotaExceededError' },
+      { id: 'create-writable', fault: { createWritable: 'NotAllowedError' }, stage: 'receive-accept', name: 'NotAllowedError', hint: '未获得文件保存权限，请检查权限后让发送方重试' },
+      { id: 'write', fault: { write: 'QuotaExceededError' }, stage: 'receive-write', name: 'QuotaExceededError', hint: '可用空间或存储配额不足，请检查保存位置后让发送方重试' },
       { id: 'close', fault: { close: 'InvalidStateError' }, stage: 'receive-close', name: 'InvalidStateError' },
       { id: 'get-file', fault: { getFile: 'NotFoundError' }, stage: 'receive-get-file', name: 'NotFoundError', committed: true },
       { id: 'size-mismatch', fault: { sizeMismatch: true }, stage: 'receive-size-check', name: 'DataError', committed: true },
@@ -2676,6 +2676,9 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         }
       }
       const hint = await offered.locator('[data-file-hint]').textContent();
+      if (test.hint) assert.ok(hint.includes(test.hint), test.id + ' visible save failure hint');
+      assert.equal(hint.includes('未获得文件保存权限'), test.name === 'NotAllowedError');
+      assert.equal(hint.includes('可用空间或存储配额不足'), test.name === 'QuotaExceededError');
       assert.equal(hint.includes('写入已提交'), Boolean(test.committed));
       const hostAfter = await hostState(targetPath), sourceAfter = await diskHash(initial.sourcePath);
       assert.deepEqual(sourceAfter, initial.beforeSource);
@@ -2686,7 +2689,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await capture(target, stage + '-terminal.png');
       const evidence = { id: test.id, sourceId, receiverId, transferId, selectedId: selection.selectedId, sinkId: call?.sinkId,
         sourceMemberId: local.memberId, receiverMemberId: remote.memberId, preflight, before, hostAfter, sourcePath: initial.sourcePath,
-        targetPath, sourceBefore: initial.beforeSource, sourceAfter, phase, committedHint: Boolean(test.committed), held, local, remote,
+        targetPath, sourceBefore: initial.beforeSource, sourceAfter, phase, hint, committedHint: Boolean(test.committed), held, local, remote,
         injectionBoundary: 'Method rejections occur before original call; size getter/end digest are product exposure only. No real disk-full/OS denial/OS abort-failure claim.' };
       report.faults.push(evidence); report.checks.push('fault-' + test.id); console.log('PASS FILE PRODUCT NATIVE: fault-' + test.id);
       await source.evaluate(() => { const s = window.__nativeProduct; s.readFaults = {}; s.corruptEnd = null; });

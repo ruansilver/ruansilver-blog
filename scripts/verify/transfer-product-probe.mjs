@@ -12,7 +12,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const hash = source => createHash('sha256').update(source).digest('hex');
 const sources = {
   'transfer-controller.ts': {
-    sha256: '974a3d853501e9cd097840b0d0b6bf4a5a162fdcdb45e13edbc8f73e271f8a7f',
+    sha256: '237d03fe8a47a3221d751feaa9dd7f9bcb0ba999fb7260b015fd0ab2d49c08b7',
     edits: [
       ['  const lifetime = new AbortController();',
         "  const __probeMount = {};\n  const lifetime = new AbortController();"],

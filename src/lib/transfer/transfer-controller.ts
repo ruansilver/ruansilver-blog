@@ -9,6 +9,12 @@ import type { ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
 export { normalizeRoomCode } from './room-code.mjs';
 
+const FILE_SAVE_FAILURE_HINTS = new Map([
+  ['NotSupportedError', '当前浏览器不支持直接保存文件'],
+  ['NotAllowedError', '未获得文件保存权限，请检查权限后让发送方重试'],
+  ['QuotaExceededError', '可用空间或存储配额不足，请检查保存位置后让发送方重试'],
+]);
+
 export function detectFileSaveCapabilities() {
   const secure = window.isSecureContext;
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -329,7 +335,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     message.file = { ...message.file, name: event.name, size: event.sizeBytes, memberId: event.memberId,
       transferId: event.transferId, direction: 'receive', phase: event.state, committed: event.committed,
       progress: fileProgress(event.writtenBytes, event.sizeBytes, event.state === 'saved'),
-      ...(event.errorName === 'NotSupportedError' ? { saveWarning: '当前浏览器不支持直接保存文件' } : {}) };
+      saveWarning: FILE_SAVE_FAILURE_HINTS.get(event.errorName ?? '') ?? message.file?.saveWarning };
     if (terminalFile(event.state) && !incomingCleanups.has(id)) {
       const generation = operationGeneration;
       const currentMessage = message;
@@ -541,8 +547,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const rtc = rtcSession, generation = operationGeneration;
     const failed = (error: unknown) => {
       if (operationGeneration !== generation || signal.aborted || view.screen !== 'chat' || !view.messages.includes(message)) return;
-      message.file!.saveWarning = error instanceof Error && error.name === 'NotSupportedError'
-        ? '当前浏览器不支持直接保存文件' : '此次文件操作未完成，请查看传输状态';
+      message.file!.saveWarning = FILE_SAVE_FAILURE_HINTS.get(error instanceof Error ? error.name : '')
+        ?? '此次文件操作未完成，请查看传输状态';
       updateFileMessage(root, message);
     };
     // The final click calls accept directly, retaining native user activation.
