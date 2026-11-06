@@ -18,6 +18,41 @@ export const TRANSFER_DELAY_CASES = [
   { id: 'ack-100', writeDelayMs: 0, ackDelayMs: 100 },
   { id: 'combined-25-100', writeDelayMs: 25, ackDelayMs: 100 },
 ];
+export const TRANSFER_PROGRESSIVE_CASES = [
+  { id: '16m-baseline', sizeBytes: 16777216, writeDelayMs: 0, ackDelayMs: 0 },
+  { id: '100mb-baseline', sizeBytes: 100000000, writeDelayMs: 0, ackDelayMs: 0 },
+  { id: '100mb-write-25', sizeBytes: 100000000, writeDelayMs: 25, ackDelayMs: 0 },
+  { id: '1gb-baseline', sizeBytes: 1000000000, writeDelayMs: 0, ackDelayMs: 0 },
+  { id: '1gb-write-25', sizeBytes: 1000000000, writeDelayMs: 25, ackDelayMs: 0 },
+];
+export function progressiveCaseBudget(configuration) {
+  const measuredMiBPerSecond = configuration.writeDelayMs ? 0.515897 : 3.886224;
+  const estimatedPayloadMs = configuration.sizeBytes / 1024 ** 2 / measuredMiBPerSecond * 1000;
+  const caseBudgetMs = Math.ceil(estimatedPayloadMs * 1.25 + 120000);
+  assert.ok(caseBudgetMs + 60000 < 3600000, 'complete progressive budget must fit the original one-hour lease');
+  return { estimatedPayloadMs, caseBudgetMs, measuredMiBPerSecond, safetyFactor: 1.25,
+    overheadMs: 120000, basis: 'S109 native invocation to exact feedback measured rate; estimate only' };
+}
+export function textControlPlan(reference) {
+  assert.equal(reference.step, 'S110');
+  assert.equal(reference.passed, true);
+  assert.equal(reference.cases.length, 1);
+  const sample = reference.cases[0];
+  assert.equal(sample.passed, true);
+  assert.ok(sample.sizeBytes > 0 && sample.sourceBefore && sample.received);
+  assert.ok(sample.configuration.ackDelayMs === 0 && sample.configuration.writeDelayMs === 0);
+  const transfer = reference.phases.find(item => item.name === 'transfer' && item.sampleId === sample.sampleId);
+  assert.ok(transfer?.completed);
+  assert.ok(Number.isFinite(sample.textWorkerStartedAfterTransferMs) && sample.textWorkerStartedAfterTransferMs >= 0);
+  assert.ok(sample.text.length === 2 && sample.text.every((item, direction) => item.direction === direction
+    && Number.isSafeInteger(item.submitted) && item.submitted > 0 && item.submitted === item.acknowledged));
+  const durationMs = transfer.finishedAtMs - transfer.startedAtMs;
+  assert.ok(durationMs > sample.textWorkerStartedAfterTransferMs && durationMs < 3300000);
+  return { sampleId: sample.sampleId, sizeBytes: sample.sizeBytes, durationMs,
+    textWorkerStartedAfterTransferMs: sample.textWorkerStartedAfterTransferMs,
+    submitted: sample.text.map(item => item.submitted),
+    firstUiActionAfterTransferMs: sample.text.map(item => item.firstUiActionAfterTransferMs ?? null) };
+}
 export function delayCaseSize(configuration) {
   const chunkBytes = 16356, baselineBytesPerSecond = 3.51 * 1024 ** 2;
   const chunkPeriodMs = chunkBytes / baselineBytesPerSecond * 1000
@@ -53,12 +88,24 @@ async function diskFixture(file, sizeBytes) {
   } finally { await handle.close(); }
 }
 
-export async function verifyTransferProductMeasurementBrowser({ base, signed, out, runtimeRoots, scenario = 'normal' }) {
-  const delayCase = TRANSFER_DELAY_CASES.find(item => scenario === `delay-${item.id}`);
+export async function verifyTransferProductMeasurementBrowser({ base, signed, out, runtimeRoots, scenario = 'normal', referenceReport }) {
+  const progressive = TRANSFER_PROGRESSIVE_CASES.find(item => scenario === `progressive-${item.id}`);
+  let control = null;
+  if (scenario === 'text-control') {
+    assert.ok(referenceReport, 'text-only control requires a successful file report');
+    const content = await readFile(referenceReport);
+    control = { ...textControlPlan(JSON.parse(content)), referenceReport: path.resolve(referenceReport),
+      referenceSha256: createHash('sha256').update(content).digest('hex') };
+  }
+  const progressiveBudget = progressive ? progressiveCaseBudget(progressive) : control
+    ? { caseBudgetMs: Math.ceil(control.durationMs + 120000), estimatedPayloadMs: null } : null;
+  const delayCase = progressive ?? (control ? { id: 'text-control', writeDelayMs: 0, ackDelayMs: 0 }
+    : TRANSFER_DELAY_CASES.find(item => scenario === `delay-${item.id}`));
   const calibration = scenario === 'calibration' || !!delayCase;
   const root = path.join(out, 'product-measurement');
   await mkdir(root);
-  const report = { step: delayCase ? 'S109' : calibration ? 'S118' : 'S117', scenario, passed: false, experimentComplete: false, phases: [], resources: {},
+  const report = { step: progressiveBudget ? 'S110' : delayCase ? 'S109' : calibration ? 'S118' : 'S117', scenario, passed: false, experimentComplete: false, phases: [], resources: {},
+    control, independentRun: { driverPid: process.pid, repeatPolicy: 'Each invocation owns a fresh runtime, profile, contexts and room' },
     sampling: { runSamples: 0, ownedIncompleteSamples: 0, rawIncompleteSamples: 0, memoryMissing: 0, cpuMissing: 0, ioMissing: 0 },
     scheduling: { targetPeriodMs: 1000, ticks: 0, lateCycles: 0, missedCycles: 0, maxLatenessMs: 0 },
     boundary: 'Complete original Astro, bounded bootstrap measurement with explicit 30ms ACK feedback, real disk File/GTK smoke. Periodic realm/ACK counters are sampled progress, not an exact per-event latency ledger. S118 retains 1MiB/16MiB/reverse/in-progress text calibration.' };
@@ -155,7 +202,9 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
   }
   async function runCalibration() {
     report.cases = [];
-    const sizeEstimate = delayCase && delayCaseSize(delayCase);
+    const sizeEstimate = progressiveBudget ?? (delayCase && delayCaseSize(delayCase));
+    if (progressive) sizeEstimate.sizeBytes = progressive.sizeBytes;
+    if (control) sizeEstimate.sizeBytes = 0;
     const plans = delayCase ? [[0, sizeEstimate.sizeBytes, 0]] : [[0, 1048576, 0], [1, 16777216, 0], [2, 1048576, 1]];
     for (const [index, sizeBytes, senderIndex] of plans) {
       sampleId = delayCase ? delayCase.id : `calibration-${index + 1}`;
@@ -163,20 +212,29 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       const sample = { sampleId, sizeBytes, senderIndex, configuration: delayCase ?? { ackDelayMs: 0, writeDelayMs: 0 }, sizeEstimate, text: [] };
       report.cases.push(sample);
       sample.claimsRemainingMs = Math.min(...report.authorizations.map(item => item.exp * 1000 - Date.now()));
-      sample.caseBudgetMs = delayCase ? 240000 : 150000; // 45s warmup/idle + 30s GTK + 60s saved wait + 15s hash/cleanup margin.
+      sample.caseBudgetMs = progressiveBudget?.caseBudgetMs ?? (delayCase ? 240000 : 150000);
       assert.ok(sample.claimsRemainingMs > sample.caseBudgetMs, 'claims must cover the complete case budget');
+      if (progressiveBudget) {
+        sample.leaseRemainingMs = report.roomConnectionStartedAtMs + 3600000 - Date.now();
+        assert.ok(sample.leaseRemainingMs > sample.caseBudgetMs, 'original room lease must cover the complete case budget');
+      }
       const sourceDisk = await statfs(root), targetDisk = await statfs(isolation.root);
       sample.preflight = { sourceFreeBytes: sourceDisk.bavail * sourceDisk.bsize,
-        targetFreeBytes: targetDisk.bavail * targetDisk.bsize, requiredBytes: 2 * 1024 ** 3 + 5 * sizeBytes };
+        targetFreeBytes: targetDisk.bavail * targetDisk.bsize, requiredBytes: 2 * 1024 ** 3 + 5 * sizeBytes,
+        memory: (await readFile('/proc/meminfo', 'utf8')).split('\n').filter(line => /^(MemAvailable|MemTotal):/.test(line)),
+        loadAverage: (await readFile('/proc/loadavg', 'utf8')).trim(), ownedFootprint: lastSummary?.total ?? null };
       assert.ok(sample.preflight.sourceFreeBytes >= sample.preflight.requiredBytes);
       assert.ok(sample.preflight.targetFreeBytes >= sample.preflight.requiredBytes);
       await writeFile(path.join(root, 'case-registration.json'), JSON.stringify({ ...sample,
+        control, roomConnectionStartedAtMs: report.roomConnectionStartedAtMs,
         authorizations: report.authorizations, registeredAtMs: Date.now() }, null, 2) + '\n');
       const caseStartedAtMs = performance.now();
       const sourcePath = path.join(root, `${sampleId}-source.bin`);
       const target = path.join(isolation.root, `${sampleId}-received.bin`);
-      await diskFixture(sourcePath, sizeBytes);
-      sample.sourceBefore = await diskHash(sourcePath);
+      if (!control) {
+        await diskFixture(sourcePath, sizeBytes);
+        sample.sourceBefore = await diskHash(sourcePath);
+      }
       sample.before = await Promise.all(pages.map(inspect));
       assert.ok(sample.before.every(item => item.configuration.ackDelayMs === sample.configuration.ackDelayMs
         && item.configuration.writeDelayMs === sample.configuration.writeDelayMs && item.state.retainedDirections === 0));
@@ -191,21 +249,23 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
         let deadline = performance.now() + direction * 1000;
         let previousProgressBytes = 0;
         summary.startGate = 'after native GTK helper returned';
+        if (control) summary.startGate = 'matched file-run worker offset, duration and per-direction submission count';
         summary.firstSubmittedAtMs = null;
         summary.endedReason = null;
-        while (!finished) {
+        while (!finished && (!control || summary.submitted < control.submitted[direction])) {
           if (performance.now() < deadline) { await wait(Math.min(50, deadline - performance.now())); continue; }
           const scheduledAtMs = deadline;
           const startedAtMs = performance.now();
           summary.maxLatenessMs = Math.max(summary.maxLatenessMs, startedAtMs - deadline);
           const before = await inspect(from);
           const active = before.fileProgress.find(item => item.transferId === sample.transferId);
-          if (!active?.live || ['waiting-saved', 'saving'].includes(active.state)) { summary.endedReason = active?.state ?? 'retired'; break; }
-          if (active.state !== 'transferring') { await wait(50); continue; }
+          if (!control && (!active?.live || ['waiting-saved', 'saving'].includes(active.state))) { summary.endedReason = active?.state ?? 'retired'; break; }
+          if (!control && active.state !== 'transferring') { await wait(50); continue; }
           const sequence = before.counts.textSequences + 1;
           const text = `${report.step} ${sampleId} ${direction} ${sequence} 传输进展中的原文 <&>`;
           const peerBefore = before.state.textAcks.current.find(item => item.identity.peerId === sample.members[1 - direction]);
           try {
+            summary.firstUiActionAfterTransferMs ??= performance.now() - report.phases.at(-1).startedAtMs;
             await from.getByLabel('输入消息', { exact: true }).fill(text);
             await from.getByRole('button', { name: '发送', exact: true }).click();
             summary.submitted++;
@@ -230,8 +290,8 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
             summary.firstSubmittedAtMs ??= timing.submittedAtMs;
             const fileAtSubmit = timing.fileAtSubmit.find(item => item.transferId === sample.transferId);
             const fileAtAck = timing.fileAtAck.find(item => item.transferId === sample.transferId);
-            const inProgress = fileAtSubmit?.live && fileAtSubmit.state === 'transferring'
-              && fileAtSubmit.writtenBytes > 0 && fileAtSubmit.writtenBytes < sizeBytes;
+            const inProgress = !!(fileAtSubmit?.live && fileAtSubmit.state === 'transferring'
+              && fileAtSubmit.writtenBytes > 0 && fileAtSubmit.writtenBytes < sizeBytes);
             const advancingPeriod = inProgress && fileAtSubmit.writtenBytes > previousProgressBytes;
             const advancedDuringAck = inProgress && fileAtAck?.writtenBytes > fileAtSubmit.writtenBytes;
             summary.acknowledged++; summary.inProgress += Number(inProgress);
@@ -253,8 +313,24 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
           const missed = Math.floor(Math.max(0, performance.now() - deadline) / 2000);
           summary.missed += missed; deadline += missed * 2000;
         }
+        summary.endedReason ??= control ? 'matched-submit-count' : 'file-workers-stopped';
       }
       await runPhase('transfer', async () => {
+        sample.members = (await Promise.all(pages.map(inspect))).map(item => item.memberId);
+        if (control) {
+          const transferStartedAtMs = report.phases.at(-1).startedAtMs;
+          await wait(Math.max(0, control.textWorkerStartedAfterTransferMs - (performance.now() - transferStartedAtMs)));
+          sample.textWorkerStartedAfterTransferMs = performance.now() - transferStartedAtMs;
+          const outcomes = await Promise.allSettled([textWorker(0), textWorker(1)]);
+          const failure = outcomes.find(item => item.status === 'rejected');
+          if (failure) throw failure.reason;
+          await wait(Math.max(0, control.durationMs - (performance.now() - transferStartedAtMs)));
+          finished = true;
+          sample.match = { reference: control, durationMs: performance.now() - transferStartedAtMs,
+            submitted: sample.text.map(item => item.submitted), noFile: true };
+          assert.deepEqual(sample.match.submitted, control.submitted);
+          return;
+        }
         const chooser = sender.waitForEvent('filechooser');
         await sender.getByRole('button', { name: '添加附件', exact: true }).click();
         await (await chooser).setFiles(sourcePath);
@@ -262,7 +338,6 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
         const row = receiver.locator('[data-direction=receive][data-file-phase=offered]');
         await row.waitFor();
         sample.transferId = await row.getAttribute('data-transfer-id');
-        sample.members = (await Promise.all(pages.map(inspect))).map(item => item.memberId);
         sample.identities = (await Promise.all(pages.map(inspect))).map(item => item.state.directions.owners
           .find(owner => owner.identity.transferId === sample.transferId).identity);
         await receiver.bringToFront();
@@ -272,6 +347,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
           '--screenshot', path.join(isolation.root, `${sampleId}-picker.png`)], { timeout: 30000 });
         sample.dialog = JSON.parse(dialog.stdout);
         await writeFile(path.join(root, `${sampleId}-picker.png`), await readFile(path.join(isolation.root, `${sampleId}-picker.png`)));
+        sample.textWorkerStartedAfterTransferMs = performance.now() - report.phases.at(-1).startedAtMs;
         const workers = [textWorker(0), textWorker(1)];
         for (const worker of workers) worker.catch(() => {});
         const saved = [
@@ -290,7 +366,26 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
         }
         if (failure) throw failure;
       });
-      await runPhase('close-hash', async () => {
+      if (control) {
+        const transfer = report.phases.at(-1);
+        sample.match.durationMs = transfer.finishedAtMs - transfer.startedAtMs;
+        sample.match.durationDeltaMs = sample.match.durationMs - control.durationMs;
+        sample.match.workerStartDeltaMs = sample.textWorkerStartedAfterTransferMs - control.textWorkerStartedAfterTransferMs;
+        sample.match.firstUiActionDeltaMs = sample.text.map((item, direction) => control.firstUiActionAfterTransferMs[direction] === null
+          ? null : item.firstUiActionAfterTransferMs - control.firstUiActionAfterTransferMs[direction]);
+      }
+      if (control) {
+        await runPhase('control-check', async () => {
+          sample.finalStates = await Promise.all(pages.map(inspect));
+          for (const state of sample.finalStates) {
+            assert.ok(state.exact && state.state.valid && state.state.retainedDirections === 0);
+            assert.equal(state.fileTiming, null);
+            assert.deepEqual(state.fileProgress, []);
+            for (const name of ['nativeWrite', 'nativeClose', 'nativeAbort']) assert.equal(state.counts[name], 0);
+          }
+          assert.ok(sample.text.every(item => item.submitted === item.acknowledged && !item.rejected && !item.missed && item.peakPending <= 1));
+        });
+      } else await runPhase('close-hash', async () => {
         sample.sourceAfter = await diskHash(sourcePath);
         sample.received = await diskHash(target);
         assert.deepEqual(sample.sourceBefore, sample.sourceAfter);
@@ -331,7 +426,8 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
           sample.steady = { durationPassed: sample.payloadDurationMs >= 30000,
             textPassed: sample.text.every(item => item.inProgress >= 10 && item.advancingPeriods >= 10) };
           sample.steady.forwardToS110 = !sample.steady.durationPassed || !sample.steady.textPassed;
-          if (delayCase.id !== 'baseline') assert.ok(sample.steady.durationPassed && sample.steady.textPassed, 'steady delay evidence');
+          const requiresSteady = progressive ? sizeBytes === 1000000000 || progressive.writeDelayMs > 0 : delayCase.id !== 'baseline';
+          if (requiresSteady) assert.ok(sample.steady.durationPassed && sample.steady.textPassed, 'steady delay evidence');
           assert.equal(received.state.save.delay.counts.nativeResolved, sample.configuration.writeDelayMs ? received.counts.nativeWrite : 0);
           assert.equal(received.state.save.delay.counts.scheduled, sample.configuration.writeDelayMs ? received.counts.nativeWrite : 0);
           assert.ok(report.pathStats.directions.every(item => item.connected > 0 && item.progressing > 0),
@@ -367,6 +463,13 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     if (delayCase) {
       report.preflight.requiredBytes = 2 * 1024 ** 3 + 5 * delayCaseSize(delayCase).sizeBytes;
       report.boundary = 'S109 isolated real disk delay case, original product settings, exact source-realm invocation/feedback and UI text, native selected-path getStats, finite owned sampling with explicit gaps. Baseline steady gaps pass forward to S110.';
+    }
+    if (progressiveBudget) {
+      report.preflight.requiredBytes = 2 * 1024 ** 3 + 5 * (progressive?.sizeBytes ?? 0);
+      report.preflight.expectedBrowserBudgetMs = progressiveBudget.caseBudgetMs + 60000;
+      report.boundary = control
+        ? 'S110 matched text-only real UI/RTC control, no file offered or file I/O. Full raw sampling and actual DOM history retained.'
+        : 'S110 exact-size native disk File, isolated repeat, original product lease, explicit zero ACK and selected write delay. Full raw owned sampling and actual DOM text history retained.';
     }
     assert.ok(report.preflight.freeBytes >= report.preflight.requiredBytes);
     compiled = await buildTransferProductBootstrap(root);
@@ -411,11 +514,12 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     await progress('registered', true);
     browser = await chromium.connect(server.wsEndpoint());
     for (const subject of [calibration ? 's118-a' : 's117-source', calibration ? 's118-b' : 's117-receiver']) {
-      const token = await signed({ sub: subject, ...(delayCase ? { exp: Math.floor(Date.now() / 1000) + 600 } : {}) });
+      const lifetimeSeconds = progressiveBudget ? Math.ceil(report.preflight.expectedBrowserBudgetMs / 1000) + 120 : delayCase ? 600 : null;
+      const token = await signed({ sub: subject, ...(lifetimeSeconds ? { exp: Math.floor(Date.now() / 1000) + lifetimeSeconds } : {}) });
       const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
       assert.ok(claims.exp * 1000 - Date.now() > report.preflight.expectedBrowserBudgetMs);
       report.authorizations ??= [];
-      report.authorizations.push({ subject, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: 300, explicitCaseLifetimeSeconds: delayCase ? 600 : null, productLeaseSeconds: 3600 });
+      report.authorizations.push({ subject, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: 300, explicitCaseLifetimeSeconds: lifetimeSeconds, productLeaseSeconds: 3600 });
       const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
       contexts.push(context);
       await context.addInitScript(({ enabled, configuration }) => {
@@ -434,6 +538,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     }
     const [source, receiver] = pages;
     phase = 'room';
+    report.roomConnectionStartedAtMs = Date.now(); // Conservative lower bound before either original WS is opened.
     await source.getByRole('button', { name: '创建房间', exact: true }).click();
     await source.waitForSelector('#transfer-app[data-screen=chat]');
     const roomCode = await source.locator('[data-action=copy-code]').textContent();

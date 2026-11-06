@@ -129,10 +129,10 @@ await check('raw-incomplete-receipt-remains-incomplete-after-protocol-close', as
 });
 await check('phase-sampling-failure-waits-for-owned-work-before-return', async () => {
   const source = await readFile('scripts/verify/transfer-product-measurement-browser.mjs', 'utf8');
-  const start = source.indexOf('  async function runPhase('), end = source.indexOf('\n  try {\n    const disk', start);
+  const start = source.indexOf('  async function runPhase('), end = source.indexOf('\n  async function runCalibration(', start);
   let captures = 0, release, workDone = false, returned = false;
   const work = new Promise(resolve => { release = resolve; });
-  const run = new Function('report', 'progress', 'wait', 'let phase; ' + source.slice(start, end) + '; return runPhase;')(
+  const run = new Function('report', 'progress', 'wait', 'let phase, sampleId = "fixture"; ' + source.slice(start, end) + '; return runPhase;')(
     { phases: [], scheduling: { ticks: 0, lateCycles: 0, missedCycles: 0, maxLatenessMs: 0 } }, async () => { if (++captures === 2) throw new Error('sampling-fixture-failed'); }, milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
   const result = run('fixture', async () => { await work; workDone = true; }).catch(error => { returned = true; return error; });
   await new Promise(resolve => setTimeout(resolve, 20));

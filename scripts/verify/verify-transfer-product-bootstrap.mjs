@@ -59,6 +59,33 @@ await check('delay-sizes-retain-diagnostic-cap-and-declare-baseline-steady-gap',
     assert.equal(result.estimatedPayloadMs >= 30000, configuration.id !== 'baseline');
   }
 });
+await check('progressive-sizes-and-complete-budgets-preserve-original-lease', async () => {
+  const { TRANSFER_PROGRESSIVE_CASES, progressiveCaseBudget } = await import('./transfer-product-measurement-browser.mjs');
+  assert.deepEqual(TRANSFER_PROGRESSIVE_CASES.map(item => item.sizeBytes), [16777216, 100000000, 100000000, 1000000000, 1000000000]);
+  for (const item of TRANSFER_PROGRESSIVE_CASES) {
+    const budget = progressiveCaseBudget(item);
+    assert.equal(item.ackDelayMs, 0);
+    assert.ok(budget.caseBudgetMs > budget.estimatedPayloadMs + 120000);
+    assert.ok(budget.caseBudgetMs + 60000 < 3600000);
+  }
+  assert.ok(TRANSFER_PROGRESSIVE_CASES[1].sizeBytes % 16356 > 0, 'retain the exact partial final chunk');
+  assert.throws(() => progressiveCaseBudget({ sizeBytes: 20000000000, writeDelayMs: 25 }));
+});
+await check('matched-control-requires-successful-exact-file-evidence-and-actual-text-counts', async () => {
+  const { textControlPlan } = await import('./transfer-product-measurement-browser.mjs');
+  const reference = { step: 'S110', passed: true, cases: [{ passed: true, sampleId: '16m-baseline', sizeBytes: 16777216,
+    sourceBefore: {}, received: {}, configuration: { ackDelayMs: 0, writeDelayMs: 0 }, textWorkerStartedAfterTransferMs: 2000,
+    text: [0, 1].map(direction => ({ direction, submitted: 3 - direction, acknowledged: 3 - direction })) }],
+    phases: [{ name: 'transfer', sampleId: '16m-baseline', completed: true, startedAtMs: 1000, finishedAtMs: 8000 }] };
+  assert.deepEqual(textControlPlan(reference).submitted, [3, 2]);
+  assert.equal(textControlPlan(reference).durationMs, 7000);
+  for (const mutate of [value => value.passed = false, value => value.cases[0].sizeBytes = 0,
+    value => value.cases[0].text[0].acknowledged = 0, value => value.cases[0].configuration.writeDelayMs = 25,
+    value => value.phases[0].completed = false, value => value.cases[0].textWorkerStartedAfterTransferMs = NaN]) {
+    const invalid = structuredClone(reference); mutate(invalid);
+    assert.throws(() => textControlPlan(invalid));
+  }
+});
 await check('browser-delay-minimum-rearms-early-clock-ticks-and-cancels-one-owned-timer', () => {
   const start = source.indexOf('const timerScheduling =');
   const end = source.indexOf('\nfunction requireExact(', start);

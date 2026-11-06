@@ -21,14 +21,17 @@ import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
 import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
 import { verifyFileProductNativeBrowser } from './transfer-file-product-native-browser.mjs';
 import { verifyTransferProductBootstrapBrowser } from './transfer-product-bootstrap-browser.mjs';
-import { verifyTransferProductMeasurementBrowser, TRANSFER_DELAY_CASES } from './transfer-product-measurement-browser.mjs';
+import { verifyTransferProductMeasurementBrowser, TRANSFER_DELAY_CASES, TRANSFER_PROGRESSIVE_CASES } from './transfer-product-measurement-browser.mjs';
 import { processIdentity } from './transfer-process-sampler-client.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
 const withBrowser = process.argv.includes('--browser');
 const withProductBootstrap = process.argv.includes('--product-bootstrap');
-const measurementModes = [...TRANSFER_DELAY_CASES.map(item => `--product-delay-${item.id}`), '--product-calibration', '--product-measurement', '--product-measurement-cancel', '--product-measurement-startup-failure'].filter(mode => process.argv.includes(mode));
+const measurementModes = [...TRANSFER_DELAY_CASES.map(item => `--product-delay-${item.id}`),
+  ...TRANSFER_PROGRESSIVE_CASES.map(item => `--product-progressive-${item.id}`), '--product-text-control',
+  '--product-calibration', '--product-measurement', '--product-measurement-cancel', '--product-measurement-startup-failure'].filter(mode => process.argv.includes(mode));
+const measurementReferences = process.argv.filter(argument => argument.startsWith('--measurement-reference='));
 const withSignaling = process.argv.includes('--signaling');
 const withRtc = process.argv.includes('--rtc');
 const withMesh = process.argv.includes('--mesh');
@@ -300,8 +303,10 @@ try {
     stage = 'productMeasurement';
     const runtimeRoots = await Promise.all(processes.map(item => item.identity));
     report.runtime.processRoots = runtimeRoots;
+    assert.equal(measurementReferences.length, Number(measurementModes[0] === '--product-text-control'));
     report.productMeasurement = await verifyTransferProductMeasurementBrowser({ base, signed, out, runtimeRoots,
-      scenario: measurementModes[0].startsWith('--product-delay-') ? measurementModes[0].slice('--product-'.length) : measurementModes[0] === '--product-calibration' ? 'calibration' : measurementModes[0].endsWith('startup-failure') ? 'startup-failure' : measurementModes[0].endsWith('cancel') ? 'cancel' : 'normal' });
+      referenceReport: measurementReferences[0]?.slice('--measurement-reference='.length),
+      scenario: /^--product-(delay-|progressive-|text-control$)/.test(measurementModes[0]) ? measurementModes[0].slice('--product-'.length) : measurementModes[0] === '--product-calibration' ? 'calibration' : measurementModes[0].endsWith('startup-failure') ? 'startup-failure' : measurementModes[0].endsWith('cancel') ? 'cancel' : 'normal' });
   }
   if (withRtcUi) { stage = 'rtcUi'; report.rtcUi = await verifyRtcUiBrowser({ base, signed, out }); }
   if (withRtcLifecycle) { stage = 'lifecycle'; report.lifecycle = await verifyRtcLifecycleBrowser({ base, signed, out }); }
