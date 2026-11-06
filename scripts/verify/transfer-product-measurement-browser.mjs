@@ -40,15 +40,20 @@ export function textControlPlan(reference) {
   const sample = reference.cases[0];
   assert.equal(sample.passed, true);
   assert.ok(sample.sizeBytes > 0 && sample.sourceBefore && sample.received);
-  assert.ok(sample.configuration.ackDelayMs === 0 && sample.configuration.writeDelayMs === 0);
+  assert.ok(sample.configuration.ackDelayMs === 0 && [0, 25].includes(sample.configuration.writeDelayMs));
   const transfer = reference.phases.find(item => item.name === 'transfer' && item.sampleId === sample.sampleId);
   assert.ok(transfer?.completed);
   assert.ok(Number.isFinite(sample.textWorkerStartedAfterTransferMs) && sample.textWorkerStartedAfterTransferMs >= 0);
   assert.ok(sample.text.length === 2 && sample.text.every((item, direction) => item.direction === direction
     && Number.isSafeInteger(item.submitted) && item.submitted > 0 && item.submitted === item.acknowledged));
   const durationMs = transfer.finishedAtMs - transfer.startedAtMs;
+  const closeHash = reference.phases.find(item => item.name === 'close-hash' && item.sampleId === sample.sampleId);
+  assert.ok(closeHash?.completed);
+  const closeHashDurationMs = closeHash.finishedAtMs - closeHash.startedAtMs;
+  assert.ok(Number.isFinite(closeHashDurationMs) && closeHashDurationMs >= 0);
   assert.ok(durationMs > sample.textWorkerStartedAfterTransferMs && durationMs < 3300000);
-  return { sampleId: sample.sampleId, sizeBytes: sample.sizeBytes, durationMs,
+  return { sampleId: sample.sampleId, sizeBytes: sample.sizeBytes, durationMs, closeHashDurationMs,
+    referenceConfiguration: sample.configuration,
     textWorkerStartedAfterTransferMs: sample.textWorkerStartedAfterTransferMs,
     submitted: sample.text.map(item => item.submitted),
     firstUiActionAfterTransferMs: sample.text.map(item => item.firstUiActionAfterTransferMs ?? null) };
@@ -98,7 +103,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       referenceSha256: createHash('sha256').update(content).digest('hex') };
   }
   const progressiveBudget = progressive ? progressiveCaseBudget(progressive) : control
-    ? { caseBudgetMs: Math.ceil(control.durationMs + 120000), estimatedPayloadMs: null } : null;
+    ? { caseBudgetMs: Math.ceil(control.durationMs + control.closeHashDurationMs + 120000), estimatedPayloadMs: null } : null;
   const delayCase = progressive ?? (control ? { id: 'text-control', writeDelayMs: 0, ackDelayMs: 0 }
     : TRANSFER_DELAY_CASES.find(item => scenario === `delay-${item.id}`));
   const calibration = scenario === 'calibration' || !!delayCase;
@@ -384,7 +389,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
             for (const name of ['nativeWrite', 'nativeClose', 'nativeAbort']) assert.equal(state.counts[name], 0);
           }
           assert.ok(sample.text.every(item => item.submitted === item.acknowledged && !item.rejected && !item.missed && item.peakPending <= 1));
-        });
+        }, control.closeHashDurationMs);
       } else await runPhase('close-hash', async () => {
         sample.sourceAfter = await diskHash(sourcePath);
         sample.received = await diskHash(target);

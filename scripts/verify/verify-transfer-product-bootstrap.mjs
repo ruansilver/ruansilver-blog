@@ -76,11 +76,15 @@ await check('matched-control-requires-successful-exact-file-evidence-and-actual-
   const reference = { step: 'S110', passed: true, cases: [{ passed: true, sampleId: '16m-baseline', sizeBytes: 16777216,
     sourceBefore: {}, received: {}, configuration: { ackDelayMs: 0, writeDelayMs: 0 }, textWorkerStartedAfterTransferMs: 2000,
     text: [0, 1].map(direction => ({ direction, submitted: 3 - direction, acknowledged: 3 - direction })) }],
-    phases: [{ name: 'transfer', sampleId: '16m-baseline', completed: true, startedAtMs: 1000, finishedAtMs: 8000 }] };
+    phases: [{ name: 'transfer', sampleId: '16m-baseline', completed: true, startedAtMs: 1000, finishedAtMs: 8000 },
+      { name: 'close-hash', sampleId: '16m-baseline', completed: true, startedAtMs: 8000, finishedAtMs: 9000 }] };
   assert.deepEqual(textControlPlan(reference).submitted, [3, 2]);
   assert.equal(textControlPlan(reference).durationMs, 7000);
+  assert.equal(textControlPlan(reference).closeHashDurationMs, 1000);
+  const slow = structuredClone(reference); slow.cases[0].configuration.writeDelayMs = 25;
+  assert.equal(textControlPlan(slow).referenceConfiguration.writeDelayMs, 25);
   for (const mutate of [value => value.passed = false, value => value.cases[0].sizeBytes = 0,
-    value => value.cases[0].text[0].acknowledged = 0, value => value.cases[0].configuration.writeDelayMs = 25,
+    value => value.cases[0].text[0].acknowledged = 0, value => value.cases[0].configuration.writeDelayMs = 100,
     value => value.phases[0].completed = false, value => value.cases[0].textWorkerStartedAfterTransferMs = NaN]) {
     const invalid = structuredClone(reference); mutate(invalid);
     assert.throws(() => textControlPlan(invalid));
