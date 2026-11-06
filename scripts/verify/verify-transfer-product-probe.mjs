@@ -95,6 +95,46 @@ await check('plain-and-pass-through-instrumented-session-have-identical-wire-and
   probe(); assert.deepEqual(await run(api), await run(plain));
 });
 
+await check('progress-timeout-origin-precedes-retirement-and-abort-with-the-original-deadline', async () => {
+  const setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout, timers = new Map();
+  const order = []; let transfer, s;
+  globalThis.setTimeout = (callback, ms) => { assert.equal(ms, 120000); const token = {}; timers.set(token, callback); return token; };
+  globalThis.clearTimeout = token => { timers.delete(token); };
+  probe((name, context) => {
+    if (name === 'transfer-created') {
+      transfer = context.transfer;
+      transfer.lifetime.signal.addEventListener('abort', () => { order.push('signal'); });
+    }
+    if (name === 'file-progress-timeout' || name === 'transfer-retire') {
+      assert.equal(context.transfer, transfer); assert.equal(transfer.live, true);
+      assert.equal(transfer.lifetime.signal.aborted, false); order.push(name);
+    }
+  });
+  try {
+    s = session(); offer(s.channel); const callback = [...timers.values()][0];
+    callback(); await flush();
+    assert.deepEqual(order, ['file-progress-timeout', 'transfer-retire', 'signal']);
+    assert.equal(transfer.state, 'failed'); assert.equal(timers.size, 0);
+    assert.equal(JSON.parse(s.channel.sent[0]).type, 'file-cancel');
+    assert.equal(JSON.parse(s.channel.sent[0]).reason, 'failed');
+    callback(); assert.equal(order.length, 3);
+  } finally { await s?.owner.dispose(); globalThis.setTimeout = setTimer; globalThis.clearTimeout = clearTimer; }
+});
+
+await check('ordinary-TimeoutError-and-retired-timer-do-not-emit-progress-timeout', async () => {
+  const setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout, timers = new Map();
+  let timeouts = 0, callback, s;
+  globalThis.setTimeout = (call, ms) => { assert.equal(ms, 120000); const token = {}; timers.set(token, call); return token; };
+  globalThis.clearTimeout = token => { timers.delete(token); };
+  probe(name => { if (name === 'file-progress-timeout') timeouts++; });
+  try {
+    s = session(); offer(s.channel); callback = [...timers.values()][0];
+    const error = new DOMException('ordinary factory rejection', 'TimeoutError');
+    await assert.rejects(s.owner.accept(id, () => Promise.reject(error)), reason => reason === error);
+    await flush(); callback(); assert.equal(timeouts, 0); assert.equal(timers.size, 0);
+  } finally { await s?.owner.dispose(); globalThis.setTimeout = setTimer; globalThis.clearTimeout = clearTimer; }
+});
+
 await check('draft-events-keep-independent-source-IDs-without-taking-a-source-snapshot', async () => {
   const file = new File(['fixture'], 'same.bin'), slots = new Array(2).fill(null);
   let created = 0, removed = 0, cleared = 0, draftToken;

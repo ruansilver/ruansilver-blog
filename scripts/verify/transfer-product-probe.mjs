@@ -110,6 +110,8 @@ const sources = {
         "    __transferProbe.invoke('file-send', { files: __probeFiles, memberId, channel, data }, () => {\n      if (typeof data === 'string') channel.send(data); else channel.send(data);\n    });"],
       ['    t.live = false;\n    t.state = state;',
         "    __transferProbe.event('transfer-retire', { files: __probeFiles, transfer: t, state });\n    t.live = false;\n    t.state = state;"],
+      ["    t.timer = setTimeout(() => failed(t, new DOMException('File transfer made no progress', 'TimeoutError')), FILE_PROGRESS_TIMEOUT_MS);",
+        "    t.timer = setTimeout(() => {\n      if (active(t)) __transferProbe.event('file-progress-timeout', { files: __probeFiles, transfer: t });\n      failed(t, new DOMException('File transfer made no progress', 'TimeoutError'));\n    }, FILE_PROGRESS_TIMEOUT_MS);"],
       ['    void t.cleanup.catch((error: unknown) => {',
         "    __transferProbe.event('transfer-cleanup', { files: __probeFiles, transfer: t, promise: t.cleanup });\n    void t.cleanup.catch((error: unknown) => {"],
       ["    const t = outgoing = make(Object.freeze(frame), 'send', file);",

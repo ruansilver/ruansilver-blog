@@ -39,7 +39,7 @@ export async function buildTransferProductBootstrap(root) {
     builder.onResolve({ filter: /^\.\.\/lib\/transfer\/transfer-controller$/ }, () => ({ path: consumer }));
   } }, createTransferProductProbePlugin({ probeModule: consumer, onSource: source => sources.push(source) })] });
   assert.equal(sources.length, 6);
-  assert.equal(sources.reduce((total, source) => total + source.sites, 0), 56);
+  assert.equal(sources.reduce((total, source) => total + source.sites, 0), 57);
   await mkdir(root, { recursive: true });
   await writeFile(path.join(root, 'bootstrap.ts'), bootstrap);
   await writeFile(path.join(root, 'instrumented.js'), built.outputFiles[0].text);

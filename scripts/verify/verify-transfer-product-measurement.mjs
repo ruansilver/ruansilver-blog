@@ -158,6 +158,52 @@ function fixture(options = {}) {
   return f;
 }
 
+await check('original-progress-timer-releases-pending-file-ACK-as-timeout-and-isolates-retired-callbacks', async () => {
+  const setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout, timers = new Map();
+  let timeoutEvents = 0, f;
+  globalThis.setTimeout = (callback, ms) => { const token = {}; timers.set(token, { callback, ms }); return token; };
+  globalThis.clearTimeout = token => { timers.delete(token); };
+  try {
+    f = fixture({ onEvent(name, context, state) {
+      if (name !== 'file-progress-timeout') return;
+      timeoutEvents++; assert.equal(context.transfer.live, true); assert.equal(context.transfer.lifetime.signal.aborted, false);
+      const ledger = state.api.snapshot().fileAcks.current[0].ledger;
+      assert.equal(ledger.nonAck.timeout, 1); assert.equal(ledger.nonAck.error, 0);
+    } });
+    await f.members(); f.send(); const t = f.transfers.get('b:send').transfer, channel = f.channels.get('b');
+    channel.receive({ type: 'file-accept', transferId: t.offer.transferId }); await flush();
+    assert.equal(f.api.snapshot().fileAcks.current[0].ledger.pending, 1);
+    assert.equal(timers.size, 1); const timer = [...timers.values()][0]; assert.equal(timer.ms, 120000);
+    timer.callback();
+    channel.receive({ type: 'file-ack', transferId: t.offer.transferId, writtenBytes: 1 });
+    assert.equal(f.api.snapshot().counts.staleAcks, 1); await flush();
+    assert.equal(timeoutEvents, 1); assert.equal(t.state, 'failed');
+    assert.equal(f.api.snapshot().fileAcks.nonAck.timeout, 1); assert.equal(f.api.snapshot().fileAcks.nonAck.error, 0);
+    f.send(); const next = f.transfers.get('b:send').transfer; assert.notEqual(next, t);
+    timer.callback(); channel.receive({ type: 'file-ack', transferId: t.offer.transferId, writtenBytes: 1 });
+    assert.equal(timeoutEvents, 1); assert.equal(next.live, true);
+    assert.equal(f.api.snapshot().counts.unmatchedAcks, 1); assert.equal(f.api.snapshot().valid, true);
+    f.submit('healthy after timeout'); f.textAck(1);
+    const state = await f.stop(); report.progressTimeout = state;
+    assert.equal(state.complete, true); assert.equal(state.fileAcks.nonAck.timeout, 1);
+    assert.equal(state.textAcks.counts.accepted, 1); assert.equal(state.counts.ackAccepted, 0);
+    assert.equal(timers.size, 0); f.restored();
+  } finally { await f?.dispose(); globalThis.setTimeout = setTimer; globalThis.clearTimeout = clearTimer; }
+});
+
+await check('ordinary-failed-retirement-with-TimeoutError-releases-pending-ACK-as-error', async () => {
+  const f = fixture();
+  try {
+    await f.members(); f.send(); const context = f.transfers.get('b:send');
+    context.channel.receive({ type: 'file-accept', transferId: context.transfer.offer.transferId }); await flush();
+    assert.equal(f.api.snapshot().fileAcks.current[0].ledger.pending, 1);
+    f.api.event('transfer-retire', { ...context, state: 'failed', errorName: 'TimeoutError' });
+    const ledger = f.api.snapshot().fileAcks.current[0].ledger;
+    assert.equal(ledger.nonAck.error, 1); assert.equal(ledger.nonAck.timeout, 0);
+    const state = await f.stop(); assert.equal(state.complete, true); assert.equal(state.fileAcks.nonAck.error, 1);
+  } finally { await f.dispose(); }
+});
+
 await check('normal-saved-preserves-original-Promises-and-binds-before-business-acquisition', async () => {
   const f = fixture();
   try {

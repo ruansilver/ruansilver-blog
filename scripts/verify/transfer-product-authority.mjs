@@ -345,6 +345,11 @@ export function createTransferProductAuthority({ realmId, onFailure = () => {},
         const peer = filesKeys.get(context.files); if (peer) closePeer(peer, 'files'); break;
       }
       case 'transfer-created': authority = createTransfer(context)?.authority; break;
+      case 'file-progress-timeout': {
+        const owner = transferFor(context);
+        if (owner) { invalidate(owner, 'timeout'); authority = owner.authority; }
+        break;
+      }
       case 'transfer-retire': {
         const owner = transferFor(context);
         if (owner) {

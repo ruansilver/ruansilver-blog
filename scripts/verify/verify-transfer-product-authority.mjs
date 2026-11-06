@@ -114,6 +114,26 @@ await check('exact-composite-identity-and-two-channels-resolve-without-latest-ob
   assert.equal(a.mount, f.mount); assert.equal(a.mountSignal, f.lifetime.signal); assert.equal(a.current(), true);
   assert.equal(f.bridge.snapshot().valid, true); f.stop();
 });
+await check('progress-timer-origin-revokes-before-retire-and-only-once-without-error-name-inference', () => {
+  for (const timeout of [true, false]) {
+    const reasons = [];
+    const f = tracked({ onEvent(name, context, authority) {
+      if (name === 'direction-invalidated') {
+        assert.equal(authority.binding.transfer.live, true);
+        assert.equal(authority.signal.aborted, false); reasons.push(context.reason);
+      }
+    } });
+    try {
+      const t = f.transfer(f.peer(), f.source());
+      if (timeout) f.bridge.event('file-progress-timeout', t.context);
+      f.bridge.event('transfer-retire', { ...t.context, state: 'failed', errorName: 'TimeoutError' });
+      t.t.live = false; t.t.lifetime.abort();
+      assert.deepEqual(reasons, [timeout ? 'timeout' : 'error']);
+      assert.equal(t.authority.current(), false); assert.equal(f.bridge.snapshot().valid, true);
+    } finally { f.stop(); }
+  }
+});
+
 await check('same-file-multiple-source-ids-and-peers-remain-independent-after-draft-remove', async () => {
   const f = tracked(), first = f.peer('a'), second = f.peer('b'), file = new File(['data'], 'same.bin');
   const one = f.source('one', file), two = f.source('two', file);

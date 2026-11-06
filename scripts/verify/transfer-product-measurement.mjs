@@ -303,7 +303,7 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
         owner.observedAckBytes = null; counts.ackAccepted++;
       }
       if (name === 'direction-invalidated') invalidate(owner,
-        ['cancelled', 'error', 'terminal'].includes(context.reason) ? context.reason
+        ['timeout', 'cancelled', 'error', 'terminal'].includes(context.reason) ? context.reason
           : context.reason.startsWith('peer') || context.reason.startsWith('channel') ? 'peer-invalid' : 'invalidated');
       if (name === 'save-abort' || name === 'save-failure') invalidate(owner);
       if (name === 'save-created') {
