@@ -114,7 +114,9 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     sampling: { runSamples: 0, ownedIncompleteSamples: 0, rawIncompleteSamples: 0, memoryMissing: 0, cpuMissing: 0, ioMissing: 0 },
     scheduling: { targetPeriodMs: 1000, ticks: 0, lateCycles: 0, missedCycles: 0, maxLatenessMs: 0 },
     boundary: 'Complete original Astro, bounded bootstrap measurement with explicit 30ms ACK feedback, real disk File/GTK smoke. Periodic realm/ACK counters are sampled progress, not an exact per-event latency ledger. S118 retains 1MiB/16MiB/reverse/in-progress text calibration.' };
-  const pages = [], contexts = [];
+  const pages = [], contexts = [], heapSessions = [];
+  report.heapMeasurement = { enabled: !!progressiveBudget, reads: 0, targets: [],
+    scope: 'Runtime.getHeapUsage bytes for each target isolate, not entire renderer or Chrome PSS; fields remain separate. No forced GC.' };
   let display, displayExit, isolation, server, browser, sampler, compiled;
   let phase = 'preflight', pageErrors = 0, progressSamples = 0;
   let lastSummary = null;
@@ -144,11 +146,23 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
         }
       }
     }
-    for (const page of pages) {
+    for (const [pageIndex, page] of pages.entries()) {
       const { value, realm } = await page.evaluate(() => ({ value: window.__transferProductBootstrap.snapshot(),
         realm: { realmId: window.__transferProcessRealmId, timeOrigin: performance.timeOrigin, nowMs: performance.now() } }));
+      let heapUsage = null;
+      const heap = heapSessions[pageIndex];
+      if (heap) {
+        const startedAtMs = performance.now();
+        const { usedSize, totalSize, embedderHeapUsedSize, backingStorageSize } = await heap.session.send('Runtime.getHeapUsage');
+        const finishedAtMs = performance.now();
+        assert.ok([usedSize, totalSize, embedderHeapUsedSize, backingStorageSize].every(bytes => Number.isFinite(bytes) && bytes >= 0),
+          'heap measurement requires four finite nonnegative byte scalars');
+        heapUsage = { isolateId: heap.isolateId, startedAtMs, finishedAtMs,
+          usedSize, totalSize, embedderHeapUsedSize, backingStorageSize };
+        report.heapMeasurement.reads++;
+      }
       const state = value.state;
-      realms.push({ ...realm, memberId: value.memberId, exact: value.exact, valid: state.valid,
+      realms.push({ ...realm, heapUsage, memberId: value.memberId, exact: value.exact, valid: state.valid,
         nativeCloseTiming: value.nativeCloseTiming, nativeGetFileTiming: value.nativeGetFileTiming,
         fileTiming: value.fileTiming, fileProgress: value.fileProgress,
         counts: value.counts, retainedDirections: state.retainedDirections,
@@ -540,6 +554,13 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#transfer-app[data-controller-ready=true]');
       pages.push(page);
+      if (progressiveBudget) {
+        const heap = { session: await context.newCDPSession(page), isolateId: null };
+        heapSessions.push(heap);
+        heap.isolateId = (await heap.session.send('Runtime.getIsolateId')).id;
+        assert.ok(typeof heap.isolateId === 'string' && heap.isolateId.length > 0);
+        report.heapMeasurement.targets.push({ pageIndex: pages.length - 1, isolateId: heap.isolateId });
+      }
     }
     const [source, receiver] = pages;
     phase = 'room';
@@ -642,6 +663,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
       catch (error) { report.resources.cleanupFailures.push({ name, error: error.message }); return undefined; }
     }
     if (sampler) await cleanup('final-live-sample', () => progress('before-browser-close', true));
+    report.resources.heapSessionDetach = await Promise.allSettled(heapSessions.map(heap => heap.session.detach()));
     report.resources.contextClose = await Promise.allSettled(contexts.map(context => context.close()));
     report.resources.browserClose = server ? await Promise.allSettled([server.close()]) : [];
     if (sampler) {
@@ -679,6 +701,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     report.pageErrors = pageErrors;
     report.samplingBoundary = 'Raw complete retains all /proc candidate noise and the explicit browser-exit gap. Bridge completion certifies stop return, writer close and Python wait. Experiment completeness also requires phase coverage.';
     if (report.productCleanup.some(item => !item.state?.complete || !item.restored)
+      || report.resources.heapSessionDetach.some(item => item.status === 'rejected')
       || report.resources.contextClose.some(item => item.status === 'rejected')
       || report.resources.browserClose.some(item => item.status === 'rejected')
       || report.resources.displayExit?.code !== 0 || !report.resources.browserRootExited

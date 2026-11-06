@@ -141,6 +141,36 @@ await check('phase-sampling-failure-waits-for-owned-work-before-return', async (
   const error = await result;
   assert.equal(returnedBeforeWork, false); assert.equal(workDone, true); assert.match(error.message, /sampling-fixture-failed/);
 });
+await check('page-heap-sampling-keeps-four-scalars-and-reuses-the-target-session', async () => {
+  const source = await readFile('scripts/verify/transfer-product-measurement-browser.mjs', 'utf8');
+  const start = source.indexOf('  async function progress('), end = source.indexOf('\n  async function runPhase(', start);
+  const heapUsage = { usedSize: 10, totalSize: 20, embedderHeapUsedSize: 3, backingStorageSize: 4, ignored: { retained: true } };
+  let reads = 0, captured;
+  const pages = [{ evaluate: async () => ({ realm: { realmId: 'fixture-realm' }, value: {
+    exact: true, counts: {}, state: { valid: true, retainedDirections: 0,
+      fileAcks: { current: [], counts: {} }, textAcks: { counts: {} } } } }) }];
+  const heapSessions = [{ isolateId: 'fixture-isolate', session: { send: async method => {
+    assert.equal(method, 'Runtime.getHeapUsage'); reads++; return heapUsage;
+  } } }];
+  const report = { heapMeasurement: { reads: 0 }, phases: [] };
+  const sampler = { request: async (operation, payload) => { assert.equal(operation, 'mark'); captured = payload; return {}; } };
+  const progress = new Function('assert', 'pages', 'heapSessions', 'report', 'sampler',
+    'const delayCase = false; let phase = "fixture", sampleId = null; ' + source.slice(start, end) + '; return progress;')(
+    assert, pages, heapSessions, report, sampler);
+  for (let index = 0; index < 10; index++) await progress('tick');
+  assert.equal(reads, 10); assert.equal(report.heapMeasurement.reads, 10);
+  const actual = captured.progress.realms[0].heapUsage;
+  assert.deepEqual(Object.keys(actual), ['isolateId', 'startedAtMs', 'finishedAtMs', 'usedSize', 'totalSize', 'embedderHeapUsedSize', 'backingStorageSize']);
+  assert.equal(actual.isolateId, 'fixture-isolate'); assert.ok(actual.finishedAtMs >= actual.startedAtMs);
+  for (const key of ['usedSize', 'totalSize', 'embedderHeapUsedSize', 'backingStorageSize']) assert.equal(actual[key], heapUsage[key]);
+  for (const invalid of [undefined, NaN, Infinity, -1]) {
+    heapUsage.usedSize = invalid;
+    await assert.rejects(progress('tick'), /four finite nonnegative byte scalars/);
+  }
+  heapSessions.length = 0;
+  await progress('tick');
+  assert.equal(captured.progress.realms[0].heapUsage, null); assert.equal(report.heapMeasurement.reads, 10);
+});
 await check('owned-memory-gaps-remain-incomplete-even-with-all-process-roles-present', () => {
   const summary = { total: { ownedCount: 20, missingMemoryCount: 20, missingCpuCount: 0, missingIoCount: 0 }, complete: false, errors: { permission: 20 } };
   const quality = ownedSampleQuality(summary);
