@@ -322,6 +322,24 @@ await check('synchronous-stop-inside-mount-owns-the-cleanup-returned-by-that-mou
   await pending;
   assert.equal(called, 1); assert.equal(fixture.lifecycle.teardownMount, 1);
 });
+await check('owned-teardown-forwards-only-pagehide-and-keeps-original-cleanup-result-through-the-owned-microtask', async () => {
+  for (const args of [[], ['pagehide']]) {
+    const fixture = mountFixture(), calls = [];
+    let resolve, settled = false;
+    const value = {}, original = new Promise(yes => { resolve = yes; });
+    const root = { cleanup(...received) { calls.push(received); return original; } };
+    assert.equal(fixture.mountTransferPage(root), root.cleanup);
+    const pending = fixture.layers[0].teardown(...args);
+    pending.then(() => { settled = true; });
+    assert.deepEqual(calls, []);
+    await Promise.resolve();
+    assert.deepEqual(calls, [args]);
+    assert.equal(settled, false);
+    resolve(value);
+    assert.equal(await pending, value);
+    assert.equal(fixture.counts.cleanupCalls, 1);
+  }
+});
 await check('late-descriptor-conflict-prevents-all-reinstallation-mutations', () => {
   const target = { first() {}, second() {} };
   const entries = ['first', 'second'].map(name => ({ target, name, descriptor: Object.getOwnPropertyDescriptor(target, name), wrapper() {} }));

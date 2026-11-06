@@ -48,6 +48,7 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
   let source = null, save = null, authority = null, core = null, text = null;
   let installing = true, stopping = false, restored = false, draining = false, failed = false;
   let teardown = null, teardownRequested = false, teardownCalled = false, teardownPending = false;
+  let teardownReason = 'leave';
 
   function requestTeardown() {
     if (!teardownRequested) { teardownRequested = true; counts.teardownRequests++; }
@@ -55,7 +56,7 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     teardownCalled = true; counts.teardownCalls++;
     teardownPending = true;
     try {
-      const result = teardown();
+      const result = teardownReason === 'pagehide' ? teardown('pagehide') : teardown();
       if (result !== undefined) {
         Reflect.apply(then, result, [() => { teardownPending = false; drain(); },
           () => { teardownPending = false; fail('teardown'); drain(); }]);
@@ -388,8 +389,9 @@ export function installTransferProductMeasurement(scope = globalThis, { realmId,
     teardown = call;
     if (teardownRequested) requestTeardown();
   }
-  function stop() {
+  function stop(event) {
     if (!stopping) {
+      teardownReason = event?.type === 'pagehide' ? 'pagehide' : 'leave';
       stopping = true; core?.stop(); authority?.stop();
       for (const owner of slots) if (owner) invalidate(owner);
       requestTeardown();

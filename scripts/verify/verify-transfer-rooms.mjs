@@ -471,15 +471,32 @@ try {
     await leave(admitted.socket);
   });
   await check('joined oversized/binary/invalid JSON/rate violations release room resources', async () => {
+    report.violationCases = [];
     for (const [sub, payload] of [['oversize', 'x'.repeat(1025)], ['binary', Buffer.from([1])], ['json', '{invalid'], ['rate', null]]) {
-      const credential = await signed({ sub });
-      const code = (await createRoom(base, credential)).body.roomCode;
-      const joined = await join(base, credential, code);
-      const closed = event(joined.socket, 'close');
-      if (payload !== null) joined.socket.send(payload);
-      else for (let i = 0; i < 20; i++) send(joined.socket, { type: 'ping' });
-      await closed;
-      assert.equal((await connect(base, credential, code)).status, 410);
+      const startedAtMs = performance.now();
+      const observation = { sub, startedAtMs: Date.now(), sentCount: 0, pongCount: 0, closed: false };
+      report.violationCases.push(observation);
+      let joined;
+      try {
+        report.releaseStage = `violation-${sub}-setup`;
+        const credential = await signed({ sub });
+        const code = (await createRoom(base, credential)).body.roomCode;
+        joined = await join(base, credential, code);
+        const closed = event(joined.socket, 'close');
+        observation.sentAtMs = Date.now();
+        if (payload !== null) { joined.socket.send(payload); observation.sentCount++; }
+        else for (let i = 0; i < 20; i++) { send(joined.socket, { type: 'ping' }); observation.sentCount++; }
+        report.releaseStage = `violation-${sub}-close`;
+        const [closeCode] = await closed;
+        Object.assign(observation, { closed: true, closeCode, closedAtMs: Date.now() });
+        report.releaseStage = `violation-${sub}-released`;
+        observation.reconnectStatus = (await connect(base, credential, code)).status;
+        assert.equal(observation.reconnectStatus, 410);
+      } finally {
+        observation.elapsedMs = performance.now() - startedAtMs;
+        observation.pongCount = joined?.socket.frames.filter(frame => frame.type === 'pong').length ?? 0;
+        observation.socketReadyState = joined?.socket.readyState ?? null;
+      }
     }
   });
   await check('real idle JWT alarm expiry closes old sockets and gives only a finite reauthorization reservation', async () => {

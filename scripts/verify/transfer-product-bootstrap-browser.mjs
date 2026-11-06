@@ -518,7 +518,10 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
         owner.on('pageerror', () => { pageErrors++; });
         await owner.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
       }
-      await owner.waitForSelector('#transfer-app[data-controller-ready=true][data-screen=lobby]');
+      await owner.waitForSelector(`#transfer-app[data-controller-ready=true][data-screen=${action === 'reload' ? 'chat' : 'lobby'}]`);
+      if (action === 'reload') {
+        await Promise.all([owner, survivor].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+      }
       const handoff = await owner.evaluate(({ storageKey, action }) => {
         const storage = action === 'reload' ? sessionStorage : localStorage;
         const value = storage.getItem(storageKey); storage.removeItem(storageKey);
@@ -538,18 +541,32 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       assert.equal(hidden.snapshot.mountAborted, true); assert.equal(hidden.snapshot.peersRevoked, true);
       assert.equal(hidden.snapshot.state.stopping, true); assert.equal(hidden.snapshot.exact, true);
       const fresh = await inspect(owner);
-      assert.equal(fresh.memberId, null); assert.equal(fresh.counts.mounts, 1); assert.equal(fresh.counts.installations, 1);
+      assert.equal(fresh.memberId, action === 'reload' ? before[0].memberId : null);
+      assert.equal(fresh.counts.mounts, 1); assert.equal(fresh.counts.installations, 1);
       assert.equal(fresh.state.retainedDirections, 0); assert.ok(fresh.guardInstalled && fresh.installationIntact && fresh.state.valid);
       assert.equal(fresh.selectedCount, 0); assert.deepEqual(fresh.sourceIds, []);
-      assert.equal(fresh.retainedPeers, 0); assert.equal(fresh.pendingSockets, 0);
+      assert.equal(fresh.retainedPeers, action === 'reload' ? 1 : 0);
+      assert.equal(fresh.pendingSockets, action === 'reload' ? 1 : 0);
       for (const name of ['sourceReads', 'picker', 'nativeWrite', 'nativeClose', 'nativeAbort']) assert.equal(fresh.counts[name], 0);
-      await survivor.waitForFunction(() => {
+      if (action === 'reload') {
+        const resumed = fresh.resumeMetadata.acceptances[0];
+        assert.equal(resumed.type, 'resume-accepted');
+        assert.equal(resumed.memberId, before[0].memberId);
+        assert.notEqual(resumed.rtcGeneration, before[0].resumeMetadata.acceptances[0].rtcGeneration);
+      }
+      await survivor.waitForFunction(expectedPeers => {
         const item = window.__transferProductBootstrap.snapshot();
-        return item.state.retainedDirections === 0 && item.retainedPeers === 0;
-      });
+        return item.state.retainedDirections === 0 && item.retainedPeers === expectedPeers;
+      }, action === 'reload' ? 1 : 0);
       const terminal = await inspect(survivor);
       assert.equal(terminal.memberId, before[1].memberId); assert.ok(terminal.exact && terminal.state.valid);
+      assert.ok(terminal.counts.retiredPeers > before[1].counts.retiredPeers);
+      assert.equal(await survivor.locator('[data-member-count]').textContent(), '2/6');
       assert.ok(['failed', 'cancelled'].includes(await survivor.locator(`[data-transfer-id="${transferId}"]`).getAttribute('data-file-phase')));
+      if (action === 'reload') {
+        await owner.getByRole('button', { name: '退出房间', exact: true }).click();
+        await owner.waitForSelector('#transfer-app[data-screen=lobby]');
+      }
       await survivor.getByRole('button', { name: '退出房间', exact: true }).click();
       await survivor.waitForSelector('#transfer-app[data-screen=lobby]');
       await owner.getByRole('button', { name: '创建房间', exact: true }).click();

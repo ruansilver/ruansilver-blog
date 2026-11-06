@@ -276,13 +276,14 @@ function installMeasurement() {
   installedDescriptors.splice(0, installedDescriptors.length, ...originals.map(entry => Object.getOwnPropertyDescriptor(entry.target, entry.name)));
   // One binding per installation. Capture the current mount before queuing so
   // the owned reaction cannot call a later mount's mutable cleanup reference.
-  measurement.setTeardown(() => {
+  measurement.setTeardown((reason) => {
     const owner = mountOwner;
     lifecycle.teardownMount = owner?.ordinal ?? null;
     return new Promise((resolve, reject) => queueMicrotask(() => {
       counts.cleanupCalls++;
       lifecycle.lastTeardown = ++lifecycle.sequence;
-      try { resolve(owner?.cleanup?.()); } catch (error) { reject(error); }
+      try { resolve(reason === 'pagehide' ? owner?.cleanup?.('pagehide') : owner?.cleanup?.()); }
+      catch (error) { reject(error); }
     }));
   });
   if (!exact) measurement.stop();

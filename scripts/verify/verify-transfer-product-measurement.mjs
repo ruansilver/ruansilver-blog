@@ -2017,6 +2017,49 @@ await check('source-layer-installation-reentrant-stop-restores-partial-installat
     return scope;
   } }), /stopped during installation/);
 });
+await check('pagehide-first-stop-forwards-one-scalar-reason-to-the-owned-root', async () => {
+  const f = fixture({ lateRoot: true }), calls = [];
+  try {
+    f.api.setTeardown(function (...args) { calls.push(args); return f.teardown(); });
+    f.events.dispatchEvent(new Event('pagehide'));
+    f.api.stop();
+    await flush();
+    assert.deepEqual(calls, [['pagehide']]);
+    assert.equal(f.rootCalls, 1);
+    assert.equal(f.api.snapshot().complete, true);
+    f.restored();
+  } finally { await f.dispose(); }
+});
+await check('pagehide-before-root-registration-keeps-the-first-reason-through-late-binding', async () => {
+  const f = fixture({ lateRoot: true }), calls = [];
+  try {
+    f.events.dispatchEvent(new Event('pagehide'));
+    f.api.stop();
+    assert.equal(f.api.snapshot().teardown.called, false);
+    f.api.setTeardown(function (...args) { calls.push(args); return f.teardown(); });
+    await flush();
+    assert.deepEqual(calls, [['pagehide']]);
+    assert.equal(f.rootCalls, 1);
+    assert.equal(f.api.snapshot().complete, true);
+    f.restored();
+  } finally { await f.dispose(); }
+});
+await check('normal-and-failure-first-stop-keep-zero-root-arguments-despite-later-pagehide', async () => {
+  for (const failure of [false, true]) {
+    const f = fixture({ lateRoot: true }), calls = [];
+    try {
+      if (failure) f.api.event('draft-source', { draft: {}, sourceId: 'foreign', file: new File(['x'], 'foreign') });
+      else f.api.stop();
+      f.events.dispatchEvent(new Event('pagehide'));
+      f.api.setTeardown(function (...args) { calls.push(args); return f.teardown(); });
+      await flush();
+      assert.deepEqual(calls, [[]]);
+      assert.equal(f.rootCalls, 1);
+      assert.equal(f.api.snapshot().restored, true);
+      f.restored();
+    } finally { await f.dispose(); }
+  }
+});
 await check('teardown-pending-is-installed-before-calling-reentrant-owned-root', async () => {
   const f = fixture({ lateRoot: true });
   try {
