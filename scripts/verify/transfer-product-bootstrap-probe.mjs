@@ -5,9 +5,12 @@ import { installTransferProductMeasurement } from './transfer-product-measuremen
 // copy of the complete Astro bootstrap. Production never imports this module.
 const sources = new Array(32).fill(null);
 const directions = new Array(9).fill(null);
-const peers = new Array(5).fill(null);
+// Match the authority bound, including peers retained by retiring directions.
+const peers = new Array(14).fill(null);
+const retiringPeers = new WeakSet(), revokedSockets = new WeakSet();
 const blobSources = new WeakMap(), streamHandles = new WeakMap(), selectedFiles = new WeakSet();
 const originals = [];
+const installedDescriptors = [];
 const ackDelayMs = 30;
 const counts = { selections: 0, trustedSelections: 0, draftSources: 0, sameFileSources: 0,
   sourceReads: 0, nativeReads: 0, nativeSlices: 0, picker: 0, createWritable: 0,
@@ -15,11 +18,16 @@ const counts = { selections: 0, trustedSelections: 0, draftSources: 0, sameFileS
   writeContinuations: 0, finishContinuations: 0, originalPromises: 0,
   originalCalls: 0, mounts: 0, cleanupCalls: 0, failures: 0, unhandled: 0,
   uiTextSubmits: 0, textSequences: 0, textNativeSend: 0, textNativeAck: 0,
-  ackScheduledBeforeActual: 0, ackNativeSend: 0 };
+  ackScheduledBeforeActual: 0, ackNativeSend: 0, installations: 0, sentinelRestores: 0,
+  retiredPeers: 0, socketsCreated: 0, socketsClosed: 0, mountAborts: 0 };
+const lifecycle = { sequence: 0, lastMount: 0, lastAbort: 0, lastTeardown: 0,
+  lastLowerRestore: 0, lastSentinelRestore: 0, lastInstallation: 0, teardownMount: null };
+const guardKey = Symbol.for('ruansilver.verify.product-measurement');
 let firstAck = null;
 let exact = true, activation = true, invocation = null, saveSignal = null;
-let selected = [], cleanup = null, mountSignal = null, memberId = null;
+let selected = [], mountOwner = null, mountSignal = null, memberId = null;
 let restored = false, firstFailure = null, socket = null, approvedCancellation = null, measurement = null;
+let reinstallationFailed = false;
 
 function requireExact(value, reason) {
   if (value) return;
@@ -28,6 +36,9 @@ function requireExact(value, reason) {
   if (firstFailure !== null) return;
   firstFailure = reason;
   try { measurement?.stop(); } catch { counts.failures++; }
+}
+function sameDescriptor(actual, expected) {
+  return !!actual && ['value', 'get', 'set', 'writable', 'enumerable', 'configurable'].every(key => actual[key] === expected[key]);
 }
 function replace(target, name, observe) {
   while (!Object.hasOwn(target, name)) target = Object.getPrototypeOf(target);
@@ -100,8 +111,11 @@ replace(RTCDataChannel.prototype, 'send', (channel, args) => {
 const socketDescriptor = Object.getOwnPropertyDescriptor(window, 'WebSocket');
 const socketWrapper = new Proxy(socketDescriptor.value, { construct(target, args) {
   const result = Reflect.construct(target, args, target);
-  requireExact(socket === null || socket.readyState === WebSocket.CLOSED, 'single-room-socket');
+  requireExact(socket === null || socket.readyState === WebSocket.CLOSED
+    || (socket.readyState === WebSocket.CLOSING && revokedSockets.has(socket)), 'single-room-socket');
   socket = result;
+  counts.socketsCreated++;
+  result.addEventListener('close', () => { counts.socketsClosed++; }, { once: true });
   return result;
 } });
 Object.defineProperty(window, 'WebSocket', { ...socketDescriptor, value: socketWrapper });
@@ -120,10 +134,39 @@ function selection(event) {
 function unhandled() { counts.unhandled++; }
 document.addEventListener('change', selection, true);
 window.addEventListener('unhandledrejection', unhandled);
-measurement = installTransferProductMeasurement(window, {
-  realmId: `bootstrap-${crypto.randomUUID()}`, ackDelayMs, onFailure() { counts.failures++; },
-});
-if (!exact) measurement.stop();
+function installMeasurement() {
+  measurement = installTransferProductMeasurement(window, {
+    realmId: `bootstrap-${crypto.randomUUID()}`, ackDelayMs, onFailure() { counts.failures++; },
+  });
+  counts.installations++;
+  lifecycle.lastInstallation = ++lifecycle.sequence;
+  installedDescriptors.splice(0, installedDescriptors.length, ...originals.map(entry => Object.getOwnPropertyDescriptor(entry.target, entry.name)));
+  // One binding per installation. Capture the current mount before queuing so
+  // the owned reaction cannot call a later mount's mutable cleanup reference.
+  measurement.setTeardown(() => {
+    const owner = mountOwner;
+    lifecycle.teardownMount = owner?.ordinal ?? null;
+    return new Promise((resolve, reject) => queueMicrotask(() => {
+      counts.cleanupCalls++;
+      lifecycle.lastTeardown = ++lifecycle.sequence;
+      try { resolve(owner?.cleanup?.()); } catch (error) { reject(error); }
+    }));
+  });
+  if (!exact) measurement.stop();
+}
+installMeasurement();
+
+function reapPeers() {
+  for (let index = 0; index < peers.length; index++) {
+    const peer = peers[index];
+    if (peer && retiringPeers.has(peer) && peer.pc.connectionState === 'closed'
+      && (!peer.channel || peer.channel.readyState === 'closed')
+      && (!peer.fileChannel || peer.fileChannel.readyState === 'closed')) {
+      peers[index] = null;
+      counts.retiredPeers++;
+    }
+  }
+}
 
 function observeEvent(name, context) {
   // All auxiliary evidence uses fixed live slots. It never retains payloads,
@@ -141,10 +184,16 @@ function observeEvent(name, context) {
     const slot = sources.findIndex(source => source?.sourceId === context.sourceId);
     if (slot >= 0) sources[slot] = null;
   }
-  if (name === 'draft-clear') sources.fill(null);
+  if (name === 'draft-clear') { sources.fill(null); selected = []; }
   if (name === 'room-joined') memberId = context.room.memberId;
   if (name === 'text-sequence') counts.textSequences++;
+  if (name === 'rtc-dispose' && socket) revokedSockets.add(socket);
+  if (name === 'peer-close') {
+    retiringPeers.add(context.peer);
+    queueMicrotask(reapPeers);
+  }
   if (name === 'peer-created') {
+    reapPeers();
     const slot = peers.indexOf(null);
     requireExact(slot >= 0 && context.peer.pc instanceof RTCPeerConnection, 'native-peer');
     if (slot >= 0) peers[slot] = context.peer;
@@ -205,7 +254,14 @@ export function invoke(name, context, call) {
   const current = { name, context, nativePromise: null, readToken: {} };
   invocation = current;
   try {
-    if (name === 'mount-draft') mountSignal = context.signal;
+    if (name === 'mount-draft') {
+      mountSignal = context.signal;
+      const mount = counts.mounts + 1;
+      context.signal.addEventListener('abort', () => {
+        counts.mountAborts++; lifecycle.lastAbort = ++lifecycle.sequence;
+        requireExact(mount <= counts.mounts, 'mount-abort-owner');
+      }, { once: true });
+    }
     if (name === 'ui-text-submit') counts.uiTextSubmits++;
     if (name === 'source-read') { requireExact(context.file instanceof File && selectedFiles.has(context.file), 'source-file'); counts.sourceReads++; }
     if (name === 'save-open') saveSignal = context.signal;
@@ -243,38 +299,72 @@ export function invoke(name, context, call) {
 }
 
 export function mountTransferPage(root) {
+  if (reinstallationFailed) throw new Error('Bootstrap reinstallation has unresolved ownership');
+  if (restored) {
+    if (!measurement.snapshot().complete || window[guardKey]) throw new Error('Previous bootstrap installation is incomplete');
+    if (originals.some(entry => !sameDescriptor(Object.getOwnPropertyDescriptor(entry.target, entry.name), entry.descriptor))) {
+      throw new Error('Native descriptor changed between bootstrap installations');
+    }
+    restored = false;
+    try {
+      for (const entry of originals) Object.defineProperty(entry.target, entry.name, { ...entry.descriptor, value: entry.wrapper });
+      document.addEventListener('change', selection, true);
+      window.addEventListener('unhandledrejection', unhandled);
+      installMeasurement();
+    } catch (error) {
+      // Preserve uncertain lower/descriptor ownership. A failed installation
+      // cannot claim restoration or admit a later mount in this realm.
+      reinstallationFailed = true;
+      requireExact(false, 'reinstallation');
+      throw error;
+    }
+  }
+  if (measurement.snapshot().stopping) throw new Error('Bootstrap measurement no longer admits mounts');
+  const owner = { ordinal: counts.mounts + 1, cleanup: null };
+  mountOwner = owner;
   const originalCleanup = mountProductPage(root);
+  owner.cleanup = originalCleanup;
   counts.mounts++;
-  cleanup = originalCleanup;
-  // The observer seals admission synchronously. Its own teardown waits for the
-  // current product stack to finish before removing DOM used by that stack.
-  // Astro still receives and calls the same synchronous original cleanup.
-  measurement.setTeardown(() => new Promise((resolve, reject) => queueMicrotask(() => {
-    counts.cleanupCalls++;
-    try { resolve(originalCleanup()); } catch (error) { reject(error); }
-  })));
+  lifecycle.lastMount = ++lifecycle.sequence;
+  // Astro owns this exact synchronous function. Mount/room authority can retire
+  // within one live realm installation, including while old I/O is draining.
   return originalCleanup;
 }
 
 function restore() {
-  requireExact(measurement.snapshot().restored, 'lower-restore-before-sentinel');
+  if (restored) return;
+  if (reinstallationFailed) throw new Error('Bootstrap reinstallation has unresolved ownership');
+  if (!measurement.snapshot().restored) throw new Error('Lower descriptors must restore before bootstrap sentinels');
+  lifecycle.lastLowerRestore = ++lifecycle.sequence;
+  if (originals.some(entry => !sameDescriptor(Object.getOwnPropertyDescriptor(entry.target, entry.name), { ...entry.descriptor, value: entry.wrapper }))) {
+    requireExact(false, 'sentinel-restore');
+    throw new Error('Bootstrap sentinel descriptor changed before restoration');
+  }
   for (const entry of originals.toReversed()) {
-    requireExact(Object.getOwnPropertyDescriptor(entry.target, entry.name)?.value === entry.wrapper, 'sentinel-restore');
     Object.defineProperty(entry.target, entry.name, entry.descriptor);
   }
   document.removeEventListener('change', selection, true);
   window.removeEventListener('unhandledrejection', unhandled);
   sources.fill(null); directions.fill(null); peers.fill(null); selected = [];
-  cleanup = null; mountSignal = null; saveSignal = null; socket = null; restored = true;
+  mountOwner = null; mountSignal = null; saveSignal = null; socket = null; restored = true;
+  counts.sentinelRestores++; lifecycle.lastSentinelRestore = ++lifecycle.sequence;
 }
 window.__transferProductBootstrap = {
   snapshot() {
+    reapPeers();
     const state = measurement.snapshot();
     return { state, counts: { ...counts }, configuration: { ackDelayMs, writeDelayMs: 0 },
       firstAck: firstAck && { ...firstAck }, memberId, exact, activation, firstFailure, restored,
+      reinstallationFailed,
+      lifecycle: { ...lifecycle }, guardInstalled: window[guardKey] === measurement,
+      sentinelOwned: !restored,
+      sentinelTopLevel: originals.every(entry => Object.getOwnPropertyDescriptor(entry.target, entry.name)?.value === entry.wrapper),
+      installationIntact: originals.every((entry, index) => sameDescriptor(Object.getOwnPropertyDescriptor(entry.target, entry.name), installedDescriptors[index])),
+      sentinelRestored: originals.every(entry => Object.getOwnPropertyDescriptor(entry.target, entry.name)?.value === entry.descriptor.value),
+      retainedPeers: peers.filter(Boolean).length, pendingSockets: counts.socketsCreated - counts.socketsClosed,
       selectedCount: selected.length, sourceIds: sources.filter(Boolean).map(source => source.sourceId),
       draftFirstAndLastSameFile: !!sources[0] && sources[0].file === sources.filter(Boolean).at(-1)?.file,
-      mountAborted: mountSignal?.aborted ?? null, cleanupAttached: typeof cleanup === 'function',
+      mountAborted: mountSignal?.aborted ?? null, cleanupAttached: typeof mountOwner?.cleanup === 'function',
       socketClosed: socket === null || socket.readyState === WebSocket.CLOSED,
       liveDirections: directions.filter(Boolean).length,
       peersClosed: peers.every(peer => !peer || (peer.pc.connectionState === 'closed'

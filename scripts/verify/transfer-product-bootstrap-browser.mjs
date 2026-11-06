@@ -51,8 +51,8 @@ export async function buildTransferProductBootstrap(root) {
 export async function verifyTransferProductBootstrapBrowser({ base, signed, out }) {
   const root = path.join(out, 'product-bootstrap');
   const compiled = await buildTransferProductBootstrap(root);
-  const report = { step: 'S147', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [], textSamples: [],
-    boundary: 'Complete original Astro bootstrap, signed Pages/DO/room-session, native RTC and controller/dispatch/FileSave. Real bidirectional UI text shares pending file offers. Two intercepted disk FileChoosers and one synthetic DOM drop reuse the exact first File. Fixed live observations, explicit bounded nonzero ACK delay and zero write delay. Small forward file samples. Complete product lifecycle, Chrome tree/IPC and S118 calibration remain separate.' };
+  const report = { step: 'S150', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [], textSamples: [],
+    boundary: 'Complete original Astro bootstrap, signed Pages/DO/room-session, native RTC and controller/dispatch/FileSave. Realm-owned sentinels and measurement span normal room/mount generations. Original synchronous Astro cleanup, bounded retirement, complete stop/restore/reinstallation and bidirectional small native saves are observed separately from the native held-I/O owner matrices. Chrome tree/IPC and S118 calibration remain separate.' };
   let display, displayExit, isolation, context, browserRoot;
   let displayLog = '', displayErrors = '', stage = 'display', pageErrors = 0;
   const pages = [], contexts = [];
@@ -92,7 +92,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       const page = await owned.newPage(); pages.push(page);
       report.authorizations ??= [];
       report.authorizations.push({ subject: claims.sub, issuer: claims.iss, audience: claims.aud, exp: claims.exp, issuedAtMs,
-        expectedBrowserBudgetMs: 120000, defaultTokenLifetimeSeconds: 300, productLeaseSeconds: 3600 });
+        expectedBrowserBudgetMs: 180000, defaultTokenLifetimeSeconds: 300, productLeaseSeconds: 3600 });
       page.on('pageerror', error => { pageErrors++; report.firstPageError ??= { subject, name: error.name, message: error.message, stack: String(error.stack).slice(0, 4096) }; });
       await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#transfer-app[data-controller-ready=true]');
@@ -316,6 +316,162 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     report.dualCleanup = { approval, injection: 'One microtask from exact save-owned uses the original UI cancel action before open fulfillment. No native method replacement result or host fallback abort.',
       nativeDialog: JSON.parse(cancelledDialog.stdout), states: cleanupStates };
     check('actual-GTK-save-owned-cancel-settles-original-open-public-abort-and-both-private-cleanups-before-release', true);
+
+    stage = 'generations';
+    const f = await pageFor('s150-generations-a'), g = await pageFor('s150-generations-b');
+    report.generations = [];
+    async function generationText(sender, receiver, label) {
+      const before = await inspect(sender);
+      await sender.getByLabel('输入消息', { exact: true }).fill(label);
+      await sender.getByRole('button', { name: '发送', exact: true }).click();
+      const messageId = `${before.memberId}:1`;
+      await receiver.locator(`[data-message-id="${messageId}"] .transfer-message-text`).waitFor();
+      await sender.waitForFunction(id => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)
+        ?.textContent.includes('已确认接收'), messageId);
+      assert.equal(await receiver.locator(`[data-message-id="${messageId}"] .transfer-message-text`).textContent(), label);
+      const after = await inspect(sender);
+      assert.equal(after.counts.textNativeSend, before.counts.textNativeSend + 1);
+      assert.equal(after.state.textAcks.counts.accepted, before.state.textAcks.counts.accepted + 1);
+      return { messageId, sender: after.memberId, receiver: (await inspect(receiver)).memberId };
+    }
+    async function generationSave(sender, receiver, label) {
+      await sender.bringToFront();
+      const chooser = sender.waitForEvent('filechooser');
+      await sender.getByRole('button', { name: '添加附件', exact: true }).click();
+      await (await chooser).setFiles(sourcePaths[1]);
+      await sender.getByRole('button', { name: '发送', exact: true }).click();
+      const row = receiver.locator('[data-direction=receive][data-file-phase=offered]');
+      await row.waitFor();
+      const transferId = await row.getAttribute('data-transfer-id');
+      const offered = await Promise.all([sender, receiver].map(inspect));
+      const owners = offered.map(item => item.state.directions.owners.find(owner => owner.identity.transferId === transferId));
+      assert.ok(owners.every(Boolean));
+      assert.equal(owners[0].identity.memberId, offered[0].memberId);
+      assert.equal(owners[0].identity.peerId, offered[1].memberId);
+      assert.equal(owners[1].identity.memberId, offered[1].memberId);
+      assert.equal(owners[1].identity.peerId, offered[0].memberId);
+      const target = path.join(isolation.root, `s150-${label}.bin`);
+      await receiver.bringToFront();
+      await row.locator('[data-action=accept-file]').click();
+      const dialog = await promisify(execFile)('python3', ['scripts/verify/x11-file-dialog.py', '--run-pid', String(process.pid),
+        '--display', isolation.display, '--action', 'save', '--path', target], { timeout: 30000 });
+      await receiver.waitForSelector(`[data-transfer-id="${transferId}"][data-file-phase=saved]`);
+      await sender.waitForSelector(`[data-message-id="file-source:${owners[0].identity.sourceId}"][data-file-phase=saved]`);
+      await Promise.all([sender, receiver].map(page => page.waitForFunction(() => window.__transferProductBootstrap.snapshot().state.retainedDirections === 0)));
+      const disk = await diskHash(target);
+      assert.deepEqual(disk, before[1]);
+      const states = await Promise.all([sender, receiver].map(inspect));
+      assert.ok(states.every(item => item.exact && item.state.valid && item.counts.nativeAbort === 0));
+      return { transferId, identities: owners.map(owner => owner.identity), disk, target, nativeDialog: JSON.parse(dialog.stdout), states };
+    }
+    async function navigate(page, destination) {
+      const before = await page.evaluate(destination => {
+        window.__s150Navigation ??= { events: 0, trustedClicks: 0, beforeUnload: 0 };
+        const log = window.__s150Navigation;
+        if (!log.installed) {
+          log.installed = true;
+          document.addEventListener('astro:page-load', () => { log.events++; });
+          document.addEventListener('click', event => {
+            if (event.target.closest?.('[data-s150-navigation]') && event.isTrusted) log.trustedClicks++;
+          }, true);
+          window.addEventListener('beforeunload', () => { log.beforeUnload++; });
+        }
+        const link = document.createElement('a'); link.href = destination; link.dataset.s150Navigation = '';
+        link.textContent = 'S150 navigation'; link.style.cssText = 'position:fixed;left:8px;top:8px;z-index:2147483647;background:white;color:black;padding:8px';
+        document.body.append(link);
+        return { ...log };
+      }, destination);
+      await page.bringToFront();
+      await page.locator('[data-s150-navigation]').click();
+      await page.waitForURL(`**${destination}`);
+      await page.waitForFunction(({ destination, events }) => location.pathname === destination
+        && window.__s150Navigation.events > events
+        && (destination === '/about/' ? !document.getElementById('transfer-app')
+          : document.querySelector('#transfer-app[data-controller-ready=true]')), { destination, events: before.events });
+      const after = await page.evaluate(() => ({ ...window.__s150Navigation }));
+      assert.equal(after.trustedClicks, before.trustedClicks + 1);
+      assert.equal(after.beforeUnload, 0);
+      return after;
+    }
+    for (let round = 1; round <= 7; round++) {
+      stage = `generation-room-${round}`;
+      const creator = round % 2 ? f : g, joiner = round % 2 ? g : f;
+      await creator.getByRole('button', { name: '创建房间', exact: true }).click();
+      await creator.waitForSelector('#transfer-app[data-screen=chat]');
+      const code = await creator.locator('[data-action=copy-code]').textContent();
+      assert.ok(!report.generations.some(item => item.roomCode === code));
+      await joiner.getByLabel('房间码', { exact: true }).fill(code);
+      await joiner.getByRole('button', { name: '加入', exact: true }).click();
+      await Promise.all([f, g].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+      const joined = await Promise.all([f, g].map(inspect));
+      assert.ok(joined.every(item => item.exact && item.state.valid && item.counts.installations === 1
+        && item.guardInstalled && item.sentinelOwned && item.installationIntact && item.retainedPeers === 1));
+      if (report.generations.length) assert.ok(joined.every((item, index) => item.memberId !== report.generations.at(-1).joined[index].memberId));
+      const texts = [await generationText(f, g, `S150 room ${round} forward`), await generationText(g, f, `S150 room ${round} reverse`)];
+      const saves = [];
+      if (round === 1 || round === 7) saves.push(await generationSave(f, g, `room-${round}-forward`));
+      if (round === 7) saves.push(await generationSave(g, f, 'room-7-reverse'));
+      for (const page of [f, g]) await page.getByRole('button', { name: '退出房间', exact: true }).click();
+      await Promise.all([f, g].map(page => page.waitForFunction(() => {
+        const item = window.__transferProductBootstrap.snapshot();
+        return item.pendingSockets === 0 && item.retainedPeers === 0 && item.state.authority.retained.rooms === 0
+          && item.state.retainedDirections === 0 && item.state.textAcks.current.length === 0;
+      })));
+      const exited = await Promise.all([f, g].map(inspect));
+      assert.ok(exited.every(item => item.exact && item.state.valid && !item.state.stopping
+        && item.state.authority.retained.sources === 0 && item.counts.retiredPeers === round));
+      const entry = { round, roomCode: code, joined, texts, saves, exited };
+      if (round === 3 || round === 5) {
+        await f.evaluate(() => { window.__s150Previous = { api: window.__transferProductBootstrap, root: document.getElementById('transfer-app') }; });
+        await navigate(f, '/about/');
+        const away = await inspect(f);
+        assert.equal(away.mountAborted, true); assert.equal(away.state.authority.retained.mounts, 0);
+        assert.equal(away.state.valid, true); assert.equal(away.state.stopping, false);
+        await navigate(f, '/transfer/');
+        const returned = await inspect(f);
+        const identity = await f.evaluate(() => ({ sameApi: window.__s150Previous.api === window.__transferProductBootstrap,
+          oldRootDetached: !window.__s150Previous.root.isConnected, newRoot: window.__s150Previous.root !== document.getElementById('transfer-app') }));
+        assert.deepEqual(identity, { sameApi: true, oldRootDetached: true, newRoot: true });
+        assert.equal(returned.counts.mounts, round === 3 ? 2 : 3);
+        assert.equal(returned.counts.installations, 1); assert.equal(returned.state.authority.retained.mounts, 1);
+        assert.ok(returned.lifecycle.lastMount > returned.lifecycle.lastAbort);
+        assert.ok(returned.exact && returned.state.valid && returned.guardInstalled && returned.sentinelOwned && returned.installationIntact);
+        entry.remount = { away, returned, identity };
+      }
+      report.generations.push(entry);
+      check(`original-Astro-generation-room-${round}-bidirectional-text-and-bounded-retirement`, true);
+    }
+    stage = 'generation-reinstallation';
+    await f.evaluate(() => window.__transferProductBootstrap.stop());
+    await f.waitForFunction(() => window.__transferProductBootstrap.snapshot().state.complete);
+    const drained = await inspect(f);
+    assert.equal(drained.lifecycle.teardownMount, 3); assert.equal(drained.guardInstalled, false);
+    assert.ok(drained.lifecycle.lastAbort > drained.lifecycle.lastTeardown);
+    await f.evaluate(() => { window.__transferProductBootstrap.restore(); window.__transferProductBootstrap.restore(); });
+    const restored = await inspect(f);
+    assert.equal(restored.sentinelRestored, true); assert.equal(restored.counts.sentinelRestores, 1);
+    assert.ok(restored.lifecycle.lastSentinelRestore > restored.lifecycle.lastLowerRestore);
+    await navigate(f, '/about/'); await navigate(f, '/transfer/');
+    const reinstalled = await inspect(f);
+    assert.equal(reinstalled.counts.installations, 2); assert.equal(reinstalled.counts.mounts, 4);
+    assert.ok(reinstalled.lifecycle.lastInstallation > restored.lifecycle.lastSentinelRestore);
+    assert.ok(reinstalled.exact && reinstalled.state.valid && reinstalled.guardInstalled && reinstalled.sentinelOwned && reinstalled.installationIntact);
+    await g.getByRole('button', { name: '创建房间', exact: true }).click();
+    await g.waitForSelector('#transfer-app[data-screen=chat]');
+    await f.getByLabel('房间码', { exact: true }).fill(await g.locator('[data-action=copy-code]').textContent());
+    await f.getByRole('button', { name: '加入', exact: true }).click();
+    await Promise.all([f, g].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+    const reinstalledTexts = [await generationText(f, g, 'S150 reinstalled forward'), await generationText(g, f, 'S150 reinstalled reverse')];
+    const reinstalledSave = await generationSave(g, f, 'reinstalled-reverse');
+    report.reinstallation = { drained, restored, reinstalled, texts: reinstalledTexts, save: reinstalledSave };
+    await Promise.all([f, g].map(page => page.evaluate(() => window.__transferProductBootstrap.stop())));
+    await Promise.all([f, g].map(page => page.waitForFunction(() => {
+      const item = window.__transferProductBootstrap.snapshot();
+      return item.state.complete && item.pendingSockets === 0 && item.retainedPeers === 0;
+    })));
+    report.generationFinal = await Promise.all([f, g].map(inspect));
+    assert.ok(report.generationFinal.every(item => item.exact && item.counts.failures === 0 && item.counts.unhandled === 0));
+    check('full-drain-lower-and-sentinel-restore-precedes-new-installation-and-healthy-native-save', true);
 
     for (const page of pages) await page.evaluate(() => window.__transferProductBootstrap.restore());
     report.restored = await Promise.all(pages.map(inspect));
