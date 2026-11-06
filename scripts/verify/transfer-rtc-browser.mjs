@@ -7,6 +7,23 @@ import { rtcObserverScript } from './transfer-rtc-observer.mjs';
 import { verifyFileChannelObservation } from './transfer-rtc-file-observation.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
+function observeRoomMetadata() {
+  const WS = window.WebSocket;
+  window.WebSocket = class extends WS {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener('message', ({ data }) => {
+        const frame = JSON.parse(data);
+        if (['join-accepted', 'resume-accepted'].includes(frame.type)) window.__rtc.room = {
+          memberId: frame.memberId, acceptance: frame.type,
+          rtcGeneration: frame.members.find(member => member.memberId === frame.memberId).rtcGeneration,
+        };
+        if (frame.members) window.__rtc.members = frame.members;
+      });
+    }
+  };
+}
+
 // All happy-path traffic uses the actual product and native browser RTC. The
 // observer records sizes/states only. Deliberate faults below are labelled.
 export async function verifyRtcBrowser({ base, signed, out }) {
@@ -21,7 +38,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + lifetimeSeconds }) } });
     contexts.push(context); context.setDefaultTimeout(20000);
-    await context.addInitScript({ content: rtcObserverScript });
+    await context.addInitScript({ content: `${rtcObserverScript}\n(${observeRoomMetadata})();` });
     const page = await context.newPage(); pages.push(page);
     page.on('pageerror', (error) => errors.push(error.name));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
@@ -260,19 +277,35 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       await connected(d); assert.deepEqual(await messages(d), []);
     });
     await check('refresh drops messages and old native peer; new session receives no replay', async () => {
-      await d.reload({ waitUntil: 'domcontentloaded' }); await count(a, 1);
+      const before = await d.evaluate(() => window.__rtc.room);
+      await a.evaluate(() => { window.__beforeReload = { pc: window.__rtc.pcs.at(-1), channels: window.__rtc.channels.filter(channel => channel.readyState === 'open') }; });
+      await d.reload({ waitUntil: 'domcontentloaded' }); await count(a, 2);
+      await Promise.all([connected(a), connected(d)]);
+      const after = await d.evaluate(() => window.__rtc.room);
+      assert.equal(after.memberId, before.memberId); assert.equal(after.acceptance, 'resume-accepted');
+      assert.notEqual(after.rtcGeneration, before.rtcGeneration);
+      await a.waitForFunction(() => window.__beforeReload.pc.connectionState === 'closed'
+        && window.__beforeReload.channels.every(channel => channel.readyState === 'closed')
+        && window.__rtc.pcs.at(-1) !== window.__beforeReload.pc);
       assert.equal(await d.locator('.transfer-message-text').count(), 0);
-      await d.getByLabel('房间码', { exact: true }).fill(code); await d.getByRole('button', { name: '加入', exact: true }).click();
-      await connected(d); assert.deepEqual(await messages(d), []);
+      await send(d, 'actual refreshed realm original'); await messageCount(d, 1);
+      await a.waitForFunction(() => [...document.querySelectorAll('.transfer-message-text')].at(-1)?.textContent === 'actual refreshed realm original');
+      report.reload = { before, after, oldNativeObjectsRetired: true, newOriginalReceived: true };
     });
     await check('synthetic pagehide disposes RTC; late original events cannot append or send', async () => {
       await d.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
-      await count(a, 1); await closed(d);
+      const memberId = await d.evaluate(() => window.__rtc.room.memberId);
+      await count(a, 2); await closed(d);
+      await a.waitForFunction(id => window.__rtc.members.some(member => member.memberId === id && member.isOnline === false), memberId);
       const before = signals.length;
       await d.evaluate(() => { for (const pc of window.__rtc.pcs) pc.dispatchEvent(new RTCPeerConnectionIceEvent('icecandidate', { candidate: null }));
         for (const channel of window.__rtc.channels) channel.dispatchEvent(new MessageEvent('message', { data: '{"type":"text","sequence":9999,"text":"late"}' })); });
       assert.equal(signals.length, before);
       assert.equal(await d.locator('.transfer-message-text').count(), 0);
+      await d.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await Promise.all([connected(a), connected(d)]);
+      assert.equal(await d.evaluate(() => window.__rtc.room.memberId), memberId);
+      await exit(d); await count(a, 1); await closed(d);
     });
     const held = await pageFor('rtc-held-description'); await join(held, code);
     await Promise.all([connected(a), connected(held)]);
@@ -301,7 +334,15 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       await Promise.all([connected(a), connected(expiring)]);
       await expiring.waitForSelector('#transfer-app[data-screen="error"]', { timeout: 35000 });
       assert.equal(await expiring.locator('[data-connection-label]').textContent(), '授权已过期');
-      await count(a, 1); await Promise.all([closed(a), closed(expiring)]);
+      const expiredId = await expiring.evaluate(() => window.__rtc.room.memberId);
+      await a.waitForFunction(id => !window.__rtc.members.some(member => member.memberId === id && member.isOnline !== false), expiredId);
+      await Promise.all([closed(a), closed(expiring)]);
+      const denied = await fetch(`${base}/api/transfer/rooms/${code}/ws`, { headers: {
+        'Cf-Access-Jwt-Assertion': await signed({ sub: 'rtc-real-expiring', exp: Math.floor(Date.now() / 1000) - 1 }),
+      } });
+      assert.equal(denied.status, 401); await denied.body?.cancel();
+      report.expiredAuthorization = { memberId: expiredId, deniedStatus: denied.status,
+        reservation: await a.evaluate(id => window.__rtc.members.find(member => member.memberId === id)?.isOnline === false, expiredId) };
       const before = await expiring.evaluate(() => window.__rtc.wsSends);
       await expiring.evaluate(() => { for (const pc of window.__rtc.pcs) pc.dispatchEvent(new RTCPeerConnectionIceEvent('icecandidate', { candidate: null })); });
       assert.equal(await expiring.evaluate(() => window.__rtc.wsSends), before);

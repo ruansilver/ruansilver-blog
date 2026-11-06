@@ -6,6 +6,24 @@ import { chromium } from 'playwright';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 
+function observeUiGenerations() {
+  window.__uiGenerations = {};
+  const WS = window.WebSocket;
+  window.WebSocket = class extends WS {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener('message', ({ data }) => {
+        const frame = JSON.parse(data);
+        for (const member of frame.members ?? []) {
+          const previous = window.__uiGenerations[member.memberId];
+          if (previous && previous !== member.rtcGeneration) window.__mesh.errors.push({ type: 'unexpected-ui-rtc-generation' });
+          window.__uiGenerations[member.memberId] = member.rtcGeneration;
+        }
+      });
+    }
+  };
+}
+
 // Actual service/native RTC and product UI. Only one ACK's native send is
 // temporarily held in memory; simulated visualViewport is explicitly separate.
 export async function verifyRtcUiBrowser({ base, signed, out }) {
@@ -22,7 +40,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: keyboard ? 390 : 1440, height: keyboard ? 844 : 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context); context.setDefaultTimeout(20000);
-    await context.addInitScript({ content: meshObserverScript });
+    await context.addInitScript({ content: `${meshObserverScript}\n(${observeUiGenerations})();` });
     if (keyboard) await context.addInitScript(() => {
       const viewport = new EventTarget(); Object.assign(viewport, { height: 844, offsetTop: 0, scale: 1 });
       Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport }); window.__testViewport = viewport;
@@ -295,7 +313,8 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
       for (const row of newcomerRows) assert.equal(row.text, expected.get(newcomer).get(row.id));
       for (const { page } of pages) {
         const id = await selfId(page);
-        const received = await page.evaluate(() => window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'received').map((f) => `${f.remoteMemberId}:${f.sequence}`));
+        const received = await page.evaluate(() => window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'received')
+          .map(f => `${f.remoteMemberId}:${window.__uiGenerations[f.remoteMemberId]}:${f.sequence}`));
         assert.deepEqual(received.sort(), [...expected.get(page).keys()].filter((messageId) => !messageId.startsWith(`${id}:`)).sort());
       }
       report.exactReceivedSets = true;
@@ -312,7 +331,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     });
     assert.deepEqual(errors, []); report.passed = true; return report;
   } catch (error) {
-    report.passed = false; report.failure = { stage, name: error.name };
+    report.passed = false; report.failure = { stage, name: error.name, location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() };
     throw new Error(`RTC UI failed at ${stage} (${error.name}); metadata report retained`);
   } finally {
     report.errors = errors;

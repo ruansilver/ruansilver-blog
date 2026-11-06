@@ -328,7 +328,8 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         scenario.capacity.nativeSendCountAtBusy = before; assert.equal(before, 160);
       });
       await check('one valid ACK frees one slot; busy does not consume sequence and stale ACKs do not cross it', async () => {
-        await ack(victim, sourceId, 1); await delivery(source, `${sourceId}:1`, { '已确认接收': 5 });
+        await ack(victim, sourceId, 1);
+        await delivery(source, await source.evaluate(() => window.__mesh.burst[0].messageId), { '已确认接收': 5 });
         const next = await send(source, group.slice(1), 'freed slot original', { '已确认接收': 4, '等待确认': 1 });
         assert.equal(sequence(next), 33);
         scenario.capacity.releasedAtMs = Date.now(); assert.ok(scenario.capacity.releasedAtMs - scenario.capacity.firstSubmitAtMs < 10000);

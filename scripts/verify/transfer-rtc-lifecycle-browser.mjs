@@ -135,9 +135,9 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         .map((pair) => ({ pair, pc: pair.pc, channel: pair.textChannel }));
     })));
   }
-  async function released(group, departedId) {
+  async function released(group, departedId, retainedId = null) {
     await Promise.all(group.map(async (page) => {
-      await count(page, group.length);
+      await count(page, group.length + Number(!!retainedId));
       await page.waitForFunction((id) => {
         const s = window.__mesh;
         return !s.members.some(({ memberId }) => memberId === id) && s.pairs.filter(({ remoteMemberId }) => remoteMemberId === id)
@@ -149,7 +149,17 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
     }));
     scenario.releases.push({ departedId, survivors: await Promise.all(group.map(selfId)), atMs: Date.now(), healthyObjectsKept: true });
   }
-  async function broadcast(source, group, text) {
+  async function unavailableMember(group, memberId, allowRemoval = false) {
+    await Promise.all(group.map(page => page.waitForFunction(({ memberId, allowRemoval, count }) => {
+      const s = window.__mesh, member = s.members.find(member => member.memberId === memberId);
+      return (member ? member.isOnline === false && s.members.length === count + 1 : allowRemoval && s.members.length === count)
+        && s.pairs.filter(pair => pair.remoteMemberId === memberId).every(({ pc, channels }) => pc.connectionState === 'closed'
+          && channels.every(channel => channel.readyState === 'closed'))
+        && window.__life.healthy.filter(({ pair }) => pair.remoteMemberId !== memberId)
+          .every(({ pc, channel }) => pc.connectionState === 'connected' && channel.readyState === 'open');
+    }, { memberId, allowRemoval, count: group.length })));
+  }
+  async function broadcast(source, group, text, offlineId = null) {
     await source.getByLabel('输入消息').fill(text); await source.getByLabel('输入消息').press('Enter');
     const id = await source.locator('[data-message-id].is-own').last().getAttribute('data-message-id');
     const sourceId = await selfId(source); assert.ok(id.startsWith(`${sourceId}:`));
@@ -157,11 +167,16 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       const row = page.locator(`[data-message-id="${id}"]`); await row.waitFor();
       assert.equal(await row.locator('.transfer-message-text').textContent(), text); assert.equal(await row.count(), 1);
     }));
-    await source.waitForFunction(({ id, n }) => {
+    await source.waitForFunction(({ id, n, offline }) => {
       const parts = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.split('；');
-      return parts?.length === n && parts.every((part) => part.endsWith('：已确认接收'));
-    }, { id, n: group.length - 1 });
+      return parts?.length === n + Number(offline) && parts.filter(part => part.endsWith('：已确认接收')).length === n
+        && parts.filter(part => part.endsWith('：未发送')).length === Number(offline);
+    }, { id, n: group.length - 1, offline: !!offlineId });
     const sequence = Number(id.split(':').at(-1));
+    if (offlineId) assert.equal(await source.evaluate(({ offlineId, sequence }) => window.__mesh.frames.filter(frame =>
+      frame.remoteMemberId === offlineId && frame.channelKind === 'text' && frame.type === 'text'
+      && frame.sequence === sequence && frame.direction === 'sent').length,
+    { offlineId, sequence }), 0);
     for (const target of group.filter((page) => page !== source)) {
       const targetId = await selfId(target);
       for (const [page, remoteMemberId, type, direction] of [[source, targetId, 'text', 'sent'], [target, sourceId, 'text', 'received'],
@@ -214,17 +229,27 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       }) }; } catch (error) { return { alias, expiresAtMs, unloads, collectionFailure: { name: error.name } }; }
     }));
   }
-  async function finish(group, code) {
-    await check(`${scenario.kind}: every native resource closes before Context teardown and last exit invalidates code`, async () => {
+  async function finish(group, code, reservationExpiresAtMs = null) {
+    await check(`${scenario.kind}: every native resource closes before Context teardown and final room authority is accurate`, async () => {
       while (group.length > 1) {
         const page = group.pop(); await remember(group); const id = await selfId(page);
-        await exit(page); await closed(page); await released(group, id);
+        await exit(page); await closed(page); await released(group, id, reservationExpiresAtMs ? scenario.expiry.memberId : null);
       }
-      await count(group[0], 1); await closed(group[0]); await exit(group[0]);
+      await count(group[0], 1 + Number(!!reservationExpiresAtMs)); await closed(group[0]); await exit(group[0]);
       for (const { page } of scenario.pages) await closed(page);
       // Local PC/DC closure precedes the service receiving the final leave.
       // Wait for its authority; only the existing-room 426 may precede 410.
       const headers = { 'Cf-Access-Jwt-Assertion': await signed({ sub: `life-${scenario.kind}-old-code` }) };
+      if (reservationExpiresAtMs) {
+        const response = await fetch(`${base}/api/transfer/rooms/${code}/ws`, { headers });
+        assert.ok([426, 410].includes(response.status));
+        if (response.status === 426) assert.ok(Date.now() < reservationExpiresAtMs);
+        if (response.status === 410) assert.equal((await response.json()).error, 'room-expired');
+        else await response.body?.cancel();
+        scenario.finalReservation = { status: response.status, expiresAtMs: reservationExpiresAtMs,
+          cleanupEvidence: 'S007 API21 and peer-lifecycle actual 120-second reservation reclamations' };
+        return;
+      }
       const deadlineAtMs = Date.now() + 25000;
       scenario.oldCodeStatusObservations = [];
       for (;;) {
@@ -288,21 +313,28 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
     }
     {
       const { group, code } = await fresh('authorization-expiry', true), expiring = group.pop();
+      let reservationExpiresAtMs = null;
       await check('actual six-member JWT expiry releases five pairs and authority; survivors retain native objects and broadcast', async () => {
         await remember(group); const id = await selfId(expiring);
         await broadcast(group[0], [...group, expiring], 'before real permission expiry');
         await expiring.waitForSelector('#transfer-app[data-screen="error"]', { timeout: 65000 });
         assert.equal(await expiring.locator('[data-connection-label]').textContent(), '授权已过期');
-        await closed(expiring); await released(group, id);
-        const expiry = await expiring.evaluate(() => window.__life.wsClosed.find(({ authorizationExpired }) => authorizationExpired));
+        await closed(expiring); await unavailableMember(group, id, true);
         const expiresAtMs = scenario.pages.find(({ page }) => page === expiring).expiresAtMs;
-        assert.equal(expiry.code, 1008); assert.ok(expiry.atMs >= expiresAtMs);
+        const expiry = await expiring.evaluate(expiresAtMs => window.__life.wsClosed.find(item => item.atMs >= expiresAtMs), expiresAtMs);
+        assert.ok([1000, 1008].includes(expiry.code)); assert.ok(expiry.atMs >= expiresAtMs);
+        const denied = await fetch(`${base}/api/transfer/rooms/${code}/ws`, { headers: {
+          'Cf-Access-Jwt-Assertion': await signed({ sub: 'life-authorization-expiry-expiring', exp: Math.floor(Date.now() / 1000) - 1 }),
+        } });
+        assert.equal(denied.status, 401); await denied.body?.cancel();
+        const retained = await group[0].evaluate(id => window.__mesh.members.some(member => member.memberId === id), id);
+        if (retained) reservationExpiresAtMs = expiresAtMs + 120000;
         const before = await quietSnapshot(expiring); await lateEvents(expiring);
-        await broadcast(group[1], group, 'healthy after actual authorization expiry');
-        assert.deepEqual(await quietSnapshot(expiring), before); await mesh(group);
-        scenario.expiry = { memberId: id, expiresAtMs, closedAtMs: expiry.atMs, closeCode: expiry.code };
+        await broadcast(group[1], group, 'healthy after actual authorization expiry', retained ? id : null);
+        assert.deepEqual(await quietSnapshot(expiring), before);
+        scenario.expiry = { memberId: id, expiresAtMs, closedAtMs: expiry.atMs, closeCode: expiry.code, retained, deniedStatus: denied.status };
       });
-      await finish(group, code);
+      await finish(group, code, reservationExpiresAtMs);
     }
     {
       const { group, code } = await fresh('navigation-refresh-events');
@@ -323,9 +355,10 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         assert.equal(await visitor.evaluate(() => window.__life.wsSent.filter(({ type }) => type === 'join').length), joinsBefore + 1);
         scenario.softNavigation = { oldId, newId: await selfId(visitor), sameDocument: true, explicitJoinFrames: 1 };
       });
-      await check('six-member actual reload records pagehide disposal before realm loss and rejoins with fresh identity and no history', async () => {
+      await check('six-member actual reload retires old native objects and resumes the same identity with a new RTC generation and no history', async () => {
         await broadcast(group[0], group, 'history before actual reload');
         await remember(survivors); const oldId = await selfId(visitor);
+        const oldGeneration = await visitor.evaluate(() => window.__mesh.members.find(member => member.memberId === window.__mesh.selfId).rtcGeneration);
         await collect(); scenario.beforeReloadObservations = scenario.observations;
         for (const observation of scenario.beforeReloadObservations) {
           assert.equal(observation.collectionFailure, undefined); assert.deepEqual(observation.errors, []);
@@ -338,7 +371,13 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
             selfId: s.selfId, errors: s.errors, pairs: s.pairs.map(({ remoteMemberId, pc, channels }) => ({ remoteMemberId,
               connection: pc.connectionState, channels: channels.map((dc) => dc.readyState) })) }));
         }, { once: true }));
-        await visitor.reload({ waitUntil: 'domcontentloaded' }); await ready(visitor); await released(survivors, oldId);
+        await visitor.reload({ waitUntil: 'domcontentloaded' }); await ready(visitor); await mesh(group);
+        assert.equal(await selfId(visitor), oldId);
+        const newGeneration = await visitor.evaluate(() => window.__mesh.members.find(member => member.memberId === window.__mesh.selfId).rtcGeneration);
+        assert.notEqual(newGeneration, oldGeneration);
+        for (const page of survivors) assert.equal(await page.evaluate(id => window.__life.healthy.every(({ pair, pc, channel }) =>
+          pair.remoteMemberId === id ? pc.connectionState === 'closed' && pair.channels.every(channel => channel.readyState === 'closed')
+            : pc.connectionState === 'connected' && channel.readyState === 'open'), oldId), true);
         const entry = scenario.pages.find(({ page }) => page === visitor);
         const unloadMetadata = await visitor.evaluate(() => { const data = sessionStorage.getItem('s036-unload');
           sessionStorage.removeItem('s036-unload'); return data ? JSON.parse(data) : null; });
@@ -350,12 +389,11 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         assert.ok(oldPairs.length >= 5); assert.ok(oldPairs.every(({ connection, channels }) => connection === 'closed'
           && channels.every((ready) => ready === 'closed' || ready === 'closing')));
         assert.equal(await visitor.locator('[data-message-id]').count(), 0);
-        await join(visitor, code); await mesh(group); assert.notEqual(await selfId(visitor), oldId);
-        assert.equal(await visitor.locator('[data-message-id]').count(), 0);
-        scenario.reload = { oldId, newId: await selfId(visitor), unload,
-          boundary: 'Old-realm PC closed and DC close initiated at real pagehide; survivor DCs closed before new join.' };
+        await broadcast(visitor, group, 'new original after actual same-identity reload');
+        scenario.reload = { oldId, newId: await selfId(visitor), oldGeneration, newGeneration, unload,
+          boundary: 'Real pagehide retires the old realm. Automatic resume retains memberId and replaces that RTC generation.' };
       });
-      await check('six-member synthetic pagehide/pageshow are idempotent; late native-object events are silent and explicit rejoin sends once', async () => {
+      await check('six-member synthetic pagehide/pageshow preserve finite membership; late events are silent and same-identity resume sends once', async () => {
         // DOMContentLoaded alone does not finish the browser lifecycle. A late
         // real pageshow must not race this explicitly synthetic hidden phase.
         await visitor.waitForFunction(() => window.__life.pageEvents.some(({ type, trusted }) => type === 'pageshow' && trusted));
@@ -365,27 +403,27 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         await remember(survivors); const oldId = await selfId(visitor);
         await visitor.evaluate(() => { for (let i = 0; i < 2; i++) window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
           window.__life.syntheticEvents.push({ kind: 'pagehide-twice', atMs: Date.now() }); });
-        await closed(visitor); await released(survivors, oldId);
+        await closed(visitor); await unavailableMember(survivors, oldId);
         const before = await quietSnapshot(visitor); await lateEvents(visitor);
-        await broadcast(group[2], survivors, 'healthy during synthetic hidden phase');
+        await broadcast(group[2], survivors, 'healthy during synthetic hidden phase', oldId);
         scenario.syntheticSilence = { before, after: await quietSnapshot(visitor) };
         assert.deepEqual(scenario.syntheticSilence.after, before);
+        const resumesBefore = await visitor.evaluate(() => window.__life.wsSent.filter(({ type }) => type === 'resume').length);
         await visitor.evaluate(() => { for (let i = 0; i < 3; i++) window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
           window.__life.syntheticEvents.push({ kind: 'pageshow-three-times', atMs: Date.now() }); });
         await ready(visitor); assert.equal(await visitor.locator('[data-message-id]').count(), 0);
-        const joinsBefore = await visitor.evaluate(() => window.__life.wsSent.filter(({ type }) => type === 'join').length);
-        await join(visitor, code); await mesh(group); assert.notEqual(await selfId(visitor), oldId);
+        await mesh(group); assert.equal(await selfId(visitor), oldId);
         assert.equal(await visitor.locator('[data-message-id]').count(), 0);
-        assert.equal(await visitor.evaluate(() => window.__life.wsSent.filter(({ type }) => type === 'join').length), joinsBefore + 1);
+        assert.equal(await visitor.evaluate(() => window.__life.wsSent.filter(({ type }) => type === 'resume').length), resumesBefore + 1);
         await broadcast(group[3], group, 'future text after synthetic lifecycle');
         assert.equal(await visitor.locator('[data-message-id]').count(), 1);
-        scenario.syntheticLifecycle = { oldId, newId: await selfId(visitor), explicitJoinFrames: 1, noRealBfcacheClaim: true };
+        scenario.syntheticLifecycle = { oldId, newId: await selfId(visitor), resumeFrames: 1, noRealBfcacheClaim: true };
       });
       await finish(group, code);
     }
     assert.deepEqual(errors, []); report.passed = true; return report;
   } catch (error) {
-    report.passed = false; report.failure = { stage, name: error.name }; throw new Error(`Lifecycle stage failed (${error.name})`);
+    report.passed = false; report.failure = { stage, name: error.name, location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() }; throw new Error(`Lifecycle stage failed (${error.name})`);
   } finally {
     if (scenario && !scenario.collected) {
       // Preserve failure observations before teardown; force disposal only for
