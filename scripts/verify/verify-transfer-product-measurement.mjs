@@ -10,8 +10,8 @@ import { createTransferProductProbePlugin } from './transfer-product-probe.mjs';
 
 const out = path.resolve('output/transfer-product-measurement', `run-${process.pid}-${randomUUID()}`);
 await mkdir(out, { recursive: true });
-const report = { step: 'S152', passed: true, checks: [], sources: [],
-  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave, file/text ACK ledgers and nonzero ACK method boundary. Deterministic PC/channel/picker/stream boundaries. Includes deterministic held read lifecycle gates. Actual browser generations and original parent totals belong to S150/S151.' };
+const report = { step: 'S155', passed: true, checks: [], sources: [],
+  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave, file/text ACK ledgers and nonzero ACK method boundary. Deterministic PC/channel/picker/stream boundaries. Includes deterministic held read and picker lifecycle gates. Actual browser generations and original parent totals belong to S150/S151.' };
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -39,8 +39,9 @@ await writeFile(path.join(out, 'instrumented.mjs'), built.outputFiles[0].text);
 report.instrumentedSha256 = createHash('sha256').update(built.outputFiles[0].text).digest('hex');
 const product = await import(pathToFileURL(path.join(out, 'instrumented.mjs')));
 class Channel extends EventTarget {
-  readyState = 'open'; bufferedAmount = 0; calls = 0;
-  send(data) { assert.equal(this.readyState, 'open'); this.calls++; this.last = data; }
+  readyState = 'open'; bufferedAmount = 0; calls = 0; controlTypes = [];
+  send(data) { assert.equal(this.readyState, 'open'); this.calls++; this.last = data;
+    if (typeof data === 'string') this.controlTypes.push(JSON.parse(data).type); }
   close() {
     if (this.readyState === 'closed') return;
     this.readyState = 'closed'; this.dispatchEvent(new Event('close'));
@@ -74,8 +75,8 @@ function fixture(options = {}) {
   let scope = { Blob, File, HTMLInputElement: class {}, Promise, Uint8Array, document, isSecureContext: true,
     FileSystemFileHandle: Handle, FileSystemWritableFileStream: Stream, performance: { now: () => ++f.timeMs },
     addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
-    showSaveFilePicker(...args) { assert.equal(this, scope); f.last.pickerArgs = args;
-      return options.picker?.() ?? Promise.resolve(new Handle()); } };
+    showSaveFilePicker(...args) { assert.equal(this, scope); f.last.pickerReceiver = this; f.last.pickerArgs = args;
+      return f.last.pickerPromise = options.picker?.() ?? Promise.resolve(new Handle()); } };
   scope = options.scopeHook?.(scope) ?? scope;
   const originals = [[scope, 'showSaveFilePicker'], [Blob.prototype, 'slice'], [Blob.prototype, 'arrayBuffer'],
     [Handle.prototype, 'createWritable'], [Handle.prototype, 'getFile'],
@@ -349,6 +350,200 @@ await check('held-read-remote-success-terminals-are-protocol-failures-before-lat
       try { await f?.dispose(); }
       finally { Object.defineProperty(Blob.prototype, 'arrayBuffer', descriptor); }
     }
+  }
+});
+
+report.pickerLifecycle = [];
+const pickerInvalidations = ['cancel', 'remote-cancel', 'remote-failed', 'signal',
+  'file-close', 'file-error', 'text-close', 'text-error', 'peer-replacement',
+  'room-stop', 'mount-abort', 'scope-stop', 'pagehide'];
+for (const action of pickerInvalidations) for (const outcome of ['resolve', 'reject']) {
+  for (const settlementOrder of ['after-invalidation', 'queued-before-invalidation']) {
+    await check(`held-picker-${action}-${outcome}-${settlementOrder}`, async () => {
+      const gate = deferred(), reason = new Error('deterministic late picker rejection');
+      let f, t, handle, retireState, signalState, pickerCalls = 0, saveCreated = 0, saveOwned = 0;
+      let activation = true, startedSettled = false, cleanupSettled = false;
+      const settle = () => outcome === 'resolve' ? gate.resolve(handle) : gate.reject(reason);
+      try {
+        f = fixture({ deferRoot: true, picker() { assert.equal(activation, true); pickerCalls++; return gate.promise; },
+          onEvent(name, context, state) {
+            if (name === 'save-created') saveCreated++;
+            if (name === 'save-owned') saveOwned++;
+            if (name !== 'transfer-retire' || context.transfer !== t) return;
+            const owner = state.api.snapshot().directions.owners.find(owner => owner.identity.transferId === t.offer.transferId);
+            retireState = { ownerLive: owner?.live, productLive: t.live, signalAborted: t.lifetime.signal.aborted };
+          } });
+        await f.members(['b', 'c']); handle = new f.scope.FileSystemFileHandle();
+        const id = f.offer(), channel = f.channels.get('b');
+        t = f.transfers.get('b:receive').transfer;
+        const healthyPeer = f.peers.get('c'), healthyChannel = f.channels.get('c'), originalText = f.textChannels.get('b');
+        const accepted = f.rtc.files.accept('b', id), open = f.last['save-open'];
+        const publicResult = accepted.then(() => ({ resolved: true }), error => ({ error }));
+        const factoryResult = open.then(() => ({ resolved: true }), error => ({ error }));
+        activation = false;
+        assert.equal(pickerCalls, 1); assert.equal(f.last.pickerReceiver, f.scope);
+        assert.deepEqual(f.last.pickerArgs, [{ suggestedName: 'fixture.bin' }]);
+        assert.equal(f.last.pickerPromise, gate.promise); assert.notEqual(open, gate.promise); assert.notEqual(accepted, open);
+        const nativeResult = gate.promise.then(value => { assert.equal(value, handle); return 'resolved'; },
+          error => { assert.equal(error, reason); return 'rejected'; });
+        assert.equal(t.state, 'opening'); assert.equal(t.sink, null); assert.ok(t.started);
+        t.started.then(() => { startedSettled = true; }, () => { startedSettled = true; });
+        t.lifetime.signal.addEventListener('abort', () => {
+          const owner = f.api.snapshot().directions.owners.find(owner => owner.identity.transferId === id);
+          signalState = { ownerLive: owner?.live };
+        }, { once: true });
+        const before = f.api.snapshot();
+        assert.deepEqual(before.directions.owners[0].pending, ['open']);
+        assert.equal(before.save.owners[0].pendingPublic, 1); assert.equal(before.save.owners[0].pendingNative, 1);
+        assert.equal(before.save.public.operations.open.settled, 0);
+        assert.equal(before.save.public.native.operations.picker.native.settled, 0);
+        if (settlementOrder === 'queued-before-invalidation') settle();
+        if (action === 'cancel') void f.rtc.files.cancel('b', id);
+        else if (action === 'remote-cancel' || action === 'remote-failed') channel.receive({ type: 'file-cancel',
+          transferId: id, reason: action === 'remote-cancel' ? 'cancelled' : 'failed' });
+        else if (action === 'signal') t.lifetime.abort();
+        else if (action === 'file-close') channel.close();
+        else if (action === 'file-error') channel.dispatchEvent(new Event('error'));
+        else if (action === 'text-close') originalText.close();
+        else if (action === 'text-error') originalText.dispatchEvent(new Event('error'));
+        else if (action === 'peer-replacement') {
+          f.rtc.members([{ memberId: 'a' }, { memberId: 'c' }]);
+          f.rtc.members([{ memberId: 'a' }, { memberId: 'b' }, { memberId: 'c' }]);
+        } else if (action === 'room-stop') void f.teardown();
+        else if (action === 'mount-abort') { f.lifetime.abort(); void f.dispatch.dispose(); void f.rtc.dispose(); }
+        else if (action === 'scope-stop') f.api.stop();
+        else f.events.dispatchEvent(new Event('pagehide'));
+        const synchronous = f.api.snapshot();
+        assert.equal(synchronous.directions.owners[0].live, false);
+        assert.equal(synchronous.retainedDirections, 1); assert.equal(synchronous.counts.released, 0);
+        assert.equal(synchronous.save.owners[0].pendingPublic, 1); assert.equal(synchronous.save.owners[0].pendingNative, 1);
+        assert.equal(startedSettled, false); assert.equal(t.sink, null);
+        const deferredRoot = action === 'scope-stop' || action === 'pagehide';
+        const rootInvalidation = ['room-stop', 'mount-abort', 'scope-stop', 'pagehide'].includes(action);
+        if (deferredRoot) {
+          assert.equal(f.rootCalls, 0); assert.equal(t.live, true); assert.equal(t.lifetime.signal.aborted, false);
+          assert.equal(synchronous.teardown.pending, true);
+        }
+        if (action === 'signal') { assert.equal(t.live, true); assert.equal(t.cleanup, null); }
+        if (!rootInvalidation) {
+          assert.equal(synchronous.valid, true); assert.equal(synchronous.teardown.called, false);
+          assert.equal(f.peers.get('c'), healthyPeer); assert.equal(f.channels.get('c'), healthyChannel);
+          if (action.startsWith('file-')) assert.equal(f.textChannels.get('b'), originalText);
+          f.submit('healthy peer while picker still owned'); f.textAck(1, 'c');
+          if (!['text-close', 'text-error', 'peer-replacement'].includes(action)) f.textAck(1, 'b');
+          assert.ok(f.api.snapshot().textAcks.counts.accepted >= 1);
+          const file = new File(['x'], 'picker-health.bin'), selected = f.send(file, ['c']);
+          const next = f.transfers.get('c:send').transfer;
+          assert.equal(next.source, file); assert.equal(next.live, true); assert.ok(selected.sourceId);
+        }
+        // A frame delivered before owned teardown would itself retire the live
+        // incoming transfer. Preserve the original picker/teardown reaction order.
+        if (!deferredRoot) channel.receive({ type: 'file-ack', transferId: id, writtenBytes: 1 });
+        let oldAck = f.api.snapshot();
+        const callbackAttached = !['text-close', 'text-error', 'peer-replacement', 'room-stop', 'mount-abort'].includes(action) && !deferredRoot;
+        assert.equal(oldAck.counts.ackObserved, callbackAttached ? 1 : 0);
+        assert.equal(oldAck.counts.staleAcks, oldAck.counts.ackObserved); assert.equal(oldAck.counts.ackAccepted, 0);
+        assert.equal(oldAck.counts.unmatchedAcks, 0); assert.equal(oldAck.valid, true);
+        if (!rootInvalidation) assert.equal(f.transfers.get('c:send').transfer.live, true);
+        if (settlementOrder === 'after-invalidation') {
+          await flush();
+          const pending = f.api.snapshot();
+          assert.equal(startedSettled, false); assert.equal(pending.save.owners[0].pendingPublic, 1);
+          assert.equal(pending.save.owners[0].pendingNative, 1); assert.equal(pending.counts.released, 0);
+          if (action === 'signal') assert.equal(t.cleanup, null);
+          else {
+            assert.ok(t.cleanup);
+            t.cleanup.then(() => { cleanupSettled = true; }, () => { cleanupSettled = true; });
+            await flush(); assert.equal(cleanupSettled, false);
+          }
+          settle();
+        }
+        assert.equal(await nativeResult, outcome === 'resolve' ? 'resolved' : 'rejected');
+        const factoryOutcome = await factoryResult, publicOutcome = await publicResult;
+        assert.equal(publicOutcome.error, factoryOutcome.error);
+        if (outcome === 'resolve') assert.equal(factoryOutcome.error?.name, 'AbortError');
+        else assert.equal(factoryOutcome.error, reason);
+        await flush();
+        assert.equal(startedSettled, true); assert.ok(t.cleanup); await t.cleanup; await flush();
+        if (deferredRoot) {
+          channel.receive({ type: 'file-ack', transferId: id, writtenBytes: 1 }); oldAck = f.api.snapshot();
+          assert.equal(oldAck.counts.ackObserved, 0); assert.equal(oldAck.counts.staleAcks, 0);
+        }
+        assert.deepEqual(retireState, { ownerLive: false, productLive: true, signalAborted: action === 'signal' });
+        assert.deepEqual(signalState, { ownerLive: false });
+        assert.equal(t.started, null); assert.equal(t.sink, null); assert.equal(t.source, null);
+        assert.equal(saveCreated, 0); assert.equal(saveOwned, 0); assert.equal(f.last.saveCleanup, undefined);
+        const state = await f.stop(), native = state.save.public.native.operations;
+        const streamReached = outcome === 'resolve' && settlementOrder === 'queued-before-invalidation' && deferredRoot;
+        assert.equal(native.picker.native[outcome === 'resolve' ? 'resolved' : 'rejected'], 1);
+        assert.equal(native.createWritable.native.started, streamReached ? 1 : 0);
+        assert.equal(native.createWritable.native.resolved, streamReached ? 1 : 0);
+        assert.equal(native.abort.native.started, streamReached ? 1 : 0); assert.equal(f.aborts, streamReached ? 1 : 0);
+        assert.equal(native.abort.native.resolved, streamReached ? 1 : 0);
+        assert.equal(state.save.public.operations.open.rejected, 1); assert.equal(state.save.public.operations.abort.invocations, 0);
+        assert.equal(state.directions.operations.open.rejected, 1); assert.equal(state.directions.operations.abort.calls, 0);
+        assert.equal(state.directions.operations.saveCleanup.calls, 0);
+        assert.equal(state.directions.operations.transferCleanup.resolved, rootInvalidation ? 1 : 2);
+        assert.equal(state.counts.bound, 0); assert.equal(state.counts.writeContinuations, 0); assert.equal(state.counts.finishContinuations, 0);
+        assert.equal(channel.controlTypes.includes('file-accept'), false);
+        assert.equal(state.counts.ackCalls, 0); assert.equal(state.counts.savedCalls, 0);
+        assert.equal(state.valid, false); assert.equal(state.complete, false); assert.equal(state.restored, true);
+        assert.equal(state.retainedDirections, 0); assert.equal(state.pendingDrainReactions, 0); assert.equal(state.directions.pending, 0);
+        assert.equal(state.directions.counters.tombstones, 1); assert.equal(state.directions.failures.rejection, 1);
+        assert.equal(state.failures.lower, 1);
+        const failures = { product: state.failures, directions: state.directions.failures,
+          save: state.save.failures, delay: state.save.delay.failures,
+          public: state.save.public.failures, native: state.save.public.native.failures };
+        for (const [layer, counts] of Object.entries(failures)) {
+          const expected = Object.fromEntries(Object.keys(counts).map(name => [name, 0]));
+          if (layer === 'product') expected.lower = 1;
+          if (layer === 'directions') expected.rejection = 1;
+          assert.deepEqual(counts, expected, layer);
+        }
+        assert.equal(state.deferredPagehideListeners, 0); assert.equal(pickerCalls, 1);
+        assert.equal(f.scope[installKey], f.api);
+        assert.throws(() => installTransferProductMeasurement(f.scope, { realmId: 'retry-picker' }), /already installed/);
+        report.pickerLifecycle.push({ action, outcome, settlementOrder, originalPickerPromise: true,
+          activation: 'same accept stack', nativeOutcome: outcome === 'resolve' ? 'resolved' : 'rejected',
+          factoryOutcome: outcome === 'resolve' ? 'AbortError' : 'original rejection', publicMatchesFactory: true,
+          synchronousRetainedDirections: synchronous.retainedDirections, startedSettled, retireState, signalState,
+          healthyPeerCheckedBeforeSettlement: !rootInvalidation, oldAckObserved: oldAck.counts.ackObserved,
+          oldAckStale: oldAck.counts.staleAcks, streamReached, nativeAbort: f.aborts,
+          saveCreated, saveOwned, saveCleanup: 'not applicable, no ownFileSave', failures,
+          final: { valid: state.valid, complete: state.complete, restored: state.restored,
+            tombstones: state.directions.counters.tombstones, pending: state.directions.pending,
+            retainedDirections: state.retainedDirections, fileAccept: 0, ackCalls: state.counts.ackCalls, savedCalls: state.counts.savedCalls } });
+      } finally { gate.resolve(handle); await f?.dispose(); }
+    });
+  }
+}
+await check('held-picker-local-reject-is-unavailable-before-factory-settles', async () => {
+  const gate = deferred(); let f;
+  try {
+    f = fixture({ picker: () => gate.promise }); await f.members();
+    const id = f.offer(), accepted = f.rtc.files.accept('b', id); accepted.catch(() => {});
+    const t = f.transfers.get('b:receive').transfer;
+    await assert.rejects(f.rtc.files.reject('b', id), { name: 'InvalidStateError' });
+    assert.equal(t.state, 'opening'); assert.equal(t.live, true); assert.equal(t.cleanup, null);
+    assert.equal(f.api.snapshot().directions.owners[0].live, true);
+    const cancelled = f.rtc.files.cancel('b', id); gate.resolve(new f.scope.FileSystemFileHandle());
+    await assert.rejects(accepted, { name: 'AbortError' }); await cancelled;
+  } finally { gate.resolve(f && new f.scope.FileSystemFileHandle()); await f?.dispose(); }
+});
+await check('held-picker-remote-success-terminals-fail-protocol-without-sending-accept', async () => {
+  for (const type of ['file-reject', 'file-saved']) {
+    const gate = deferred(); let f;
+    try {
+      f = fixture({ picker: () => gate.promise }); await f.members();
+      const id = f.offer(), accepted = f.rtc.files.accept('b', id); accepted.catch(() => {});
+      const t = f.transfers.get('b:receive').transfer, channel = f.channels.get('b');
+      channel.receive(type === 'file-reject' ? { type, transferId: id, reason: 'declined' }
+        : { type, transferId: id, sizeBytes: 1, sha256: '0'.repeat(64) });
+      assert.equal(t.state, 'failed'); assert.equal(t.live, false); assert.equal(channel.readyState, 'closed');
+      assert.equal(f.api.snapshot().directions.owners[0].live, false);
+      gate.resolve(new f.scope.FileSystemFileHandle()); await assert.rejects(accepted, { name: 'AbortError' });
+      await t.cleanup; assert.equal(channel.controlTypes.includes('file-accept'), false);
+    } finally { gate.resolve(f && new f.scope.FileSystemFileHandle()); await f?.dispose(); }
   }
 });
 
