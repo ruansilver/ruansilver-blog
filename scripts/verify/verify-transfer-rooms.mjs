@@ -20,6 +20,7 @@ import { verifyRtcLimitsBrowser } from './transfer-rtc-limits-browser.mjs';
 import { verifyRtcAcksBrowser } from './transfer-rtc-acks-browser.mjs';
 import { verifyRtcLifecycleBrowser } from './transfer-rtc-lifecycle-browser.mjs';
 import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
+import { verifyFileProtectionBrowser } from './transfer-file-protection-browser.mjs';
 import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
 import { verifyFileProductNativeBrowser } from './transfer-file-product-native-browser.mjs';
 import { verifyTransferProductBootstrapBrowser } from './transfer-product-bootstrap-browser.mjs';
@@ -43,6 +44,7 @@ const withLimits = process.argv.includes('--limits');
 const withAcks = process.argv.includes('--acks');
 const withRtcLifecycle = process.argv.includes('--rtc-lifecycle');
 const withRtcUi = process.argv.includes('--rtc-ui');
+const withFileProtection = process.argv.includes('--file-protection');
 const withFileProduct = process.argv.includes('--file-product');
 const withFileProductNative = process.argv.includes('--file-product-native');
 const withFileProductNativeCancel = process.argv.includes('--file-product-native-cancel');
@@ -312,6 +314,7 @@ try {
   if (withFileProductNativeActiveCancel) { stage = 'fileProductNativeActiveCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'active-cancel' }); }
   if (withFileProductNativeFaults) { stage = 'fileProductNativeFaults'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'faults' }); }
   if (withFileProductNativeCancel) { stage = 'fileProductNativeCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'cancel' }); }
+  if (withFileProtection) { stage = 'fileProtection'; report.fileProtection = await verifyFileProtectionBrowser({ base, signed, out }); }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
   if (withFileProductNative) { stage = 'fileProductNative'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out }); }
   if (withProductBootstrap) { stage = 'productBootstrap'; report.productBootstrap = await verifyTransferProductBootstrapBrowser({ base, signed, out }); }

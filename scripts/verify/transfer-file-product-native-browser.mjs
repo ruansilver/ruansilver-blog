@@ -2750,7 +2750,13 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       }
       const context = await browser.newContext({ viewport: narrowUi ? { width: narrowUi.width, height: narrowUi.height } : { width: 1280, height: 820 },
         extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
-      contexts.push(context); context.setDefaultTimeout(20000);
+      contexts.push(context);
+      context.on('page', page => page.on('dialog', async dialog => {
+        assert.ok(['confirm', 'beforeunload'].includes(dialog.type()));
+        if (dialog.type() === 'confirm') assert.equal(dialog.message(), '仍有文件传输或资源清理未完成，离开会取消传输。确定离开？');
+        (report.leaveDialogs ??= []).push({ type: dialog.type(), accepted: true });
+        await dialog.accept();
+      })); context.setDefaultTimeout(20000);
       await context.addInitScript({ content: `(${installFileVisibilityProbe})();\n(${observeNativeProduct})(${JSON.stringify(scenario)});` });
       if (mesh) await context.addInitScript({ content: fileMeshObservationScript });
       if (narrowUi) await context.addInitScript({ content: `localStorage.setItem('rs-theme', ${JSON.stringify(narrowUi.theme)});(${installNativeFileUiObservation})();` });

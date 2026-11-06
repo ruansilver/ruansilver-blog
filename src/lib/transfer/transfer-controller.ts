@@ -6,6 +6,7 @@ import { createFileDraft } from './file-draft';
 import { createFileDispatch, FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
 import type { FileTransfer } from './file-session';
 import type { ConnectionState } from './connection-view';
+import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
 export { normalizeRoomCode } from './room-code.mjs';
 
 export function detectFileSaveCapabilities() {
@@ -44,6 +45,101 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let peerStates = new Map<string, ConnectionState>();
   const sentMessages = new Map<string, TextSend>();
   let operationGeneration = 0;
+  const fileActivity = new Map<string, { state: FileTransfer['state']; cleanup?: Promise<void> }>();
+  const wakeLock = new ScreenWakeLockController(null, null);
+  let wakeDesired = false;
+  let hasTrustedGesture = false;
+  let protectingLeave = false;
+  wakeLock.initialize();
+  function beforeUnload(event: BeforeUnloadEvent): void {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+  function updateFileActivity(): void {
+    const protecting = fileActivity.size > 0;
+    if (protecting !== protectingLeave) {
+      protectingLeave = protecting;
+      if (protecting) window.addEventListener('beforeunload', beforeUnload);
+      else window.removeEventListener('beforeunload', beforeUnload);
+    }
+    const desired = Array.from(fileActivity.values()).some(({ state }) =>
+      ['opening', 'transferring', 'waiting-saved', 'saving'].includes(state));
+    if (desired === wakeDesired) return;
+    wakeDesired = desired;
+    if (hasTrustedGesture || !desired) wakeLock.setDesired(desired);
+    else wakeLock.restoreDesired(true);
+  }
+  function trackFileActivity(event: FileTransfer): void {
+    const key = `${event.direction}:${event.memberId}:${event.transferId}`;
+    let activity = fileActivity.get(key);
+    if (terminalFile(event.state)) {
+      if (!activity || activity.cleanup) return;
+      activity.state = event.state;
+      // Capture the original owner before RTC removes this peer. Closed rows
+      // still protect started I/O until its existing cleanup barrier settles.
+      activity.cleanup = rtcSession!.files.cancel(event.memberId, event.transferId);
+      const owned = activity;
+      const settled = () => {
+        if (fileActivity.get(key) !== owned) return;
+        fileActivity.delete(key);
+        updateFileActivity();
+      };
+      void activity.cleanup.then(settled, settled);
+    } else {
+      if (!activity) { activity = { state: event.state }; fileActivity.set(key, activity); }
+      if (!activity.cleanup) activity.state = event.state;
+    }
+    updateFileActivity();
+  }
+  function confirmLeave(): boolean {
+    return !protectingLeave || window.confirm('仍有文件传输或资源清理未完成，离开会取消传输。确定离开？');
+  }
+  const approvedNavigationSources = new WeakSet<Element>();
+  const isHashNavigation = (from: URL, to: URL) => from.origin === to.origin
+    && from.pathname === to.pathname && from.search === to.search && Boolean(to.hash) && from.href !== to.href;
+  // Astro's preventDefault on before-preparation requests a full reload. Cancel
+  // the original link click instead, before its delegated router sees it.
+  document.addEventListener('click', (event) => {
+    if (!protectingLeave || event.defaultPrevented || event.button !== 0
+      || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+    if (!link || link.hasAttribute('download') || link.hasAttribute('data-astro-reload')
+      || (link.target && link.target !== '_self')) return;
+    const to = new URL(link.href, location.href);
+    // The site's RSS destination uses Astro's non-HTML/native fallback.
+    if (to.origin !== location.origin || to.pathname === '/rss.xml' || isHashNavigation(new URL(location.href), to)) return;
+    if (confirmLeave()) approvedNavigationSources.add(link);
+    else event.preventDefault();
+  }, { signal, capture: true });
+  const navigation = (window as Window & { navigation?: EventTarget }).navigation;
+  navigation?.addEventListener('navigate', (event) => {
+    const { navigationType, destination, hashChange } = event as Event & {
+      navigationType?: string; destination?: { url: string; sameDocument: boolean }; hashChange?: boolean;
+    };
+    if (!protectingLeave || !event.cancelable || navigationType !== 'traverse' || !destination?.sameDocument
+      || hashChange) return;
+    if (!confirmLeave()) event.preventDefault();
+  }, { signal });
+  document.addEventListener('astro:before-preparation', (event) => {
+    if (!protectingLeave || !event.cancelable || event.defaultPrevented) return;
+    const { sourceElement, navigationType, from, to } = event as Event & {
+      sourceElement?: Element; navigationType?: string; from?: URL; to?: URL;
+    };
+    if (sourceElement && approvedNavigationSources.delete(sourceElement)) return;
+    if (from && to && isHashNavigation(from, to)) return;
+    // A browser may disallow cancelling history traversal. Preserve its policy.
+    if (navigationType === 'traverse') return;
+    // Programmatic navigation uses the native beforeunload confirmation once.
+    event.preventDefault();
+  }, { signal });
+  const activateWakeLock = (event: Event) => {
+    if (!event.isTrusted) return;
+    hasTrustedGesture = true;
+    wakeLock.activateAfterUserGesture();
+  };
+  root.addEventListener('pointerdown', activateWakeLock, { signal, capture: true });
+  root.addEventListener('keydown', activateWakeLock, { signal, capture: true });
+  document.addEventListener('visibilitychange', () => wakeLock.handleVisibilityChange(), { signal });
   const viewport = window.visualViewport;
   renderTransferView(root, view);
   function fitVisibleViewport(): void {
@@ -254,6 +350,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function stopRoom(preserveResume = false): void {
     operationGeneration++;
+    fileActivity.clear();
+    updateFileActivity();
     const dispatch = fileDispatch, rtc = rtcSession, room = roomSession;
     fileDispatch = null; rtcSession = null; roomSession = null;
     fileSources.clear(); incomingCleanups.clear();
@@ -305,7 +403,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             item.delivery = deliveryText(message, view);
             updateMessageDelivery(root, message.id, item.delivery);
           },
-          file: (event) => { if (current()) receiveFile(event); },
+          file: (event) => { if (current()) { trackFileActivity(event); receiveFile(event); } },
           fileCleanupError: (event) => {
             if (!current() || view.screen !== 'chat') return;
             reportFileFailure('file-cleanup', event.name);
@@ -605,7 +703,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       if (view.screen === 'error' && view.reason === 'expired') requestRoom();
       else { stopRoom(); changeView({ screen: 'lobby', ...(sharedRoomCode ? { sharedRoomCode } : {}) }); }
     }
-    if (action === 'exit') { stopRoom(); changeView({ screen: 'lobby' }); }
+    if (action === 'exit' && confirmLeave()) { stopRoom(); changeView({ screen: 'lobby' }); }
     if (action === 'attach') root.querySelector<HTMLInputElement>('input[type="file"]')!.click();
     if (action === 'send') submitMessage();
     if (action === 'close-dialog') closeDialog();
@@ -704,6 +802,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   return (reason) => {
     stopRoom(reason === 'pagehide');
     lifetime.abort();
+    void wakeLock.destroy();
     clearFeedback();
     if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);
     root.style.removeProperty('--transfer-viewport-height');

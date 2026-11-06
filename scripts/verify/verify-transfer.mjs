@@ -29,14 +29,8 @@ async function fresh(page, url) { await page.goto(url, { waitUntil: 'domcontentl
 function moduleUrl(source) { return 'data:text/javascript;base64,' + Buffer.from(source).toString('base64'); }
 const connectionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/connection-view.ts', 'utf8')));
 const viewModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-view.ts', 'utf8')).replace("'./connection-view'", JSON.stringify(connectionModule)));
-const roomCodeModule = moduleUrl(await readFile('src/lib/transfer/room-code.mjs', 'utf8'));
-const signalModule = moduleUrl(await readFile('src/lib/transfer/rtc-signal.mjs', 'utf8'));
-const sessionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/room-session.ts', 'utf8')).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replaceAll("'./rtc-signal.mjs'", JSON.stringify(signalModule)));
-const rtcBundle = await build({ entryPoints: ['src/lib/transfer/rtc-session.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
-const rtcModule = moduleUrl(rtcBundle.outputFiles[0].text);
-const fileDraftModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/file-draft.ts', 'utf8')));
-const fileDispatchModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/file-dispatch.ts', 'utf8')));
-const controllerModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-controller.ts', 'utf8')).replace("'./transfer-view'", JSON.stringify(viewModule)).replaceAll("'./room-code.mjs'", JSON.stringify(roomCodeModule)).replace("'./room-session'", JSON.stringify(sessionModule)).replace("'./rtc-session'", JSON.stringify(rtcModule)).replace("'./file-draft'", JSON.stringify(fileDraftModule)).replace("'./file-dispatch'", JSON.stringify(fileDispatchModule)));
+const controllerBundle = await build({ entryPoints: ['src/lib/transfer/transfer-controller.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
+const controllerModule = moduleUrl(controllerBundle.outputFiles[0].text);
 const chatFixture = {
   screen: 'chat', roomCode: 'Room-000000583921', selfId: 'self-01', connection: 'connected',
   members: [

@@ -87,7 +87,14 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
       assert.equal(claims.sub, subject); assert.ok(claims.exp * 1000 - issuedAtMs > 295000);
       const owned = await browser.newContext({ viewport: { width: 1280, height: 820 }, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
-      contexts.push(owned); owned.setDefaultTimeout(20000);
+      contexts.push(owned);
+      owned.on('page', page => page.on('dialog', async dialog => {
+        assert.ok(['confirm', 'beforeunload'].includes(dialog.type()));
+        if (dialog.type() === 'confirm') assert.equal(dialog.message(), '仍有文件传输或资源清理未完成，离开会取消传输。确定离开？');
+        (report.leaveDialogs ??= []).push({ type: dialog.type(), accepted: true });
+        await dialog.accept();
+      }));
+      owned.setDefaultTimeout(20000);
       await owned.route(`${base}${compiled.evidence.originalAsset.path}`, route => route.fulfill({ contentType: 'text/javascript', body: compiled.content }));
       const page = await owned.newPage(); pages.push(page);
       report.authorizations ??= [];

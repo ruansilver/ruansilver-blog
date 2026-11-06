@@ -108,7 +108,7 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
     button.disabled = Boolean(file.cleanup) && action !== 'close-file';
   }
   const hint = content.querySelector<HTMLElement>('[data-file-hint]')!;
-  const notes = [receiveOffer ? '请选择新文件名；选择已有文件会立即清空它，取消传输不能恢复原文件。' : active ? '传输中请保持此页面打开' : '',
+  const notes = [receiveOffer ? '请选择新文件名；选择已有文件会立即清空它，取消传输不能恢复原文件。' : active ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '',
     file.committed && file.phase !== 'saved' && file.phase !== 'complete' ? '写入已提交到所选文件；本次传输仍未完成，取消不能恢复原文件。' : '',
     file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? ''].filter(Boolean);
   hint.hidden = !notes.length;

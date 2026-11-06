@@ -57,7 +57,14 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
   async function pageFor(sub, { width = 1440, height = 900, theme } = {}) {
     const context = await browser.newContext({ viewport: { width, height },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
-    contexts.push(context); context.setDefaultTimeout(20000);
+    contexts.push(context);
+    context.on('page', page => page.on('dialog', async dialog => {
+      assert.ok(['confirm', 'beforeunload'].includes(dialog.type()));
+      if (dialog.type() === 'confirm') assert.equal(dialog.message(), '仍有文件传输或资源清理未完成，离开会取消传输。确定离开？');
+      (report.leaveDialogs ??= []).push({ type: dialog.type(), accepted: true });
+      await dialog.accept();
+    }));
+    context.setDefaultTimeout(20000);
     await context.addInitScript({ content: rtcObserverScript });
     await context.addInitScript(installFileVisibilityProbe);
     if (theme) await context.addInitScript((theme) => localStorage.setItem('rs-theme', theme), theme);
