@@ -73,6 +73,10 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         // A late native commit remains a fact after this peer owner retires.
         if (!committedAtRetirement && t.sink?.committed) publish(t, errorName, errorStage, true);
         if (factoryCleanupError) throw factoryCleanupError;
+      } catch (error) {
+        // Keep the failure reachable before clearing the direction's slot.
+        cleanupFailure ??= t.cleanup;
+        throw error;
       } finally {
         t.source = null; t.sink = null;
         if (outgoing === t) outgoing = null;
@@ -80,7 +84,6 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       }
     });
     void t.cleanup.catch((error: unknown) => {
-      cleanupFailure ??= t.cleanup;
       callbacks.cleanupError({ memberId, transferId: t.offer.transferId, name: error instanceof Error ? error.name : 'Error' });
       stop(error);
     });

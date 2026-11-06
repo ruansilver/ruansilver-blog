@@ -12,7 +12,7 @@ export async function verifyFileDisposalLifecycle() {
   const [{ createFileSession }, { createRtcSession }] = modules;
   const results = [];
   const tick = () => new Promise((resolve) => setImmediate(resolve));
-  const gate = () => { let resolve; const promise = new Promise((yes) => { resolve = yes; }); return { promise, resolve }; };
+  const gate = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
   const id = '12345678-1234-4234-8234-123456789abc';
   const offer = { version: 1, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes: 0, mediaType: '', chunkBytes: 16356 };
   function observe(promise) {
@@ -54,6 +54,35 @@ export async function verifyFileDisposalLifecycle() {
       console.log(`FAIL ${name} (${error.name})`);
     }
   }
+  for (const holdRead of [false, true]) await check(`file-dispose-in-abort-reaction-retains-failure-held-read-${holdRead}`, async () => {
+    const s = fileOwner(), aborted = gate(), held = gate(), stats = { started: 0, finished: 0 };
+    const failure = new Error('original sink abort rejection');
+    let disposal, state, aborts = 0;
+    try {
+      if (holdRead) {
+        const transferId = s.owner.offer(heldFile(held, stats));
+        s.channel.receive({ version: 1, type: 'file-accept', transferId }); await tick();
+        assert.equal(stats.started, 1);
+      }
+      // Register before the production await. Its microtask takes the disposal
+      // snapshot after the sink is cleared and before cleanup's outer catch.
+      void aborted.promise.catch(() => {
+        void Promise.resolve().then(() => { disposal = s.owner.dispose(); state = observe(disposal); });
+      });
+      s.channel.receive(offer);
+      await s.owner.accept(id, async () => ({ abort() { aborts++; return aborted.promise; } }));
+      const cleanup = s.owner.cancel(id), result = observe(cleanup);
+      assert.equal(s.owner.cancel(id), cleanup);
+      await tick(); assert.equal(aborts, 1);
+      aborted.reject(failure); await result.done; await tick();
+      assert.ok(disposal); assert.equal(s.owner.dispose(), disposal);
+      assert.equal(result.error, failure); assert.equal(s.errors.length, 1);
+      if (holdRead) { assert.equal(state.settled, false); assert.equal(stats.finished, 0); }
+      held.resolve(); await state.done;
+      assert.equal(state.error, failure); assert.equal(stats.finished, Number(holdRead));
+      assert.equal(s.errors.length, 1); assert.equal(aborts, 1);
+    } finally { aborted.resolve(); held.resolve(); await s.owner.dispose().catch(() => {}); }
+  });
   await check('file-dispose-waits-for-held-read-after-opposite-cleanup-fails', async () => {
     const s = fileOwner(), held = gate(), stats = { started: 0, finished: 0 };
     const failure = new DOMException('fixture', 'OperationError');
@@ -127,6 +156,35 @@ export async function verifyFileDisposalLifecycle() {
   }
   globalThis.RTCPeerConnection = PeerConnection;
   try {
+    for (const holdRead of [false, true]) await check(`RTC-dispose-in-abort-reaction-retains-failure-held-read-${holdRead}`, async () => {
+      const s = rtcOwner(), aborted = gate(), held = gate(), stats = { started: 0, finished: 0 };
+      const failure = new Error('original RTC sink abort rejection');
+      let disposal, state, aborts = 0;
+      try {
+        s.rtc.members([{ memberId: 'a' }, { memberId: 'z-peer' }]); await tick();
+        const channel = pcs.at(-1).channels[1];
+        if (holdRead) {
+          const transferId = s.rtc.files.offer('z-peer', heldFile(held, stats));
+          channel.receive({ version: 1, type: 'file-accept', transferId }); await tick();
+          assert.equal(stats.started, 1);
+        }
+        void aborted.promise.catch(() => {
+          void Promise.resolve().then(() => { disposal = s.rtc.dispose(); state = observe(disposal); });
+        });
+        channel.receive(offer);
+        await s.rtc.files.accept('z-peer', id, async () => ({ abort() { aborts++; return aborted.promise; } }));
+        const cleanup = s.rtc.files.cancel('z-peer', id), result = observe(cleanup);
+        assert.equal(s.rtc.files.cancel('z-peer', id), cleanup);
+        await tick(); assert.equal(aborts, 1);
+        aborted.reject(failure); await result.done; await tick();
+        assert.ok(disposal); assert.equal(s.rtc.dispose(), disposal);
+        assert.equal(result.error, failure); assert.equal(s.errors.length, 1);
+        if (holdRead) { assert.equal(state.settled, false); assert.equal(stats.finished, 0); }
+        held.resolve(); await state.done;
+        assert.equal(state.error, failure); assert.equal(stats.finished, Number(holdRead));
+        assert.equal(s.errors.length, 1); assert.equal(aborts, 1);
+      } finally { aborted.resolve(); held.resolve(); await s.rtc.dispose().catch(() => {}); }
+    });
     await check('RTC-retired-late-commit-corrects-terminal-metadata-only-while-root-alive', async () => {
       for (const revokeRoot of [false, true]) {
         const s = rtcOwner(), held = gate(); let committed = false, closeStarted = 0;

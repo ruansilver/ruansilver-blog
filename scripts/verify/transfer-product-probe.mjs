@@ -102,7 +102,7 @@ const sources = {
     ],
   },
   'file-session.ts': {
-    sha256: '6ae5e8e8bc6d441a4ee1c710cf0cd96c74c4f9a8613720942efc947a225b3986',
+    sha256: 'bcddcfa71a8379ebd60e34b374443f8bc6b9dd61db00bbde0df6b8b6fdba02b8',
     edits: [
       ['  let disposed = false;',
         "  const __probeFiles = {};\n  __transferProbe.event('files-created', { files: __probeFiles, memberId, channel });\n  let disposed = false;"],

@@ -10,8 +10,8 @@ import { createTransferProductProbePlugin } from './transfer-product-probe.mjs';
 
 const out = path.resolve('output/transfer-product-measurement', `run-${process.pid}-${randomUUID()}`);
 await mkdir(out, { recursive: true });
-const report = { step: 'S156', passed: true, checks: [], sources: [],
-  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave, file/text ACK ledgers and nonzero ACK method boundary. Deterministic PC/channel/picker/stream boundaries. Includes deterministic held read, picker, createWritable and stream abort lifecycle gates. Actual browser generations and original parent totals belong to S150/S151.' };
+const report = { step: 'S161', passed: true, checks: [], sources: [],
+  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave, file/text ACK ledgers and nonzero ACK method boundary. Deterministic PC/channel/picker/stream boundaries. Includes deterministic held read, picker, createWritable and successful save-owned before factory reactions lifecycle gates. Actual browser generations and original parent totals belong to S150/S151.' };
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -787,6 +787,215 @@ for (const action of pickerInvalidations) for (const settlementOrder of ['after-
       } finally { create.resolve(f?.last.stream); abort.resolve(); await f?.dispose(); }
     });
   }
+}
+
+
+// Await the original native create Promise directly. Its openFileSave reaction
+// creates the sink first, while factory fulfillment reactions stay queued.
+report.factoryBeforeBinding = [];
+for (const action of pickerInvalidations) for (const abortOutcome of ['resolve', 'reject']) {
+  await check(`factory-before-binding-${action}-abort-${abortOutcome}`, async () => {
+    const create = deferred(), abort = deferred(), abortReason = new Error('deterministic owned stream abort rejection');
+    let f, t, rootDisposal, retireState, signalState, createdState, ownedState;
+    let saveCreated = 0, saveOwned = 0, factorySettled = false, publicSettled = false, startedSettled = false;
+    let cleanupSettled = false, privateSettled = false;
+    const deferredRoot = ['scope-stop', 'pagehide'].includes(action);
+    const rootInvalidation = ['room-stop', 'mount-abort', 'scope-stop', 'pagehide'].includes(action);
+    try {
+      f = fixture({ deferRoot: true, createWritable: () => create.promise, abort: () => abort.promise,
+        onEvent(name, context, state) {
+          if (name === 'save-created') {
+            saveCreated++;
+            createdState = { signalAborted: context.signal.aborted, acquired: t.sink !== null };
+          }
+          if (name === 'save-owned') {
+            saveOwned++;
+            ownedState = { signalAborted: context.signal.aborted, acquired: t.sink !== null };
+          }
+          if (name === 'transfer-retire' && context.transfer === t) {
+            const owner = state.api.snapshot().directions.owners.find(owner => owner.identity.transferId === t.offer.transferId);
+            retireState = { ownerLive: owner?.live, productLive: t.live, signalAborted: t.lifetime.signal.aborted };
+          }
+        } });
+      await f.members(['b', 'c']);
+      const id = f.offer(), channel = f.channels.get('b'); t = f.transfers.get('b:receive').transfer;
+      const healthyPeer = f.peers.get('c'), healthyChannel = f.channels.get('c'), originalText = f.textChannels.get('b');
+      const accepted = f.rtc.files.accept('b', id), open = f.last['save-open'], started = t.started;
+      const factoryResult = open.then(value => { factorySettled = true; return { value }; }, error => { factorySettled = true; return { error }; });
+      const publicResult = accepted.then(() => { publicSettled = true; return { resolved: true }; }, error => { publicSettled = true; return { error }; });
+      const startedResult = started.then(value => { startedSettled = true; return { value }; }, error => { startedSettled = true; return { error }; });
+      t.lifetime.signal.addEventListener('abort', () => {
+        const owner = f.api.snapshot().directions.owners.find(owner => owner.identity.transferId === id);
+        signalState = { ownerLive: owner?.live };
+      }, { once: true });
+      await flush();
+      const handle = await f.last.pickerPromise, stream = f.last.stream;
+      assert.equal(f.last.createReceiver, handle); assert.deepEqual(f.last.createArgs, [{ keepExistingData: false }]);
+      assert.equal(f.last.createPromise, create.promise); assert.notEqual(open, create.promise); assert.notEqual(accepted, open);
+      assert.equal(t.state, 'opening'); assert.equal(t.sink, null); assert.equal(t.started, started);
+      assert.equal(f.api.snapshot().save.public.native.operations.createWritable.native.settled, 0);
+      create.resolve(stream);
+      assert.equal(await create.promise, stream);
+      // No bridge Promise or flush here. The next await would run bind/acquire.
+      const boundary = f.api.snapshot(), sink = f.last.sink;
+      assert.ok(sink); assert.equal(saveCreated, 1); assert.equal(saveOwned, 1);
+      assert.deepEqual(createdState, { signalAborted: false, acquired: false });
+      assert.deepEqual(ownedState, createdState);
+      assert.equal(factorySettled, false); assert.equal(publicSettled, false); assert.equal(startedSettled, false);
+      assert.equal(t.sink, null); assert.equal(t.started, started); assert.equal(t.state, 'opening');
+      assert.equal(boundary.counts.bound, 0); assert.equal(boundary.save.public.operations.open.settled, 0);
+      assert.equal(boundary.save.owners[0].pendingNative, 0); assert.equal(boundary.save.owners[0].pendingPublic, 1);
+      assert.equal(boundary.save.public.native.operations.createWritable.native.resolved, 1);
+      assert.equal(channel.controlTypes.includes('file-accept'), false);
+      if (action === 'cancel') void f.rtc.files.cancel('b', id);
+      else if (action === 'remote-cancel' || action === 'remote-failed') channel.receive({ type: 'file-cancel',
+        transferId: id, reason: action === 'remote-cancel' ? 'cancelled' : 'failed' });
+      else if (action === 'signal') t.lifetime.abort();
+      else if (action === 'file-close') channel.close();
+      else if (action === 'file-error') channel.dispatchEvent(new Event('error'));
+      else if (action === 'text-close') originalText.close();
+      else if (action === 'text-error') originalText.dispatchEvent(new Event('error'));
+      else if (action === 'peer-replacement') {
+        f.rtc.members([{ memberId: 'a' }, { memberId: 'c' }]);
+        f.rtc.members([{ memberId: 'a' }, { memberId: 'b' }, { memberId: 'c' }]);
+      } else if (action === 'room-stop') void f.teardown();
+      else if (action === 'mount-abort') {
+        f.lifetime.abort(); void f.dispatch.dispose();
+        f.last.rootDispose = f.rtc.dispose(); f.last.rootSettled = false;
+        f.last.rootDispose.then(() => { f.last.rootSettled = true; }, () => { f.last.rootSettled = true; });
+      }
+      else if (action === 'scope-stop') f.api.stop();
+      else f.events.dispatchEvent(new Event('pagehide'));
+      const synchronous = f.api.snapshot();
+      assert.equal(synchronous.directions.owners[0].live, false); assert.equal(synchronous.retainedDirections, 1);
+      assert.equal(synchronous.counts.released, 0); assert.equal(synchronous.save.owners[0].pendingPublic, 1);
+      assert.equal(t.sink, null); assert.equal(t.started, started); assert.equal(f.aborts, 0);
+      if (deferredRoot) {
+        assert.equal(f.rootCalls, 0); assert.equal(t.live, true); assert.equal(t.lifetime.signal.aborted, false);
+        assert.equal(synchronous.teardown.pending, true); assert.equal(f.last.saveCleanup, undefined);
+      } else assert.ok(f.last.saveCleanup);
+      if (action === 'signal') { assert.equal(t.live, true); assert.equal(t.cleanup, null); }
+      if (!rootInvalidation) {
+        assert.equal(synchronous.valid, true); assert.equal(synchronous.teardown.called, false);
+        assert.equal(f.peers.get('c'), healthyPeer); assert.equal(f.channels.get('c'), healthyChannel);
+        if (action.startsWith('file-')) assert.equal(f.textChannels.get('b'), originalText);
+        f.submit('healthy peer before successful factory reactions'); f.textAck(1, 'c');
+        if (!['text-close', 'text-error', 'peer-replacement'].includes(action)) f.textAck(1, 'b');
+        assert.ok(f.api.snapshot().textAcks.counts.accepted >= 1);
+        const file = new File(['x'], 'factory-health.bin'), selected = f.send(file, ['c']);
+        const next = f.transfers.get('c:send').transfer;
+        assert.equal(next.source, file); assert.equal(next.live, true); assert.ok(selected.sourceId);
+      }
+      if (!deferredRoot) channel.receive({ type: 'file-ack', transferId: id, writtenBytes: 1 });
+      let oldAck = f.api.snapshot();
+      const callbackAttached = !['text-close', 'text-error', 'peer-replacement', 'room-stop', 'mount-abort'].includes(action) && !deferredRoot;
+      assert.equal(oldAck.counts.ackObserved, callbackAttached ? 1 : 0);
+      assert.equal(oldAck.counts.staleAcks, oldAck.counts.ackObserved); assert.equal(oldAck.counts.ackAccepted, 0);
+      assert.equal(oldAck.counts.unmatchedAcks, 0); assert.equal(oldAck.valid, true);
+      await flush();
+      assert.equal(factorySettled, true); assert.equal(publicSettled, true); assert.equal(startedSettled, true);
+      assert.equal(t.started, null); assert.equal(t.sink, sink); assert.equal(f.api.snapshot().counts.bound, 0);
+      assert.equal(f.aborts, 1); assert.equal(f.last.abortReceiver, stream); assert.deepEqual(f.last.abortArgs, []);
+      assert.equal(f.last.abortPromise, abort.promise); assert.ok(f.last.saveCleanup);
+      const privateCleanup = f.last.saveCleanup;
+      privateCleanup.then(() => { privateSettled = true; }, () => { privateSettled = true; });
+      const factoryOutcome = await factoryResult, publicOutcome = await publicResult, startedOutcome = await startedResult;
+      assert.deepEqual(publicOutcome, { resolved: true }); assert.equal(factoryOutcome.value, sink); assert.equal(startedOutcome.value, sink);
+      const standaloneBeforeCancel = action === 'signal' ? { live: t.live, cleanupInstalled: !!t.cleanup, privateCleanupInstalled: !!privateCleanup } : null;
+      if (action === 'signal') {
+        assert.deepEqual(standaloneBeforeCancel, { live: true, cleanupInstalled: false, privateCleanupInstalled: true });
+        void f.rtc.files.cancel('b', id);
+      }
+      assert.ok(t.cleanup);
+      const cleanup = t.cleanup;
+      cleanup.then(() => { cleanupSettled = true; }, () => { cleanupSettled = true; });
+      await flush();
+      let rootPending = null;
+      if (rootInvalidation) {
+        let rootSettled = false;
+        rootDisposal = f.rtc.dispose();
+        rootDisposal.then(() => { rootSettled = true; }, () => { rootSettled = true; });
+        await flush(); assert.equal(rootSettled, false);
+        assert.equal(f.last.rootDispose, rootDisposal); rootPending = true;
+      }
+      const pending = f.api.snapshot(), native = pending.save.public.native.operations;
+      assert.equal(cleanupSettled, false); assert.equal(privateSettled, false); assert.equal(t.cleanup, cleanup);
+      assert.equal(pending.retainedDirections >= 1, true); assert.equal(pending.counts.released, 0); assert.equal(pending.restored, false);
+      assert.equal(pending.save.owners[0].pendingNative, 1); assert.equal(native.abort.native.started, 1); assert.equal(native.abort.native.settled, 0);
+      assert.equal(pending.save.public.operations.open.resolved, 1); assert.equal(pending.directions.operations.open.resolved, 1);
+      assert.equal(pending.save.public.operations.abort.invocations, 1); assert.equal(pending.save.public.operations.abort.settled, 0);
+      assert.equal(pending.directions.operations.saveCleanup.calls, 1);
+      assert.equal(pending.directions.operations.saveCleanup.resolved, 0); assert.equal(pending.directions.operations.saveCleanup.rejected, 0);
+      assert.equal(channel.controlTypes.includes('file-accept'), false);
+      if (f.last.rootDispose) assert.equal(f.last.rootSettled, false);
+      const abortPending = { factorySettled, publicSettled, startedSettled, cleanupSettled, privateSettled,
+        retainedDirections: pending.retainedDirections, released: pending.counts.released, pendingNative: pending.save.owners[0].pendingNative,
+        publicAbort: pending.save.public.operations.abort.invocations, privateCleanup: pending.directions.operations.saveCleanup.calls, rootPending };
+      if (abortOutcome === 'reject') abort.reject(abortReason); else abort.resolve();
+      const privateResult = await privateCleanup.then(() => ({ resolved: true }), error => ({ error }));
+      const cleanupResult = await cleanup.then(() => ({ resolved: true }), error => ({ error }));
+      if (abortOutcome === 'reject') { assert.equal(privateResult.error, abortReason); assert.equal(cleanupResult.error, abortReason); }
+      else { assert.deepEqual(privateResult, { resolved: true }); assert.deepEqual(cleanupResult, { resolved: true }); }
+      const disposal = f.rtc.dispose();
+      if (rootDisposal) assert.equal(disposal, rootDisposal);
+      const rootResult = await disposal.then(() => ({ resolved: true }), error => ({ error }));
+      if (abortOutcome === 'reject') assert.equal(rootResult.error, abortReason); else assert.deepEqual(rootResult, { resolved: true });
+      if (deferredRoot) {
+        channel.receive({ type: 'file-ack', transferId: id, writtenBytes: 1 }); oldAck = f.api.snapshot();
+        assert.equal(oldAck.counts.ackObserved, 0); assert.equal(oldAck.counts.staleAcks, 0);
+      }
+      assert.deepEqual(retireState, { ownerLive: false, productLive: true, signalAborted: action === 'signal' });
+      assert.deepEqual(signalState, { ownerLive: false });
+      assert.equal(t.started, null); assert.equal(t.sink, null); assert.equal(t.source, null);
+      const state = await f.stop(), valid = abortOutcome === 'resolve';
+      assert.equal(state.valid, valid); assert.equal(state.complete, valid); assert.equal(state.restored, true);
+      assert.equal(state.retainedDirections, 0); assert.equal(state.pendingDrainReactions, 0); assert.equal(state.directions.pending, 0);
+      assert.equal(state.directions.counters.tombstones, valid ? 0 : 1); assert.equal(state.counts.bound, 0);
+      assert.equal(state.counts.writeContinuations, 0); assert.equal(state.counts.finishContinuations, 0);
+      assert.equal(channel.controlTypes.includes('file-accept'), false); assert.equal(state.counts.ackCalls, 0); assert.equal(state.counts.savedCalls, 0);
+      assert.equal(f.aborts, 1);
+      assert.equal(state.save.public.native.operations.abort.native.started, 1);
+      assert.equal(state.save.public.native.operations.abort.native.settled, 1);
+      assert.equal(state.save.public.native.operations.abort.native[valid ? 'resolved' : 'rejected'], 1);
+      assert.equal(state.save.public.native.operations.abort.native[valid ? 'rejected' : 'resolved'], 0);
+      assert.equal(state.save.public.operations.open.resolved, 1); assert.equal(state.save.public.operations.open.rejected, 0);
+      assert.equal(state.directions.operations.open.resolved, 1); assert.equal(state.directions.operations.open.rejected, 0);
+      assert.equal(state.directions.operations.abort.calls, 1); assert.equal(state.directions.operations.saveCleanup.calls, 1);
+      for (const operation of [state.save.public.operations.abort, state.directions.operations.abort, state.directions.operations.saveCleanup]) {
+        assert.equal(operation.resolved, valid ? 1 : 0); assert.equal(operation.rejected, valid ? 0 : 1);
+      }
+      assert.equal(state.directions.operations.transferCleanup.rejected, valid ? 0 : 1);
+      assert.equal(state.directions.operations.transferCleanup.resolved, rootInvalidation ? valid ? 1 : 0 : valid ? 2 : 1);
+      assert.equal(f.cleanupErrors.length, valid ? 0 : 1);
+      if (!valid) assert.deepEqual(f.cleanupErrors[0], { memberId: 'b', transferId: id, name: abortReason.name });
+      const failures = { product: state.failures, authority: state.authority.failures, directions: state.directions.failures,
+        save: state.save.failures, delay: state.save.delay.failures, public: state.save.public.failures, native: state.save.public.native.failures };
+      for (const [layer, counts] of Object.entries(failures)) {
+        const expected = Object.fromEntries(Object.keys(counts).map(name => [name, 0]));
+        if (!valid && layer === 'product') { expected.lower = 1; expected.binding = 1; }
+        if (!valid && layer === 'authority') expected.cleanup = 1;
+        if (!valid && layer === 'directions') { expected.rejection = 1; expected.cleanup = 2; }
+        assert.deepEqual(counts, expected, layer);
+      }
+      assert.equal(state.deferredPagehideListeners, 0);
+      if (valid) f.restored();
+      else {
+        assert.equal(f.scope[installKey], f.api);
+        assert.throws(() => installTransferProductMeasurement(f.scope, { realmId: 'retry-factory' }), /already installed/);
+      }
+      report.factoryBeforeBinding.push({ action, abortOutcome, boundary: { saveCreated, saveOwned, createdState, ownedState,
+        factorySettled: false, publicSettled: false, startedSettled: false, acquired: false, bound: boundary.counts.bound,
+        pendingPublic: boundary.save.owners[0].pendingPublic, pendingNative: boundary.save.owners[0].pendingNative },
+        originalCreatePromise: true, originalFactoryPromise: true, originalStartedPromise: true, originalAbortPromise: true,
+        factorySinkIdentity: true, startedSinkIdentity: true, receiverAndArgs: true, privateCleanupReasonIdentity: true,
+        transferCleanupReasonIdentity: true, rootReasonIdentity: true, fixtureRootPromiseIdentity: rootInvalidation ? f.last.rootDispose === rootDisposal : null, standaloneBeforeCancel, retireState, signalState, abortPending,
+        healthyPeerCheckedBeforeReactions: !rootInvalidation, oldAckObserved: oldAck.counts.ackObserved, oldAckStale: oldAck.counts.staleAcks,
+        privateCleanup: state.directions.operations.saveCleanup.calls, publicAbort: state.directions.operations.abort.calls,
+        nativeAbort: f.aborts, cleanupErrors: f.cleanupErrors.length, failures,
+        final: { valid: state.valid, complete: state.complete, restored: state.restored, tombstones: state.directions.counters.tombstones,
+          pending: state.directions.pending, retainedDirections: state.retainedDirections, fileAccept: 0, ackCalls: state.counts.ackCalls, savedCalls: state.counts.savedCalls } });
+    } finally { create.resolve(f?.last.stream); abort.resolve(); await f?.dispose(); }
+  });
 }
 
 await check('held-createWritable-local-reject-remains-unavailable-without-retiring-opening', async () => {
