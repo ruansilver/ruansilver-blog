@@ -10,8 +10,8 @@ import { createTransferProductProbePlugin } from './transfer-product-probe.mjs';
 
 const out = path.resolve('output/transfer-product-measurement', `run-${process.pid}-${randomUUID()}`);
 await mkdir(out, { recursive: true });
-const report = { step: 'S162', passed: true, checks: [], sources: [],
-  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave, file/text ACK ledgers and nonzero ACK method boundary. Deterministic PC/channel/picker/stream boundaries. Includes deterministic held read, picker, createWritable and successful save-owned before factory reactions and bound-before-acquisition lifecycle gates. Actual browser generations and original parent totals belong to S150/S151.' };
+const report = { step: 'S163', passed: true, checks: [], sources: [],
+  scope: 'Single bounded installation with original instrumented RTC/draft/dispatch/file-session/FileSave, file/text ACK ledgers and nonzero ACK method boundary. Deterministic PC/channel/picker/stream boundaries. Includes deterministic held read, picker, createWritable and successful save-owned before factory reactions, bound-before-acquisition and acquired-before-accept lifecycle gates. Actual browser generations and original parent totals belong to S150/S151.' };
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -792,16 +792,18 @@ for (const action of pickerInvalidations) for (const settlementOrder of ['after-
 
 
 // Direct awaits distinguish native creation from product binding. The early
-// invoke hook registers the bound window before track installs acquisition.
+// invoke hook registers the bound/started windows before track installs reactions.
 report.factoryBeforeBinding = [];
 report.boundBeforeAcquisition = [];
-for (const boundaryName of ['factory-before-binding', 'bound-before-acquisition'])
+report.acquiredBeforeAccept = [];
+for (const boundaryName of ['factory-before-binding', 'bound-before-acquisition', 'acquired-before-accept'])
 for (const action of pickerInvalidations) for (const abortOutcome of ['resolve', 'reject']) {
   await check(`${boundaryName}-${action}-abort-${abortOutcome}`, async () => {
     const create = deferred(), abort = deferred(), abortReason = new Error('deterministic owned stream abort rejection');
     let f, t, rootDisposal, retireState, signalState, createdState, ownedState, windowWork;
     const boundBeforeAcquisition = boundaryName === 'bound-before-acquisition';
-    const boundCount = boundBeforeAcquisition ? 1 : 0;
+    const acquiredBeforeAccept = boundaryName === 'acquired-before-accept';
+    const boundCount = boundaryName === 'factory-before-binding' ? 0 : 1;
     let createdLineage, ownedLineage;
     let saveCreated = 0, saveOwned = 0, factorySettled = false, publicSettled = false, startedSettled = false;
     let cleanupSettled = false, privateSettled = false;
@@ -810,10 +812,11 @@ for (const action of pickerInvalidations) for (const abortOutcome of ['resolve',
     try {
       f = fixture({ deferRoot: true, createWritable: () => create.promise, abort: () => abort.promise,
         onInvoke(name, context, original) {
-          // Run the main workflow directly on the factory Promise. Returning
-          // another stage Promise here would miss the acquisition boundary.
-          if (boundBeforeAcquisition && name === 'save-open') {
-            windowWork = runWindow(original);
+          // Await the original factory or started Promise before track adds its
+          // own reactions. A stage Promise would shift the observed boundary.
+          if (boundCount && name === 'save-open') {
+            assert.equal(context.transfer, t);
+            windowWork = runWindow(acquiredBeforeAccept ? context.transfer.started : original);
             // Setup can fail before the outer workflow reaches its await.
             void windowWork.catch(() => {});
           }
@@ -850,15 +853,16 @@ for (const action of pickerInvalidations) for (const abortOutcome of ['resolve',
       assert.equal(t.state, 'opening'); assert.equal(t.sink, null); assert.equal(t.started, started);
       assert.equal(f.api.snapshot().save.public.native.operations.createWritable.native.settled, 0);
       create.resolve(stream);
-      if (!boundBeforeAcquisition) windowWork = runWindow(create.promise);
+      if (!boundCount) windowWork = runWindow(create.promise);
       await windowWork;
 
       async function runWindow(original) {
-        assert.equal(await original, boundBeforeAcquisition ? f.last.sink : stream);
-        assert.equal(original, boundBeforeAcquisition ? open : create.promise);
+        assert.equal(await original, boundCount ? f.last.sink : stream);
+        assert.equal(original, acquiredBeforeAccept ? started : boundBeforeAcquisition ? open : create.promise);
         assert.notEqual(started, open); assert.notEqual(accepted, started);
-        // Invalidate in this original Promise reaction, before acquisition.
+        // Invalidate in this original Promise reaction, before accept resumes.
         const boundary = f.api.snapshot(), sink = f.last.sink;
+        const boundaryObservers = { factorySettled, publicSettled, startedSettled };
         assert.ok(sink); assert.equal(saveCreated, 1); assert.equal(saveOwned, 1);
         assert.deepEqual(createdState, { signalAborted: false, acquired: false });
         assert.deepEqual(ownedState, createdState);
@@ -868,8 +872,8 @@ for (const action of pickerInvalidations) for (const abortOutcome of ['resolve',
           assert.equal(lineage.signal, t.lifetime.signal);
         }
         assert.equal(ownedLineage.sink, sink);
-        assert.equal(factorySettled, false); assert.equal(publicSettled, false); assert.equal(startedSettled, false);
-        assert.equal(t.sink, null); assert.equal(t.started, started); assert.equal(t.state, 'opening');
+        assert.equal(factorySettled, acquiredBeforeAccept); assert.equal(publicSettled, false); assert.equal(startedSettled, false);
+        assert.equal(t.sink, acquiredBeforeAccept ? sink : null); assert.equal(t.started, started); assert.equal(t.state, 'opening');
         assert.equal(boundary.counts.bound, boundCount);
         assert.equal(boundary.save.public.operations.open.settled, boundCount);
         assert.equal(boundary.save.public.operations.open.resolved, boundCount);
@@ -899,7 +903,7 @@ for (const action of pickerInvalidations) for (const abortOutcome of ['resolve',
         const synchronous = f.api.snapshot();
         assert.equal(synchronous.directions.owners[0].live, false); assert.equal(synchronous.retainedDirections, 1);
         assert.equal(synchronous.counts.released, 0); assert.equal(synchronous.save.owners[0].pendingPublic, 1 - boundCount);
-        assert.equal(t.sink, null); assert.equal(t.started, started); assert.equal(f.aborts, 0);
+        assert.equal(t.sink, acquiredBeforeAccept ? sink : null); assert.equal(t.started, started); assert.equal(f.aborts, 0);
         if (deferredRoot) {
           assert.equal(f.rootCalls, 0); assert.equal(t.live, true); assert.equal(t.lifetime.signal.aborted, false);
           assert.equal(synchronous.teardown.pending, true); assert.equal(f.last.saveCleanup, undefined);
@@ -1013,21 +1017,25 @@ for (const action of pickerInvalidations) for (const abortOutcome of ['resolve',
           assert.equal(f.scope[installKey], f.api);
           assert.throws(() => installTransferProductMeasurement(f.scope, { realmId: 'retry-factory' }), /already installed/);
         }
-        (boundBeforeAcquisition ? report.boundBeforeAcquisition : report.factoryBeforeBinding).push({ action, abortOutcome, boundary: { saveCreated, saveOwned, createdState, ownedState,
-          factorySettled: false, publicSettled: false, startedSettled: false, acquired: false, bound: boundary.counts.bound,
+        const windowRows = acquiredBeforeAccept ? report.acquiredBeforeAccept : boundBeforeAcquisition ? report.boundBeforeAcquisition : report.factoryBeforeBinding;
+        windowRows.push({ action, abortOutcome, boundary: { saveCreated, saveOwned, createdState, ownedState,
+          ...boundaryObservers, acquired: acquiredBeforeAccept, bound: boundary.counts.bound,
           pendingPublic: boundary.save.owners[0].pendingPublic, pendingNative: boundary.save.owners[0].pendingNative,
-          originalFactoryFulfilled: boundBeforeAcquisition, factoryObserverRan: false,
+          originalFactoryFulfilled: !!boundCount, factoryObserverRan: boundaryObservers.factorySettled,
+          originalStartedFulfilled: acquiredBeforeAccept, startedObserverRan: boundaryObservers.startedSettled,
           publicOpenSettled: boundary.save.public.operations.open.settled, publicOpenResolved: boundary.save.public.operations.open.resolved,
           directionOpenResolved: boundary.directions.operations.open.resolved },
           originalCreatePromise: true, originalFactoryPromise: true, originalStartedPromise: true, originalAbortPromise: true,
           factorySinkIdentity: true, startedSinkIdentity: true, nativeLineageIdentity: true, receiverAndArgs: true, privateCleanupReasonIdentity: true,
           transferCleanupReasonIdentity: true, rootReasonIdentity: true, fixtureRootPromiseIdentity: rootInvalidation ? f.last.rootDispose === rootDisposal : null, standaloneBeforeCancel, retireState, signalState, abortPending,
-          healthyPeerCheckedBeforeReactions: !boundBeforeAcquisition && !rootInvalidation,
-          healthyPeerCheckedBeforeAcquisition: !rootInvalidation, oldAckObserved: oldAck.counts.ackObserved, oldAckStale: oldAck.counts.staleAcks,
+          healthyPeerCheckedBeforeReactions: !boundCount && !rootInvalidation,
+          healthyPeerCheckedBeforeAcquisition: !acquiredBeforeAccept && !rootInvalidation,
+          healthyPeerCheckedBeforeAccept: !rootInvalidation, oldAckObserved: oldAck.counts.ackObserved, oldAckStale: oldAck.counts.staleAcks,
           privateCleanup: state.directions.operations.saveCleanup.calls, publicAbort: state.directions.operations.abort.calls,
           nativeAbort: f.aborts, cleanupErrors: f.cleanupErrors.length, failures,
           final: { valid: state.valid, complete: state.complete, restored: state.restored, tombstones: state.directions.counters.tombstones,
-            pending: state.directions.pending, retainedDirections: state.retainedDirections, fileAccept: 0, ackCalls: state.counts.ackCalls, savedCalls: state.counts.savedCalls } });
+            pending: state.directions.pending, retainedDirections: state.retainedDirections,
+            fileAccept: channel.controlTypes.filter(type => type === 'file-accept').length, ackCalls: state.counts.ackCalls, savedCalls: state.counts.savedCalls } });
       }
     } finally {
       create.resolve(f?.last.stream); abort.resolve();
