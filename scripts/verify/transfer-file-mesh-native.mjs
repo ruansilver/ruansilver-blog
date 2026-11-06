@@ -82,7 +82,7 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
     const message = source.locator('[data-message-id].is-own').last();
     const messageId = await message.getAttribute('data-message-id');
     assert.ok(messageId.startsWith(sourceMemberId + ':'));
-    const sequence = Number(messageId.slice(sourceMemberId.length + 1));
+    const sequence = Number(messageId.split(':').at(-1));
     assert.ok(Number.isSafeInteger(sequence));
     for (const page of group.filter(page => page !== source)) {
       const incoming = row(page, messageId);
@@ -565,6 +565,48 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
       healthyCompletedBeforeRelease: 4, partial: cancelledPartial, cleanup: cancelledCleanup,
       retry: cancelledRetry, healthyUnchanged: true });
 
+    setStage('mesh-resumed-target');
+    const resumed = await startBroadcast(source, pages, 'mesh-resume');
+    const resumedTarget = resumed.attempts.find(attempt => attempt.page === badPage);
+    const heldResume = await holdFirstWrite(resumed, resumedTarget, 'mesh-resume-held');
+    const beforeResume = await transferState(resumed, resumedTarget);
+    for (const page of pages) await page.evaluate(() => {
+      window.__fileMeshResumeReferences = window.__mesh.pairs.filter(pair => pair.pc.connectionState === 'connected')
+        .map(pair => ({ pc: pair.pc, channels: [...pair.channels] }));
+    });
+    const socketCount = await badPage.evaluate(() => window.__mesh.sockets.length);
+    const resumeCloseAtMs = await badPage.evaluate(() => {
+      const socket = window.__mesh.sockets.findLast(socket => socket.readyState === WebSocket.OPEN);
+      if (!socket) throw new Error('Expected current native room socket');
+      const atMs = Date.now();
+      socket.close(4000, 'mesh-resume');
+      return atMs;
+    });
+    await badPage.waitForFunction(socketCount => window.__mesh.sockets.length > socketCount
+      && document.querySelector('#transfer-app')?.dataset.signaling === 'connected', socketCount);
+    await connected(pages, 'after-single-resume');
+    assert.equal(await member(badPage), resumedTarget.memberId);
+    for (const page of pages) assert.equal(await page.evaluate(() => window.__fileMeshResumeReferences.every(previous =>
+      previous.pc.connectionState === 'connected' && previous.channels.every(channel => channel.readyState === 'open')
+      && window.__mesh.pairs.some(pair => pair.pc === previous.pc && pair.channels.length === previous.channels.length
+        && pair.channels.every((channel, index) => channel === previous.channels[index])))), true);
+    const afterResume = await transferState(resumed, resumedTarget);
+    assert.equal(afterResume.remote.phase, 'transferring');
+    assert.equal(afterResume.remote.calls[0].productExposed.write.settled, 0);
+    assert.equal(afterResume.remote.calls[0].actualNative.abort, undefined);
+    const healthyResumed = await saveHealthy(resumed, resumedTarget, 'mesh-resume');
+    await broadcastText(source, pages, 'resume-held-sender-text');
+    await broadcastText(badPage, pages, 'resume-held-receiver-text');
+    await releaseWrite(resumedTarget);
+    const resumedSave = await finishSave(resumed, resumedTarget, heldResume.saving);
+    await unchangedHealthy(resumed, resumedTarget, healthyResumed);
+    const resumedComplete = await finishBroadcast(resumed);
+    evidence.faults.push({ id: 'single-abnormal-ws-close-resumes-active-file', resumeCloseAtMs,
+      beforeResume, afterResume, memberIdPreserved: true, nativeReferencesPreserved: true,
+      heldWritePreserved: true, healthyCompletedBeforeRelease: 4, healthyUnchanged: true,
+      resumedSave, completed: resumedComplete });
+    report.checks.push('six-member-abnormal-ws-resume-keeps-active-file-and-native-references');
+
     setStage('mesh-disconnected-target');
     const disconnected = await startBroadcast(source, pages, 'mesh-disconnect');
     const disconnectedTarget = disconnected.attempts.find(attempt => attempt.page === badPage);
@@ -574,7 +616,9 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
       const socket = window.__nativeProduct.sockets.findLast(socket => socket.readyState === WebSocket.OPEN);
       if (!socket) throw new Error('Expected current native room socket');
       const atMs = Date.now();
-      socket.close(4000, 'mesh-disconnect');
+      // A protocol violation makes the authoritative server release the member.
+      // An abnormal close now exercises recoverable signaling in the prior case.
+      socket.send('{invalid');
       return atMs;
     });
     await badPage.waitForSelector('#transfer-app[data-screen=error]');
@@ -614,7 +658,7 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
     for (const [index, attempt] of fresh.attempts.entries()) await save(fresh, attempt, `mesh-replacement-fresh-${index}`);
     const freshComplete = await finishBroadcast(fresh);
     evidence.faults.push({ id: 'single-disconnected-target-and-same-name-replacement',
-      boundary: 'Actual native room WebSocket close, followed by authoritative member removal and RTC retirement. No physical-network-loss claim.',
+      boundary: 'Actual invalid JSON on the native room WebSocket causes authoritative member removal, failed resume and RTC retirement. The preceding abnormal-close case verifies recoverable signaling separately.',
       disconnectAtMs, beforeDisconnect, healthyCompletedBeforeRelease: 4, healthyUnchanged: true,
       partial: disconnectedPartial, cleanup: disconnectedCleanup,
       beforeRejoin, afterRejoin, oldMemberId: disconnectedTarget.memberId, newMemberId,
@@ -665,7 +709,7 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
         cancelReceivedAtMs: state.remote.frames.find(frame => frame.type === 'file-cancel' && frame.direction === 'received')?.atMs ?? null,
       })), cleanups: leaveCleanups, survivingConnectedEndpoints: 20,
       healthyTextWhileRetiredWritesHeld: true, freshHealthyBroadcast: healthyAfterLeaveComplete });
-    assert.equal(evidence.faults.length, 5);
+    assert.equal(evidence.faults.length, 6);
     report.checks.push('six-member-single-target-isolation-retry-replacement-sender-leave');
   }
 

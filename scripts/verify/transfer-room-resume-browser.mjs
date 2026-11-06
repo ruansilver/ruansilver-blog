@@ -9,7 +9,25 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { processIdentity } from './transfer-process-sampler-client.mjs';
 
 const resumeMetadataScript = () => {
-  window.__resumeMeta = { acceptances: [] };
+  window.__resumeMeta = { acceptances: [], productAcceptances: [], productSignalCount: 0 };
+  const productSockets = new WeakSet();
+  const addEventListener = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function(type, listener, options) {
+    // WS routing can capture the existing native observer for its server side.
+    // The session's lifetime-bound listener identifies the actual page-side WS.
+    if (type === 'message' && options?.signal && this instanceof WebSocket && !productSockets.has(this)) {
+      productSockets.add(this);
+      addEventListener.call(this, 'message', ({ data }) => {
+        let frame;
+        try { frame = JSON.parse(data); } catch { return; }
+        if (['join-accepted', 'resume-accepted'].includes(frame.type)) {
+          window.__resumeMeta.productAcceptances.push({ type: frame.type, memberId: frame.memberId, atMs: Date.now() });
+        }
+        if (frame.type === 'rtc-signal') window.__resumeMeta.productSignalCount++;
+      });
+    }
+    return addEventListener.call(this, type, listener, options);
+  };
   const Native = window.WebSocket;
   window.WebSocket = class extends Native {
     constructor(...args) {
@@ -39,7 +57,7 @@ function portClosed(port) {
 
 export async function verifyRoomResumeBrowser({ base, signed, out }) {
   const report = { checks: [], meshes: [], messages: [], scenarios: {}, authorizations: [], resources: {},
-    boundary: 'Short local signed JWT/JWKS -> Pages -> DO -> original Astro product, at most six independent BrowserContexts and native RTC/DataChannels. A network gate delays one real resume first packet. Controlled signed claims are updated through context HTTP headers. Real cross-hour continuity, native File/GTK/hash, cloud Access/TURN and physical devices are separate acceptance.' };
+    boundary: 'Short local signed JWT/JWKS -> Pages -> DO -> original Astro product, at most six independent BrowserContexts and native RTC/DataChannels. Network gates delay a real resume first packet, discard one committed acceptance and replay captured old-generation signaling. Controlled signed claims are updated through context HTTP headers. Real cross-hour continuity, native File/GTK/hash, cloud Access/TURN and physical devices are separate acceptance.' };
   const contexts = [], errors = [], openContexts = new Set(), pageEntries = [];
   let server, browser, stage = 'browser-startup', location = 'browser-startup', releaseGate;
   async function check(name, work) {
@@ -83,7 +101,8 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
   const selfId = page => page.evaluate(() => window.__mesh.selfId);
   const snapshot = page => page.evaluate(() => ({ selfId: window.__mesh.selfId,
     members: window.__mesh.members.map(({ memberId, rtcGeneration, isOnline }) => ({ memberId, rtcGeneration, isOnline })),
-    acceptances: window.__resumeMeta.acceptances, socketCount: window.__mesh.sockets.length,
+    acceptances: window.__resumeMeta.acceptances, productAcceptances: window.__resumeMeta.productAcceptances,
+    productSignalCount: window.__resumeMeta.productSignalCount, socketCount: window.__mesh.sockets.length,
     socketStates: window.__mesh.sockets.map(socket => socket.readyState),
     screen: document.querySelector('#transfer-app')?.dataset.screen, signaling: document.querySelector('#transfer-app')?.dataset.signaling,
     errors: window.__mesh.errors,
@@ -327,6 +346,121 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
       await exit(a);
     });
     await Promise.all(contexts.map(context => context.close()));
+    let gatedGroup, gatedOwner, gatedPeer, outgoingSignal, incomingSignal, ownerUpstream, peerRoute;
+    let discardAcceptance = false;
+    const gateObservation = report.scenarios.acceptanceAndGenerationGate = { droppedAcceptances: [],
+      upstreamReplays: 0, downstreamReplays: 0, forwardedStaleSignals: 0 };
+    await check('a committed resume acceptance lost on the real WS path recovers the same member and native PC/DC references', async () => {
+      const configureOwner = page => page.routeWebSocket('**/api/transfer/rooms/*/ws', route => {
+        const upstream = route.connectToServer();
+        ownerUpstream = upstream;
+        route.onMessage(message => {
+          const frame = JSON.parse(message);
+          if (!outgoingSignal && frame.type === 'rtc-signal' && frame.candidate !== undefined) outgoingSignal = message;
+          upstream.send(message);
+        });
+        upstream.onMessage(message => {
+          const frame = JSON.parse(message);
+          if (discardAcceptance && frame.type === 'resume-accepted') {
+            discardAcceptance = false;
+            gateObservation.droppedAcceptances.push({ memberId: frame.memberId, atMs: Date.now() });
+            upstream.close({ code: 4000, reason: 'test-lost-acceptance' });
+            route.close({ code: 4000, reason: 'test-lost-acceptance' });
+            return;
+          }
+          route.send(message);
+        });
+        route.onClose(() => upstream.close());
+        upstream.onClose(() => route.close());
+      });
+      const configurePeer = page => page.routeWebSocket('**/api/transfer/rooms/*/ws', route => {
+        const upstream = route.connectToServer();
+        peerRoute = route;
+        route.onMessage(message => upstream.send(message));
+        upstream.onMessage(message => {
+          const frame = JSON.parse(message);
+          if (frame.type === 'rtc-signal' && frame.candidate !== undefined) {
+            if (!incomingSignal) incomingSignal = message;
+            else if (frame.fromRtcGeneration === JSON.parse(incomingSignal).fromRtcGeneration
+              && gateObservation.upstreamReplays) gateObservation.forwardedStaleSignals++;
+          }
+          route.send(message);
+        });
+        route.onClose(() => upstream.close());
+        upstream.onClose(() => route.close());
+      });
+      gatedOwner = await pageFor('resume-lost-acceptance-owner', 900, configureOwner);
+      gatedPeer = await pageFor('resume-lost-acceptance-peer', 900, configurePeer);
+      gatedGroup = [gatedOwner, gatedPeer];
+      const code = await create(gatedOwner);
+      await join(gatedPeer, code);
+      await mesh(gatedGroup, 'lost-acceptance-initial');
+      assert.ok(outgoingSignal && incomingSignal);
+      await Promise.all(gatedGroup.map(preserveReferences));
+      const before = await snapshot(gatedOwner);
+      const originalId = before.selfId;
+      discardAcceptance = true;
+      location = 'drop-committed-resume-acceptance';
+      await gatedOwner.evaluate(() => window.__mesh.sockets.findLast(socket => socket.readyState === WebSocket.OPEN).close(4000, 'test-lost-acceptance-start'));
+      await gatedOwner.waitForFunction(({ count, sockets }) => window.__resumeMeta.acceptances.length > count
+        && window.__mesh.sockets.length >= sockets + 2
+        && document.querySelector('#transfer-app')?.dataset.signaling === 'connected',
+      { count: before.acceptances.length, sockets: before.socketCount });
+      await mesh(gatedGroup, 'lost-acceptance-recovered');
+      assert.deepEqual(gateObservation.droppedAcceptances.map(item => item.memberId), [originalId]);
+      assert.equal(await selfId(gatedOwner), originalId);
+      const recovered = await snapshot(gatedOwner);
+      assert.equal(recovered.productAcceptances.length, before.productAcceptances.length + 1);
+      gateObservation.acceptanceCounts = { serverSide: recovered.acceptances.length, pageSide: recovered.productAcceptances.length };
+      assert.equal(recovered.acceptances.length, recovered.productAcceptances.length + 1);
+      for (const page of gatedGroup) assert.equal(await referencesMatch(page), true);
+      await broadcast(gatedOwner, gatedGroup, '接受答复实际丢失后原连接继续确认');
+      gateObservation.sameMemberRecovered = true;
+      gateObservation.nativeReferencesPreservedAfterLostAcceptance = true;
+    });
+    await check('captured old-generation signaling is rejected upstream and ignored downstream after an actual page refresh', async () => {
+      const originalId = await selfId(gatedOwner);
+      const previousGeneration = JSON.parse(outgoingSignal).fromRtcGeneration;
+      assert.ok(previousGeneration);
+      await preserveReferences(gatedPeer);
+      location = 'stale-generation-refresh-owner';
+      await gatedOwner.reload({ waitUntil: 'domcontentloaded' });
+      await gatedOwner.waitForSelector('#transfer-app[data-screen="chat"]');
+      await mesh(gatedGroup, 'stale-generation-after-refresh');
+      assert.equal(await selfId(gatedOwner), originalId);
+      assert.equal(await referencesMatch(gatedPeer, originalId), true);
+      const current = await snapshot(gatedOwner);
+      const currentGeneration = current.members.find(item => item.memberId === originalId).rtcGeneration;
+      assert.notEqual(currentGeneration, previousGeneration);
+      await Promise.all(gatedGroup.map(preserveReferences));
+      const errorsBefore = await gatedOwner.evaluate(() => window.__mesh.errors.length);
+      location = 'stale-generation-upstream-replay';
+      gateObservation.upstreamReplays++;
+      ownerUpstream.send(outgoingSignal);
+      await gatedOwner.waitForFunction(offset => window.__mesh.errors.slice(offset).some(item =>
+        item.type === 'rtc-signal-error' && item.error === 'target-unavailable'), errorsBefore);
+      assert.equal(gateObservation.forwardedStaleSignals, 0);
+      const nativeCallsBefore = await gatedPeer.evaluate(() => window.__mesh.apiCalls.length);
+      const inboundBefore = await gatedPeer.evaluate(() => window.__resumeMeta.productSignalCount);
+      location = 'stale-generation-downstream-replay';
+      gateObservation.downstreamReplays++;
+      peerRoute.send(incomingSignal);
+      await gatedPeer.waitForFunction(previous => window.__resumeMeta.productSignalCount > previous, inboundBefore);
+      await broadcast(gatedPeer, gatedGroup, '旧代际信令之后当前原生通道仍可用');
+      const nativeCallsAfter = await gatedPeer.evaluate(() => window.__mesh.apiCalls.length);
+      gateObservation.downstreamNativeCalls = { before: nativeCallsBefore, after: nativeCallsAfter };
+      assert.equal(nativeCallsAfter, nativeCallsBefore);
+      for (const page of gatedGroup) assert.equal(await referencesMatch(page), true);
+      const ownerErrors = await gatedOwner.evaluate(offset => window.__mesh.errors.slice(offset), errorsBefore);
+      assert.equal(ownerErrors.length, 1);
+      assert.equal(ownerErrors[0].error, 'target-unavailable');
+      gateObservation.generationChanged = true;
+      gateObservation.upstreamRejected = true;
+      gateObservation.downstreamNativeCallIncrement = 0;
+      gateObservation.nativeReferencesPreservedAfterStaleSignals = true;
+      await exit(gatedPeer); await exit(gatedOwner);
+    });
+    await Promise.all(contexts.map(context => context.close()));
     await check('fresh controlled credentials replace an automatic short-claim handshake while native paths and originals remain usable', async () => {
       const a = await pageFor('resume-renewal-owner', 45), b = await pageFor('resume-renewal-peer');
       const group = [a, b], code = await create(a); await join(b, code); await mesh(group, 'renewal-initial');
@@ -357,7 +491,10 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
     return report;
   } catch (error) {
     report.passed = false;
-    report.failure = { stage, location, name: error.name, observations: await Promise.all(pageEntries.map(async ({ page, alias }) => {
+    const scalar = value => ['number', 'boolean'].includes(typeof value) ? value : undefined;
+    report.failure = { stage, location, name: error.name,
+      source: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim(),
+      actual: scalar(error.actual), expected: scalar(error.expected), observations: await Promise.all(pageEntries.map(async ({ page, alias }) => {
       try { return { alias, ...await snapshot(page) }; }
       catch { return { alias, unavailable: true }; }
     })) };
