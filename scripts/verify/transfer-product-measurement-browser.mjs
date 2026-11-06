@@ -26,12 +26,12 @@ export const TRANSFER_PROGRESSIVE_CASES = [
   { id: '1gb-write-25', sizeBytes: 1000000000, writeDelayMs: 25, ackDelayMs: 0 },
 ];
 export function progressiveCaseBudget(configuration) {
-  const measuredMiBPerSecond = configuration.writeDelayMs ? 0.515897 : 3.886224;
+  const measuredMiBPerSecond = configuration.writeDelayMs ? 0.514995 : 3.1988;
   const estimatedPayloadMs = configuration.sizeBytes / 1024 ** 2 / measuredMiBPerSecond * 1000;
   const caseBudgetMs = Math.ceil(estimatedPayloadMs * 1.25 + 120000);
   assert.ok(caseBudgetMs + 60000 < 3600000, 'complete progressive budget must fit the original one-hour lease');
   return { estimatedPayloadMs, caseBudgetMs, measuredMiBPerSecond, safetyFactor: 1.25,
-    overheadMs: 120000, basis: 'S109 native invocation to exact feedback measured rate; estimate only' };
+    overheadMs: 120000, basis: 'S110 100MB slower baseline repeat and write25 native invocation to exact feedback rate, rounded down; estimate only' };
 }
 export function textControlPlan(reference) {
   assert.equal(reference.step, 'S110');
