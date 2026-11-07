@@ -1,5 +1,5 @@
 import { createFileIntegrity, decodeFileChunk, decodeFileControl, decodeLegacyFileOffer, encodeFileChunk, encodeFileControl,
-  FILE_CHUNK_BYTES_MAX, FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX,
+  FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX,
   FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX, type FileControl, type FileOffer } from './file-protocol';
 import { openFileSave, FILE_SAVE_WRITE_BYTES_MAX, type FileSave } from './file-save';
 import { fileResources } from './file-resources';
@@ -300,6 +300,9 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
           if (!t.nextRead) { startRead(t); await wait(t, null); continue; }
           t.currentRead = t.nextRead; t.nextRead = null; startRead(t);
         }
+        if (turnBytes > 0 && (turnBytes + length > 256 * 1024 || performance.now() - turnAtMs >= 4)) {
+          await wait(t, null, true); turnBytes = 0; turnAtMs = performance.now(); continue;
+        }
         const offsetInRead = t.sentBytes % (Math.floor(READ_BYTES_MAX / t.offer.chunkBytes) * t.offer.chunkBytes);
         const bytes = t.currentRead.subarray(offsetInRead, offsetInRead + length);
         wire ??= encodeFileChunk(t.offer.transferId, t.sentBytes, bytes);
@@ -308,9 +311,6 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         wire = null;
         t.sentBytes += length; watch(t); turnBytes += length;
         if (offsetInRead + length === t.currentRead.byteLength) t.currentRead = null;
-        if (turnBytes >= 256 * 1024 || performance.now() - turnAtMs >= 4) {
-          await wait(t, null, true); turnBytes = 0; turnAtMs = performance.now();
-        }
       }
     } catch (error) { failed(t, error, 'source-transfer'); }
   }
@@ -394,9 +394,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         await t.sink!.write(t.writtenBytes, bytes);
         if (!active(t)) return;
         stage = 'receive-verify';
-        for (let offset = 0; offset < length; offset += FILE_CHUNK_BYTES_MAX) {
-          t.hash.update(t.writtenBytes + offset, bytes.subarray(offset, Math.min(length, offset + FILE_CHUNK_BYTES_MAX)));
-        }
+        t.hash.update(t.writtenBytes, bytes);
         t.writtenBytes += length;
         stage = 'receive-transfer'; ack(t); progress(t); stage = 'receive-write';
       }

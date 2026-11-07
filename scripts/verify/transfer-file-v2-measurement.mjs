@@ -11,8 +11,9 @@ const exec = promisify(execFile);
 const V1_CHECKPOINT = '6c5069dd2bd019a7b64afe02adb41fbf2e321663';
 const HASH_SOURCE_SHA256 = {
   1: '450b3dfc5e5e92672a2bcc985ccebbfb06b0dab21363a0e9a85cc9e8e8077e34',
-  2: 'e956149499ff5aeb8902f75effdbea1c229969a60cedb89c8fa99e89ce2bc01a',
+  2: '59320ea9358755c6b7d68c35afa2653cb7ab006b0d12ee9dd755d47e8531f930',
 };
+const WAIT_SOURCE_SHA256 = '653d40285b3e3354bafd381fd2933633edc6ef2ec93b892924a49572aa3c7df7';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function fileV2MeasurementConfiguration(env = process.env) {
@@ -64,6 +65,18 @@ export async function buildFileV2Measurement(root, configuration) {
           contents = contents.replace(anchor, replacement); sites++;
         }
       }
+      if (!historical && file === 'src/lib/transfer/file-session.ts') {
+        assert.equal(sha256, WAIT_SOURCE_SHA256, 'review the exact session source before updating its wait timing guard');
+        for (const [anchor, replacement] of [
+          ['t.waitReason = reason; t.waitAtMs = performance.now();',
+            'const observedWaitAtMs = performance.now(); t.waitReason = reason; t.waitAtMs = observedWaitAtMs;'],
+          ['const elapsed = performance.now() - t.waitAtMs;',
+            'const elapsed = performance.now() - t.waitAtMs; (globalThis as any).__nativeProduct?.measureWait(reason, yieldTask, performance.now() - observedWaitAtMs);'],
+        ]) {
+          assert.equal(contents.split(anchor).length, 2, `expected one wait timing anchor ${anchor}`);
+          contents = contents.replace(anchor, replacement); sites++;
+        }
+      }
       sources.push({ file, sha256, sites });
       return { contents, loader: file.endsWith('.ts') ? 'ts' : 'js', resolveDir: path.dirname(args.path) };
     });
@@ -71,7 +84,7 @@ export async function buildFileV2Measurement(root, configuration) {
   const options = { stdin: { contents: scripts[0][1], loader: 'ts', resolveDir: path.resolve('src/pages'), sourcefile: 'transfer-measurement-bootstrap.ts' },
     bundle: true, write: false, platform: 'browser', format: 'esm', plugins: [instrument] };
   const product = await build(options);
-  assert.equal(sources.reduce((total, item) => total + item.sites, 0), 2);
+  assert.equal(sources.reduce((total, item) => total + item.sites, 0), historical ? 2 : 4);
   const observer = await build({ stdin: { contents: `import { observeFileV2Measurement } from './scripts/verify/transfer-file-v2-measurement-observer.mjs';\nobserveFileV2Measurement(${JSON.stringify(configuration)});`,
     loader: 'js', resolveDir: process.cwd() }, bundle: true, write: false, platform: 'browser', format: 'iife' });
   const result = { productScript: product.outputFiles[0].text, observerScript: observer.outputFiles[0].text, assetPath,
@@ -79,15 +92,16 @@ export async function buildFileV2Measurement(root, configuration) {
       htmlSha256: digest(html), astroSha256: digest(astro), bootstrapSha256: digest(scripts[0][1]),
       originalAsset: { path: assetPath, sha256: digest(await readFile(path.join('dist', assetPath))) },
       productSha256: digest(product.outputFiles[0].text), observerSha256: digest(observer.outputFiles[0].text),
-      integrityTimingSites: 2, sources,
+      integrityTimingSites: 2, waitTimingSites: historical ? 0 : 2, sources,
       boundary: historical ? 'Historical complete product JavaScript from the exact v1 checkpoint, current static HTML, identical native observer and local machine. Two transparent integrity timing sites.'
-        : 'Current complete Astro bootstrap and product JavaScript with two transparent integrity timing sites. No private owner/ACK-slot instrumentation.' } };
+        : 'Current complete Astro bootstrap and product JavaScript with two integrity and two wait timing anchors. Wait totals use an independent start time, unaffected by adaptive counters. No private owner/ACK-slot instrumentation.' } };
   await writeFile(path.join(root, 'measurement-product.js'), result.productScript);
   await writeFile(path.join(root, 'measurement-observer.js'), result.observerScript);
   return result;
 }
 
 function percentileBucket(stats, quantile) {
+  if (!stats.latencyCount) return null;
   const wanted = Math.ceil(stats.latencyCount * quantile);
   let total = 0;
   for (let index = 0; index < stats.histogram.length; index++) {
@@ -149,8 +163,12 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
     return new Promise(() => {});
   });
   try {
-    await Promise.race([workerFailed, Promise.all([[source, sourceId], [target, receiverId]].map(([page, messageId]) => page.waitForFunction(id =>
-      document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase === 'saved', messageId, { timeout: 2400000 })))]);
+    await Promise.race([workerFailed, Promise.all([[source, sourceId], [target, receiverId]].map(async ([page, messageId]) => {
+      await page.waitForFunction(id => ['saved', 'failed', 'cancelled', 'rejected'].includes(
+        document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase), messageId, { timeout: 2400000 });
+      const phase = await row(page, messageId).getAttribute('data-file-phase');
+      assert.equal(phase, 'saved', `Product transfer ${messageId} ended as ${phase}`);
+    }))]);
   } finally { stopped = true; await textWorker; }
   if (textFailure) throw textFailure;
   setStage('measurement-hash');
@@ -161,17 +179,28 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
     window.__nativeProduct.seal(); return window.__nativeProduct.snapshot();
   })));
   measurement.paths = await Promise.all([source, target].map(page => page.evaluate(() => window.__nativeProduct.rtcPaths())));
+  for (const endpoint of measurement.paths) {
+    const peers = endpoint.peers.filter(peer => peer.channels.some(channel => channel.label === 'transfer-file-v1' && channel.state === 'open'));
+    assert.equal(peers.length, 1, 'identify the live product file RTC association');
+    assert.ok(peers[0].selectedPairId); assert.equal(peers[0].state, 'succeeded');
+    for (const candidate of [peers[0].local, peers[0].remote]) {
+      assert.ok(candidate?.candidateType); assert.ok(candidate.protocol);
+    }
+  }
   const [local, remote] = measurement.realms;
   for (const realm of measurement.realms) {
     assert.deepEqual(realm.failures, {}); assert.equal(realm.native.valid, true); assert.equal(realm.native.complete, true);
+    assert.deepEqual(realm.diagnostics, []); assert.equal(realm.unexpectedDiagnostics, 0); assert.deepEqual(realm.unhandled, []);
     assert.equal(realm.direction.wireBytes, sizeBytes); assert.equal(realm.direction.writtenBytes, sizeBytes);
     assert.equal(realm.hash.updateBytes, sizeBytes); assert.equal(realm.hash.digestCount, 1); assert.equal(realm.hash.failures, 0);
     assert.equal(realm.text.pending, null); assert.equal(realm.text.unmatched, 0);
     assert.equal(realm.text.sent, realm.text.acknowledged); assert.ok(realm.text.acknowledged > 0);
     assert.equal(realm.text.activeSent, realm.text.activeAcknowledged);
     if (sizeBytes >= 1000000000) assert.ok(realm.text.activeAcknowledged > 0, 'large normal sample requires both text directions during actual written progress');
-    realm.text.p50Bucket = percentileBucket(realm.text, 0.5);
-    realm.text.p95Bucket = percentileBucket(realm.text, 0.95);
+    for (const latency of [realm.text, realm.text.activeLatency, realm.text.completedLatency, realm.text.zeroWrittenLatency]) {
+      latency.p50Bucket = percentileBucket(latency, 0.5);
+      latency.p95Bucket = percentileBucket(latency, 0.95);
+    }
   }
   assert.equal(local.direction.creditDigest, remote.direction.creditDigest);
   assert.equal(local.direction.wireDigest, remote.direction.wireDigest);

@@ -110,11 +110,18 @@ export function observeFileV2Measurement(configuration) {
       controls: state.frames, selected: state.selected, failures: state.observationFailures ?? {},
       capacity: { transferDirections: 1, nativeCalls: 1, controlRecords: 8, selectedFiles: 1,
         retainedPayloadBytes: 0, retainedFrameHistory: 0, retainedReadHistory: 0, retainedWriteHistory: 0 },
-      hash: state.hashTiming, longTasks: state.longTasks, text: { ...state.text, histogram: [...state.text.histogram] } };
+      hash: state.hashTiming, waits: configuration.version === 2 ? state.waitTiming : null, longTasks: state.longTasks,
+      diagnostics: state.diagnostics, unexpectedDiagnostics: state.unexpectedDiagnostics, unhandled: state.unhandled,
+      text: { ...state.text, histogram: [...state.text.histogram] } };
   };
   state.seal = () => { state.direction?.nativeMeasurement.seal(); state.stopLongTasks?.(); };
   state.hashTiming = { updateCount: 0, updateBytes: 0, updateSumMs: 0, updateMaxMs: 0,
     digestCount: 0, digestSumMs: 0, failures: 0, finalHashAtMs: null };
+  state.waitTiming = Object.fromEntries(['credit', 'buffer', 'read', 'fairness'].map(kind => [kind, { count: 0, sumMs: 0, maxMs: 0 }]));
+  state.measureWait = (reason, yieldTask, durationMs) => {
+    const stats = state.waitTiming[yieldTask ? 'fairness' : reason ?? 'read'];
+    stats.count++; stats.sumMs += durationMs; stats.maxMs = Math.max(stats.maxMs, durationMs);
+  };
   state.measureHash = (name, hash, bytes) => {
     const started = performance.now();
     try {
@@ -144,11 +151,12 @@ export function observeFileV2Measurement(configuration) {
     observer.observe({ type: 'longtask' });
     state.stopLongTasks = () => observer.disconnect();
   }
+  const latencyStats = () => ({ latencyCount: 0, latencySumMs: 0, latencyMinMs: null, latencyMaxMs: null,
+    histogram: new Array(13).fill(0), upperBoundsMs: [0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 5000, null] });
   state.text = { sent: 0, acknowledged: 0, received: 0, unmatched: 0, pending: null,
     activeSent: 0, activeAcknowledged: 0, activeAckArrival: 0, zeroWrittenSent: 0, completedSent: 0,
     activeFirstSentAtMs: null, activeLastSentAtMs: null, activeFirstWrittenBytes: null, activeLastWrittenBytes: null,
-    latencyCount: 0, latencySumMs: 0, latencyMinMs: null, latencyMaxMs: null,
-    histogram: new Array(13).fill(0), upperBoundsMs: [0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 5000, null] };
+    ...latencyStats(), activeLatency: latencyStats(), completedLatency: latencyStats(), zeroWrittenLatency: latencyStats() };
   const consoleError = console.error;
   console.error = (...args) => {
     if (args[0] === 'Transfer file operation failed') state.diagnostics.push({ stage: args[1]?.stage, name: args[1]?.name });
@@ -288,7 +296,8 @@ export function observeFileV2Measurement(configuration) {
           if (state.text.pending) fail('text-capacity');
           const writtenBytes = state.direction?.writtenBytes ?? 0;
           const active = writtenBytes > 0 && writtenBytes < state.direction.sizeBytes;
-          state.text.pending = { sequence: frame.sequence, atMs: now(), active, writtenBytes };
+          const phase = active ? 'activeLatency' : writtenBytes === state.direction?.sizeBytes ? 'completedLatency' : 'zeroWrittenLatency';
+          state.text.pending = { sequence: frame.sequence, atMs: now(), active, writtenBytes, phase };
           state.text.sent++; state.text.activeSent += Number(active);
           if (active) {
             state.text.activeFirstSentAtMs ??= state.text.pending.atMs; state.text.activeLastSentAtMs = state.text.pending.atMs;
@@ -307,14 +316,17 @@ export function observeFileV2Measurement(configuration) {
         if (!pending || pending.sequence !== frame.sequence) { state.text.unmatched++; return; }
         const duration = now() - pending.atMs;
         const stats = state.text;
-        stats.pending = null; stats.acknowledged++; stats.latencyCount++; stats.latencySumMs += duration;
+        stats.pending = null; stats.acknowledged++;
         stats.activeAcknowledged += Number(pending.active);
         const writtenBytes = state.direction?.writtenBytes ?? 0;
         stats.activeAckArrival += Number(writtenBytes > 0 && writtenBytes < state.direction.sizeBytes);
-        stats.latencyMinMs = Math.min(stats.latencyMinMs ?? duration, duration);
-        stats.latencyMaxMs = Math.max(stats.latencyMaxMs ?? duration, duration);
-        const index = stats.upperBoundsMs.findIndex(upper => upper === null || duration <= upper);
-        stats.histogram[index]++;
+        for (const latency of [stats, stats[pending.phase]]) {
+          latency.latencyCount++; latency.latencySumMs += duration;
+          latency.latencyMinMs = Math.min(latency.latencyMinMs ?? duration, duration);
+          latency.latencyMaxMs = Math.max(latency.latencyMaxMs ?? duration, duration);
+          const index = latency.upperBoundsMs.findIndex(upper => upper === null || duration <= upper);
+          latency.histogram[index]++;
+        }
       });
       return;
     }

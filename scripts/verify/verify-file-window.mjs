@@ -249,6 +249,32 @@ async function manualSender(work) {
   } finally { await endpointState.owner.dispose().catch(() => {}); await tick(); }
 }
 try {
+  await check('s166-send-turn-yields-before-payload-exceeds-256kib', () => manualSender(async ({ owner, channel }) => {
+    const nativeSetTimeout = globalThis.setTimeout;
+    const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');
+    const fixedNow = performance.now(), firstYield = deferred();
+    let guardTimer;
+    try {
+      // Hold the time criterion still so only the payload boundary can yield.
+      Object.defineProperty(performance, 'now', { configurable: true, value: () => fixedNow });
+      globalThis.setTimeout = (callback, delay, ...args) => {
+        if (delay === 0) firstYield.resolve({ bytes: channel.stats.dataBytes, frames: channel.stats.dataFrames });
+        return nativeSetTimeout(callback, delay, ...args);
+      };
+      const input = source(1024 * 1024 + 1), id = owner.offer(input.file);
+      channel.inject({ version: 2, type: 'file-accept', transferId: id, writtenBytes: 0, sendLimitBytes: input.file.size });
+      const firstTurn = await Promise.race([firstYield.promise, new Promise((resolve, reject) => {
+        guardTimer = nativeSetTimeout(() => reject(new Error('No scheduling yield occurred')), 5000);
+      })]);
+      samples.push({ kind: 'send-turn-payload-boundary', ...firstTurn, maxPayloadBytes: 256 * 1024 });
+      assert.ok(firstTurn.bytes <= 256 * 1024, `First send turn queued ${firstTurn.bytes} payload bytes`);
+      assert.equal(firstTurn.frames, Math.floor(256 * 1024 / FILE_CHUNK_BYTES_MAX));
+    } finally {
+      clearTimeout(guardTimer); globalThis.setTimeout = nativeSetTimeout;
+      if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
+      else delete performance.now;
+    }
+  }));
   await check('s166-window-growth-visits-all-four-budgeted-tiers', () => manualSender(async ({ owner, channel }) => {
     const id = crypto.randomUUID(), sizeBytes = 64 * 1024 * 1024;
     channel.inject({ version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });

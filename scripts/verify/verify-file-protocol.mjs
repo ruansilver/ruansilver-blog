@@ -55,6 +55,31 @@ function hashSample(sizeBytes, partBytes) {
 }
 await mkdir(out, { recursive: true });
 try {
+  await check('bounded-integrity-batches-preserve-small-wire-frames', () => {
+    const lengths = [chunkMax, chunkMax + 1, 256 * 1024, 1024 * 1024];
+    const totalBytes = lengths.reduce((total, length) => total + length, 0);
+    const integrity = createFileIntegrity(totalBytes), oracle = createHash('sha256');
+    let offset = 0;
+    for (const length of lengths) {
+      const bytes = pattern(length, offset);
+      integrity.update(offset, bytes); oracle.update(bytes);
+      if (length > chunkMax) rejects(() => encodeFileChunk(transferId, offset, bytes));
+      offset += length;
+    }
+    assert.equal(integrity.processedBytes, totalBytes);
+    assert.equal(integrity.finish(), oracle.digest('hex'));
+    const bounded = createFileIntegrity(2 * 1024 * 1024);
+    try {
+      rejects(() => bounded.update(0, new Uint8Array(1024 * 1024 + 1)));
+      for (const invalidOffset of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+        rejects(() => bounded.update(invalidOffset, new Uint8Array(1)));
+      }
+      rejects(() => bounded.update(0, new Uint8Array()));
+      const negativeLength = new Uint8Array([1]); Object.defineProperty(negativeLength, 'byteLength', { value: -1 });
+      rejects(() => bounded.update(0, negativeLength));
+      assert.equal(bounded.processedBytes, 0);
+    } finally { bounded.dispose(); }
+  });
   await check('all-control-types-roundtrip-frozen', () => {
     for (const frame of [{ version: 2, type: 'file-hello' }, offer, { version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 },
       { version: 2, type: 'file-ack', transferId, writtenBytes: 1, sendLimitBytes: 1 },

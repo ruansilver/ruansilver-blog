@@ -3014,6 +3014,15 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       channelsClosed: window.__nativeProduct.channels.every((channel) => channel.readyState === 'closed'), socketsClosed: window.__nativeProduct.sockets.every((socket) => socket.readyState === WebSocket.CLOSED),
       unhandled: window.__nativeProduct.unhandled }))));
     assert.deepEqual(errors, []); for (const item of report.cleanup) assert.deepEqual(item.unhandled, []);
+    if (measurement) {
+      report.measurement.postExitDiagnostics = await Promise.all(pages.map(page => page.evaluate(() => ({
+        diagnostics: window.__nativeProduct.diagnostics, unexpectedDiagnostics: window.__nativeProduct.unexpectedDiagnostics,
+        unhandled: window.__nativeProduct.unhandled, liveStreams: window.__nativeProduct.liveStreamCount }))));
+      for (const state of report.measurement.postExitDiagnostics) {
+        assert.deepEqual(state.diagnostics, []); assert.equal(state.unexpectedDiagnostics, 0);
+        assert.deepEqual(state.unhandled, []); assert.equal(state.liveStreams, 0);
+      }
+    }
     if (scenario === 'multi-attachment') {
       report.multiAttachments.postExitDiagnostics = await Promise.all(pages.map((page) => page.evaluate(() => ({
         diagnostics: window.__nativeProduct.diagnostics, unexpectedDiagnostics: window.__nativeProduct.unexpectedDiagnostics,
@@ -3038,6 +3047,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       inputEvents: window.__nativeProduct.inputEvents, calls: window.__nativeProduct.calls, memberId: window.__nativeProduct.memberId,
       rows: [...document.querySelectorAll('[data-message-id][data-file-phase]')].map((n) => ({ id: n.dataset.messageId, phase: n.dataset.filePhase })),
       frames: window.__nativeProduct.frames, unhandled: window.__nativeProduct.unhandled,
+      measurement: window.__nativeProduct.snapshot?.(),
     })).catch(() => ({ unavailable: true }))));
   } finally {
     const bounded = async (work, name, ms = 10000) => {

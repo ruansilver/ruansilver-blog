@@ -9,6 +9,7 @@ export const FILE_CONTROL_BYTES_MAX = 2048;
 export const FILE_CHUNK_BYTES_MIN = FILE_CONTROL_BYTES_MAX - FILE_CHUNK_HEADER_BYTES;
 export const FILE_WINDOW_BYTES_MIN = 4 * 1024 * 1024;
 export const FILE_WINDOW_BYTES_MAX = 32 * 1024 * 1024;
+export const FILE_INTEGRITY_BYTES_MAX = 1024 * 1024;
 const CHUNK_MAGIC = 0x52534631; // RSF1: version, UUID bytes, uint64 byte offset.
 const encoder = new TextEncoder();
 const transferIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -169,8 +170,8 @@ export function createFileIntegrity(sizeBytes: number) {
     update(offsetBytes: number, bytes: Uint8Array): void {
       active();
       if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer)) throw dataError();
-      validateChunk(offsetBytes, bytes.byteLength);
-      if (offsetBytes !== processedBytes || bytes.byteLength > sizeBytes - processedBytes) throw dataError();
+      if (!safeSize(offsetBytes) || bytes.byteLength <= 0 || bytes.byteLength > FILE_INTEGRITY_BYTES_MAX
+        || offsetBytes !== processedBytes || bytes.byteLength > sizeBytes - processedBytes) throw dataError();
       try {
         hash!.update(bytes);
         processedBytes += bytes.byteLength;
