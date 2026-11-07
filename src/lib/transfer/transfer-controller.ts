@@ -301,6 +301,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       : active.some(({ state }) => state === 'waiting-saved') ? 'waiting-saved' : 'offered'
       : saved === targets.length ? 'saved' : targets.every(({ state }) => state === 'rejected') ? 'rejected'
         : targets.every(({ state }) => state === 'cancelled') ? 'cancelled' : 'failed';
+    const saveWarnings = [
+      saved && saved !== targets.length ? `${saved}/${targets.length} 个接收方已保存；其余结果见接收详情` : '',
+      targets.some(({ memberId, state }) => state !== 'saved' && peerStates.get(memberId) === 'failed')
+        ? '有接收方连接失败，请对方退出房间后重新加入，再重新发送文件' : '',
+    ].filter(Boolean);
     const id = sourceMessageId(snapshot.sourceId);
     let message = view.messages.find((message) => message.id === id);
     const isNew = !message;
@@ -308,11 +313,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     message.file = { name: source.name, size: source.size, direction: 'send', phase,
       progress: targets.reduce((sum, t) => sum + fileProgress(t.writtenBytes, source.size, t.state === 'saved'), 0) / targets.length,
       retryable: snapshot.hasSource && targets.some((t) => terminalFile(t.state) && t.state !== 'saved'
-        && t.cleanup === 'complete' && view.screen === 'chat' && view.members.some(({ id }) => id === t.memberId)),
+        && t.cleanup === 'complete' && peerStates.get(t.memberId) !== 'failed'
+        && view.screen === 'chat' && view.members.some(({ id }) => id === t.memberId)),
       committed: targets.some(({ committed }) => committed),
       ...(!active.length && targets.some(({ cleanup }) => cleanup === 'failed') ? { cleanup: 'failed' as const }
         : !active.length && targets.some(({ cleanup }) => cleanup === 'pending') ? { cleanup: 'pending' as const } : {}),
-      saveWarning: saved && saved !== targets.length ? `${saved}/${targets.length} 个接收方已保存；其余结果见接收详情` : undefined,
+      saveWarning: saveWarnings.join('；') || undefined,
       receivers: targets.map((target) => ({ id: target.memberId, transferId: target.transferId,
         name: fileMemberLabel(target.memberId), phase: target.state, cleanup: target.cleanup,
         progress: fileProgress(target.writtenBytes, source.size, target.state === 'saved'), complete: target.state === 'saved' })) };
@@ -393,6 +399,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
                 : Array.from(states.values()).some((state) => state === 'disconnected') ? 'disconnected' : 'joined';
             for (const member of view.members) member.connection = states.get(member.id) ?? 'joined';
             updateRoomMembers(root, view);
+            for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
           },
           text: (message) => {
             if (!current() || view.screen !== 'chat') return;
@@ -481,7 +488,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         input.value = ''; input.style.height = 'auto';
         notice = '逐端接收结果见消息下方';
       } else notice = result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
-        ? '等待中的消息较多，请稍后重试' : '暂时无法发送，请稍后重试';
+        ? '等待中的消息较多，请稍后重试' : view.connection === 'failed'
+          ? '连接已失效，请退出房间后重新加入再发送' : '暂时无法发送，请稍后重试';
     }
     if (fileDraft.size) {
       const entries = fileDraft.entries();
@@ -534,7 +542,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         if (action === 'cancel-file' && !terminalFile(member.state)) {
           observeFileWork('source-cancel', () => fileDispatch!.cancel(sourceId, member.memberId));
         }
-        if (action === 'retry-file' && terminalFile(member.state) && member.state !== 'saved' && member.cleanup === 'complete') {
+        if (action === 'retry-file' && peerStates.get(member.memberId) !== 'failed'
+          && terminalFile(member.state) && member.state !== 'saved' && member.cleanup === 'complete') {
           // Explicit new IDs; never re-send saved targets. Another source may
           // have acquired this peer's slot since this row became retryable.
           if (!fileDispatch.retry(sourceId, member.memberId)) retryBlocked = true;

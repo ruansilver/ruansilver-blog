@@ -387,6 +387,13 @@ try {
     await fixture(page, { ...chatFixture, connection });
     assert.equal(await page.locator('[data-connection-label]').count(), 1);
     assert.ok(await page.locator('[data-connection-label]').textContent());
+    if (connection === 'failed') {
+      assert.equal(await page.locator('[data-connection-label]').textContent(), '连接失败，请退出房间后重新加入');
+      await page.getByLabel('输入消息', { exact: true }).fill('连接恢复前保留这份草稿');
+      await page.getByRole('button', { name: '发送', exact: true }).click();
+      assert.equal(await page.locator('[data-compose-notice]').textContent(), '连接已失效，请退出房间后重新加入再发送');
+      assert.equal(await page.getByLabel('输入消息', { exact: true }).inputValue(), '连接恢复前保留这份草稿');
+    }
     const geometry = await page.locator('.transfer-chat-bar').evaluate((header) => {
       const message = document.querySelector('[data-message-stream]');
       const code = header.querySelector('[data-action="copy-code"]').getBoundingClientRect();

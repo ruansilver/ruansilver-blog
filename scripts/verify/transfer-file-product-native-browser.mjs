@@ -2436,6 +2436,12 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       const settled = { observed: await Promise.all(pair.map((p, i) => realmLost && i === actorIndex
         ? { oldRealmUnavailable: true, asyncSettlementUnobservable: true, pagehide } : snapshot(p, ids[i]))), host: await hostState(targetPath) };
       const local = settled.observed[0], remote = settled.observed[1], finalOwner = settled.observed[ownerIndex];
+      if (action === 'pc-close') {
+        await source.waitForSelector('#transfer-app[data-connection=failed]');
+        assert.equal(await source.locator('[data-connection-label]').textContent(), '连接失败，请退出房间后重新加入');
+        assert.equal(await row(source, ids[0].rowId).getByRole('button', { name: '重试文件', exact: true }).isVisible(), false);
+        assert.match(await row(source, ids[0].rowId).locator('[data-file-hint]').textContent(), /请对方退出房间后重新加入/);
+      }
       const sourceObservation = local.oldRealmUnavailable ? pagehide : local, receiverObservation = remote.oldRealmUnavailable ? pagehide : remote;
       const call = receiverObservation.calls[0];
       assert.equal(receiverObservation.calls.length, 1); assert.equal(call.sinkId, held.observed[1].calls[0].sinkId);
