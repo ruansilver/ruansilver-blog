@@ -7,21 +7,22 @@ import { connect } from 'node:net';
 import { chromium } from 'playwright';
 import * as protocol from '../../src/lib/transfer/file-protocol.ts';
 
-const { encodeFileControl, decodeFileControl, encodeFileChunk, decodeFileChunk,
+const { encodeFileControl, decodeFileControl, decodeLegacyFileOffer, encodeFileChunk, decodeFileChunk,
   createFileIntegrity, FILE_FRAME_BYTES_MAX, FILE_CHUNK_BYTES_MAX: chunkMax,
-  FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX } = protocol;
+  FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_CHUNK_BYTES_MIN,
+  FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX } = protocol;
 const transferId = '12345678-1234-4234-8234-123456789abc';
 const emptyDigest = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 const sizes = [0, 1, 55, 56, 63, 64, 65, chunkMax - 1, chunkMax, chunkMax + 1, 16 * 1024 * 1024];
 const pattern = (size, offset = 0) => Uint8Array.from({ length: size }, (_, i) => ((offset + i) * 31 + Math.floor((offset + i) / 251)) & 255);
-const offer = { version: 1, type: 'file-offer', transferId, name: 'fixture.bin', sizeBytes: 1,
+const offer = { version: 2, type: 'file-offer', transferId, name: 'fixture.bin', sizeBytes: 1,
   mediaType: 'application/octet-stream', chunkBytes: chunkMax };
 const results = [];
 const samples = [];
 let stage = 'start';
 let browser, server, port, browserVersion;
 let failure;
-const out = `output/s042-file-protocol/run-${process.pid}`;
+const out = `output/s165-file-protocol/run-${process.pid}`;
 const rejects = (work, name = 'DataError') => assert.throws(work, (error) => error.name === name);
 async function check(id, work, method = 'node-direct-production-module') {
   stage = id;
@@ -55,21 +56,22 @@ function hashSample(sizeBytes, partBytes) {
 await mkdir(out, { recursive: true });
 try {
   await check('all-control-types-roundtrip-frozen', () => {
-    for (const frame of [offer, { version: 1, type: 'file-accept', transferId },
-      { version: 1, type: 'file-ack', transferId, writtenBytes: 1 },
-      ...['file-end', 'file-saved'].map((type) => ({ version: 1, type, transferId, sizeBytes: 0, sha256: emptyDigest })),
-      ...['declined', 'busy', 'unsupported'].map((reason) => ({ version: 1, type: 'file-reject', transferId, reason })),
-      ...['cancelled', 'failed'].map((reason) => ({ version: 1, type: 'file-cancel', transferId, reason }))]) {
+    for (const frame of [{ version: 2, type: 'file-hello' }, offer, { version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 },
+      { version: 2, type: 'file-ack', transferId, writtenBytes: 1, sendLimitBytes: 1 },
+      ...[4, 8, 16, 32].map((mib) => ({ version: 2, type: 'file-window', transferId, windowBytes: mib * 1024 * 1024 })),
+      ...['file-end', 'file-saved'].map((type) => ({ version: 2, type, transferId, sizeBytes: 0, sha256: emptyDigest })),
+      ...['declined', 'busy', 'unsupported'].map((reason) => ({ version: 2, type: 'file-reject', transferId, reason })),
+      ...['cancelled', 'failed'].map((reason) => ({ version: 2, type: 'file-cancel', transferId, reason }))]) {
       const decoded = decodeFileControl(encodeFileControl(frame));
       assert.deepEqual(decoded, frame); assert.ok(Object.isFrozen(decoded));
     }
   });
   await check('strict-envelope-fields-and-types', () => {
-    for (const frame of [null, [], 1, true, {}, { ...offer, type: 'text' }, { ...offer, version: 2 },
+    for (const frame of [null, [], 1, true, {}, { ...offer, type: 'text' }, { ...offer, version: 1 },
       { ...offer, senderId: transferId }, { ...offer, sizeBytes: '1' }, { ...offer, name: null },
       { ...offer, chunkBytes: 0 }, { ...offer, chunkBytes: chunkMax + 1 },
-      { version: 1, type: 'file-reject', transferId, reason: 'unknown' },
-      { version: 1, type: 'file-cancel', transferId, reason: 'busy' }]) {
+      { version: 2, type: 'file-reject', transferId, reason: 'unknown' },
+      { version: 2, type: 'file-cancel', transferId, reason: 'busy' }]) {
       rejects(() => decodeFileControl(JSON.stringify(frame)));
       rejects(() => encodeFileControl(frame));
     }
@@ -78,6 +80,66 @@ try {
       rejects(() => decodeFileControl(JSON.stringify(frame)));
     }
     for (const text of ['', '{', 'null', '[]']) rejects(() => decodeFileControl(text));
+  });
+  await check('v2-hello-exact-fields-and-offer-chunk-minimum', () => {
+    assert.equal(FILE_CHUNK_BYTES_MIN, 2020);
+    assert.equal(FILE_WINDOW_BYTES_MIN, 4 * 1024 * 1024);
+    assert.equal(FILE_WINDOW_BYTES_MAX, 32 * 1024 * 1024);
+    for (const frame of [{ version: 1, type: 'file-hello' }, { version: 3, type: 'file-hello' },
+      { version: 2, type: 'file-hello', transferId }, { version: 2, type: 'file-hello', extra: 0 },
+      { type: 'file-hello' }, { version: 2 }, { ...offer, chunkBytes: FILE_CHUNK_BYTES_MIN - 1 }]) {
+      rejects(() => encodeFileControl(frame));
+      rejects(() => decodeFileControl(JSON.stringify(frame)));
+    }
+    assert.equal(decodeFileControl(encodeFileControl({ ...offer, chunkBytes: FILE_CHUNK_BYTES_MIN })).chunkBytes, FILE_CHUNK_BYTES_MIN);
+  });
+  await check('v2-credit-fields-and-window-tiers-strict', () => {
+    const accept = { version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 0 };
+    const ack = { version: 2, type: 'file-ack', transferId, writtenBytes: 0, sendLimitBytes: 0 };
+    const window = { version: 2, type: 'file-window', transferId, windowBytes: FILE_WINDOW_BYTES_MIN };
+    for (const frame of [accept, ack, window]) {
+      assert.deepEqual(decodeFileControl(encodeFileControl(frame)), frame);
+      for (const key of Object.keys(frame)) {
+        const missing = { ...frame }; delete missing[key];
+        rejects(() => encodeFileControl(missing));
+        rejects(() => decodeFileControl(JSON.stringify(missing)));
+      }
+      rejects(() => encodeFileControl({ ...frame, extra: true }));
+    }
+    for (const frame of [{ ...accept, writtenBytes: 1 }, { ...ack, writtenBytes: 2, sendLimitBytes: 1 },
+      ...[-1, 0.5, Infinity, NaN, '1', Number.MAX_SAFE_INTEGER + 1].flatMap((sendLimitBytes) => [
+        { ...accept, sendLimitBytes }, { ...ack, sendLimitBytes }]),
+      ...[0, 1, FILE_WINDOW_BYTES_MIN - 1, 6 * 1024 * 1024, FILE_WINDOW_BYTES_MAX + 1,
+        '4194304', Infinity, NaN].map((windowBytes) => ({ ...window, windowBytes }))]) {
+      rejects(() => encodeFileControl(frame));
+      rejects(() => decodeFileControl(JSON.stringify(frame)));
+    }
+    const maxAck = { ...ack, writtenBytes: Number.MAX_SAFE_INTEGER, sendLimitBytes: Number.MAX_SAFE_INTEGER };
+    assert.deepEqual(decodeFileControl(encodeFileControl(maxAck)), maxAck);
+  });
+  await check('legacy-offer-only-identification-without-v1-fallback', () => {
+    const legacy = { ...offer, version: 1 };
+    for (const chunkBytes of [1, FILE_CHUNK_BYTES_MIN - 1, chunkMax]) {
+      const frame = { ...legacy, chunkBytes };
+      const decoded = decodeLegacyFileOffer(JSON.stringify(frame));
+      assert.deepEqual(decoded, frame); assert.ok(Object.isFrozen(decoded));
+      rejects(() => decodeFileControl(JSON.stringify(frame)));
+      rejects(() => encodeFileControl(frame));
+    }
+    for (const frame of [offer, { version: 1, type: 'file-hello' },
+      { version: 1, type: 'file-accept', transferId }, { ...legacy, chunkBytes: 0 },
+      { ...legacy, chunkBytes: chunkMax + 1 }, { ...legacy, transferId: 'bad' },
+      { ...legacy, name: '../x' }, { ...legacy, extra: true }, { ...legacy, sizeBytes: -1 }]) {
+      rejects(() => decodeLegacyFileOffer(JSON.stringify(frame)));
+    }
+    for (const key of Object.keys(legacy)) {
+      const frame = { ...legacy }; delete frame[key];
+      rejects(() => decodeLegacyFileOffer(JSON.stringify(frame)));
+    }
+    for (const text of ['', '{', 'null', '[]', '1', ' '.repeat(FILE_CONTROL_BYTES_MAX + 1)]) {
+      rejects(() => decodeLegacyFileOffer(text));
+    }
+    rejects(() => decodeLegacyFileOffer(JSON.stringify({ ...legacy, name: '\"'.repeat(1024) })));
   });
   await check('uuid-version-variant-canonical-identity', () => {
     for (const id of ['', transferId.toUpperCase(), transferId.replace('-4', '-1'), transferId.replace('-8234', '-7234'), `${transferId}x`]) {
@@ -95,7 +157,7 @@ try {
       rejects(() => createFileIntegrity(sizeBytes), 'RangeError');
     }
     for (const writtenBytes of [-1, 0.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
-      rejects(() => encodeFileControl({ version: 1, type: 'file-ack', transferId, writtenBytes }));
+      rejects(() => encodeFileControl({ version: 2, type: 'file-ack', transferId, writtenBytes, sendLimitBytes: Number.MAX_SAFE_INTEGER }));
     }
   });
   await check('utf8-name-media-and-control-wire-limits', () => {
@@ -107,7 +169,7 @@ try {
     }
     assert.equal(decodeFileControl(encodeFileControl({ ...offer, mediaType: 'a'.repeat(127) })).mediaType.length, 127);
     for (const mediaType of ['a'.repeat(128), 'x\n', '中文']) rejects(() => encodeFileControl({ ...offer, mediaType }));
-    const valid = encodeFileControl({ version: 1, type: 'file-accept', transferId });
+    const valid = encodeFileControl({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 });
     assert.equal(decodeFileControl(`${' '.repeat(FILE_CONTROL_BYTES_MAX - valid.length)}${valid}`).type, 'file-accept');
     rejects(() => decodeFileControl(`${' '.repeat(FILE_CONTROL_BYTES_MAX - valid.length + 1)}${valid}`));
     rejects(() => decodeFileControl(`"${'界'.repeat(700)}"`));
@@ -199,7 +261,7 @@ try {
   });
   await check('strict-completion-digest-control', () => {
     for (const sha256 of ['', 'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 0]) {
-      rejects(() => encodeFileControl({ version: 1, type: 'file-end', transferId, sizeBytes: 0, sha256 }));
+      rejects(() => encodeFileControl({ version: 2, type: 'file-end', transferId, sizeBytes: 0, sha256 }));
     }
   });
 
@@ -280,7 +342,7 @@ try {
     const socket = connect({ host: '127.0.0.1', port });
     socket.on('connect', () => { socket.destroy(); resolve(false); }); socket.on('error', () => resolve(true));
   });
-  await writeFile(`${out}/report.json`, JSON.stringify({ baseline: '9abb740674eeb459f1015c60b3ad13689f8f6a53',
+  await writeFile(`${out}/report.json`, JSON.stringify({ baseline: '6c5069dd2bd019a7b64afe02adb41fbf2e321663', protocolVersion: 2,
     results, samples, failure, browserVersion, dependencyVersion: '2.4.0',
     resources: { browserConnected: browser?.isConnected() ?? false, port, portClosed },
     boundaries: { rtc: false, product: false, nativeSave: false, totalApplicationMemoryMeasured: false } }, null, 2));

@@ -28,6 +28,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   text: (message: { id: string; senderId: string; text: string }) => void;
   sent: (message: TextSend) => void;
   file?: (event: FileTransfer) => void;
+  fileCapability?: (event: { memberId: string; ready: boolean }) => void;
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
 }, selfRtcGeneration?: string) {
   let disposed = false;
@@ -115,6 +116,9 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     if (isFile) {
       peer.fileChannel = channel;
       peer.files = createFileSession(peer.id, channel, () => peer.pc.sctp?.maxMessageSize, {
+        capability: (ready) => {
+          if (alive(peer)) callbacks.fileCapability?.({ memberId: peer.id, ready });
+        },
         transfer: (event) => {
           // Retired peers may only correct an existing terminal receive's
           // irreversible commit. Root disposal still revokes every file event.
@@ -268,12 +272,18 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       throw new DOMException('File cleanup capacity is in use', 'InvalidStateError');
     }
     const peer = peers.get(memberId);
-    if (!peer || !alive(peer) || peer.state !== 'connected' || !peer.files || peer.fileChannel?.readyState !== 'open') {
+    if (!peer || !alive(peer) || peer.state !== 'connected' || !peer.files || peer.fileChannel?.readyState !== 'open'
+      || (starting && !peer.files.ready)) {
       throw new DOMException('File peer is unavailable', 'InvalidStateError');
     }
     return peer.files;
   }
   const files = {
+    ready: (memberId: string): boolean => {
+      const peer = peers.get(memberId);
+      return Boolean(peer && alive(peer) && peer.state === 'connected' && peer.files?.ready
+        && peer.fileChannel?.readyState === 'open');
+    },
     offer: (memberId: string, file: File) => filePeer(memberId, true).offer(file),
     accept: (memberId: string, transferId: string, factory?: FileSaveFactory) => filePeer(memberId, true).accept(transferId, factory),
     reject: (memberId: string, transferId: string) => filePeer(memberId).reject(transferId),

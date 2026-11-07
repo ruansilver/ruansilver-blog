@@ -249,6 +249,7 @@ try {
     const cleanup = async () => { await Promise.all([left.dispose(), right.dispose()]); await Promise.all([sa.dispose(), sb.dispose()]); };
     disposals.push(cleanup);
     const first = source(), second = source(), writtenLeft = [], writtenRight = [];
+    await flush(); assert.ok(sa.ready && sb.ready, 'Dispatch starts after mutual v2 hello');
     left.submit([first], ['right']); right.submit([second], ['left']); await flush();
     const sink = (written) => async (offer) => ({ committed: false,
       async write(_, bytes) { written.push(...bytes); }, async close() { this.committed = true; return { sizeBytes: offer.sizeBytes }; }, async abort() {} });
@@ -260,6 +261,7 @@ try {
   }, 'two-production-dispatch-and-file-session-owners-injected-channel-sink');
   await check('actual-file-session-zero-and-multichunk-queue-integration', async () => {
     const p = pair(), entries = [0, 1, 16357].map((size) => ({ sourceId: crypto.randomUUID(), file: new File([new Uint8Array(size).fill(7)], 'fixture.bin') }));
+    await flush(); assert.ok(p.sender.ready && p.receiver.ready, 'Dispatch starts after mutual v2 hello');
     p.dispatch.submit(entries, ['peer']);
     for (const entry of entries) {
       await flush(); const target = p.dispatch.get(entry.sourceId).targets[0]; await p.accept(target.transferId);
@@ -267,13 +269,15 @@ try {
       assert.equal(p.dispatch.get(entry.sourceId).targets[0].state, 'saved'); await flush();
     }
     assert.equal(p.received.filter((e) => e.state === 'saved').length, 3);
-    assert.deepEqual(p.written.map((e) => e.bytes.length), [1, 16356, 1]);
+    assert.deepEqual(p.written.map((e) => e.bytes.length), [1, 16357]);
+    assert.deepEqual(p.written.map((e) => e.offset), [0, 0]);
     assert.ok(p.written.every((e) => e.bytes.every((b) => b === 7)));
     await p.dispatch.dispose(); await Promise.all([p.sender.dispose(), p.receiver.dispose()]);
   }, 'production-dispatch-and-file-session-real-File-injected-channel-sink');
   await check('actual-started-read-gate-cancel-blocks-next-until-settle', async () => {
     const p = pair(), gate = deferred(), a = source(), b = source(); let reads = 0;
     a.file.slice = () => ({ async arrayBuffer() { reads++; await gate.promise; return new Uint8Array(3).buffer; } });
+    await flush(); assert.ok(p.sender.ready && p.receiver.ready, 'Dispatch starts after mutual v2 hello');
     p.dispatch.submit([a, b], ['peer']); await flush(); await p.accept(p.dispatch.get(a.sourceId).targets[0].transferId);
     assert.equal(reads, 1); const cancelled = p.dispatch.cancel(a.sourceId, 'peer'); await flush();
     assert.equal(p.a.sent.filter((e) => typeof e === 'string' && JSON.parse(e).type === 'file-offer').length, 1);

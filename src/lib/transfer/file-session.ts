@@ -1,9 +1,15 @@
-import { createFileIntegrity, decodeFileChunk, decodeFileControl, encodeFileChunk, encodeFileControl,
-  FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX, type FileControl, type FileOffer } from './file-protocol';
-import { openFileSave, type FileSave } from './file-save';
+import { createFileIntegrity, decodeFileChunk, decodeFileControl, decodeLegacyFileOffer, encodeFileChunk, encodeFileControl,
+  FILE_CHUNK_BYTES_MAX, FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX,
+  FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX, type FileControl, type FileOffer } from './file-protocol';
+import { openFileSave, FILE_SAVE_WRITE_BYTES_MAX, type FileSave } from './file-save';
+import { fileResources } from './file-resources';
 
-export const FILE_BUFFER_BYTES_MAX = 64 * 1024;
+export const FILE_BUFFER_BYTES_MAX = 1024 * 1024;
 export const FILE_PROGRESS_TIMEOUT_MS = 120_000;
+const FILE_BUFFER_BYTES_LOW = 256 * 1024;
+const CONTROL_RESERVE_BYTES = 16 * 1024;
+const READ_BYTES_MAX = 1024 * 1024;
+const HELLO_TIMEOUT_MS = 10_000;
 export type FileTransferState = 'offered' | 'opening' | 'transferring' | 'waiting-saved' | 'saving'
   | 'saved' | 'rejected' | 'cancelled' | 'failed';
 type FileErrorStage = 'source-read' | 'source-transfer' | 'receive-write' | 'receive-verify'
@@ -13,29 +19,51 @@ export type FileTransfer = {
   name: string; sizeBytes: number; writtenBytes: number; committed: boolean; errorName?: string; errorStage?: FileErrorStage;
 };
 export type FileSaveFactory = (offer: Readonly<FileOffer>, signal: AbortSignal) => Promise<FileSave>;
+type TaskKind = 'pump' | 'read' | 'writer' | 'opening' | 'closing';
 type Transfer = {
   offer: Readonly<FileOffer>; direction: FileTransfer['direction']; state: FileTransferState; live: boolean;
   lifetime: AbortController; hash: ReturnType<typeof createFileIntegrity>; source: File | null; sink: FileSave | null;
-  writtenBytes: number; digest: string | null; expectedAck: number | null;
-  waiter: { resolve: () => void; reject: (error: unknown) => void } | null;
-  started: Promise<unknown> | null; cleanup: Promise<void> | null; timer: ReturnType<typeof setTimeout> | null;
+  writtenBytes: number; sentBytes: number; receivedBytes: number; limitBytes: number; windowBytes: number; digest: string | null;
+  reservation: ReturnType<typeof fileResources.reserve>;
+  tasks: Record<TaskKind, Promise<unknown> | null>; cleanup: Promise<void> | null;
+  timer: ReturnType<typeof setTimeout> | null; tailTimer: ReturnType<typeof setTimeout> | null;
+  progressTimer: ReturnType<typeof setTimeout> | null; adaptTimer: ReturnType<typeof setTimeout> | null;
+  wake: (() => void) | null; yieldTimer: ReturnType<typeof setTimeout> | null;
+  currentRead: Uint8Array<ArrayBuffer> | null; nextRead: Uint8Array<ArrayBuffer> | null; readOffset: number;
+  queue: { bytes: Uint8Array<ArrayBuffer>; position: number }[]; queueBytes: number; flush: boolean;
+  waitReason: 'credit' | 'buffer' | null; waitAtMs: number; creditWaitMs: number; bufferWaitMs: number;
+  sampleAtMs: number; creditSamples: number; lastWindowAtMs: number; lastPublishedAtMs: number; progressAtMs: number;
 };
+type PendingControl = { wire: string; owner?: Transfer; sent?: () => void; terminal: boolean };
 const invalid = () => new DOMException('Invalid file session frame', 'DataError');
 const unavailable = () => new DOMException('File channel is unavailable', 'InvalidStateError');
 const cancelled = () => new DOMException('File transfer cancelled', 'AbortError');
 const encoder = new TextEncoder();
 
-// One authoritative peer owns this channel. Each direction has one slot and
-// one unacknowledged block; no Promise tail, read-ahead or receive/write queue.
+// Every task owns fixed read/pump/writer slots. Credit bounds payload awaiting
+// remote writes, while the document reservation also covers retired owners.
 export function createFileSession(memberId: string, channel: RTCDataChannel, maxMessageSize: () => number | undefined,
-  callbacks: { transfer: (event: FileTransfer) => void; cleanupError: (event: { memberId: string; transferId: string; name: string }) => void }) {
+  callbacks: { transfer: (event: FileTransfer) => void; cleanupError: (event: { memberId: string; transferId: string; name: string }) => void;
+    capability?: (ready: boolean) => void }) {
   let disposed = false;
+  let stopped = false;
+  let helloSent = false;
+  let helloReceived = false;
+  let transferring = false;
   let outgoing: Transfer | null = null;
   let incoming: Transfer | null = null;
   let disposePromise: Promise<void> | null = null;
   let cleanupFailure: Promise<void> | null = null;
+  let helloTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryDelayMs = 10;
+  let flushing = false;
+  const retiredIds: string[] = [];
+  const controls = new Map<string, PendingControl>();
+  const controlReservation = fileResources.reserve(32 * 1024);
   const listening = new AbortController();
-  const active = (t: Transfer) => !disposed && t.live && !t.lifetime.signal.aborted;
+  const ready = () => !disposed && !stopped && helloSent && helloReceived;
+  const active = (t: Transfer) => !disposed && !stopped && t.live && !t.lifetime.signal.aborted;
   const frameLimit = () => {
     const size = maxMessageSize();
     if (size === undefined || Number.isNaN(size) || size <= 0) throw unavailable();
@@ -47,38 +75,85 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (!disposed || retiredCommit) callbacks.transfer({ memberId, transferId: t.offer.transferId, direction: t.direction,
       state: t.state, name: t.offer.name, sizeBytes: t.offer.sizeBytes, writtenBytes: t.writtenBytes,
       committed: t.sink?.committed ?? false, ...(errorName ? { errorName } : {}), ...(errorStage ? { errorStage } : {}) });
+    t.lastPublishedAtMs = performance.now();
   }
-  function send(data: string | ArrayBuffer): void {
+  function progress(t: Transfer): void {
+    watch(t);
+    if (performance.now() - t.lastPublishedAtMs >= 100) publish(t);
+    else if (t.progressTimer === null) t.progressTimer = setTimeout(() => {
+      t.progressTimer = null;
+      if (active(t)) publish(t);
+    }, 100);
+  }
+  function observe(promise: Promise<unknown>): void { void promise.catch(() => { /* API and cleanupError retain failure. */ }); }
+  function send(data: string | ArrayBuffer, control = false): boolean {
     const bytes = typeof data === 'string' ? encoder.encode(data).byteLength : data.byteLength;
-    if (disposed || channel.readyState !== 'open' || bytes > frameLimit()
-      || channel.bufferedAmount + bytes > FILE_BUFFER_BYTES_MAX) throw unavailable();
-    if (typeof data === 'string') channel.send(data); else channel.send(data);
+    if (disposed || stopped || channel.readyState !== 'open' || bytes > frameLimit()) throw unavailable();
+    const limit = FILE_BUFFER_BYTES_MAX + (control ? CONTROL_RESERVE_BYTES : 0);
+    if (channel.bufferedAmount + bytes > limit) return false;
+    try {
+      if (typeof data === 'string') channel.send(data); else channel.send(data);
+      retryDelayMs = 10;
+      return true;
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== 'OperationError') throw error;
+      // A rejected send did not enqueue data. One bounded backoff also covers
+      // platforms that reject below the low threshold and emit no crossing.
+      if (retryTimer === null) retryTimer = setTimeout(() => {
+        retryTimer = null; flushControls(); outgoing?.wake?.();
+      }, retryDelayMs);
+      retryDelayMs = Math.min(1000, retryDelayMs * 2);
+      return false;
+    }
   }
-  const control = (frame: FileControl) => send(encodeFileControl(frame));
-  function observe(promise: Promise<unknown>): void { void promise.catch(() => { /* Explicit API promise and cleanupError retain the failure. */ }); }
+  function flushControls(): void {
+    if (flushing || disposed || stopped) return;
+    flushing = true;
+    try {
+      for (const [key, pending] of controls) {
+        if (!send(pending.wire, true)) break;
+        controls.delete(key);
+        pending.sent?.();
+      }
+    } catch (error) { stop(error); }
+    finally { flushing = false; }
+  }
+  function control(frame: FileControl, owner?: Transfer, sent?: () => void): void {
+    const id = frame.type === 'file-hello' ? 'hello' : frame.transferId;
+    const key = `${id}:${frame.type}`;
+    const terminal = frame.type === 'file-cancel' || frame.type === 'file-reject' || frame.type === 'file-saved';
+    if (controls.size >= 12 && !controls.has(key)) throw invalid();
+    const pending = { wire: encodeFileControl(frame), owner, sent, terminal };
+    if (frame.type === 'file-cancel') {
+      for (const [queuedKey, value] of controls) if (value.owner === owner) controls.delete(queuedKey);
+      const rest = [...controls]; controls.clear(); controls.set(key, pending);
+      for (const [queuedKey, value] of rest) controls.set(queuedKey, value);
+    } else controls.set(key, pending);
+    flushControls();
+  }
+  function clearTimer(t: Transfer, key: 'timer' | 'tailTimer' | 'progressTimer' | 'adaptTimer' | 'yieldTimer'): void {
+    if (t[key] !== null) clearTimeout(t[key]);
+    t[key] = null;
+  }
   function retire(t: Transfer, state: FileTransferState, notify = false, errorName?: string, errorStage?: FileErrorStage): Promise<void> {
     if (t.cleanup) return t.cleanup;
     t.live = false;
     t.state = state;
-    const started = t.started;
+    retiredIds.push(t.offer.transferId);
+    if (retiredIds.length > 2) retiredIds.shift();
+    const started = Object.values(t.tasks);
     const committedAtRetirement = t.sink?.committed ?? false;
-    // Install idempotency before abort listeners or consumer callbacks can reenter.
     t.cleanup = Promise.resolve().then(async () => {
-      let factoryCleanupError: unknown;
-      try { await started; } catch (error) {
-        if (error instanceof AggregateError) factoryCleanupError = error;
-      }
+      const results = await Promise.allSettled(started);
+      const factoryFailure = results.find((result) => result.status === 'rejected' && result.reason instanceof AggregateError);
       try {
         await t.sink?.abort();
-        // A late native commit remains a fact after this peer owner retires.
         if (!committedAtRetirement && t.sink?.committed) publish(t, errorName, errorStage, true);
-        if (factoryCleanupError) throw factoryCleanupError;
-      } catch (error) {
-        // Keep the failure reachable before clearing the direction's slot.
-        cleanupFailure ??= t.cleanup;
-        throw error;
-      } finally {
-        t.source = null; t.sink = null;
+        if (factoryFailure?.status === 'rejected') throw factoryFailure.reason;
+        t.reservation?.release(); t.reservation = null;
+      } catch (error) { cleanupFailure ??= t.cleanup; throw error; }
+      finally {
+        t.source = null; t.sink = null; t.currentRead = null; t.nextRead = null; t.queue.length = 0;
         if (outgoing === t) outgoing = null;
         if (incoming === t) incoming = null;
       }
@@ -87,14 +162,16 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       callbacks.cleanupError({ memberId, transferId: t.offer.transferId, name: error instanceof Error ? error.name : 'Error' });
       stop(error);
     });
-    if (t.timer !== null) clearTimeout(t.timer);
-    t.timer = null;
+    for (const key of ['timer', 'tailTimer', 'progressTimer', 'adaptTimer', 'yieldTimer'] as const) clearTimer(t, key);
+    for (const [key, pending] of controls) if (pending.owner === t && !pending.terminal) controls.delete(key);
     t.lifetime.abort();
-    t.waiter?.reject(cancelled()); t.waiter = null;
+    t.wake?.(); t.wake = null;
+    t.queue.length = 0; t.queueBytes = 0; t.nextRead = null;
     t.hash.dispose();
-    if (notify) {
-      try { control({ version: 1, type: 'file-cancel', transferId: t.offer.transferId,
-        reason: state === 'cancelled' ? 'cancelled' : 'failed' }); } catch { /* Disconnected peer cannot be notified. */ }
+    if (notify && !stopped) {
+      try { control({ version: 2, type: 'file-cancel', transferId: t.offer.transferId,
+        reason: state === 'cancelled' ? 'cancelled' : 'failed' }, t); }
+      catch (error) { stop(error); }
     }
     publish(t, errorName, errorStage);
     return t.cleanup;
@@ -103,110 +180,161 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (active(t)) observe(retire(t, 'failed', true, error instanceof Error ? error.name : 'Error', stage));
   }
   function watch(t: Transfer): void {
-    if (t.timer !== null) clearTimeout(t.timer);
-    t.timer = setTimeout(() => failed(t, new DOMException('File transfer made no progress', 'TimeoutError')), FILE_PROGRESS_TIMEOUT_MS);
+    t.progressAtMs = performance.now();
+    if (t.timer !== null) return;
+    const check = () => {
+      t.timer = null;
+      if (!active(t)) return;
+      const remainingMs = FILE_PROGRESS_TIMEOUT_MS - (performance.now() - t.progressAtMs);
+      if (remainingMs > 0) t.timer = setTimeout(check, remainingMs);
+      else failed(t, new DOMException('File transfer made no progress', 'TimeoutError'));
+    };
+    t.timer = setTimeout(check, FILE_PROGRESS_TIMEOUT_MS);
   }
   function make(offer: Readonly<FileOffer>, direction: Transfer['direction'], source: File | null): Transfer {
+    const now = performance.now();
     const t: Transfer = { offer, direction, source, state: 'offered', live: true, lifetime: new AbortController(),
-      hash: createFileIntegrity(offer.sizeBytes), sink: null, writtenBytes: 0, digest: null, expectedAck: null,
-      waiter: null, started: null, cleanup: null, timer: null };
+      hash: createFileIntegrity(offer.sizeBytes), sink: null, writtenBytes: 0, sentBytes: 0, receivedBytes: 0,
+      limitBytes: 0, windowBytes: FILE_WINDOW_BYTES_MIN, digest: null, reservation: null,
+      tasks: { pump: null, read: null, writer: null, opening: null, closing: null }, cleanup: null,
+      timer: null, tailTimer: null, progressTimer: null, adaptTimer: null, yieldTimer: null, wake: null,
+      currentRead: null, nextRead: null, readOffset: 0, queue: [], queueBytes: 0, flush: false,
+      waitReason: null, waitAtMs: now, creditWaitMs: 0, bufferWaitMs: 0, sampleAtMs: now,
+      creditSamples: 0, lastWindowAtMs: -Infinity, lastPublishedAtMs: now, progressAtMs: now };
     watch(t);
     return t;
   }
-  async function track<T>(t: Transfer, work: () => Promise<T>, acquired?: (value: T) => void): Promise<T> {
+  function track<T>(t: Transfer, kind: TaskKind, work: () => Promise<T>, acquired?: (value: T) => void): Promise<T> {
     let resolve!: (value: T) => void;
     let reject!: (error: unknown) => void;
     const operation = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-    t.started = operation;
-    // Record started before invoking potentially reentrant native/factory work.
-    try { Promise.resolve(work()).then((value) => { acquired?.(value); resolve(value); }, reject); }
+    t.tasks[kind] = operation;
+    try { Promise.resolve(work()).then((value) => {
+      try { acquired?.(value); resolve(value); } catch (error) { reject(error); }
+    }, reject); }
     catch (error) { reject(error); }
-    try { return await operation; }
-    finally { if (t.started === operation) t.started = null; }
+    void operation.then(() => { if (t.tasks[kind] === operation) t.tasks[kind] = null; },
+      () => { if (t.tasks[kind] === operation) t.tasks[kind] = null; });
+    return operation;
   }
-  function drain(t: Transfer, bytes: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const done = (error?: unknown) => {
-        channel.removeEventListener('bufferedamountlow', check);
-        channel.removeEventListener('close', closed);
-        channel.removeEventListener('error', closed);
-        t.lifetime.signal.removeEventListener('abort', closed);
-        if (error) reject(error); else resolve();
+  function wait(t: Transfer, reason: Transfer['waitReason'], yieldTask = false): Promise<void> {
+    t.waitReason = reason; t.waitAtMs = performance.now();
+    return new Promise((resolve) => {
+      t.wake = () => {
+        const elapsed = performance.now() - t.waitAtMs;
+        if (t.waitReason === 'credit') t.creditWaitMs += elapsed;
+        if (t.waitReason === 'buffer') t.bufferWaitMs += elapsed;
+        t.waitReason = null; t.wake = null; clearTimer(t, 'yieldTimer'); resolve();
       };
-      const closed = () => done(cancelled());
-      const check = () => {
-        if (!active(t) || channel.readyState !== 'open') done(unavailable());
-        else if (channel.bufferedAmount + bytes <= FILE_BUFFER_BYTES_MAX) done();
-      };
-      channel.addEventListener('bufferedamountlow', check);
-      channel.addEventListener('close', closed);
-      channel.addEventListener('error', closed);
-      t.lifetime.signal.addEventListener('abort', closed, { once: true });
-      check(); // Low events only fire on a crossing; installation must precede this check.
+      if (yieldTask) t.yieldTimer = setTimeout(() => t.wake?.(), 0);
+      if (!active(t)) t.wake();
     });
   }
-  async function pump(t: Transfer): Promise<void> {
-    let stage: FileErrorStage = 'source-transfer';
-    try {
-      while (active(t) && t.writtenBytes < t.offer.sizeBytes) {
-        const offset = t.writtenBytes;
-        const length = Math.min(t.offer.chunkBytes, t.offer.sizeBytes - offset);
-        stage = 'source-read';
-        const buffer = await track(t, () => t.source!.slice(offset, offset + length).arrayBuffer());
-        if (!active(t)) return;
-        stage = 'source-transfer';
-        if (buffer.byteLength !== length) throw invalid();
-        const bytes = new Uint8Array(buffer);
-        t.hash.update(offset, bytes);
-        const wire = encodeFileChunk(t.offer.transferId, offset, bytes);
-        await drain(t, wire.byteLength);
-        if (!active(t)) return;
-        const ack = new Promise<void>((resolve, reject) => { t.waiter = { resolve, reject }; });
-        observe(ack); // send can fail before this waiter is awaited.
-        t.expectedAck = offset + length;
-        send(wire);
-        watch(t);
-        await ack;
-      }
+  function startRead(t: Transfer): void {
+    if (!active(t) || t.tasks.read || t.nextRead || t.readOffset >= t.offer.sizeBytes) return;
+    const offset = t.readOffset;
+    const readBytes = Math.floor(READ_BYTES_MAX / t.offer.chunkBytes) * t.offer.chunkBytes;
+    const length = Math.min(readBytes, t.offer.sizeBytes - offset);
+    t.readOffset += length;
+    const operation = track(t, 'read', () => t.source!.slice(offset, offset + length).arrayBuffer(), (buffer) => {
       if (!active(t)) return;
-      t.digest = t.hash.finish();
-      t.state = 'waiting-saved';
-      control({ version: 1, type: 'file-end', transferId: t.offer.transferId, sizeBytes: t.offer.sizeBytes, sha256: t.digest });
-      watch(t); publish(t);
-    } catch (error) { failed(t, error, stage); }
+      if (buffer.byteLength !== length) throw invalid();
+      t.nextRead = new Uint8Array(buffer);
+    });
+    void operation.then(() => t.wake?.(), (error) => failed(t, error, 'source-read'));
+  }
+  function adapt(t: Transfer): void {
+    t.adaptTimer = setTimeout(() => {
+      t.adaptTimer = null;
+      if (!active(t) || t.state !== 'transferring') return;
+      const now = performance.now(), elapsed = now - t.sampleAtMs;
+      const credit = t.creditWaitMs + (t.waitReason === 'credit' ? now - t.waitAtMs : 0);
+      const buffer = t.bufferWaitMs + (t.waitReason === 'buffer' ? now - t.waitAtMs : 0);
+      t.creditSamples = credit >= elapsed / 4 && buffer < elapsed / 4 ? t.creditSamples + 1 : 0;
+      t.creditWaitMs = t.bufferWaitMs = 0; t.sampleAtMs = now; t.waitAtMs = now;
+      if (t.creditSamples >= 2 && t.windowBytes < FILE_WINDOW_BYTES_MAX) {
+        try { control({ version: 2, type: 'file-window', transferId: t.offer.transferId, windowBytes: t.windowBytes * 2 }, t); }
+        catch (error) { stop(error); return; }
+        t.creditSamples = 0;
+      }
+      adapt(t);
+    }, 500);
+  }
+  async function pump(t: Transfer): Promise<void> {
+    try {
+      let turnBytes = 0, turnAtMs = performance.now();
+      let wire: ArrayBuffer | null = null;
+      while (active(t)) {
+        flushControls();
+        if (t.sentBytes === t.offer.sizeBytes) {
+          if (t.writtenBytes !== t.offer.sizeBytes) { await wait(t, 'credit'); continue; }
+          t.digest = t.hash.finish(); t.state = 'waiting-saved'; clearTimer(t, 'adaptTimer');
+          control({ version: 2, type: 'file-end', transferId: t.offer.transferId, sizeBytes: t.offer.sizeBytes, sha256: t.digest }, t);
+          watch(t); publish(t); return;
+        }
+        const length = Math.min(t.offer.chunkBytes, t.offer.sizeBytes - t.sentBytes);
+        if (t.sentBytes + length > t.limitBytes) { await wait(t, 'credit'); continue; }
+        if (channel.bufferedAmount + length + FILE_CHUNK_HEADER_BYTES > FILE_BUFFER_BYTES_MAX || controls.size) {
+          await wait(t, 'buffer'); continue;
+        }
+        if (!t.currentRead) {
+          if (!t.nextRead) { startRead(t); await wait(t, null); continue; }
+          t.currentRead = t.nextRead; t.nextRead = null; startRead(t);
+        }
+        const offsetInRead = t.sentBytes % (Math.floor(READ_BYTES_MAX / t.offer.chunkBytes) * t.offer.chunkBytes);
+        const bytes = t.currentRead.subarray(offsetInRead, offsetInRead + length);
+        wire ??= encodeFileChunk(t.offer.transferId, t.sentBytes, bytes);
+        if (!send(wire)) { await wait(t, 'buffer'); continue; }
+        t.hash.update(t.sentBytes, bytes);
+        wire = null;
+        t.sentBytes += length; watch(t); turnBytes += length;
+        if (offsetInRead + length === t.currentRead.byteLength) t.currentRead = null;
+        if (turnBytes >= 256 * 1024 || performance.now() - turnAtMs >= 4) {
+          await wait(t, null, true); turnBytes = 0; turnAtMs = performance.now();
+        }
+      }
+    } catch (error) { failed(t, error, 'source-transfer'); }
   }
   function offer(file: File): string {
-    if (disposed || cleanupFailure || outgoing || channel.readyState !== 'open') throw unavailable();
-    const frame: FileOffer = { version: 1, type: 'file-offer', transferId: crypto.randomUUID(), name: file.name,
+    if (!ready() || cleanupFailure || outgoing) throw unavailable();
+    const frame: FileOffer = { version: 2, type: 'file-offer', transferId: crypto.randomUUID(), name: file.name,
       sizeBytes: file.size, mediaType: file.type, chunkBytes: frameLimit() - FILE_CHUNK_HEADER_BYTES };
-    const encoded = encodeFileControl(frame); // Validate before acquiring a slot or sending.
+    encodeFileControl(frame);
+    const reservation = fileResources.reserve(2 * READ_BYTES_MAX + FILE_BUFFER_BYTES_MAX + FILE_FRAME_BYTES_MAX + 32 * 1024);
+    if (!reservation) throw new DOMException('File memory budget is in use', 'FileBudgetError');
     const t = outgoing = make(Object.freeze(frame), 'send', file);
-    try { send(encoded); publish(t); }
+    t.reservation = reservation; transferring = true;
+    try { control(frame, t); publish(t); }
     catch (error) { failed(t, error); throw error; }
     return frame.transferId;
   }
+  function receiveReservation(t: Transfer, windowBytes: number): number {
+    const capacity = Math.min(t.offer.sizeBytes, windowBytes);
+    return 2 * capacity + 2 * FILE_SAVE_WRITE_BYTES_MAX + (Math.ceil(capacity / t.offer.chunkBytes) + 2) * 64 + 32 * 1024;
+  }
   function accept(transferId: string, factory: FileSaveFactory = (offered, signal) => openFileSave(offered.name, offered.sizeBytes, signal)): Promise<void> {
     const t = incoming;
-    if (!t || t.offer.transferId !== transferId || !active(t) || t.state !== 'offered') return Promise.reject(unavailable());
+    if (!ready() || !t || t.offer.transferId !== transferId || !active(t) || t.state !== 'offered') return Promise.reject(unavailable());
+    t.reservation = fileResources.reserve(receiveReservation(t, t.windowBytes));
+    if (!t.reservation) return Promise.reject(new DOMException('File memory budget is in use', 'FileBudgetError'));
     t.state = 'opening';
-    // No await or then before factory: native picker must retain user activation.
-    const opened = track(t, () => factory(t.offer, t.lifetime.signal), (sink) => { t.sink = sink; });
+    // Reserve synchronously, then invoke the picker in the same user action.
+    const opened = track(t, 'opening', () => factory(t.offer, t.lifetime.signal), (sink) => { t.sink = sink; });
     const operation = (async () => {
       try {
         await opened;
         if (!active(t)) return;
-        t.state = 'transferring';
-        control({ version: 1, type: 'file-accept', transferId });
+        t.state = 'transferring'; t.limitBytes = Math.min(t.offer.sizeBytes, t.windowBytes);
+        control({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: t.limitBytes }, t);
         watch(t); publish(t);
       } catch (error) { failed(t, error); throw error; }
     })();
-    observe(operation); publish(t);
-    return operation;
+    observe(operation); publish(t); return operation;
   }
   function reject(transferId: string, reason: 'declined' | 'unsupported' = 'declined'): Promise<void> {
     const t = incoming;
     if (!t || t.offer.transferId !== transferId || !active(t) || t.state !== 'offered') return Promise.reject(unavailable());
-    try { control({ version: 1, type: 'file-reject', transferId, reason }); }
+    try { control({ version: 2, type: 'file-reject', transferId, reason }, t); }
     catch (error) { failed(t, error); return t.cleanup!; }
     return retire(t, 'rejected');
   }
@@ -214,104 +342,194 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     const t = [incoming, outgoing].find((value) => value?.offer.transferId === transferId);
     return t ? retire(t, 'cancelled', true) : Promise.resolve();
   }
-  async function write(t: Transfer, offsetBytes: number, bytes: Uint8Array): Promise<void> {
+  function ack(t: Transfer): void {
+    t.limitBytes = Math.max(t.limitBytes, Math.min(t.offer.sizeBytes, t.writtenBytes + t.windowBytes));
+    control({ version: 2, type: 'file-ack', transferId: t.offer.transferId,
+      writtenBytes: t.writtenBytes, sendLimitBytes: t.limitBytes }, t);
+  }
+  async function write(t: Transfer): Promise<void> {
     let stage: FileErrorStage = 'receive-write';
     try {
-      await track(t, () => t.sink!.write(offsetBytes, bytes));
-      if (!active(t)) return;
-      stage = 'receive-verify';
-      t.hash.update(offsetBytes, bytes);
-      t.writtenBytes += bytes.byteLength;
-      stage = 'receive-transfer';
-      control({ version: 1, type: 'file-ack', transferId: t.offer.transferId, writtenBytes: t.writtenBytes });
-      watch(t); publish(t);
+      while (active(t) && t.queueBytes && (t.flush || t.queueBytes >= FILE_SAVE_WRITE_BYTES_MAX)) {
+        clearTimer(t, 'tailTimer');
+        const length = Math.min(FILE_SAVE_WRITE_BYTES_MAX, t.queueBytes);
+        const bytes = new Uint8Array(length);
+        let position = 0;
+        while (position < length) {
+          const first = t.queue[0];
+          const count = Math.min(length - position, first.bytes.byteLength - first.position);
+          bytes.set(first.bytes.subarray(first.position, first.position + count), position);
+          first.position += count; position += count;
+          if (first.position === first.bytes.byteLength) t.queue.shift();
+        }
+        t.queueBytes -= length;
+        await t.sink!.write(t.writtenBytes, bytes);
+        if (!active(t)) return;
+        stage = 'receive-verify';
+        for (let offset = 0; offset < length; offset += FILE_CHUNK_BYTES_MAX) {
+          t.hash.update(t.writtenBytes + offset, bytes.subarray(offset, Math.min(length, offset + FILE_CHUNK_BYTES_MAX)));
+        }
+        t.writtenBytes += length;
+        stage = 'receive-transfer'; ack(t); progress(t); stage = 'receive-write';
+      }
     } catch (error) { failed(t, error, stage); }
+  }
+  function scheduleWrite(t: Transfer): void {
+    if (!active(t) || !t.queueBytes) return;
+    if (t.receivedBytes === t.offer.sizeBytes) t.flush = true;
+    if (t.tasks.writer) return;
+    if (t.flush || t.queueBytes >= FILE_SAVE_WRITE_BYTES_MAX) {
+      const operation = track(t, 'writer', () => write(t));
+      void operation.then(() => {
+        if (!active(t)) return;
+        t.flush = false; scheduleWrite(t);
+      });
+    } else if (t.tailTimer === null) t.tailTimer = setTimeout(() => {
+      t.tailTimer = null; t.flush = true; scheduleWrite(t);
+    }, 10);
   }
   async function finish(t: Transfer, frame: Extract<FileControl, { type: 'file-end' | 'file-saved' }>): Promise<void> {
     let stage: FileErrorStage = 'receive-verify';
     try {
-      t.digest = t.hash.finish(frame.sha256);
-      t.state = 'saving'; publish(t);
+      t.digest = t.hash.finish(frame.sha256); t.state = 'saving'; publish(t);
       if (!active(t)) return;
       stage = 'receive-close';
-      const saved = await track(t, () => t.sink!.close());
+      const saved = await t.sink!.close();
       if (!active(t)) return;
       stage = 'receive-size-check';
       if (saved.sizeBytes !== t.offer.sizeBytes) throw invalid();
       stage = 'receive-transfer';
-      control({ version: 1, type: 'file-saved', transferId: t.offer.transferId, sizeBytes: saved.sizeBytes, sha256: t.digest });
-      observe(retire(t, 'saved'));
+      control({ version: 2, type: 'file-saved', transferId: t.offer.transferId, sizeBytes: saved.sizeBytes, sha256: t.digest }, t,
+        () => observe(retire(t, 'saved')));
     } catch (error) {
       const saveStage = stage === 'receive-close' ? t.sink?.failureStage : undefined;
       failed(t, error, saveStage ? `receive-${saveStage}` : stage);
     }
   }
+  function handshake(): void {
+    if (!ready()) return;
+    if (helloTimer !== null) clearTimeout(helloTimer);
+    helloTimer = null; callbacks.capability?.(true);
+  }
   function receive(data: unknown): void {
-    if (disposed) return;
+    if (disposed || stopped) return;
     try {
       if (typeof data !== 'string') {
+        if (!ready()) throw invalid();
         const chunk = decodeFileChunk(data as ArrayBuffer);
         const t = incoming;
-        if (!t || !active(t) || chunk.transferId !== t.offer.transferId) return; // Late cancelled transfer.
-        if (t.state !== 'transferring' || t.started || chunk.offsetBytes !== t.writtenBytes
-          || chunk.bytes.byteLength > t.offer.chunkBytes || chunk.bytes.byteLength > t.offer.sizeBytes - t.writtenBytes) throw invalid();
-        observe(write(t, chunk.offsetBytes, chunk.bytes));
-        return;
+        if (!t || !active(t) || chunk.transferId !== t.offer.transferId) {
+          if (t && active(t) && !retiredIds.includes(chunk.transferId)) throw invalid();
+          return;
+        }
+        const remaining = t.offer.sizeBytes - t.receivedBytes;
+        const capacity = Math.min(t.offer.sizeBytes, t.windowBytes);
+        if (t.state !== 'transferring' || chunk.offsetBytes !== t.receivedBytes
+          || chunk.bytes.byteLength !== Math.min(t.offer.chunkBytes, remaining)
+          || chunk.bytes.byteLength > t.limitBytes - t.receivedBytes
+          || t.queue.length >= Math.ceil(capacity / t.offer.chunkBytes) + 2
+          || chunk.bytes.byteLength > capacity - (t.receivedBytes - t.writtenBytes)) throw invalid();
+        t.queue.push({ bytes: chunk.bytes, position: 0 }); t.queueBytes += chunk.bytes.byteLength;
+        t.receivedBytes += chunk.bytes.byteLength; watch(t); scheduleWrite(t); return;
+      }
+      if (!ready()) {
+        let legacy;
+        try { legacy = decodeLegacyFileOffer(data); } catch { /* Strict v2 decoding below. */ }
+        if (legacy) {
+          const wire = JSON.stringify({ version: 1, type: 'file-reject', transferId: legacy.transferId, reason: 'unsupported' });
+          send(wire, true); stop(); return;
+        }
       }
       const frame = decodeFileControl(data);
+      if (frame.type === 'file-hello') {
+        if (transferring) throw invalid();
+        if (helloReceived) return;
+        helloReceived = true; handshake(); return;
+      }
+      if (!ready()) throw invalid();
       if (frame.type === 'file-offer') {
-        frameLimit(); // Ability to send control replies; this is not an inbound SCTP limit.
+        frameLimit();
         if (outgoing?.offer.transferId === frame.transferId || incoming?.offer.transferId === frame.transferId) throw invalid();
-        if (incoming) { control({ version: 1, type: 'file-reject', transferId: frame.transferId, reason: 'busy' }); return; }
-        incoming = make(frame, 'receive', null); publish(incoming); return;
+        if (incoming) { control({ version: 2, type: 'file-reject', transferId: frame.transferId, reason: 'busy' }); return; }
+        transferring = true; incoming = make(frame, 'receive', null); publish(incoming); return;
       }
       const t = [incoming, outgoing].find((value) => value?.offer.transferId === frame.transferId);
-      if (!t || !active(t)) return;
+      if (!t || !active(t)) {
+        if (frame.type === 'file-ack' && outgoing && active(outgoing) && !retiredIds.includes(frame.transferId)) throw invalid();
+        return;
+      }
       if (frame.type === 'file-cancel') { observe(retire(t, frame.reason === 'cancelled' ? 'cancelled' : 'failed')); return; }
       if (t.direction === 'send') {
         if (frame.type === 'file-accept' && t.state === 'offered') {
-          t.state = 'transferring'; watch(t); publish(t); observe(pump(t));
+          if (frame.sendLimitBytes > t.offer.sizeBytes) throw invalid();
+          t.limitBytes = frame.sendLimitBytes; t.state = 'transferring'; watch(t); publish(t); adapt(t);
+          observe(track(t, 'pump', () => pump(t)));
         } else if (frame.type === 'file-reject' && t.state === 'offered') observe(retire(t, 'rejected'));
-        else if (frame.type === 'file-ack' && t.state === 'transferring' && t.waiter && frame.writtenBytes === t.expectedAck) {
-          t.writtenBytes = frame.writtenBytes; t.expectedAck = null;
-          const waiter = t.waiter; t.waiter = null; watch(t); publish(t); waiter.resolve();
+        else if (frame.type === 'file-ack' && (t.state === 'transferring' || t.state === 'waiting-saved')) {
+          if (frame.writtenBytes < t.writtenBytes || frame.writtenBytes > t.sentBytes || frame.sendLimitBytes < t.limitBytes
+            || frame.sendLimitBytes < t.sentBytes || frame.sendLimitBytes > t.offer.sizeBytes) throw invalid();
+          if (frame.writtenBytes === t.writtenBytes && frame.sendLimitBytes === t.limitBytes) return;
+          if (t.state !== 'transferring') throw invalid();
+          t.writtenBytes = frame.writtenBytes; t.limitBytes = frame.sendLimitBytes;
+          const windowBytes = frame.sendLimitBytes - frame.writtenBytes;
+          if (windowBytes >= t.windowBytes * 2) t.windowBytes = Math.min(FILE_WINDOW_BYTES_MAX, t.windowBytes * 2);
+          progress(t); t.wake?.();
         } else if (frame.type === 'file-saved' && t.state === 'waiting-saved'
           && frame.sizeBytes === t.offer.sizeBytes && frame.sha256 === t.digest) observe(retire(t, 'saved'));
         else throw invalid();
-      } else if (frame.type === 'file-end' && t.state === 'transferring' && !t.started
-        && t.writtenBytes === t.offer.sizeBytes && frame.sizeBytes === t.offer.sizeBytes) observe(finish(t, frame));
-      else throw invalid();
+      } else if (frame.type === 'file-window' && t.state === 'transferring') {
+        const now = performance.now();
+        if (now - t.lastWindowAtMs < 500) return;
+        t.lastWindowAtMs = now;
+        if (frame.windowBytes > t.windowBytes && frame.windowBytes <= t.windowBytes * 2
+          && t.receivedBytes - t.writtenBytes <= t.windowBytes / 4
+          && t.reservation?.resize(receiveReservation(t, frame.windowBytes))) t.windowBytes = frame.windowBytes;
+        ack(t);
+      } else if (frame.type === 'file-end' && t.state === 'transferring' && !t.tasks.writer
+        && t.queueBytes === 0 && t.writtenBytes === t.offer.sizeBytes && frame.sizeBytes === t.offer.sizeBytes) {
+        observe(track(t, 'closing', () => finish(t, frame)));
+      } else throw invalid();
     } catch (error) { stop(error); }
   }
   function stop(error?: unknown): void {
-    for (const t of [incoming, outgoing]) if (t && active(t)) {
-      observe(retire(t, 'failed', true, error instanceof Error ? error.name : 'NetworkError'));
+    if (stopped) return;
+    stopped = true;
+    for (const t of [incoming, outgoing]) if (t && t.live) {
+      observe(retire(t, 'failed', false, error instanceof Error ? error.name : 'NetworkError'));
     }
-    // File protocol failure is isolated from the text channel and peer connection.
+    controls.clear();
+    if (helloTimer !== null) clearTimeout(helloTimer);
+    if (retryTimer !== null) clearTimeout(retryTimer);
+    helloTimer = retryTimer = null;
+    controlReservation?.release(); callbacks.capability?.(false);
     try { channel.close(); } catch { /* Closing an already closed channel is harmless. */ }
   }
   function dispose(): Promise<void> {
     if (disposePromise) return disposePromise;
-    let resolve!: () => void;
-    let reject!: (error: unknown) => void;
-    // Native close listeners may synchronously reenter dispose().
-    disposePromise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
-    observe(disposePromise);
+    let resolve!: () => void, reject!: (error: unknown) => void;
+    disposePromise = new Promise<void>((yes, no) => { resolve = yes; reject = no; }); observe(disposePromise);
     const transfers = [incoming, outgoing].filter((t): t is Transfer => t !== null);
     disposed = true; listening.abort();
     const cleanups = transfers.map((t) => retire(t, 'cancelled'));
-    channel.close();
-    // One failed direction must not release this owner while another still
-    // holds started native work or a late sink awaiting abort.
+    stop();
     void Promise.allSettled([...cleanups, cleanupFailure]).then((results) => {
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     }).then(resolve, reject);
     return disposePromise;
   }
-  channel.binaryType = 'arraybuffer';
-  channel.bufferedAmountLowThreshold = FILE_BUFFER_BYTES_MAX / 2;
+  function open(): void {
+    if (disposed || stopped || helloSent || helloTimer !== null) return;
+    if (!controlReservation) { stop(unavailable()); return; }
+    helloTimer = setTimeout(() => stop(new DOMException('File handshake timed out', 'TimeoutError')), HELLO_TIMEOUT_MS);
+    try { control({ version: 2, type: 'file-hello' }, undefined, () => { helloSent = true; handshake(); }); }
+    catch (error) { stop(error); }
+  }
+  channel.binaryType = 'arraybuffer'; channel.bufferedAmountLowThreshold = FILE_BUFFER_BYTES_LOW;
   channel.addEventListener('message', (event) => receive(event.data), { signal: listening.signal });
+  channel.addEventListener('open', open, { signal: listening.signal });
+  channel.addEventListener('bufferedamountlow', () => { flushControls(); outgoing?.wake?.(); }, { signal: listening.signal });
   channel.addEventListener('close', () => stop(), { signal: listening.signal });
   channel.addEventListener('error', () => stop(), { signal: listening.signal });
-  return { offer, accept, reject, cancel, disconnect: stop, dispose };
+  if (channel.readyState === 'open') open();
+  return { offer, accept, reject, cancel, disconnect: stop, dispose, get ready() { return ready(); } };
 }

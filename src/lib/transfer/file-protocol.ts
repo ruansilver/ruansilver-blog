@@ -6,19 +6,24 @@ export const FILE_FRAME_BYTES_MAX = 16 * 1024;
 export const FILE_CHUNK_HEADER_BYTES = 28;
 export const FILE_CHUNK_BYTES_MAX = FILE_FRAME_BYTES_MAX - FILE_CHUNK_HEADER_BYTES;
 export const FILE_CONTROL_BYTES_MAX = 2048;
+export const FILE_CHUNK_BYTES_MIN = FILE_CONTROL_BYTES_MAX - FILE_CHUNK_HEADER_BYTES;
+export const FILE_WINDOW_BYTES_MIN = 4 * 1024 * 1024;
+export const FILE_WINDOW_BYTES_MAX = 32 * 1024 * 1024;
 const CHUNK_MAGIC = 0x52534631; // RSF1: version, UUID bytes, uint64 byte offset.
 const encoder = new TextEncoder();
 const transferIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const digestPattern = /^[0-9a-f]{64}$/;
 const unicodePattern = /^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/;
 
-type FileEnvelope = { version: 1; transferId: string };
-export type FileOffer = FileEnvelope & {
-  type: 'file-offer'; name: string; sizeBytes: number; mediaType: string; chunkBytes: number;
-};
-export type FileControl = FileOffer
-  | (FileEnvelope & { type: 'file-accept' })
-  | (FileEnvelope & { type: 'file-ack'; writtenBytes: number })
+type FileEnvelope = { version: 2; transferId: string };
+type FileOfferFields = { type: 'file-offer'; name: string; sizeBytes: number; mediaType: string; chunkBytes: number };
+export type FileOffer = FileEnvelope & FileOfferFields;
+export type LegacyFileOffer = { version: 1; transferId: string } & FileOfferFields;
+export type FileHello = { version: 2; type: 'file-hello' };
+export type FileControl = FileHello | FileOffer
+  | (FileEnvelope & { type: 'file-accept'; writtenBytes: 0; sendLimitBytes: number })
+  | (FileEnvelope & { type: 'file-ack'; writtenBytes: number; sendLimitBytes: number })
+  | (FileEnvelope & { type: 'file-window'; windowBytes: number })
   | (FileEnvelope & { type: 'file-end' | 'file-saved'; sizeBytes: number; sha256: string })
   | (FileEnvelope & { type: 'file-reject'; reason: 'declined' | 'busy' | 'unsupported' })
   | (FileEnvelope & { type: 'file-cancel'; reason: 'cancelled' | 'failed' });
@@ -28,25 +33,45 @@ const validId = (value: unknown): value is string => typeof value === 'string' &
 const dataError = () => new DOMException('Invalid file frame', 'DataError');
 const stateError = () => new DOMException('File integrity is not ready', 'InvalidStateError');
 
+function validOfferFields(frame: Record<string, unknown>, chunkBytesMin: number): boolean {
+  return typeof frame.name === 'string' && frame.name.length > 0 && frame.name.length <= 1024
+    && unicodePattern.test(frame.name) && !/[/\\\u0000-\u001f\u007f]/.test(frame.name)
+    && encoder.encode(frame.name).byteLength <= 1024
+    && typeof frame.mediaType === 'string' && /^[\x20-\x7e]{0,127}$/.test(frame.mediaType)
+    && safeSize(frame.sizeBytes) && safeSize(frame.chunkBytes)
+    && frame.chunkBytes >= chunkBytesMin && frame.chunkBytes <= FILE_CHUNK_BYTES_MAX;
+}
+
 function validateControl(value: unknown): asserts value is FileControl {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw dataError();
   const frame = value as Record<string, unknown>;
-  if (frame.version !== 1 || !validId(frame.transferId)) throw dataError();
+  if (frame.version !== 2) throw dataError();
+  if (frame.type === 'file-hello') {
+    if (Object.keys(frame).sort().join(',') !== 'type,version') throw dataError();
+    return;
+  }
+  if (!validId(frame.transferId)) throw dataError();
   let fields: string[] = [];
   let valid = false;
   switch (frame.type) {
     case 'file-offer':
       fields = ['chunkBytes', 'mediaType', 'name', 'sizeBytes'];
-      valid = typeof frame.name === 'string' && frame.name.length > 0 && frame.name.length <= 1024
-        && unicodePattern.test(frame.name) && !/[/\\\u0000-\u001f\u007f]/.test(frame.name)
-        && encoder.encode(frame.name).byteLength <= 1024
-        && typeof frame.mediaType === 'string' && /^[\x20-\x7e]{0,127}$/.test(frame.mediaType)
-        && safeSize(frame.sizeBytes) && safeSize(frame.chunkBytes)
-        && frame.chunkBytes > 0 && frame.chunkBytes <= FILE_CHUNK_BYTES_MAX;
+      valid = validOfferFields(frame, FILE_CHUNK_BYTES_MIN);
       break;
-    case 'file-accept': valid = true; break;
+    case 'file-accept':
+      fields = ['sendLimitBytes', 'writtenBytes'];
+      valid = frame.writtenBytes === 0 && safeSize(frame.sendLimitBytes);
+      break;
     case 'file-ack':
-      fields = ['writtenBytes']; valid = safeSize(frame.writtenBytes); break;
+      fields = ['sendLimitBytes', 'writtenBytes'];
+      valid = safeSize(frame.writtenBytes) && safeSize(frame.sendLimitBytes)
+        && frame.sendLimitBytes >= frame.writtenBytes;
+      break;
+    case 'file-window':
+      fields = ['windowBytes'];
+      valid = [FILE_WINDOW_BYTES_MIN, 2 * FILE_WINDOW_BYTES_MIN, 4 * FILE_WINDOW_BYTES_MIN,
+        FILE_WINDOW_BYTES_MAX].includes(frame.windowBytes as number);
+      break;
     case 'file-end': case 'file-saved':
       fields = ['sha256', 'sizeBytes'];
       valid = safeSize(frame.sizeBytes) && typeof frame.sha256 === 'string' && digestPattern.test(frame.sha256);
@@ -67,13 +92,29 @@ export function encodeFileControl(frame: FileControl): string {
   return text;
 }
 
-export function decodeFileControl(text: string): Readonly<FileControl> {
+function parseFileControl(text: string): Record<string, unknown> {
   if (typeof text !== 'string' || text.length > FILE_CONTROL_BYTES_MAX
     || encoder.encode(text).byteLength > FILE_CONTROL_BYTES_MAX) throw dataError();
   let frame: unknown;
   try { frame = JSON.parse(text); } catch { throw dataError(); }
+  if (!frame || typeof frame !== 'object' || Array.isArray(frame)) throw dataError();
+  return frame as Record<string, unknown>;
+}
+
+export function decodeFileControl(text: string): Readonly<FileControl> {
+  const frame = parseFileControl(text);
   validateControl(frame);
   return Object.freeze(frame);
+}
+
+// Only identify an old offer so the session can send an unsupported refusal.
+// Old controls and data never enter the v2 transfer state machine.
+export function decodeLegacyFileOffer(text: string): Readonly<LegacyFileOffer> {
+  const frame = parseFileControl(text);
+  if (frame.version !== 1 || frame.type !== 'file-offer' || !validId(frame.transferId)
+    || !validOfferFields(frame, 1)
+    || Object.keys(frame).sort().join(',') !== 'chunkBytes,mediaType,name,sizeBytes,transferId,type,version') throw dataError();
+  return Object.freeze(frame) as Readonly<LegacyFileOffer>;
 }
 
 function validateChunk(offsetBytes: number, sizeBytes: number): void {

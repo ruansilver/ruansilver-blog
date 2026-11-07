@@ -166,11 +166,26 @@ function observeNativeProduct(scenario) {
     FileSystemWritableFileStream.prototype[name] = function(...args) {
       const call = streams.get(this);
       if (!call) return Reflect.apply(native, this, args);
-      if (name === 'write') { call.writeBytes = (call.writeBytes ?? 0) + args[0].byteLength; call.maxWriteBytes = Math.max(call.maxWriteBytes ?? 0, args[0].byteLength); }
-      return invoke(call, name, native, this, args, () => {
-        if (name === 'write') call.actualWrittenBytes = (call.actualWrittenBytes ?? 0) + args[0].byteLength;
+      let batch;
+      if (name === 'write') {
+        batch = { offsetBytes: call.writeBytes ?? 0, sizeBytes: args[0].byteLength, startedAtMs: Date.now() };
+        (call.writeBatches ??= []).push(batch);
+        call.writeBytes = batch.offsetBytes + batch.sizeBytes;
+        call.maxWriteBytes = Math.max(call.maxWriteBytes ?? 0, batch.sizeBytes);
+        call.pendingWrites = (call.pendingWrites ?? 0) + 1;
+        call.maxPendingWrites = Math.max(call.maxPendingWrites ?? 0, call.pendingWrites);
+      }
+      const promise = invoke(call, name, native, this, args, () => {
+        if (name === 'write') {
+          call.actualWrittenBytes = (call.actualWrittenBytes ?? 0) + args[0].byteLength;
+          batch.actualSettledAtMs = Date.now();
+        }
         else liveStreams.delete(this);
       });
+      if (batch) promise.then(() => {
+        batch.productSettledAtMs = Date.now(); call.pendingWrites--;
+      }, () => { batch.productRejected = true; batch.productSettledAtMs = Date.now(); call.pendingWrites--; });
+      return promise;
     };
   }
   const slice = File.prototype.slice;
@@ -192,11 +207,12 @@ function observeNativeProduct(scenario) {
   const metadata = (data) => {
     if (typeof data === 'string') {
       const frame = JSON.parse(data);
-      return Object.fromEntries(['type', 'transferId', 'chunkBytes', 'sizeBytes', 'writtenBytes', 'sha256'].filter((key) => key in frame).map((key) => [key, frame[key]]));
+      return { ...Object.fromEntries(['version', 'type', 'transferId', 'chunkBytes', 'sizeBytes', 'writtenBytes', 'sendLimitBytes', 'windowBytes', 'sha256']
+        .filter((key) => key in frame).map((key) => [key, frame[key]])), frameBytes: new TextEncoder().encode(data).byteLength };
     }
     const view = new DataView(data), hex = [...new Uint8Array(data, 4, 16)].map((v) => v.toString(16).padStart(2, '0')).join('');
     return { type: 'file-binary', transferId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
-      offsetBytes: Number(view.getBigUint64(20)), payloadBytes: data.byteLength - 28 };
+      offsetBytes: Number(view.getBigUint64(20)), payloadBytes: data.byteLength - 28, frameBytes: data.byteLength };
   };
   function channel(channel) {
     state.channels.push(channel);
@@ -250,6 +266,87 @@ function observeNativeProduct(scenario) {
   window.addEventListener('unhandledrejection', (event) => state.unhandled.push(event.reason?.name ?? 'unknown'));
 }
 
+// v2 writes aggregate frames and ACK cumulative completed writes. Native calls,
+// ordered wire credit and the independently hashed final file remain distinct.
+function verifyNativeWindow({ sourceFrames, receiverFrames, call, sizeBytes, chunkBytes, reads }) {
+  const writeLimit = 256 * 1024;
+  const batches = call.writeBatches ?? [];
+  const prefixes = new Map([[0, null]]);
+  let writtenBytes = 0;
+  for (const batch of batches) {
+    assert.equal(batch.offsetBytes, writtenBytes);
+    assert.ok(batch.sizeBytes > 0 && batch.sizeBytes <= writeLimit);
+    assert.ok(batch.actualSettledAtMs && batch.productSettledAtMs && !batch.productRejected);
+    writtenBytes += batch.sizeBytes; prefixes.set(writtenBytes, batch);
+  }
+  assert.equal(writtenBytes, sizeBytes);
+  assert.equal(call.actualWrittenBytes ?? 0, sizeBytes);
+  assert.equal(call.pendingWrites ?? 0, 0);
+  assert.equal(call.maxPendingWrites ?? 0, sizeBytes ? 1 : 0);
+  const minimumBatches = Math.ceil(sizeBytes / writeLimit);
+  assert.ok(batches.length >= minimumBatches);
+  // A tail timer can flush before the next frame. Full batches can also split
+  // a frame, creating at most one additional tail per full batch.
+  assert.ok(batches.length <= Math.ceil(sizeBytes / chunkBytes) + minimumBatches);
+  for (const ledger of ['actualNative', 'productExposed']) {
+    assert.equal(call[ledger].write?.started ?? 0, batches.length);
+    assert.equal(call[ledger].write?.settled ?? 0, batches.length);
+    assert.equal(call[ledger].write?.rejected ?? 0, 0);
+  }
+  for (const frames of [sourceFrames, receiverFrames]) for (const frame of frames) {
+    assert.ok(frame.frameBytes > 0 && frame.frameBytes <= 16384);
+    if (frame.type !== 'file-binary') assert.equal(frame.version, 2);
+  }
+  function creditTrace(frames, sender) {
+    let bytes = 0, written = 0, limit = 0, accepts = 0, firstAckChunks = null, chunks = 0;
+    for (const frame of frames) {
+      const outgoing = frame.direction === 'sent';
+      if (frame.type === 'file-accept' || frame.type === 'file-ack') {
+        if (outgoing === sender) continue;
+        assert.ok(frame.writtenBytes >= written && frame.writtenBytes <= bytes);
+        assert.ok(frame.sendLimitBytes >= limit && frame.sendLimitBytes >= bytes && frame.sendLimitBytes <= sizeBytes);
+        assert.ok(frame.sendLimitBytes - frame.writtenBytes <= 32 * 1024 * 1024);
+        if (frame.type === 'file-accept') {
+          accepts++; assert.equal(frame.writtenBytes, 0);
+          assert.equal(frame.sendLimitBytes, Math.min(sizeBytes, 4 * 1024 * 1024));
+        } else {
+          firstAckChunks ??= chunks;
+          assert.ok(prefixes.has(frame.writtenBytes), 'ACK must name a completed aggregate write prefix');
+          if (!sender && frame.writtenBytes) assert.ok(frame.atMs >= prefixes.get(frame.writtenBytes).productSettledAtMs);
+        }
+        written = frame.writtenBytes; limit = frame.sendLimitBytes;
+      } else if (frame.type === 'file-binary' && outgoing === sender) {
+        assert.equal(frame.offsetBytes, bytes);
+        assert.equal(frame.payloadBytes, Math.min(chunkBytes, sizeBytes - bytes));
+        bytes += frame.payloadBytes; chunks++;
+        assert.ok(bytes <= limit, 'binary payload exceeds the cumulative issued credit');
+      }
+    }
+    assert.equal(accepts, 1); assert.equal(bytes, sizeBytes); assert.equal(written, sizeBytes);
+    if (sizeBytes >= 16 * 1024 * 1024) assert.ok(firstAckChunks >= 2, 'representative transfer must send multiple frames before the first ACK');
+    return { bytes, writtenBytes: written, firstAckChunks, chunks };
+  }
+  const source = creditTrace(sourceFrames, true), receiver = creditTrace(receiverFrames, false);
+  const creditFrames = (frames, direction) => frames.filter(frame => frame.direction === direction
+    && ['file-accept', 'file-ack'].includes(frame.type)).map(({ type, writtenBytes, sendLimitBytes }) => ({ type, writtenBytes, sendLimitBytes }));
+  assert.deepEqual(creditFrames(sourceFrames, 'received'), creditFrames(receiverFrames, 'sent'));
+  if (reads) {
+    const readBytes = Math.floor(1024 * 1024 / chunkBytes) * chunkBytes;
+    assert.equal(reads.length, Math.ceil(sizeBytes / readBytes));
+    let offset = 0;
+    for (const read of reads) {
+      assert.equal(read.start, offset); assert.equal(read.end, Math.min(sizeBytes, offset + readBytes));
+      assert.ok(read.end - read.start <= 1024 * 1024 && read.settledAtMs && !read.rejected);
+      for (const ledger of ['actualNative', 'productExposed']) assert.deepEqual(
+        { started: read[ledger].started, settled: read[ledger].settled, rejected: read[ledger].rejected },
+        { started: 1, settled: 1, rejected: 0 });
+      offset = read.end;
+    }
+    assert.equal(offset, sizeBytes);
+  }
+  return { source, receiver, batches: batches.length, minimumBatches, readCount: reads?.length };
+}
+
 export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success', runtimeRoots = [] }) {
   const mesh = ['mesh-normal', 'mesh-faults'].includes(scenario);
   const narrowUi = {
@@ -267,6 +364,10 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
   const lines = createInterface({ input: displayOwner.stdout });
   const contexts = [], pages = [], errors = [];
   const report = { scenario, checks: [], samples: [], cancellations: [], faults: [], dialogs: [], texts: [], captures: [], boundary: 'Actual signed local product + native RTC + product attach/filechooser.setFiles(owned host path) + native GTK save/cancel. No permission bypass. Faults explicitly inject method rejection/size getter/end digest or hold picker/createWritable/read/write/close after native settle before product exposure; actual native/product/finally work is separate. A picker exposure gate is not an OS dialog still pending. Source chooser is intercepted, not OS dialog interaction. Not full lifecycle, full S044, 20GB, mobile, total memory or cloud acceptance.' };
+  report.protocolMigration = { version: 2,
+    cause: 'v1 expected one native write/read/ACK per network frame. v2 batches native I/O and acknowledges cumulative completed writes.',
+    retainedEvidence: 'Native and product API ledgers, trusted picker activation, each original lifecycle gate, exact wire offsets and issued credit, bounded reads/writes, independent source and saved-file hashes.' };
+  report.harnessSha256 = createHash('sha256').update(await readFile(new URL(import.meta.url))).digest('hex');
   let browser, server, sampler, sampleWorker, stage = 'display', failure, samplingStopped = false;
   async function meshSample(boundary) {
     const realms = await Promise.all(pages.map(page => page.evaluate(() => ({
@@ -354,7 +455,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     const receiverId = await offered.getAttribute('data-message-id'), transferId = await offered.getAttribute('data-transfer-id');
     const sourceId = await source.locator('[data-direction=send]').last().getAttribute('data-message-id');
     const offer = await source.evaluate((id) => window.__nativeProduct.frames.find((f) => f.direction === 'sent' && f.type === 'file-offer' && f.transferId === id), transferId);
-    assert.equal(offer.sizeBytes, sizeBytes); assert.ok(offer.chunkBytes > 0 && offer.chunkBytes <= 16356);
+    assert.equal(offer.version, 2); assert.equal(offer.sizeBytes, sizeBytes); assert.ok(offer.chunkBytes >= 2020 && offer.chunkBytes <= 16356);
     return { sourcePath, beforeSource, selection, sourceId, receiverId, transferId, offer };
   }
   async function prepareReceive(target, offered) {
@@ -377,13 +478,16 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     const { sourcePath, beforeSource, selection, sourceId, receiverId, transferId, offer } = existing ?? await offerFile(source, target, id, sizeBytes);
     const targetPath = path.join(root, `${id}-saved.bin`), offered = row(target, receiverId);
     if (expectedChunk) assert.equal(offer.chunkBytes, expectedChunk);
-    // Exercise the independent text channel while this actual file is offered.
-    await text(source, target, id);
-    const preflight = await prepareReceive(target, offered);
-    await capture(target, `${id}-before-receive.png`);
-    await offered.getByRole('button', { name: '接收文件', exact: true }).click();
-    await dialog('save', targetPath, `${id}-save-picker.png`);
-    if (sizeBytes >= 16 * 1024 * 1024) {
+    let preflight = existing?.preflight;
+    if (!existing?.alreadyAccepted) {
+      // Exercise the independent text channel while this actual file is offered.
+      await text(source, target, id);
+      preflight = await prepareReceive(target, offered);
+      await capture(target, `${id}-before-receive.png`);
+      await offered.getByRole('button', { name: '接收文件', exact: true }).click();
+      await dialog('save', targetPath, `${id}-save-picker.png`);
+    }
+    if (sizeBytes >= 16 * 1024 * 1024 && !existing?.alreadyAccepted) {
       const phaseBefore = await row(target, receiverId).getAttribute('data-file-phase');
       assert.equal(phaseBefore, 'transferring');
       await text(source, target, `${id}-in-flight`);
@@ -402,17 +506,18 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     for (const key of ['trusted', 'clickStack', 'active', 'sameRow', 'sameHint', 'sameButton', 'textComplete', 'nativeHandle', 'nativeStream']) assert.equal(call[key], true, key);
     assert.equal(call.hint.visible, true); assert.equal(call.button.visible, true); assert.equal(call.phase, 'offered'); assert.equal(call.keepExistingData, false);
     const chunks = Math.ceil(sizeBytes / offer.chunkBytes);
-    for (const [name, count] of [['createWritable', 1], ['write', chunks], ['close', 1], ['getFile', 1]]) {
+    for (const [name, count] of [['createWritable', 1], ['write', call.writeBatches?.length ?? 0], ['close', 1], ['getFile', 1]]) {
       assert.equal(call.operations[name]?.started ?? 0, count, name); assert.equal(call.operations[name]?.settled ?? 0, count, name); assert.equal(call.operations[name]?.rejected ?? 0, 0, name);
     }
     assert.equal(call.operations.abort?.started ?? 0, 0); assert.equal(call.writeBytes ?? 0, sizeBytes); assert.equal(call.finalSizeBytes, sizeBytes);
-    assert.ok((call.maxWriteBytes ?? 0) <= offer.chunkBytes); assert.ok(local.reads.every((r) => r.settledAtMs && !r.rejected));
+    assert.ok((call.maxWriteBytes ?? 0) <= 256 * 1024); assert.ok(local.reads.every((r) => r.settledAtMs && !r.rejected));
     assert.notEqual(local.memberId, remote.memberId); assert.ok(local.members.includes(remote.memberId));
     const sent = local.frames.filter((f) => f.direction === 'sent'), received = local.frames.filter((f) => f.direction === 'received');
     const expected = Array.from({ length: chunks }, (_, i) => ({ offsetBytes: i * offer.chunkBytes, payloadBytes: Math.min(offer.chunkBytes, sizeBytes - i * offer.chunkBytes) }));
     const blocks = (frames) => frames.filter((f) => f.type === 'file-binary').map(({ offsetBytes, payloadBytes }) => ({ offsetBytes, payloadBytes }));
     assert.deepEqual(blocks(sent), expected); assert.deepEqual(blocks(remote.frames.filter((f) => f.direction === 'received')), expected);
-    assert.deepEqual(received.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), expected.map((f) => f.offsetBytes + f.payloadBytes));
+    const window = verifyNativeWindow({ sourceFrames: local.frames, receiverFrames: remote.frames, call,
+      sizeBytes, chunkBytes: offer.chunkBytes, reads: local.reads });
     assert.ok(remote.frames.filter((f) => f.direction === 'received').every((f) => f.trusted));
     const afterSource = await diskHash(sourcePath), saved = await diskHash(targetPath);
     assert.deepEqual(beforeSource, afterSource); assert.deepEqual(saved, beforeSource);
@@ -423,9 +528,57 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await capture(target, `${id}-saved.png`);
     report.samples.push({ id, sourceId, receiverId, transferId, sourceMemberId: local.memberId, receiverMemberId: remote.memberId,
       sourcePath, targetPath, sourceBefore: beforeSource, sourceAfter: afterSource, saved, chunkBytes: offer.chunkBytes, chunks,
-      selectionMethod: 'Product attach -> Playwright intercepted filechooser.setFiles(owned host path); local disk-backed File, no buffer sample or OS source-dialog claim.', selection, preflight, call, frames: { source: local.frames, receiver: remote.frames } });
+      selectionMethod: 'Product attach -> Playwright intercepted filechooser.setFiles(owned host path); local disk-backed File, no buffer sample or OS source-dialog claim.', selection, preflight, call, window, frames: { source: local.frames, receiver: remote.frames } });
     report.checks.push(id); console.log(`PASS FILE PRODUCT NATIVE: ${id}`);
     return offer.chunkBytes;
+  }
+  async function simultaneousSuccess(a, b) {
+    stage = 'simultaneous-native-success';
+    const sizeBytes = 16 * 1024 * 1024, directions = [];
+    // GTK dialogs run sequentially. Each first native write succeeds, while its
+    // exposure remains held so both real product directions stay active together.
+    for (const [source, target, id] of [[a, b, 'simultaneous-a-to-b'], [b, a, 'simultaneous-b-to-a']]) {
+      const initial = await offerFile(source, target, id, sizeBytes);
+      await target.evaluate((transferId) => { window.__nativeProduct.faults[transferId] = { holdWrite: true }; }, initial.transferId);
+      const offered = row(target, initial.receiverId), preflight = await prepareReceive(target, offered);
+      await capture(target, `${id}-before-receive.png`);
+      await offered.getByRole('button', { name: '接收文件', exact: true }).click();
+      await dialog('save', path.join(root, `${id}-saved.bin`), `${id}-save-picker.png`);
+      await target.waitForFunction((transferId) => Boolean(window.__nativeProduct.releases[transferId]), initial.transferId);
+      directions.push({ source, target, id, initial, preflight });
+    }
+    const overlap = await Promise.all(directions.map(async ({ source, target, initial }) => ({
+      transferId: initial.transferId,
+      sourcePhase: await row(source, initial.sourceId).getAttribute('data-file-phase'),
+      receiverPhase: await row(target, initial.receiverId).getAttribute('data-file-phase'),
+      call: await target.evaluate((transferId) => window.__nativeProduct.calls.find((call) => call.transferId === transferId), initial.transferId),
+    })));
+    for (const direction of overlap) {
+      assert.equal(direction.sourcePhase, 'transferring'); assert.equal(direction.receiverPhase, 'transferring');
+      assert.deepEqual({ started: direction.call.actualNative.write.started, settled: direction.call.actualNative.write.settled,
+        rejected: direction.call.actualNative.write.rejected }, { started: 1, settled: 1, rejected: 0 });
+      assert.deepEqual({ started: direction.call.productExposed.write.started, settled: direction.call.productExposed.write.settled,
+        rejected: direction.call.productExposed.write.rejected }, { started: 1, settled: 0, rejected: 0 });
+      assert.equal(direction.call.gate.position, 'after-native-settled-before-product-settled');
+    }
+    const textStart = report.texts.length;
+    await text(a, b, 'simultaneous-held-forward'); await text(b, a, 'simultaneous-held-reverse');
+    for (const { source, target, initial } of directions) {
+      assert.equal(await row(source, initial.sourceId).getAttribute('data-file-phase'), 'transferring');
+      assert.equal(await row(target, initial.receiverId).getAttribute('data-file-phase'), 'transferring');
+    }
+    const releasedAtMs = Date.now();
+    await Promise.all(directions.map(({ target, initial }) => target.evaluate((transferId) => {
+      delete window.__nativeProduct.faults[transferId]; window.__nativeProduct.releases[transferId]();
+    }, initial.transferId)));
+    for (const { source, target, id, initial, preflight } of directions) {
+      await sample(source, target, id, sizeBytes, initial.offer.chunkBytes, { ...initial, alreadyAccepted: true, preflight });
+    }
+    report.simultaneous = { passed: true, sizeBytesPerDirection: sizeBytes, overlap, releasedAtMs,
+      texts: report.texts.slice(textStart), samples: directions.map(({ id, initial }) => ({ id, transferId: initial.transferId })),
+      boundary: 'Two native 16MiB product transfers overlap. Each first actual native write settles before a bounded exposure gate. Both directions remain transferring during successful bidirectional UI text, then release to native close and independently hashed final files. GTK dialogs are sequential.' };
+    report.checks.push('simultaneous-native-success');
+    console.log('PASS FILE PRODUCT NATIVE: simultaneous-native-success');
   }
   async function multiAttachmentMatrix(source, target) {
     report.multiAttachments = { boundary: 'Two-context normal native UI. Same names/sizes with distinct disk bytes; intercepted source chooser, real GTK saves. No injected method, hold or native finally fallback.' };
@@ -466,7 +619,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     assert.equal(await source.getByLabel('输入消息').inputValue(), originalText);
     assert.deepEqual(await source.locator('[data-remove-file]').evaluateAll((nodes) => nodes.map((n) => n.dataset.removeFile)), sourceIds);
     assert.equal(await source.locator('[data-message-id]').count(), 0);
-    assert.equal(await source.evaluate(() => window.__nativeProduct.frames.length), 0);
+    assert.equal(await source.evaluate(() => window.__nativeProduct.frames.filter((f) => f.type !== 'file-hello').length), 0);
     await capture(source, 'multi-unsubmitted.png');
     evidence.unsubmitted = { sourceIds, selectedIds: selections.map((e) => e.selectedId), retainedText: true, pending: 3, messages: 0, fileFrames: 0 };
 
@@ -559,7 +712,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     assert.deepEqual(final.rows, [firstRowId, secondRowId]);
     assert.deepEqual(final.offers.map((f) => f.transferId), [firstTransferId, secondTransferId]);
     assert.equal(final.reads.filter((r) => r.selectedId === selections[2].selectedId).length, 0);
-    assert.deepEqual(final.reads.map((r) => r.selectedId), [selections[0].selectedId, selections[0].selectedId, selections[1].selectedId, selections[1].selectedId]);
+    assert.deepEqual(final.reads.map((r) => r.selectedId), [selections[0].selectedId, selections[1].selectedId]);
     const remote = await target.evaluate(() => ({ calls: window.__nativeProduct.calls, liveStreams: window.__nativeProduct.liveStreamCount, diagnostics: window.__nativeProduct.diagnostics }));
     assert.equal(remote.calls.length, 2); assert.equal(remote.liveStreams, 0); assert.deepEqual(remote.diagnostics, []);
     assert.ok(remote.calls.every((c) => !c.injections && !c.gate && !c.beforeNativeGate && c.actualNative.abort === undefined));
@@ -737,19 +890,20 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       assert.equal(call.phase, 'offered'); assert.equal(call.injections, undefined); assert.equal(call.gate, undefined); assert.equal(call.beforeNativeGate, undefined);
       const offer = (await sourceOffers()).find((f) => f.transferId === attempt.transferId), chunks = Math.ceil(beforeSource.sizeBytes / offer.chunkBytes);
       for (const ledger of ['actualNative', 'productExposed']) {
-        for (const [operation, count] of [['picker', 1], ['createWritable', 1], ['write', chunks], ['close', 1], ['getFile', 1]]) {
+        for (const [operation, count] of [['picker', 1], ['createWritable', 1], ['write', call.writeBatches?.length ?? 0], ['close', 1], ['getFile', 1]]) {
           assert.equal(call[ledger][operation].started, count); assert.equal(call[ledger][operation].settled, count); assert.equal(call[ledger][operation].rejected, 0);
         }
         assert.equal(call[ledger].abort, undefined);
       }
       assert.equal(call.writeBytes, beforeSource.sizeBytes); assert.equal(call.actualWrittenBytes, beforeSource.sizeBytes); assert.equal(call.finalSizeBytes, beforeSource.sizeBytes);
-      assert.ok(call.maxWriteBytes <= offer.chunkBytes);
+      assert.ok(call.maxWriteBytes <= 256 * 1024);
       const frames = await source.evaluate((id) => window.__nativeProduct.frames.filter((f) => f.transferId === id), attempt.transferId);
       const receiverFrames = await page.evaluate((id) => window.__nativeProduct.frames.filter((f) => f.transferId === id), attempt.transferId);
       const expected = Array.from({ length: chunks }, (_, i) => ({ offsetBytes: i * offer.chunkBytes, payloadBytes: Math.min(offer.chunkBytes, beforeSource.sizeBytes - i * offer.chunkBytes) }));
       const blocks = (frames, direction) => frames.filter((f) => f.direction === direction && f.type === 'file-binary').map(({ offsetBytes, payloadBytes }) => ({ offsetBytes, payloadBytes }));
       assert.deepEqual(blocks(frames, 'sent'), expected); assert.deepEqual(blocks(receiverFrames, 'received'), expected);
-      assert.deepEqual(frames.filter((f) => f.direction === 'received' && f.type === 'file-ack').map((f) => f.writtenBytes), expected.map((f) => f.offsetBytes + f.payloadBytes));
+      const window = verifyNativeWindow({ sourceFrames: frames, receiverFrames, call,
+        sizeBytes: beforeSource.sizeBytes, chunkBytes: offer.chunkBytes });
       assert.ok(receiverFrames.filter((f) => f.direction === 'received').every((f) => f.trusted));
       const saved = await diskHash(targetPath), afterSource = await diskHash(sourcePath);
       assert.deepEqual(saved, beforeSource); assert.deepEqual(afterSource, beforeSource);
@@ -758,7 +912,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       }
       await capture(page, `${id}-saved.png`);
       const result = { id, sourceId, sourceMemberId, receiverMemberId: attempt.memberId, receiverId: attempt.receiverId, transferId: attempt.transferId,
-        sourcePath, targetPath, sourceBefore: beforeSource, sourceAfter: afterSource, saved, selection, preflight, view, call, chunks, chunkBytes: offer.chunkBytes, frames: { source: frames, receiver: receiverFrames } };
+        sourcePath, targetPath, sourceBefore: beforeSource, sourceAfter: afterSource, saved, selection, preflight, view, call, chunks, chunkBytes: offer.chunkBytes, window, frames: { source: frames, receiver: receiverFrames } };
       report.samples.push(result); report.checks.push(id); return result;
     };
     await ackText('offered');
@@ -944,7 +1098,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     if (call) assert.notEqual(recovery.call.sinkId, call.sinkId);
     assert.deepEqual(await source.evaluate(() => window.__nativeProduct.selected), local.selected);
     const reads = await source.evaluate((id) => window.__nativeProduct.reads.filter((r) => r.selectedId === id), selection.selectedId);
-    assert.equal(reads.length, recovery.chunks); assert.ok(reads.every((r) => r.settledAtMs && !r.rejected));
+    assert.equal(reads.length, recovery.window.readCount); assert.ok(reads.every((r) => r.settledAtMs && !r.rejected));
     report.cancellations.at(-1).recoveryReads = reads;
     assert.equal(await row(target, receiverId).getAttribute('data-file-phase'), phase);
   }
@@ -1089,14 +1243,14 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       }
       const sent = local.frames.filter((f) => f.direction === 'sent'), receiverSent = remote.frames.filter((f) => f.direction === 'sent');
       const preAccept = test.offered || ['picker', 'createWritable'].includes(test.hold);
-      assert.equal(local.reads.length, preAccept ? 0 : test.hold === 'close' ? Math.ceil(16361 / initial.offer.chunkBytes) : 1);
+      assert.equal(local.reads.length, preAccept ? 0 : 1);
       assert.equal(receiverSent.filter((f) => f.type === 'file-accept').length, preAccept ? 0 : 1);
       if (preAccept) assert.deepEqual(local.reads, []);
       if (preAccept || test.hold === 'read') {
         assert.equal(sent.filter((f) => ['file-binary', 'file-end'].includes(f.type)).length, 0); assert.equal(count('write'), 0);
       }
       if (test.hold === 'write') {
-        assert.equal(count('write'), 1); assert.equal(call.actualWrittenBytes, initial.offer.chunkBytes);
+        assert.equal(count('write'), 1); assert.equal(call.actualWrittenBytes, 16361);
         assert.equal(receiverSent.filter((f) => f.type === 'file-ack').length, 0); assert.equal(sent.filter((f) => f.type === 'file-end').length, 0);
         assert.ok(Number.isFinite(held.observed[1].row.progress));
         assert.equal(cancelled.observed[1].row.progress, held.observed[1].row.progress);
@@ -1106,8 +1260,8 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         assert.equal(sent.filter((f) => f.type === 'file-end').length, 1); assert.deepEqual(settled.host, held.host);
         const chunks = [initial.offer.chunkBytes, 16361 - initial.offer.chunkBytes];
         assert.deepEqual(sent.filter((f) => f.type === 'file-binary').map((f) => f.payloadBytes), chunks);
-        assert.deepEqual(receiverSent.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), [chunks[0], 16361]);
-        assert.equal(count('write'), chunks.length);
+        assert.deepEqual(receiverSent.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), [16361]);
+        assert.equal(count('write'), 1);
       }
       if (test.hold === 'picker' || test.hold === 'createWritable') assert.ok(remote.diagnostics.some((d) => d.stage === 'receive-accept' && d.name === 'AbortError'));
       assert.equal(remote.liveStreams, test.cleanup ? 1 : 0);
@@ -1424,13 +1578,13 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       assert.equal(count('picker'), 1); assert.equal(count('createWritable'), hold === 'picker' ? 0 : 1);
       assert.equal(count('getFile'), 0); assert.equal(count('close'), hold === 'close' ? 1 : 0);
       assert.equal(count('abort'), ['picker', 'close'].includes(hold) || cleanup ? 0 : 1);
-      assert.equal(local.reads.length, ['picker', 'createWritable'].includes(hold) ? 0 : hold === 'close' ? 2 : 1);
+      assert.equal(local.reads.length, ['picker', 'createWritable'].includes(hold) ? 0 : 1);
       assert.equal(receiverSent.filter((f) => f.type === 'file-accept').length, ['picker', 'createWritable'].includes(hold) ? 0 : 1);
       if (['picker', 'createWritable', 'read'].includes(hold)) {
         assert.equal(count('write'), 0); assert.equal(sent.filter((f) => ['file-binary', 'file-end'].includes(f.type)).length, 0);
       }
       if (hold === 'write') {
-        assert.equal(count('write'), 1); assert.equal(call.actualWrittenBytes, initial.offer.chunkBytes);
+        assert.equal(count('write'), 1); assert.equal(call.actualWrittenBytes, 16361);
         assert.equal(receiverSent.filter((f) => f.type === 'file-ack').length, 0); assert.equal(sent.filter((f) => f.type === 'file-end').length, 0);
         assert.equal(held.observed[ownerIndex].row.progress, 0);
       }
@@ -1441,7 +1595,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       if (hold === 'close') {
         assert.deepEqual(settled.host, held.host); assert.equal(call.actualWrittenBytes, 16361);
         assert.deepEqual(sent.filter((f) => f.type === 'file-binary').map((f) => f.payloadBytes), [initial.offer.chunkBytes, 16361 - initial.offer.chunkBytes]);
-        assert.deepEqual(receiverSent.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), [initial.offer.chunkBytes, 16361]);
+        assert.deepEqual(receiverSent.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), [16361]);
         assert.equal(sent.filter((f) => f.type === 'file-end').length, 1); assert.equal(oldPeer.row.hint.includes('写入已提交'), false);
       }
       assert.equal(remote.liveStreams, cleanup ? 1 : 0);
@@ -2199,14 +2353,14 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       // Only read leaves the old receiver alive. Other abort counts are pagehide
       // metadata and make no claim about the destroyed realm's later work.
       assert.equal(count('abort'), hold === 'read' ? 1 : 0);
-      assert.equal(sourceObservation.reads.length, ['picker', 'createWritable'].includes(hold) ? 0 : hold === 'close' ? 2 : 1);
+      assert.equal(sourceObservation.reads.length, ['picker', 'createWritable'].includes(hold) ? 0 : 1);
       const sent = sourceObservation.frames.filter((f) => f.direction === 'sent'), receiverSent = receiverObservation.frames.filter((f) => f.direction === 'sent');
       assert.equal(receiverSent.filter((f) => f.type === 'file-accept').length, ['picker', 'createWritable'].includes(hold) ? 0 : 1);
       if (['picker', 'createWritable', 'read'].includes(hold)) {
         assert.equal(count('write'), 0); assert.equal(sent.filter((f) => ['file-binary', 'file-end'].includes(f.type)).length, 0);
       }
       if (hold === 'write') {
-        assert.equal(count('write'), 1); assert.equal(call.actualWrittenBytes, initial.offer.chunkBytes);
+        assert.equal(count('write'), 1); assert.equal(call.actualWrittenBytes, 16361);
         assert.equal(held.observed[1].row.progress, 0); assert.equal(afterHealth.peer.row.progress, 0);
         assert.equal(receiverSent.filter((f) => f.type === 'file-ack').length, 0); assert.equal(sent.filter((f) => f.type === 'file-end').length, 0);
       }
@@ -2214,7 +2368,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       if (hold === 'close') {
         assert.deepEqual(afterHealth.host, held.host); assert.equal(call.actualWrittenBytes, 16361);
         assert.deepEqual(sent.filter((f) => f.type === 'file-binary').map((f) => f.payloadBytes), [initial.offer.chunkBytes, 16361 - initial.offer.chunkBytes]);
-        assert.deepEqual(receiverSent.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), [initial.offer.chunkBytes, 16361]);
+        assert.deepEqual(receiverSent.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), [16361]);
         assert.equal(sent.filter((f) => f.type === 'file-end').length, 1); assert.equal(afterHealth.peer.row.hint.includes('写入已提交'), false);
       }
       for (const s of [pagehide, afterHealth.peer]) {
@@ -2467,7 +2621,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       assert.equal(count('picker'), 1); assert.equal(count('getFile'), 0); assert.equal(count('close'), hold === 'close' ? 1 : 0);
       for (const key of ['trusted', 'clickStack', 'active', 'sameRow', 'sameHint', 'sameButton', 'textComplete', 'nativeHandle']) assert.equal(call[key], true, key);
       const sent = sourceObservation.frames.filter((f) => f.direction === 'sent'), receiverSent = receiverObservation.frames.filter((f) => f.direction === 'sent');
-      assert.equal(sourceObservation.reads.length, ['picker', 'createWritable'].includes(hold) ? 0 : hold === 'close' ? 2 : 1);
+      assert.equal(sourceObservation.reads.length, ['picker', 'createWritable'].includes(hold) ? 0 : 1);
       assert.equal(receiverSent.filter((f) => f.type === 'file-accept').length, ['picker', 'createWritable'].includes(hold) ? 0 : 1);
       assert.equal(count('createWritable'), hold === 'picker' ? 0 : 1);
       if (hold !== 'picker') { assert.equal(call.nativeStream, true); assert.equal(call.keepExistingData, false); }
@@ -2475,13 +2629,13 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         assert.equal(sent.filter((f) => ['file-binary', 'file-end'].includes(f.type)).length, 0); assert.equal(count('write'), 0);
       }
       if (hold === 'write') {
-        assert.equal(count('write'), 1); assert.equal(call.actualWrittenBytes, initial.offer.chunkBytes);
+        assert.equal(count('write'), 1); assert.equal(call.actualWrittenBytes, 16361);
         assert.equal(receiverSent.filter((f) => f.type === 'file-ack').length, 0); assert.equal(sent.filter((f) => f.type === 'file-end').length, 0);
       }
       if (hold === 'close') {
         assert.deepEqual(settled.host, held.host); assert.equal(call.actualWrittenBytes, 16361);
         assert.deepEqual(sent.filter((f) => f.type === 'file-binary').map((f) => f.payloadBytes), [initial.offer.chunkBytes, 16361 - initial.offer.chunkBytes]);
-        assert.deepEqual(receiverSent.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), [initial.offer.chunkBytes, 16361]);
+        assert.deepEqual(receiverSent.filter((f) => f.type === 'file-ack').map((f) => f.writtenBytes), [16361]);
         assert.equal(sent.filter((f) => f.type === 'file-end').length, 1); assert.match(finalOwner.row.hint, /已提交.*不能/);
         assert.equal(terminal.row.hint.includes('写入已提交'), false); assert.equal(count('abort'), 0);
         assert.equal(held.observed[0].row.hint.includes('写入已提交'), false);
@@ -2821,11 +2975,14 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     } else if (scenario === 'cancel') {
       await cancellation(a, b, 'a-to-b-reject', 'reject');
       await cancellation(b, a, 'b-to-a-gtk-cancel', 'cancel');
-    } else for (const [from, to, direction] of [[a, b, 'a-to-b'], [b, a, 'b-to-a']]) {
-      const chunk = await sample(from, to, `${direction}-one`, 1);
-      for (const [name, size] of [['zero', 0], ['below', chunk - 1], ['equal', chunk], ['above', chunk + 1], ['multi-16mib', 16 * 1024 * 1024]]) {
-        await sample(from, to, `${direction}-${name}`, size, chunk);
+    } else {
+      for (const [from, to, direction] of [[a, b, 'a-to-b'], [b, a, 'b-to-a']]) {
+        const chunk = await sample(from, to, `${direction}-one`, 1);
+        for (const [name, size] of [['zero', 0], ['below', chunk - 1], ['equal', chunk], ['above', chunk + 1], ['multi-16mib', 16 * 1024 * 1024]]) {
+          await sample(from, to, `${direction}-${name}`, size, chunk);
+        }
       }
+      await simultaneousSuccess(a, b);
     }
     stage = 'cleanup';
     for (const page of pages) if (await page.getByRole('button', { name: '退出房间', exact: true }).isVisible()) await page.getByRole('button', { name: '退出房间', exact: true }).click();

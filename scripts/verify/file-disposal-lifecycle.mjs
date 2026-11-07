@@ -14,7 +14,7 @@ export async function verifyFileDisposalLifecycle() {
   const tick = () => new Promise((resolve) => setImmediate(resolve));
   const gate = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
   const id = '12345678-1234-4234-8234-123456789abc';
-  const offer = { version: 1, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes: 0, mediaType: '', chunkBytes: 16356 };
+  const offer = { version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes: 0, mediaType: '', chunkBytes: 16356 };
   function observe(promise) {
     const state = { settled: false, error: null };
     state.done = promise.then(() => { state.settled = true; }, (error) => { state.settled = true; state.error = error; });
@@ -43,6 +43,7 @@ export async function verifyFileDisposalLifecycle() {
     const owner = createFileSession('peer', channel, () => 65536, {
       transfer: ({ name, ...event }) => events.push(event), cleanupError: (event) => errors.push(event),
     });
+    channel.receive({ version: 2, type: 'file-hello' });
     return { owner, channel, events, errors };
   }
   async function check(name, work) {
@@ -61,7 +62,7 @@ export async function verifyFileDisposalLifecycle() {
     try {
       if (holdRead) {
         const transferId = s.owner.offer(heldFile(held, stats));
-        s.channel.receive({ version: 1, type: 'file-accept', transferId }); await tick();
+        s.channel.receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
         assert.equal(stats.started, 1);
       }
       // Register before the production await. Its microtask takes the disposal
@@ -88,7 +89,7 @@ export async function verifyFileDisposalLifecycle() {
     const failure = new DOMException('fixture', 'OperationError');
     try {
       const transferId = s.owner.offer(heldFile(held, stats));
-      s.channel.receive({ version: 1, type: 'file-accept', transferId }); await tick();
+      s.channel.receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
       s.channel.receive(offer);
       await s.owner.accept(id, async () => ({ abort: async () => { throw failure; } }));
       const state = observe(s.owner.dispose());
@@ -110,7 +111,7 @@ export async function verifyFileDisposalLifecycle() {
       const file = new File(['x'], 'fixture.bin');
       file.slice = () => ({ arrayBuffer: async () => { throw failure; } });
       const transferId = s.owner.offer(file);
-      s.channel.receive({ version: 1, type: 'file-accept', transferId });
+      s.channel.receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 });
       const state = observe(s.owner.dispose());
       const sent = s.channel.sent.length, events = s.events.length;
       await tick(); await tick(); assert.equal(state.settled, false);
@@ -140,7 +141,11 @@ export async function verifyFileDisposalLifecycle() {
     connectionState = 'connected'; signalingState = 'stable'; sctp = { maxMessageSize: 65536 };
     channels = []; closes = 0; onClose = null;
     constructor() { super(); pcs.push(this); }
-    createDataChannel(label) { const channel = new Channel(label); this.channels.push(channel); return channel; }
+    createDataChannel(label) {
+      const channel = new Channel(label); this.channels.push(channel);
+      if (label === 'transfer-file-v1') queueMicrotask(() => channel.receive({ version: 2, type: 'file-hello' }));
+      return channel;
+    }
     async createOffer() { return { type: 'offer', sdp: 'fixture' }; }
     async setLocalDescription(value) { this.localDescription = value; }
     close() { this.closes++; this.connectionState = 'closed'; const hook = this.onClose; this.onClose = null; hook?.(); }
@@ -165,7 +170,7 @@ export async function verifyFileDisposalLifecycle() {
         const channel = pcs.at(-1).channels[1];
         if (holdRead) {
           const transferId = s.rtc.files.offer('z-peer', heldFile(held, stats));
-          channel.receive({ version: 1, type: 'file-accept', transferId }); await tick();
+          channel.receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
           assert.equal(stats.started, 1);
         }
         void aborted.promise.catch(() => {
@@ -195,7 +200,7 @@ export async function verifyFileDisposalLifecycle() {
             get committed() { return committed; }, abort: async () => {},
             close: async () => { closeStarted++; await held.promise; committed = true; return { sizeBytes: 0 }; },
           }));
-          channel.receive({ version: 1, type: 'file-end', transferId: id, sizeBytes: 0,
+          channel.receive({ version: 2, type: 'file-end', transferId: id, sizeBytes: 0,
             sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' });
           await tick(); assert.equal(closeStarted, 1); assert.equal(committed, false);
           s.rtc.members([{ memberId: 'a' }]);
@@ -221,7 +226,7 @@ export async function verifyFileDisposalLifecycle() {
         failedPC.channels[1].receive(offer);
         await s.rtc.files.accept('z-fail', id, async () => ({ abort: async () => { throw failure; } }));
         const transferId = s.rtc.files.offer('z-held', heldFile(held, stats));
-        heldPC.channels[1].receive({ version: 1, type: 'file-accept', transferId }); await tick();
+        heldPC.channels[1].receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
         const state = observe(s.rtc.dispose());
         const events = s.events.length, states = s.states.length, signals = s.signals.length;
         const sent = pcs.reduce((n, pc) => n + pc.channels.reduce((n, dc) => n + dc.sent.length, 0), 0);

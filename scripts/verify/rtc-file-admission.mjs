@@ -16,7 +16,11 @@ const native = globalThis.RTCPeerConnection, pcs = [], releases = []; let reads 
 const FakePC = class extends EventTarget {
   connectionState = 'connected'; signalingState = 'stable'; sctp = { maxMessageSize: 65536 }; channels = [];
   constructor() { super(); pcs.push(this); }
-  createDataChannel(label) { const dc = new Channel(label); this.channels.push(dc); return dc; }
+  createDataChannel(label) {
+    const dc = new Channel(label); this.channels.push(dc);
+    if (label === 'transfer-file-v1') queueMicrotask(() => dc.receive({ version: 2, type: 'file-hello' }));
+    return dc;
+  }
   async createOffer() { return { type: 'offer', sdp: 'fixture' }; }
   async setLocalDescription(value) { this.localDescription = value; }
   close() { this.connectionState = 'closed'; }
@@ -31,13 +35,13 @@ try {
     const file = new File(['x'], 'fixture.bin');
     file.slice = () => ({ async arrayBuffer() { reads++; await gate; return new Uint8Array([1]).buffer; } });
     const transferId = rtc.files.offer(peer, file);
-    pcs.at(-1).channels[1].receive({ version: 1, type: 'file-accept', transferId }); await tick();
+    pcs.at(-1).channels[1].receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
     assert.equal(reads, i + 1); rtc.members([{ memberId: 'a' }]);
   }
   const peer = 'z-next'; rtc.members([{ memberId: 'a' }, { memberId: peer }]); await tick();
   assert.throws(() => rtc.files.offer(peer, new File(['x'], 'fixture.bin')));
   const transferId = '12345678-1234-4234-8234-123456789abc';
-  const frame = { version: 1, type: 'file-offer', transferId, name: 'fixture.bin', sizeBytes: 0, mediaType: '', chunkBytes: 16356 };
+  const frame = { version: 2, type: 'file-offer', transferId, name: 'fixture.bin', sizeBytes: 0, mediaType: '', chunkBytes: 16356 };
   pcs.at(-1).channels[1].receive(frame);
   assert.throws(() => rtc.files.accept(peer, transferId, async () => { factories++; return { abort: async () => {} }; }));
   assert.equal(factories, 0); await rtc.files.reject(peer, transferId);
@@ -58,7 +62,7 @@ globalThis.RTCPeerConnection = FakePC;
 try {
   failedRtc.members([{ memberId: 'a' }, { memberId: 'z-a' }, { memberId: 'z-b' }]); await tick();
   const transferId = '12345678-1234-4234-8234-123456789abc';
-  pcs.at(-2).channels[1].receive({ version: 1, type: 'file-offer', transferId, name: 'fixture.bin', sizeBytes: 0, mediaType: '', chunkBytes: 16356 });
+  pcs.at(-2).channels[1].receive({ version: 2, type: 'file-offer', transferId, name: 'fixture.bin', sizeBytes: 0, mediaType: '', chunkBytes: 16356 });
   await failedRtc.files.accept('z-a', transferId, async () => ({ abort: async () => { throw new Error('cleanup fixture'); } }));
   await assert.rejects(failedRtc.files.cancel('z-a', transferId));
   assert.equal(reentrantOfferBlocked, true);

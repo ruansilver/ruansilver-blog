@@ -13,11 +13,12 @@ export async function verifyFileSessionLifecycle() {
     readyState = 'open'; bufferedAmount = 0; sent = [];
     send(data) { this.sent.push(data); }
     close() { if (this.readyState !== 'closed') { this.readyState = 'closed'; this.dispatchEvent(new Event('close')); } }
-    receive(frame) { this.dispatchEvent(new MessageEvent('message', { data: typeof frame === 'object' && !(frame instanceof ArrayBuffer) ? JSON.stringify({ version: 1, transferId: id, ...frame }) : frame })); }
+    receive(frame) { this.dispatchEvent(new MessageEvent('message', { data: typeof frame === 'object' && !(frame instanceof ArrayBuffer) ? JSON.stringify(frame.type === 'file-hello' ? frame : { version: 2, transferId: id, ...frame }) : frame })); }
   }
   function setup(callback = () => {}) {
     const channel = new Channel(), events = [], errors = [];
     const owner = createFileSession('peer', channel, () => 65536, { transfer: (e) => { events.push(e); callback(e, owner); }, cleanupError: (e) => errors.push(e) });
+    channel.receive({ version: 2, type: 'file-hello' });
     return { channel, owner, events, errors };
   }
   const incoming = (channel, sizeBytes = 0) => channel.receive({ type: 'file-offer', name: 'fixture.bin', sizeBytes, mediaType: '', chunkBytes: 16356 });
@@ -74,16 +75,18 @@ export async function verifyFileSessionLifecycle() {
     }
     for (const size of [Infinity, 4096]) {
       const dc = new Channel(), owner = createFileSession('peer', dc, () => size, { transfer() {}, cleanupError() {} });
+      dc.receive({ version: 2, type: 'file-hello' });
       owner.offer(new File(['x'], 'fixture.bin'));
-      assert.equal(JSON.parse(dc.sent[0]).chunkBytes, Math.min(size || Infinity, 16384) - 28); await owner.dispose();
+      assert.equal(dc.sent.map((wire) => JSON.parse(wire)).find((frame) => frame.type === 'file-offer').chunkBytes, Math.min(size || Infinity, 16384) - 28); await owner.dispose();
     }
-    assert.equal(FILE_BUFFER_BYTES_MAX, 65536);
+    assert.equal(FILE_BUFFER_BYTES_MAX, 1024 * 1024);
   });
   await check('outbound-message-limit-does-not-restrict-peer-inbound-chunk-offer', async () => {
     const dc = new Channel(), owner = createFileSession('peer', dc, () => 4096, { transfer() {}, cleanupError() {} });
+    dc.receive({ version: 2, type: 'file-hello' });
     incoming(dc);
     await owner.accept(id, async () => ({ abort: async () => {} }));
-    assert.equal(JSON.parse(dc.sent[0]).type, 'file-accept'); await owner.dispose();
+    assert.equal(JSON.parse(dc.sent.at(-1)).type, 'file-accept'); await owner.dispose();
   });
   return results;
 }

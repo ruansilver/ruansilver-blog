@@ -13,7 +13,9 @@ const FILE_SAVE_FAILURE_HINTS = new Map([
   ['NotSupportedError', '当前浏览器不支持直接保存文件'],
   ['NotAllowedError', '未获得文件保存权限，请检查权限后让发送方重试'],
   ['QuotaExceededError', '可用空间或存储配额不足，请检查保存位置后让发送方重试'],
+  ['FileBudgetError', '文件处理容量暂时占用，请等待当前文件清理完成后重试'],
 ]);
+const FILE_PROTOCOL_UNAVAILABLE_HINT = '文件协议不兼容或不可用，请双方刷新后重试';
 
 export function detectFileSaveCapabilities() {
   const secure = window.isSecureContext;
@@ -49,6 +51,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const fileSources = new Map<string, { name: string; size: number; snapshot?: FileDispatchSnapshot }>();
   const incomingCleanups = new Map<string, Promise<void>>();
   let peerStates = new Map<string, ConnectionState>();
+  const fileCapabilities = new Map<string, boolean>();
   const sentMessages = new Map<string, TextSend>();
   let operationGeneration = 0;
   const fileActivity = new Map<string, { state: FileTransfer['state']; cleanup?: Promise<void> }>();
@@ -305,6 +308,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       saved && saved !== targets.length ? `${saved}/${targets.length} 个接收方已保存；其余结果见接收详情` : '',
       targets.some(({ memberId, state }) => state !== 'saved' && peerStates.get(memberId) === 'failed')
         ? '有接收方连接失败，请对方退出房间后重新加入，再重新发送文件' : '',
+      targets.some(({ memberId, state }) => state !== 'saved' && fileCapabilities.get(memberId) === false)
+        ? FILE_PROTOCOL_UNAVAILABLE_HINT : '',
+      targets.some(({ errorName }) => errorName === 'FileBudgetError')
+        ? FILE_SAVE_FAILURE_HINTS.get('FileBudgetError')! : '',
     ].filter(Boolean);
     const id = sourceMessageId(snapshot.sourceId);
     let message = view.messages.find((message) => message.id === id);
@@ -313,7 +320,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     message.file = { name: source.name, size: source.size, direction: 'send', phase,
       progress: targets.reduce((sum, t) => sum + fileProgress(t.writtenBytes, source.size, t.state === 'saved'), 0) / targets.length,
       retryable: snapshot.hasSource && targets.some((t) => terminalFile(t.state) && t.state !== 'saved'
-        && t.cleanup === 'complete' && peerStates.get(t.memberId) !== 'failed'
+        && t.cleanup === 'complete' && rtcSession?.files.ready(t.memberId)
         && view.screen === 'chat' && view.members.some(({ id }) => id === t.memberId)),
       committed: targets.some(({ committed }) => committed),
       ...(!active.length && targets.some(({ cleanup }) => cleanup === 'failed') ? { cleanup: 'failed' as const }
@@ -369,6 +376,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     fileSources.clear(); incomingCleanups.clear();
     fileDraft.clear();
     peerStates.clear();
+    fileCapabilities.clear();
     // Revoke callbacks first, capture outbound cancellation while peers exist,
     // then observe the root barrier including retired incoming owners.
     if (dispatch) observeFileWork('dispatch-dispose', () => dispatch.dispose());
@@ -393,6 +401,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           states: (states) => {
             if (!current() || view.screen !== 'chat') return;
             peerStates = states;
+            for (const [id, state] of states) if (state !== 'connected') fileCapabilities.delete(id);
             const connected = Array.from(states.values()).filter((state) => state === 'connected').length;
             view.connection = !states.size ? 'joined' : connected === states.size ? 'connected' : connected ? 'partial'
               : Array.from(states.values()).every((state) => state === 'failed') ? 'failed'
@@ -417,6 +426,14 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             updateMessageDelivery(root, message.id, item.delivery);
           },
           file: (event) => { if (current()) { trackFileActivity(event); receiveFile(event); } },
+          fileCapability: ({ memberId, ready }) => {
+            if (!current() || view.screen !== 'chat') return;
+            fileCapabilities.set(memberId, ready);
+            if (!ready) showComposeNotice(FILE_PROTOCOL_UNAVAILABLE_HINT);
+            else if (!Array.from(fileCapabilities.values()).includes(false)
+              && root.querySelector('[data-compose-notice]')?.textContent === FILE_PROTOCOL_UNAVAILABLE_HINT) showComposeNotice('');
+            for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
+          },
           fileCleanupError: (event) => {
             if (!current() || view.screen !== 'chat') return;
             reportFileFailure('file-cleanup', event.name);
@@ -434,6 +451,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         if (!current() || view.screen !== 'chat') return;
         const selfId = view.selfId;
         const departed = view.members.filter(({ id }) => id !== selfId && !members.some(({ memberId }) => memberId === id));
+        for (const { id } of departed) fileCapabilities.delete(id);
         view.members = memberViews(members);
         for (const message of view.messages) {
           const member = view.members.find(({ id }) => id === message.senderId);
@@ -492,10 +510,18 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           ? '连接已失效，请退出房间后重新加入再发送' : '暂时无法发送，请稍后重试';
     }
     if (fileDraft.size) {
+      const selfId = view.selfId;
+      const recipients = view.members.filter(({ id }) => id !== selfId);
+      if (!recipients.some(({ id }) => rtcSession?.files.ready(id))) {
+        const fileNotice = recipients.some(({ id }) => fileCapabilities.get(id) === false)
+          ? FILE_PROTOCOL_UNAVAILABLE_HINT : '正在确认文件传输能力，请稍后重试';
+        updateSendButton();
+        showComposeNotice(`${notice}${notice ? '；' : ''}${fileNotice}`);
+        return;
+      }
       const entries = fileDraft.entries();
       for (const { sourceId, file } of entries) if (!fileSources.has(sourceId)) fileSources.set(sourceId, { name: file.name, size: file.size });
-      const selfId = view.selfId;
-      fileDispatch?.submit(entries, view.members.filter(({ id }) => id !== selfId).map(({ id }) => id));
+      fileDispatch?.submit(entries, recipients.map(({ id }) => id));
       for (const { sourceId } of entries) if (!fileDispatch?.get(sourceId)) fileSources.delete(sourceId);
       if (fileDraft.size) {
         const pending = fileDraft.entries().map(({ sourceId }) => fileDispatch?.get(sourceId));
@@ -505,7 +531,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           ? '文件记录已达32份，请关闭旧文件记录后重试' : '附件尚未提交，已保留，可稍后重试或移除');
         notice += `${notice ? '；' : ''}${pendingNotices.join('；')}`;
       }
-      else notice += `${notice ? '；' : ''}附件已提交，逐端结果见文件行`;
+      else notice += `${notice ? '；' : ''}${recipients.some(({ id }) => fileCapabilities.get(id) === false)
+        ? FILE_PROTOCOL_UNAVAILABLE_HINT : '附件已提交，逐端结果见文件行'}`;
     }
     updateSendButton();
     showComposeNotice(notice);
@@ -542,7 +569,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         if (action === 'cancel-file' && !terminalFile(member.state)) {
           observeFileWork('source-cancel', () => fileDispatch!.cancel(sourceId, member.memberId));
         }
-        if (action === 'retry-file' && peerStates.get(member.memberId) !== 'failed'
+        if (action === 'retry-file' && rtcSession?.files.ready(member.memberId)
           && terminalFile(member.state) && member.state !== 'saved' && member.cleanup === 'complete') {
           // Explicit new IDs; never re-send saved targets. Another source may
           // have acquired this peer's slot since this row became retryable.
