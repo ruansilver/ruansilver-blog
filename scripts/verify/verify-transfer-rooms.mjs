@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
 import WebSocket from 'ws';
@@ -50,6 +50,8 @@ const withFileProtection = process.argv.includes('--file-protection');
 const withFileProduct = process.argv.includes('--file-product');
 const withFileProductNative = process.argv.includes('--file-product-native');
 const withFileProductNativeV2Measurement = process.argv.includes('--file-product-native-v2-measurement');
+const translationProviderFile = process.env.TRANSFER_TRANSLATION_PROVIDER_FILE;
+if (translationProviderFile && !withFileProductNativeV2Measurement) throw new Error('Live translation requires the native v2 measurement mode');
 const withFileProductNativeCancel = process.argv.includes('--file-product-native-cancel');
 const withFileProductNativeFaults = process.argv.includes('--file-product-native-faults');
 const withFileProductNativeActiveCancel = process.argv.includes('--file-product-native-active-cancel');
@@ -75,7 +77,7 @@ const stateDirectories = ['worker', 'pages'].map((mode) => path.join(stateRoot, 
 const reportPath = path.join(out, 'report.json');
 console.log(`TRANSFER_RUN ${JSON.stringify({ launcherPid: process.pid, outputRoot: out, reportPath })}`);
 await mkdir(path.dirname(out), { recursive: true });
-await mkdir(out); // A reused OS PID must not inherit reports from an older run.
+await mkdir(out, translationProviderFile ? { mode: 0o700 } : undefined); // A reused OS PID must not inherit reports from an older run.
 const results = [];
 const processes = [];
 const sockets = new Set();
@@ -100,6 +102,15 @@ await new Promise((resolve, reject) => { jwks.once('error', reject); jwks.listen
 report.runtime = { launcherPid: process.pid, outputRoot: out, reportPath, stateDirectories, ports: [jwks.address().port] };
 const issuer = `http://127.0.0.1:${jwks.address().port}`;
 const env = { ACCESS_ISSUER: issuer, ACCESS_AUD: 's023-isolated-fixture' };
+const translationSecrets = [];
+if (translationProviderFile) {
+  const rootKey = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  translationSecrets.push(rootKey);
+  env.TRANSLATION_ADMIN_SUBJECTS = '["translation-live-admin"]';
+  env.TRANSLATION_KEYRING = JSON.stringify({ active: 'fixture-live', keys: {
+    'fixture-live': rootKey,
+  } });
+}
 const signed = (claims = {}, options = {}) => new SignJWT({
   iss: issuer, aud: env.ACCESS_AUD, sub: 'fixture-a', exp: Math.floor(Date.now() / 1000) + 300, ...claims,
 }).setProtectedHeader({ alg: 'RS256', kid: 's023-fixture', ...options.header }).sign(options.key ?? keys.privateKey);
@@ -117,7 +128,7 @@ function start(name, args) {
   let log = '';
   child.stdout.on('data', (data) => { log += data; });
   child.stderr.on('data', (data) => { log += data; });
-  processes.push({ child, name, log: () => log, identity: (measurementModes.length || fileMeshModes.length || withFileProductNativeV2Measurement || withTranslation) ? processIdentity(child.pid, 'wrangler-workerd') : null });
+  processes.push({ child, name, log: () => translationSecrets.reduce((value, secret) => value.replaceAll(secret, '[REDACTED]'), log), identity: (measurementModes.length || fileMeshModes.length || withFileProductNativeV2Measurement || withTranslation) ? processIdentity(child.pid, 'wrangler-workerd') : null });
   return child;
 }
 async function ready(url, child) {
@@ -270,17 +281,31 @@ try {
   report.runtime.ports.push(workerPort, pagesPort, workerInspectorPort, pagesInspectorPort);
   const name = `s023-rooms-${process.pid}`;
   stage = 'prepare-runtime-state';
-  for (const directory of stateDirectories) await mkdir(directory);
+  for (const directory of stateDirectories) await mkdir(directory, translationProviderFile ? { mode: 0o700 } : undefined);
   const config = JSON.parse(await readFile('workers/transfer-room/wrangler.jsonc', 'utf8'));
   config.name = name; config.main = path.resolve('workers/transfer-room/index.mjs'); config.vars = env;
   const configPath = path.join(out, 'worker.local.json');
-  await writeFile(configPath, JSON.stringify(config));
+  await writeFile(configPath, JSON.stringify(config), translationProviderFile ? { mode: 0o600 } : undefined);
   const worker = start('worker', ['dev', '--config', configPath, '--ip', '127.0.0.1', '--port', String(workerPort), '--inspector-port', String(workerInspectorPort), '--persist-to', stateDirectories[0]]);
   const workerBase = `http://127.0.0.1:${workerPort}`;
   await ready(workerBase, worker);
   const pages = start('pages', ['pages', 'dev', 'dist', '--ip', '127.0.0.1', '--port', String(pagesPort), '--inspector-port', String(pagesInspectorPort), '--do', `TRANSFER_ROOM=TransferRoom@${name}`, '--binding', `ACCESS_ISSUER=${issuer}`, '--binding', `ACCESS_AUD=${env.ACCESS_AUD}`, '--persist-to', stateDirectories[1]]);
   const base = `http://127.0.0.1:${pagesPort}`;
   await ready(base, pages);
+  if (translationProviderFile) {
+    stage = 'configure-live-translation';
+    const provider = JSON.parse(await readFile(translationProviderFile, 'utf8'));
+    translationSecrets.push(provider.apiKey);
+    const response = await fetch(`${base}/api/transfer/admin/translation`, { method: 'PUT',
+      headers: { 'Cf-Access-Jwt-Assertion': await signed({ sub: 'translation-live-admin' }),
+        Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: 0, ...provider, dailyLimit: 1000, minuteLimit: 600 }),
+      signal: AbortSignal.timeout(10000) });
+    assert.equal(response.status, 200);
+    const settings = await response.json();
+    report.liveTranslationProvider = { baseUrl: settings.baseUrl, model: settings.model, revision: settings.revision,
+      boundary: 'Explicit private configuration sent through the real protected admin API. No translation API fixtures.' };
+  }
   // Run against the fresh allocator before optional browser suites. A burst at
   // the end of an existing global fixed window may legally use both windows.
   await check('creation rate survives separate gateway requests; durable per-subject bounded quota', async () => {
@@ -572,6 +597,10 @@ try {
   for (const { child } of processes) { try { process.kill(-child.pid, 'SIGTERM'); } catch {} }
   await Promise.all(processes.map(({ child }) => child.exitCode === null && child.signalCode === null ? once(child, 'exit') : undefined));
   await new Promise((resolve) => jwks.close(resolve));
+  if (translationProviderFile) {
+    await rm(path.join(out, 'worker.local.json'), { force: true });
+    report.liveTranslationRootConfigRemoved = true;
+  }
   stage = 'write-reports';
   for (const item of processes) await writeFile(path.join(out, `${item.name}.log`), item.log());
   await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);

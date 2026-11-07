@@ -31,6 +31,7 @@ export function fileV2MeasurementConfiguration(env = process.env) {
     ackDelayMs: Number(env.TRANSFER_FILE_MEASUREMENT_ACK_DELAY_MS ?? 0),
     layers: env.TRANSFER_FILE_MEASUREMENT_LAYERS === '1',
     bufferProfile: env.TRANSFER_FILE_MEASUREMENT_BUFFER_PROFILE ?? 'production',
+    liveTranslation: Boolean(env.TRANSFER_TRANSLATION_PROVIDER_FILE),
   };
   assert.ok(Number.isSafeInteger(configuration.sizeBytes) && configuration.sizeBytes > 0);
   if (configuration.layers) assert.ok(configuration.sizeBytes >= 16 * 1024 * 1024, 'A/B/C diagnostics require at least the 16MiB calibration sample');
@@ -176,6 +177,56 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
   await offered.getByRole('button', { name: '接收文件', exact: true }).click();
   setStage('measurement-picker'); await dialog('save', targetPath, `${id}-save-picker.png`);
   setStage('measurement-transfer');
+  if (configuration.liveTranslation) {
+    setStage('measurement-live-translation');
+    await target.waitForFunction(size => {
+      const written = window.__nativeProduct.snapshot().calls?.[0]?.actualWrittenBytes ?? 0;
+      return written > 0 && written < size;
+    }, sizeBytes);
+    const progress = () => target.evaluate(() => {
+      const snapshot = window.__nativeProduct.snapshot();
+      return { atMs: performance.timeOrigin + performance.now(), writtenBytes: snapshot.direction.writtenBytes,
+        actualWrittenBytes: snapshot.calls[0].actualWrittenBytes, productWrittenBytes: snapshot.calls[0].productWrittenBytes,
+        filePhase: document.querySelector('[data-direction=receive]')?.dataset.filePhase };
+    });
+    const before = await progress();
+    const text = '今天的文件已经开始传输，请保留 roomCode 和 API 标识。';
+    await target.getByLabel('翻译显示语言', { exact: true }).selectOption('en');
+    const [response] = await Promise.all([
+      target.waitForResponse(response => new URL(response.url()).pathname === '/api/transfer/translate'
+        && response.request().method() === 'POST', { timeout: 35000 }),
+      (async () => {
+        await source.getByLabel('输入消息', { exact: true }).fill(text);
+        await source.getByRole('button', { name: '发送', exact: true }).click();
+      })(),
+    ]);
+    const messageId = await source.locator('[data-message-id].is-own').last().getAttribute('data-message-id');
+    assert.equal(response.status(), 200);
+    const result = await response.json();
+    assert.equal(result.revision, 1); assert.ok(result.text?.trim()); assert.notEqual(result.text, text);
+    assert.ok(result.text.includes('roomCode') && result.text.includes('API'));
+    await target.waitForFunction(({ messageId, text, translated }) => {
+      const row = document.querySelector(`[data-message-id="${messageId}"]`);
+      return row?.querySelector(':scope > .transfer-message-text')?.textContent === translated
+        && row.querySelector('[data-translation-original] p')?.textContent === text
+        && !row.querySelector('[data-translation-status]');
+    }, { messageId, text, translated: result.text });
+    await source.waitForFunction(id => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)
+      ?.textContent.endsWith('：已确认接收'), messageId);
+    const after = await progress();
+    for (const snapshot of [before, after]) {
+      assert.equal(snapshot.filePhase, 'transferring');
+      assert.ok(snapshot.actualWrittenBytes > 0 && snapshot.actualWrittenBytes < sizeBytes);
+    }
+    assert.ok(after.actualWrittenBytes > before.actualWrittenBytes);
+    await capture(target, `${id}-live-translation.png`);
+    measurement.liveTranslation = { sourceText: text, translatedText: result.text, messageId, status: response.status(),
+      before, after, originalPreserved: true, textAcknowledged: true,
+      boundary: 'Real Pages/DO translation endpoint and live provider while original native writes advance. No translation routes intercepted.' };
+    await target.getByLabel('翻译显示语言', { exact: true }).selectOption('original');
+    report.checks.push('live-provider-translation-during-native-written-progress');
+    setStage('measurement-transfer');
+  }
   let stopped = false, sequence = 0;
   const textWork = async () => {
     while (!stopped) {
