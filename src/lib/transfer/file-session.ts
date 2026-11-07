@@ -33,6 +33,7 @@ type Transfer = {
   queue: { bytes: Uint8Array<ArrayBuffer>; position: number }[]; queueBytes: number; flush: boolean;
   waitReason: 'credit' | 'buffer' | null; waitAtMs: number; creditWaitMs: number; bufferWaitMs: number;
   sampleAtMs: number; creditSamples: number; lastWindowAtMs: number; lastPublishedAtMs: number; progressAtMs: number;
+  pressureSamples: number; sampleWrittenBytes: number; creditPaused: boolean;
 };
 type PendingControl = { wire: string; owner?: Transfer; sent?: () => void; terminal: boolean };
 const invalid = () => new DOMException('Invalid file session frame', 'DataError');
@@ -138,6 +139,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   function retire(t: Transfer, state: FileTransferState, notify = false, errorName?: string, errorStage?: FileErrorStage): Promise<void> {
     if (t.cleanup) return t.cleanup;
     t.live = false;
+    t.reservation?.cancelGrowth();
     t.state = state;
     retiredIds.push(t.offer.transferId);
     if (retiredIds.length > 2) retiredIds.shift();
@@ -200,7 +202,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       timer: null, tailTimer: null, progressTimer: null, adaptTimer: null, yieldTimer: null, wake: null,
       currentRead: null, nextRead: null, readOffset: 0, queue: [], queueBytes: 0, flush: false,
       waitReason: null, waitAtMs: now, creditWaitMs: 0, bufferWaitMs: 0, sampleAtMs: now,
-      creditSamples: 0, lastWindowAtMs: -Infinity, lastPublishedAtMs: now, progressAtMs: now };
+      creditSamples: 0, lastWindowAtMs: -Infinity, lastPublishedAtMs: now, progressAtMs: now,
+      pressureSamples: 0, sampleWrittenBytes: 0, creditPaused: false };
     watch(t);
     return t;
   }
@@ -244,10 +247,26 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     void operation.then(() => t.wake?.(), (error) => failed(t, error, 'source-read'));
   }
   function adapt(t: Transfer): void {
+    if (!active(t) || t.state !== 'transferring') return;
     t.adaptTimer = setTimeout(() => {
       t.adaptTimer = null;
       if (!active(t) || t.state !== 'transferring') return;
       const now = performance.now(), elapsed = now - t.sampleAtMs;
+      if (t.direction === 'receive') {
+        const pendingBytes = t.receivedBytes - t.writtenBytes;
+        const stalledWrite = t.tasks.writer !== null && t.writtenBytes === t.sampleWrittenBytes;
+        const pressure = pendingBytes >= t.windowBytes / 2 || (pendingBytes > 0 && stalledWrite);
+        t.pressureSamples = pressure ? Math.min(2, t.pressureSamples + 1) : 0;
+        t.sampleWrittenBytes = t.writtenBytes;
+        if (pressure) t.reservation?.cancelGrowth();
+        if (t.pressureSamples >= 2) {
+          t.creditPaused = true;
+          t.windowBytes = Math.max(FILE_WINDOW_BYTES_MIN, t.windowBytes / 2);
+          try { ack(t); } catch (error) { stop(error); return; }
+        }
+        adapt(t);
+        return;
+      }
       const credit = t.creditWaitMs + (t.waitReason === 'credit' ? now - t.waitAtMs : 0);
       const buffer = t.bufferWaitMs + (t.waitReason === 'buffer' ? now - t.waitAtMs : 0);
       t.creditSamples = credit >= elapsed / 4 && buffer < elapsed / 4 ? t.creditSamples + 1 : 0;
@@ -308,8 +327,11 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     catch (error) { failed(t, error); throw error; }
     return frame.transferId;
   }
-  function receiveReservation(t: Transfer, windowBytes: number): number {
-    const capacity = Math.min(t.offer.sizeBytes, windowBytes);
+  function receiveCapacity(t: Transfer, windowBytes = t.windowBytes, issuedLimit = t.limitBytes): number {
+    return Math.max(Math.min(t.offer.sizeBytes, windowBytes), issuedLimit - t.writtenBytes);
+  }
+  function receiveReservation(t: Transfer, windowBytes: number, issuedLimit = t.limitBytes): number {
+    const capacity = receiveCapacity(t, windowBytes, issuedLimit);
     return 2 * capacity + 2 * FILE_SAVE_WRITE_BYTES_MAX + (Math.ceil(capacity / t.offer.chunkBytes) + 2) * 64 + 32 * 1024;
   }
   function accept(transferId: string, factory: FileSaveFactory = (offered, signal) => openFileSave(offered.name, offered.sizeBytes, signal)): Promise<void> {
@@ -326,7 +348,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         if (!active(t)) return;
         t.state = 'transferring'; t.limitBytes = Math.min(t.offer.sizeBytes, t.windowBytes);
         control({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: t.limitBytes }, t);
-        watch(t); publish(t);
+        watch(t); publish(t); adapt(t);
       } catch (error) { failed(t, error); throw error; }
     })();
     observe(operation); publish(t); return operation;
@@ -343,7 +365,13 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     return t ? retire(t, 'cancelled', true) : Promise.resolve();
   }
   function ack(t: Transfer): void {
-    t.limitBytes = Math.max(t.limitBytes, Math.min(t.offer.sizeBytes, t.writtenBytes + t.windowBytes));
+    if (t.creditPaused && t.receivedBytes - t.writtenBytes <= t.windowBytes / 4) {
+      t.creditPaused = false; t.pressureSamples = 0;
+    }
+    const limitBytes = t.creditPaused ? t.limitBytes
+      : Math.max(t.limitBytes, Math.min(t.offer.sizeBytes, t.writtenBytes + t.windowBytes));
+    if (!t.reservation?.resize(receiveReservation(t, t.windowBytes, limitBytes))) throw invalid();
+    t.limitBytes = limitBytes;
     control({ version: 2, type: 'file-ack', transferId: t.offer.transferId,
       writtenBytes: t.writtenBytes, sendLimitBytes: t.limitBytes }, t);
   }
@@ -391,7 +419,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   async function finish(t: Transfer, frame: Extract<FileControl, { type: 'file-end' | 'file-saved' }>): Promise<void> {
     let stage: FileErrorStage = 'receive-verify';
     try {
-      t.digest = t.hash.finish(frame.sha256); t.state = 'saving'; publish(t);
+      t.digest = t.hash.finish(frame.sha256); t.state = 'saving'; t.reservation?.cancelGrowth(); publish(t);
       if (!active(t)) return;
       stage = 'receive-close';
       const saved = await t.sink!.close();
@@ -423,7 +451,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
           return;
         }
         const remaining = t.offer.sizeBytes - t.receivedBytes;
-        const capacity = Math.min(t.offer.sizeBytes, t.windowBytes);
+        const capacity = receiveCapacity(t);
         if (t.state !== 'transferring' || chunk.offsetBytes !== t.receivedBytes
           || chunk.bytes.byteLength !== Math.min(t.offer.chunkBytes, remaining)
           || chunk.bytes.byteLength > t.limitBytes - t.receivedBytes
@@ -472,6 +500,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
           if (t.state !== 'transferring') throw invalid();
           t.writtenBytes = frame.writtenBytes; t.limitBytes = frame.sendLimitBytes;
           const windowBytes = frame.sendLimitBytes - frame.writtenBytes;
+          while (t.windowBytes > FILE_WINDOW_BYTES_MIN && windowBytes < t.windowBytes) t.windowBytes /= 2;
           if (windowBytes >= t.windowBytes * 2) t.windowBytes = Math.min(FILE_WINDOW_BYTES_MAX, t.windowBytes * 2);
           progress(t); t.wake?.();
         } else if (frame.type === 'file-saved' && t.state === 'waiting-saved'
@@ -481,9 +510,13 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         const now = performance.now();
         if (now - t.lastWindowAtMs < 500) return;
         t.lastWindowAtMs = now;
-        if (frame.windowBytes > t.windowBytes && frame.windowBytes <= t.windowBytes * 2
-          && t.receivedBytes - t.writtenBytes <= t.windowBytes / 4
-          && t.reservation?.resize(receiveReservation(t, frame.windowBytes))) t.windowBytes = frame.windowBytes;
+        const canGrow = () => active(t) && t.state === 'transferring' && frame.windowBytes === t.windowBytes * 2
+          && !t.creditPaused && t.pressureSamples === 0
+          && t.receivedBytes - t.writtenBytes <= t.windowBytes / 4;
+        if (canGrow()) t.reservation?.requestGrowth(receiveReservation(t, frame.windowBytes), canGrow, () => {
+          t.windowBytes = frame.windowBytes;
+          try { ack(t); } catch (error) { stop(error); }
+        });
         ack(t);
       } else if (frame.type === 'file-end' && t.state === 'transferring' && !t.tasks.writer
         && t.queueBytes === 0 && t.writtenBytes === t.offer.sizeBytes && frame.sizeBytes === t.offer.sizeBytes) {

@@ -47,6 +47,7 @@ const withRtcUi = process.argv.includes('--rtc-ui');
 const withFileProtection = process.argv.includes('--file-protection');
 const withFileProduct = process.argv.includes('--file-product');
 const withFileProductNative = process.argv.includes('--file-product-native');
+const withFileProductNativeV2Measurement = process.argv.includes('--file-product-native-v2-measurement');
 const withFileProductNativeCancel = process.argv.includes('--file-product-native-cancel');
 const withFileProductNativeFaults = process.argv.includes('--file-product-native-faults');
 const withFileProductNativeActiveCancel = process.argv.includes('--file-product-native-active-cancel');
@@ -114,7 +115,7 @@ function start(name, args) {
   let log = '';
   child.stdout.on('data', (data) => { log += data; });
   child.stderr.on('data', (data) => { log += data; });
-  processes.push({ child, name, log: () => log, identity: (measurementModes.length || fileMeshModes.length) ? processIdentity(child.pid, 'wrangler-workerd') : null });
+  processes.push({ child, name, log: () => log, identity: (measurementModes.length || fileMeshModes.length || withFileProductNativeV2Measurement) ? processIdentity(child.pid, 'wrangler-workerd') : null });
   return child;
 }
 async function ready(url, child) {
@@ -289,7 +290,14 @@ try {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
-  if ([...measurementModes, ...fileMeshModes, withProductBootstrap, withFileProductNative, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320, withFileProductNativeNarrowUiDark390, withFileProductNativeNarrowUiLight320, withFileProductNativeNarrowUiLight390].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if ([...measurementModes, ...fileMeshModes, withProductBootstrap, withFileProductNative, withFileProductNativeV2Measurement, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320, withFileProductNativeNarrowUiDark390, withFileProductNativeNarrowUiLight320, withFileProductNativeNarrowUiLight390].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if (withFileProductNativeV2Measurement) {
+    stage = 'fileProductNativeV2Measurement';
+    const runtimeRoots = await Promise.all(processes.map(item => item.identity));
+    assert.ok(runtimeRoots.every(Boolean));
+    report.runtime.processRoots = runtimeRoots;
+    report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, runtimeRoots, scenario: 'v2-measurement' });
+  }
   if (withFileProductNativeNarrowUiDark320) { stage = 'fileProductNativeNarrowUiDark320'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-dark-320' }); }
   if (withFileProductNativeNarrowUiDark390) { stage = 'fileProductNativeNarrowUiDark390'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-dark-390' }); }
   if (withFileProductNativeNarrowUiLight320) { stage = 'fileProductNativeNarrowUiLight320'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'narrow-ui-light-320' }); }

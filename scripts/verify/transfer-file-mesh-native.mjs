@@ -7,7 +7,7 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 export const fileMeshObservationScript = meshObserverScript;
 
 export async function verifyFileMeshNative({ pages, report, root, row, offerFile, diskHash,
-  prepareReceive, capture, dialog, setStage, mode = 'normal' }) {
+  prepareReceive, capture, dialog, verifyNativeWindow, setStage, mode = 'normal' }) {
   assert.equal(pages.length, 6);
   assert.ok(['normal', 'faults'].includes(mode));
   const evidence = report.fileMesh = { mode, meshes: [], broadcasts: [], texts: [], paths: [], faults: [],
@@ -216,7 +216,7 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
     const offer = offers[0];
     const chunks = Math.ceil(beforeSource.sizeBytes / offer.chunkBytes);
     for (const ledger of ['actualNative', 'productExposed']) {
-      for (const [operation, count] of [['picker', 1], ['createWritable', 1], ['write', chunks], ['close', 1], ['getFile', 1]]) {
+      for (const [operation, count] of [['picker', 1], ['createWritable', 1], ['write', call.writeBatches?.length ?? 0], ['close', 1], ['getFile', 1]]) {
         assert.equal(call[ledger][operation]?.started, count, `${ledger} ${operation} started`);
         assert.equal(call[ledger][operation]?.settled, count, `${ledger} ${operation} settled`);
         assert.equal(call[ledger][operation]?.rejected, 0, `${ledger} ${operation} rejected`);
@@ -226,15 +226,15 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
     assert.equal(call.writeBytes, beforeSource.sizeBytes);
     assert.equal(call.actualWrittenBytes, beforeSource.sizeBytes);
     assert.equal(call.finalSizeBytes, beforeSource.sizeBytes);
-    assert.ok(call.maxWriteBytes <= offer.chunkBytes);
+    assert.ok(call.maxWriteBytes <= 256 * 1024);
     const expected = Array.from({ length: chunks }, (_, index) => ({ offsetBytes: index * offer.chunkBytes,
       payloadBytes: Math.min(offer.chunkBytes, beforeSource.sizeBytes - index * offer.chunkBytes) }));
     const blocks = (values, direction) => values.filter(frame => frame.type === 'file-binary' && frame.direction === direction)
       .map(({ offsetBytes, payloadBytes }) => ({ offsetBytes, payloadBytes }));
     assert.deepEqual(blocks(frames, 'sent'), expected);
     assert.deepEqual(blocks(remote.frames, 'received'), expected);
-    assert.deepEqual(frames.filter(frame => frame.type === 'file-ack' && frame.direction === 'received').map(frame => frame.writtenBytes),
-      expected.map(frame => frame.offsetBytes + frame.payloadBytes));
+    const window = verifyNativeWindow({ sourceFrames: frames, receiverFrames: remote.frames, call,
+      sizeBytes: beforeSource.sizeBytes, chunkBytes: offer.chunkBytes });
     assert.ok(remote.frames.filter(frame => frame.direction === 'received').every(frame => frame.trusted));
     const saved = await diskHash(saving.targetPath);
     const afterSource = await diskHash(sourcePath);
@@ -249,7 +249,7 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
     const result = { id: saving.id, sourceId, sourceMemberId, receiverMemberId: attempt.memberId,
       transferId: attempt.transferId, receiverId: attempt.receiverId, sourcePath, targetPath: saving.targetPath,
       sourceBefore: beforeSource, sourceAfter: afterSource, saved, selection, preflight: saving.preflight,
-      chunkBytes: offer.chunkBytes, chunks, call, frames: { source: frames, receiver: remote.frames } };
+      chunkBytes: offer.chunkBytes, chunks, call, window, frames: { source: frames, receiver: remote.frames } };
     broadcast.saved.push(result);
     report.samples.push(result);
     report.checks.push(saving.id);
@@ -362,14 +362,16 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
       return { saving, held: state };
     }
 
-    async function releaseWrite(attempt) {
-      return attempt.page.evaluate(transferId => {
-        delete window.__nativeProduct.faults[transferId];
+    async function releaseWrite(attempt, holdNextWrite = false) {
+      return attempt.page.evaluate(({ transferId, holdNextWrite }) => {
+        const call = window.__nativeProduct.calls.find(call => call.transferId === transferId);
+        if (holdNextWrite) window.__nativeProduct.faults[transferId] = { holdWriteAt: call.actualNative.write.started + 1 };
+        else delete window.__nativeProduct.faults[transferId];
         const release = window.__nativeProduct.releases[transferId];
         if (typeof release !== 'function') throw new Error('Expected precise held write release');
         release();
-        return window.__nativeProduct.calls.find(call => call.transferId === transferId).gate.releasedAtMs;
-      }, attempt.transferId);
+        return call.gate.releasedAtMs;
+      }, { transferId: attempt.transferId, holdNextWrite });
     }
 
     async function cleaned(broadcast, attempt, saving) {
@@ -504,7 +506,7 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
     }
     const allActiveBeforeRelease = await fiveActiveWrites(slow);
     const healthyReleases = await Promise.all(heldHealthy.map(async item => ({ memberId: item.attempt.memberId,
-      transferId: item.attempt.transferId, releaseRequestedAtMs: Date.now(), releasedAtMs: await releaseWrite(item.attempt) })));
+      transferId: item.attempt.transferId, releaseRequestedAtMs: Date.now(), releasedAtMs: await releaseWrite(item.attempt, true) })));
     const firstReleaseAtMs = Math.min(...healthyReleases.map(item => item.releasedAtMs));
     assert.ok(firstReleaseAtMs >= allActiveBeforeRelease.snapshotCompletedAtMs);
     const allFiveActiveWindow = { startedAtMs: allActiveBeforeRelease.activeWindowStartedAtMs,
@@ -513,6 +515,18 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
     const firstHealthy = heldHealthy[0].attempt;
     const senderText = await activeText(slow, firstHealthy, source, 'slow-progress-sender');
     const receiverText = await activeText(slow, firstHealthy, firstHealthy.page, 'slow-progress-receiver');
+    const progressGates = await Promise.all(heldHealthy.map(async item => {
+      const state = await transferState(slow, item.attempt);
+      const call = state.remote.calls[0];
+      assert.equal(call.actualNative.write.started, 2);
+      assert.equal(call.actualNative.write.settled, 2);
+      assert.equal(call.productExposed.write.settled, 1);
+      assert.equal(call.gate.releasedAtMs, undefined);
+      const releasedAtMs = await releaseWrite(item.attempt);
+      return { memberId: item.attempt.memberId, transferId: item.attempt.transferId,
+        writtenBytes: state.local.frames.filter(frame => frame.type === 'file-ack' && frame.direction === 'received').at(-1).writtenBytes,
+        heldAtMs: call.gate.heldAtMs, releasedAtMs, nativeWriteOrdinal: 2 };
+    }));
     for (const item of heldHealthy) await finishSave(slow, item.attempt, item.saving);
     const slowBeforeRelease = await transferState(slow, slowTarget);
     assert.equal(slowBeforeRelease.remote.phase, 'transferring');
@@ -525,7 +539,7 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
     await unchangedHealthy(slow, slowTarget, healthySlow);
     const slowComplete = await finishBroadcast(slow);
     evidence.faults.push({ id: 'single-slow-target', held: heldSlow.held, beforeRelease: slowBeforeRelease,
-      allActiveBeforeRelease, allFiveActiveWindow, healthyReleases,
+      allActiveBeforeRelease, allFiveActiveWindow, healthyReleases, progressGates,
       healthyCompletedBeforeRelease: 4, healthyUnchanged: true, activeTextIds: [senderText.id, receiverText.id], completed: slowComplete });
 
     setStage('mesh-rejected-target');

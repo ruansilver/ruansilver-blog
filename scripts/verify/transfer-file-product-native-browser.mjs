@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
-import { freemem } from 'node:os';
+import { arch, cpus, freemem, platform, release, totalmem } from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -13,6 +13,7 @@ import { installFileVisibilityProbe } from './transfer-file-visibility.mjs';
 import { installNativeFileUiObservation, verifyNativeFileUi } from './transfer-file-product-native-ui.mjs';
 import { fileMeshObservationScript, verifyFileMeshNative } from './transfer-file-mesh-native.mjs';
 import { processIdentity, startTransferProcessSampler } from './transfer-process-sampler-client.mjs';
+import { buildFileV2Measurement, fileV2MeasurementConfiguration, verifyFileV2Measurement } from './transfer-file-v2-measurement.mjs';
 
 // Normal operations preserve native Promise/handle/stream identity. Explicit faults
 // record actual native work separately from what the product receives.
@@ -96,7 +97,9 @@ function observeNativeProduct(scenario) {
         call.injections ??= []; call.injections.push({ operation: 'size', position: 'product-file-size-getter', actualSizeBytes: size, exposedSizeBytes: file.size, atMs: Date.now() });
         return file;
       });
-      if (fault.hold === name || (name === 'write' && fault.holdWrite)) promise = hold(call, name, call.transferId, promise);
+      if (fault.hold === name || (name === 'write' && (fault.holdWrite || fault.holdWriteAt === actual.started))) {
+        promise = hold(call, name, call.transferId, promise);
+      }
     }
     observe(exposed, promise);
     if (name !== 'picker') call.operations[name] = exposed;
@@ -349,13 +352,16 @@ function verifyNativeWindow({ sourceFrames, receiverFrames, call, sizeBytes, chu
 
 export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success', runtimeRoots = [] }) {
   const mesh = ['mesh-normal', 'mesh-faults'].includes(scenario);
+  const measurement = scenario === 'v2-measurement';
+  const measured = mesh || measurement;
+  const measurementConfiguration = measurement ? fileV2MeasurementConfiguration() : null;
   const narrowUi = {
     'narrow-ui-dark-320': { theme: 'dark', width: 320, height: 844 },
     'narrow-ui-dark-390': { theme: 'dark', width: 390, height: 844 },
     'narrow-ui-light-320': { theme: 'light', width: 320, height: 844 },
     'narrow-ui-light-390': { theme: 'light', width: 390, height: 844 },
   }[scenario];
-  assert.ok(mesh || ['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
+  assert.ok(measured || ['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
   const exec = promisify(execFile), root = path.join(out, 'file-product-native');
   const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ownerExit = new Promise((resolve) => displayOwner.once('exit', (code, signal) => resolve({ code, signal })));
@@ -364,15 +370,20 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
   const lines = createInterface({ input: displayOwner.stdout });
   const contexts = [], pages = [], errors = [];
   const report = { scenario, checks: [], samples: [], cancellations: [], faults: [], dialogs: [], texts: [], captures: [], boundary: 'Actual signed local product + native RTC + product attach/filechooser.setFiles(owned host path) + native GTK save/cancel. No permission bypass. Faults explicitly inject method rejection/size getter/end digest or hold picker/createWritable/read/write/close after native settle before product exposure; actual native/product/finally work is separate. A picker exposure gate is not an OS dialog still pending. Source chooser is intercepted, not OS dialog interaction. Not full lifecycle, full S044, 20GB, mobile, total memory or cloud acceptance.' };
-  report.protocolMigration = { version: 2,
+  report.protocolMigration = { version: measurementConfiguration?.version ?? 2,
     cause: 'v1 expected one native write/read/ACK per network frame. v2 batches native I/O and acknowledges cumulative completed writes.',
     retainedEvidence: 'Native and product API ledgers, trusted picker activation, each original lifecycle gate, exact wire offsets and issued credit, bounded reads/writes, independent source and saved-file hashes.' };
   report.harnessSha256 = createHash('sha256').update(await readFile(new URL(import.meta.url))).digest('hex');
-  let browser, server, sampler, sampleWorker, stage = 'display', failure, samplingStopped = false;
+  let browser, server, sampler, sampleWorker, compiledMeasurement, stage = 'display', failure, samplingStopped = false;
   async function meshSample(boundary) {
     const realms = await Promise.all(pages.map(page => page.evaluate(() => ({
       realmId: window.__nativeProduct.realmId, timeOrigin: performance.timeOrigin, nowMs: performance.now(),
       memberId: window.__nativeProduct.memberId, liveStreams: window.__nativeProduct.liveStreamCount,
+      measurement: typeof window.__nativeProduct.snapshot === 'function' ? {
+        direction: window.__nativeProduct.snapshot().direction, hash: window.__nativeProduct.hashTiming,
+        actualWrittenBytes: window.__nativeProduct.calls[0]?.actualWrittenBytes ?? 0,
+        productWrittenBytes: window.__nativeProduct.calls[0]?.productWrittenBytes ?? 0,
+      } : null,
       filePhases: [...document.querySelectorAll('[data-message-id][data-file-phase]')].reduce((counts, row) => {
         counts[row.dataset.filePhase] = (counts[row.dataset.filePhase] ?? 0) + 1;
         return counts;
@@ -2874,15 +2885,21 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     const first = await Promise.race([once(lines, 'line').then(([line]) => JSON.parse(line)),
       ownerExit.then(() => { throw new Error('Owned display failed before readiness'); })]);
     report.isolation = first;
+    if (measurement) {
+      compiledMeasurement = await buildFileV2Measurement(root, measurementConfiguration);
+      report.measurementBuild = compiledMeasurement.evidence;
+      report.environment = { node: process.version, platform: platform(), release: release(), arch: arch(),
+        cpuModel: cpus()[0]?.model, logicalCpus: cpus().length, totalMemoryBytes: totalmem() };
+    }
     const launchOptions = { channel: 'chrome', headless: false,
       env: { ...process.env, DISPLAY: first.display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/transfer-native-isolated-no-bus', GTK_USE_PORTAL: '0' },
       args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] };
-    if (mesh) {
+    if (measured) {
       const disk = await statfs(root);
       report.preflight = { startedAtMs: Date.now(), expectedBrowserBudgetMs: 2400000, explicitClaimsSeconds: 2700,
         productLeaseSeconds: 3600, availableMemoryBytes: freemem(), availableDiskBytes: disk.bavail * disk.bsize,
-        plannedFixtureDiskBytes: 512 * 1024 ** 2, exclusiveDisplay: first.display,
-        contention: 'One mesh experiment at a time. No heavy regressions during transfer.' };
+        plannedFixtureDiskBytes: measurement ? measurementConfiguration.sizeBytes * 3 + 512 * 1024 ** 2 : 512 * 1024 ** 2, exclusiveDisplay: first.display,
+        contention: 'One owned experiment at a time. No heavy regressions during transfer.' };
       assert.ok(report.preflight.availableMemoryBytes > 1024 ** 3);
       assert.ok(report.preflight.availableDiskBytes > report.preflight.plannedFixtureDiskBytes);
       server = await chromium.launchServer(launchOptions);
@@ -2901,11 +2918,11 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await meshSample('registered');
     } else browser = await chromium.launch(launchOptions);
     for (const sub of (mesh ? ['native-a', 'native-b', 'native-c', 'native-d', 'native-e', 'native-f'] : scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
-      const lifetimeSeconds = mesh ? 2700 : scenario === 'peer-lifecycle' ? 1800 : 900;
+      const lifetimeSeconds = measured ? 2700 : scenario === 'peer-lifecycle' ? 1800 : 900;
       const token = await signed({ sub, exp: Math.floor(Date.now() / 1000) + lifetimeSeconds });
-      if (mesh || scenario === 'peer-lifecycle') {
+      if (measured || scenario === 'peer-lifecycle') {
         const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
-        const budgetMs = mesh ? report.preflight.expectedBrowserBudgetMs : 1500000;
+        const budgetMs = measured ? report.preflight.expectedBrowserBudgetMs : 1500000;
         assert.ok(claims.exp * 1000 - Date.now() > budgetMs);
         report.authorizations ??= [];
         report.authorizations.push({ subject: sub, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: 300,
@@ -2920,7 +2937,8 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         (report.leaveDialogs ??= []).push({ type: dialog.type(), accepted: true });
         await dialog.accept();
       })); context.setDefaultTimeout(20000);
-      await context.addInitScript({ content: `(${installFileVisibilityProbe})();\n(${observeNativeProduct})(${JSON.stringify(scenario)});` });
+      await context.addInitScript({ content: `(${installFileVisibilityProbe})();\n${measurement ? compiledMeasurement.observerScript : `(${observeNativeProduct})(${JSON.stringify(scenario)});`}` });
+      if (measurement) await context.route(`${base}${compiledMeasurement.assetPath}`, route => route.fulfill({ contentType: 'text/javascript', body: compiledMeasurement.productScript }));
       if (mesh) await context.addInitScript({ content: fileMeshObservationScript });
       if (narrowUi) await context.addInitScript({ content: `localStorage.setItem('rs-theme', ${JSON.stringify(narrowUi.theme)});(${installNativeFileUiObservation})();` });
       const page = await context.newPage(); pages.push(page); page.on('pageerror', (error) => errors.push(error.name));
@@ -2928,7 +2946,8 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await page.waitForSelector('#transfer-app[data-controller-ready=true]');
       assert.equal(await page.evaluate(() => window.__nativeProduct.nativePickerAvailable), true);
     }
-    if (mesh) {
+    if (measurement) report.environment.browser = browser.version();
+    if (measured) {
       sampleWorker = (async () => {
         while (!samplingStopped) {
           const started = performance.now();
@@ -2945,8 +2964,11 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await b.getByLabel('房间码', { exact: true }).fill(code);
     await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
-    if (mesh) {
-      await verifyFileMeshNative({ pages, report, root, row, offerFile, fixture, diskHash, prepareReceive, capture, dialog,
+    if (measurement) {
+      await verifyFileV2Measurement({ pages, report, root, row, fixture, diskHash, prepareReceive, capture, dialog,
+        setStage: value => { stage = value; }, configuration: measurementConfiguration });
+    } else if (mesh) {
+      await verifyFileMeshNative({ pages, report, root, row, offerFile, fixture, diskHash, prepareReceive, capture, dialog, verifyNativeWindow,
         setStage: value => { stage = value; }, mode: scenario.slice('mesh-'.length) });
     } else if (narrowUi) {
       await verifyNativeFileUi({ source: a, good: b, target: pages[2], report, root, row, fixture, diskHash, prepareReceive, capture, dialog, setStage: (value) => { stage = value; }, ui: narrowUi });
@@ -3009,7 +3031,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     }
     report.passed = true;
   } catch (error) {
-    failure = error; report.failure = { stage, name: error.name, ...(mesh ? { message: error.message, stack: error.stack } : {}), assertionLine: Number(error.stack?.match(/transfer-file-product-native-browser\.mjs:(\d+)/)?.[1]) || undefined };
+    failure = error; report.failure = { stage, name: error.name, ...(measured ? { message: error.message, stack: error.stack } : {}), assertionLine: Number(error.stack?.match(/transfer-file-product-native-browser\.mjs:(\d+)/)?.[1]) || undefined };
     report.failureState = await Promise.all(pages.map(async (page) => page.evaluate(() => ({
       screen: document.querySelector('#transfer-app')?.dataset.screen, connection: document.querySelector('#transfer-app')?.dataset.connection,
       selected: window.__nativeProduct.selected, reads: window.__nativeProduct.reads, diagnostics: window.__nativeProduct.diagnostics,

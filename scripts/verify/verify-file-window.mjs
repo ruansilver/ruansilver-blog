@@ -18,7 +18,7 @@ const { decodeFileChunk, encodeFileChunk, FILE_CHUNK_BYTES_MAX, FILE_SAVE_WRITE_
 const batchBytes = FILE_SAVE_WRITE_BYTES_MAX;
 const results = [], samples = [], faultSamples = [];
 let isolatedModuleCount = 0;
-const out = `output/s165-file-window/run-${process.pid}`;
+const out = process.env.FILE_WINDOW_OUTPUT || `output/s165-file-window/run-${process.pid}`;
 await mkdir(out, { recursive: true });
 let stage = 'start';
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -41,6 +41,7 @@ async function until(predicate, label, timeoutMs = 10_000) {
   }
 }
 async function check(name, work) {
+  if (process.env.FILE_WINDOW_CASE && !name.includes(process.env.FILE_WINDOW_CASE)) return;
   stage = name;
   const baseline = fileResources.usedBytes;
   try {
@@ -248,6 +249,187 @@ async function manualSender(work) {
   } finally { await endpointState.owner.dispose().catch(() => {}); await tick(); }
 }
 try {
+  await check('s166-window-growth-visits-all-four-budgeted-tiers', () => manualSender(async ({ owner, channel }) => {
+    const id = crypto.randomUUID(), sizeBytes = 64 * 1024 * 1024;
+    channel.inject({ version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });
+    await owner.accept(id, (offer, signal) => Promise.resolve(sink(offer.sizeBytes, signal).save));
+    for (const windowBytes of [8, 16, 32].map((mib) => mib * 1024 * 1024)) {
+      channel.inject({ version: 2, type: 'file-window', transferId: id, windowBytes });
+      await until(() => channel.controls.some((frame) => frame.type === 'file-ack' && frame.sendLimitBytes === windowBytes), `window grant ${windowBytes}`);
+      assert.ok(fileResources.usedBytes <= FILE_PAGE_PAYLOAD_BYTES_MAX);
+      if (windowBytes < 32 * 1024 * 1024) await pause(510);
+    }
+  }));
+  await check('s166-page-growth-requests-rotate-and-retry-after-budget-release', async () => {
+    const states = [endpoint(new Channel()), endpoint(new Channel())], ids = states.map(() => crypto.randomUUID());
+    let lease;
+    try {
+      for (const [index, state] of states.entries()) {
+        state.channel.open(); state.channel.inject({ version: 2, type: 'file-hello' });
+        state.channel.inject({ version: 2, type: 'file-offer', transferId: ids[index], name: 'fixture.bin', sizeBytes: 64 * 1024 * 1024, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });
+        await state.owner.accept(ids[index], (offer, signal) => Promise.resolve(sink(offer.sizeBytes, signal).save));
+      }
+      const fillerBytes = FILE_PAGE_PAYLOAD_BYTES_MAX - fileResources.usedBytes;
+      lease = fileResources.reserve(fillerBytes); assert.ok(lease);
+      for (const [index, state] of states.entries()) state.channel.inject({ version: 2, type: 'file-window', transferId: ids[index], windowBytes: 8 * 1024 * 1024 });
+      await tick();
+      const grants = (index, bytes) => states[index].channel.controls.some((frame) => frame.type === 'file-ack' && frame.sendLimitBytes === bytes);
+      assert.equal(grants(0, 8 * 1024 * 1024), false); assert.equal(grants(1, 8 * 1024 * 1024), false);
+      const growthBytes = 8 * 1024 * 1024 + (Math.ceil(8 * 1024 * 1024 / FILE_CHUNK_BYTES_MAX) - Math.ceil(4 * 1024 * 1024 / FILE_CHUNK_BYTES_MAX)) * 64;
+      assert.equal(lease.resize(fillerBytes - growthBytes), true);
+      await until(() => grants(0, 8 * 1024 * 1024), 'first waiting growth grant after release', 100);
+      assert.equal(grants(1, 8 * 1024 * 1024), false);
+      await pause(510);
+      states[0].channel.inject({ version: 2, type: 'file-window', transferId: ids[0], windowBytes: 16 * 1024 * 1024 });
+      assert.equal(lease.resize(fillerBytes - growthBytes * 3), true);
+      await until(() => grants(1, 8 * 1024 * 1024), 'second peer precedes a repeated first-peer growth', 100);
+      assert.equal(grants(0, 16 * 1024 * 1024), false);
+      assert.ok(fileResources.usedBytes <= FILE_PAGE_PAYLOAD_BYTES_MAX);
+    } finally { lease?.release(); await Promise.all(states.map((state) => state.owner.dispose())); }
+  });
+  await check('s166-continuous-write-pressure-shrinks-without-revoking-issued-credit', () => manualSender(async ({ owner, channel }) => {
+    const id = crypto.randomUUID(), sizeBytes = 32 * 1024 * 1024, held = deferred();
+    let output;
+    try {
+      channel.inject({ version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });
+      await owner.accept(id, (offer, signal) => { output = sink(offer.sizeBytes, signal, { writeGate: held }); return Promise.resolve(output.save); });
+      channel.inject({ version: 2, type: 'file-window', transferId: id, windowBytes: 8 * 1024 * 1024 });
+      await until(() => channel.controls.some((frame) => frame.type === 'file-ack' && frame.sendLimitBytes === 8 * 1024 * 1024), 'initial expanded window');
+      const reservedBefore = fileResources.usedBytes;
+      let receivedBytes = 0;
+      while (receivedBytes < 4 * 1024 * 1024) {
+        channel.inject(encodeFileChunk(id, receivedBytes, new Uint8Array(FILE_CHUNK_BYTES_MAX)));
+        receivedBytes += FILE_CHUNK_BYTES_MAX;
+      }
+      assert.equal(output.stats.writing, 1);
+      await pause(1100);
+      assert.equal(fileResources.usedBytes, reservedBefore, 'Unwritten issued credit must remain reserved during a held write');
+      // The target has contracted, but every byte of the old grant is still
+      // valid while the first native write remains pending and written is zero.
+      while (receivedBytes + FILE_CHUNK_BYTES_MAX <= 8 * 1024 * 1024) {
+        channel.inject(encodeFileChunk(id, receivedBytes, new Uint8Array(FILE_CHUNK_BYTES_MAX)));
+        receivedBytes += FILE_CHUNK_BYTES_MAX;
+      }
+      assert.equal(channel.readyState, 'open'); assert.equal(output.stats.writing, 1);
+      assert.equal(fileResources.usedBytes, reservedBefore);
+      held.resolve();
+      await until(() => output.save.writtenBytes === receivedBytes, 'drained pressure prefix');
+      const acks = channel.controls.filter((frame) => frame.type === 'file-ack' && frame.writtenBytes > 0);
+      assert.equal(acks[0].sendLimitBytes, 8 * 1024 * 1024, 'Pressure must pause additional credit while old grants drain');
+      assert.equal(acks.at(-1).sendLimitBytes - acks.at(-1).writtenBytes, 4 * 1024 * 1024);
+      assert.ok(fileResources.usedBytes < reservedBefore, 'Written old credit must release the excess reservation');
+      for (let index = 1; index < acks.length; index++) assert.ok(acks[index].sendLimitBytes >= acks[index - 1].sendLimitBytes);
+      assert.equal(channel.readyState, 'open');
+    } finally { held.resolve(); await owner.cancel(id); }
+  }));
+  await check('s166-delayed-growth-rechecks-new-backlog-before-reserving', () => manualSender(async ({ owner, channel }) => {
+    const id = crypto.randomUUID(), held = deferred();
+    let lease;
+    try {
+      channel.inject({ version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes: 16 * 1024 * 1024, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });
+      await owner.accept(id, (offer, signal) => Promise.resolve(sink(offer.sizeBytes, signal, { writeGate: held }).save));
+      const reservedBefore = fileResources.usedBytes;
+      lease = fileResources.reserve(FILE_PAGE_PAYLOAD_BYTES_MAX - reservedBefore); assert.ok(lease);
+      channel.inject({ version: 2, type: 'file-window', transferId: id, windowBytes: 8 * 1024 * 1024 });
+      await tick();
+      let receivedBytes = 0;
+      while (receivedBytes < 2 * 1024 * 1024) {
+        channel.inject(encodeFileChunk(id, receivedBytes, new Uint8Array(FILE_CHUNK_BYTES_MAX)));
+        receivedBytes += FILE_CHUNK_BYTES_MAX;
+      }
+      lease.release(); await tick();
+      assert.equal(channel.controls.some((frame) => frame.type === 'file-ack' && frame.sendLimitBytes === 8 * 1024 * 1024), false);
+      assert.equal(fileResources.usedBytes, reservedBefore, 'An ineligible delayed grant must not take a larger reservation');
+    } finally { lease?.release(); held.resolve(); await owner.cancel(id); }
+  }));
+  await check('s166-retired-owner-withdraws-growth-and-keeps-budget-until-abort-settles', async () => {
+    const states = [endpoint(new Channel()), endpoint(new Channel())], ids = states.map(() => crypto.randomUUID());
+    const aborting = deferred(); let lease, retirement, abortCalls = 0;
+    try {
+      for (const [index, state] of states.entries()) {
+        state.channel.open(); state.channel.inject({ version: 2, type: 'file-hello' });
+        state.channel.inject({ version: 2, type: 'file-offer', transferId: ids[index], name: 'fixture.bin', sizeBytes: 16 * 1024 * 1024, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });
+        await state.owner.accept(ids[index], (offer, signal) => {
+          const output = sink(offer.sizeBytes, signal);
+          if (index === 0) output.save.abort = async () => { abortCalls++; await aborting.promise; };
+          return Promise.resolve(output.save);
+        });
+      }
+      const fillerBytes = FILE_PAGE_PAYLOAD_BYTES_MAX - fileResources.usedBytes;
+      lease = fileResources.reserve(fillerBytes); assert.ok(lease);
+      for (const [index, state] of states.entries()) state.channel.inject({ version: 2, type: 'file-window', transferId: ids[index], windowBytes: 8 * 1024 * 1024 });
+      await tick();
+      retirement = observed(states[0].owner.cancel(ids[0]));
+      await until(() => abortCalls === 1, 'held retired abort');
+      assert.equal(retirement.settled, false); assert.equal(fileResources.usedBytes, FILE_PAGE_PAYLOAD_BYTES_MAX);
+      const growthBytes = 8 * 1024 * 1024 + (Math.ceil(8 * 1024 * 1024 / FILE_CHUNK_BYTES_MAX) - Math.ceil(4 * 1024 * 1024 / FILE_CHUNK_BYTES_MAX)) * 64;
+      assert.equal(lease.resize(fillerBytes - growthBytes), true);
+      await until(() => states[1].channel.controls.some((frame) => frame.type === 'file-ack' && frame.sendLimitBytes === 8 * 1024 * 1024), 'healthy peer receives the released growth budget');
+      assert.equal(states[0].channel.controls.some((frame) => frame.type === 'file-ack' && frame.sendLimitBytes === 8 * 1024 * 1024), false);
+      assert.equal(retirement.settled, false); assert.equal(fileResources.usedBytes, FILE_PAGE_PAYLOAD_BYTES_MAX);
+      aborting.resolve(); await retirement.done; assert.equal(retirement.error, null);
+      assert.ok(fileResources.usedBytes < FILE_PAGE_PAYLOAD_BYTES_MAX);
+    } finally { lease?.release(); aborting.resolve(); await retirement?.done; await Promise.all(states.map((state) => state.owner.dispose())); }
+  });
+  await check('s166-sender-recognizes-a-contracted-window-and-can-grow-again', () => manualSender(async ({ owner, channel }) => {
+    const id = owner.offer(source(16 * 1024 * 1024).file);
+    channel.inject({ version: 2, type: 'file-accept', transferId: id, writtenBytes: 0, sendLimitBytes: 4 * 1024 * 1024 });
+    await until(() => channel.stats.dataBytes + FILE_CHUNK_BYTES_MAX > 4 * 1024 * 1024, 'initial grant exhausted');
+    channel.inject({ version: 2, type: 'file-ack', transferId: id, writtenBytes: 4 * 1024 * 1024 - FILE_CHUNK_BYTES_MAX,
+      sendLimitBytes: 12 * 1024 * 1024 - FILE_CHUNK_BYTES_MAX });
+    const issuedLimit = 12 * 1024 * 1024 - FILE_CHUNK_BYTES_MAX;
+    await until(() => channel.stats.dataBytes + FILE_CHUNK_BYTES_MAX > issuedLimit, 'expanded grant exhausted');
+    channel.inject({ version: 2, type: 'file-ack', transferId: id,
+      writtenBytes: issuedLimit - 4 * 1024 * 1024, sendLimitBytes: issuedLimit });
+    const controlOffset = channel.controls.length;
+    await until(() => channel.controls.slice(controlOffset).some((frame) => frame.type === 'file-window'), 'growth request after contraction', 2000);
+    assert.equal(channel.controls.slice(controlOffset).find((frame) => frame.type === 'file-window').windowBytes, 8 * 1024 * 1024);
+  }));
+  await check('s166-saving-owner-withdraws-growth-while-native-close-is-held', () => manualSender(async ({ owner, channel }) => {
+    const id = crypto.randomUUID(), held = deferred(), sizeBytes = 8 * 1024 * 1024 + 1;
+    let output, lease;
+    try {
+      channel.inject({ version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });
+      await owner.accept(id, (offer, signal) => { output = sink(offer.sizeBytes, signal, { closeGate: held }); return Promise.resolve(output.save); });
+      const reservedBefore = fileResources.usedBytes;
+      lease = fileResources.reserve(FILE_PAGE_PAYLOAD_BYTES_MAX - reservedBefore); assert.ok(lease);
+      channel.inject({ version: 2, type: 'file-window', transferId: id, windowBytes: 8 * 1024 * 1024 });
+      await tick();
+      const hash = createHash('sha256'); let sentBytes = 0;
+      while (sentBytes < sizeBytes) {
+        const bytes = new Uint8Array(Math.min(FILE_CHUNK_BYTES_MAX, sizeBytes - sentBytes));
+        await until(() => channel.controls.filter((frame) => ['file-accept', 'file-ack'].includes(frame.type)).at(-1).sendLimitBytes >= sentBytes + bytes.byteLength, 'issued credit while draining the final file');
+        channel.inject(encodeFileChunk(id, sentBytes, bytes)); hash.update(bytes); sentBytes += bytes.byteLength;
+      }
+      await until(() => output.save.writtenBytes === sizeBytes, 'final written prefix');
+      channel.inject({ version: 2, type: 'file-end', transferId: id, sizeBytes, sha256: hash.digest('hex') });
+      await until(() => output.stats.closes === 1, 'held final close');
+      const ackCount = channel.controls.filter((frame) => frame.type === 'file-ack').length;
+      lease.release(); await tick();
+      assert.equal(fileResources.usedBytes, reservedBefore, 'Closing may not consume a deferred larger window');
+      assert.equal(channel.controls.filter((frame) => frame.type === 'file-ack').length, ackCount);
+      held.resolve();
+      await until(() => channel.controls.some((frame) => frame.type === 'file-saved'), 'saved after held close release');
+    } finally { lease?.release(); held.resolve(); await owner.cancel(id); }
+  }));
+  await check('s166-accept-callback-cancellation-cannot-install-a-late-adaptive-timer', async () => {
+    const nativeSetTimeout = globalThis.setTimeout; let adaptiveTimers = 0, retirement;
+    const state = endpoint(new Channel(), module, (event, owner) => {
+      if (event.state === 'transferring') retirement = observed(owner.cancel(event.transferId));
+    });
+    try {
+      globalThis.setTimeout = (callback, delay, ...args) => {
+        if (delay === 500) adaptiveTimers++;
+        return nativeSetTimeout(callback, delay, ...args);
+      };
+      state.channel.open(); state.channel.inject({ version: 2, type: 'file-hello' });
+      const id = crypto.randomUUID();
+      state.channel.inject({ version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes: 0, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });
+      await state.owner.accept(id, (offer, signal) => Promise.resolve(sink(offer.sizeBytes, signal).save));
+      await retirement.done; assert.equal(retirement.error, null);
+      assert.equal(adaptiveTimers, 0);
+    } finally { globalThis.setTimeout = nativeSetTimeout; await state.owner.dispose(); }
+  });
   await check('hello-before-offer-does-not-consume-a-source-slot', async () => {
     const channel = new Channel(), state = endpoint(channel);
     try {
