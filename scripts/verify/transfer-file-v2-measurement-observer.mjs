@@ -109,7 +109,7 @@ export function observeFileV2Measurement(configuration) {
     return { direction: scalars, native: nativeMeasurement.snapshot(), calls: state.calls,
       controls: state.frames, selected: state.selected, failures: state.observationFailures ?? {},
       capacity: { transferDirections: 1, nativeCalls: 1, controlRecords: 8, selectedFiles: 1,
-        retainedPayloadBytes: 0, retainedFrameHistory: 0, retainedReadHistory: 0, retainedWriteHistory: 0 },
+        retainedPayloadBytes: 0, retainedFrameHistory: 0, retainedReadHistory: 0, retainedWriteHistory: 0, worstActiveTextRecords: 1 },
       hash: state.hashTiming, waits: configuration.version === 2 ? state.waitTiming : null, longTasks: state.longTasks,
       diagnostics: state.diagnostics, unexpectedDiagnostics: state.unexpectedDiagnostics, unhandled: state.unhandled,
       text: { ...state.text, histogram: [...state.text.histogram] } };
@@ -154,6 +154,7 @@ export function observeFileV2Measurement(configuration) {
   const latencyStats = () => ({ latencyCount: 0, latencySumMs: 0, latencyMinMs: null, latencyMaxMs: null,
     histogram: new Array(13).fill(0), upperBoundsMs: [0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 5000, null] });
   state.text = { sent: 0, acknowledged: 0, received: 0, unmatched: 0, pending: null,
+    worstActive: null,
     activeSent: 0, activeAcknowledged: 0, activeAckArrival: 0, zeroWrittenSent: 0, completedSent: 0,
     activeFirstSentAtMs: null, activeLastSentAtMs: null, activeFirstWrittenBytes: null, activeLastWrittenBytes: null,
     ...latencyStats(), activeLatency: latencyStats(), completedLatency: latencyStats(), zeroWrittenLatency: latencyStats() };
@@ -297,7 +298,9 @@ export function observeFileV2Measurement(configuration) {
           const writtenBytes = state.direction?.writtenBytes ?? 0;
           const active = writtenBytes > 0 && writtenBytes < state.direction.sizeBytes;
           const phase = active ? 'activeLatency' : writtenBytes === state.direction?.sizeBytes ? 'completedLatency' : 'zeroWrittenLatency';
-          state.text.pending = { sequence: frame.sequence, atMs: now(), active, writtenBytes, phase };
+          const fileChannel = state.channels.find(channel => channel.label === 'transfer-file-v1' && channel.readyState === 'open');
+          state.text.pending = { sequence: frame.sequence, atMs: now(), active, writtenBytes, phase,
+            fileBufferedAtSend: fileChannel?.bufferedAmount ?? null };
           state.text.sent++; state.text.activeSent += Number(active);
           if (active) {
             state.text.activeFirstSentAtMs ??= state.text.pending.atMs; state.text.activeLastSentAtMs = state.text.pending.atMs;
@@ -314,11 +317,16 @@ export function observeFileV2Measurement(configuration) {
         if (frame.type !== 'text-ack') return;
         const pending = state.text.pending;
         if (!pending || pending.sequence !== frame.sequence) { state.text.unmatched++; return; }
-        const duration = now() - pending.atMs;
+        const ackAtMs = now(), duration = ackAtMs - pending.atMs;
         const stats = state.text;
         stats.pending = null; stats.acknowledged++;
         stats.activeAcknowledged += Number(pending.active);
         const writtenBytes = state.direction?.writtenBytes ?? 0;
+        if (pending.active && (!stats.worstActive || duration > stats.worstActive.durationMs)) {
+          stats.worstActive = { sequence: pending.sequence, sentAtMs: pending.atMs, ackAtMs,
+            writtenAtSend: pending.writtenBytes, writtenAtAck: writtenBytes,
+            fileBufferedAtSend: pending.fileBufferedAtSend, durationMs: duration };
+        }
         stats.activeAckArrival += Number(writtenBytes > 0 && writtenBytes < state.direction.sizeBytes);
         for (const latency of [stats, stats[pending.phase]]) {
           latency.latencyCount++; latency.latencySumMs += duration;

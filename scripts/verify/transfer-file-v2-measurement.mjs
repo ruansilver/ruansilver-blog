@@ -15,6 +15,12 @@ const HASH_SOURCE_SHA256 = {
 };
 const WAIT_SOURCE_SHA256 = 'd8af71ca96f012a258b12aab09f497e89e929ed751560842d4f56970893bd031';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const BUFFER_WATERMARKS = {
+  production: { dataHighWaterBytes: 1024 * 1024, dataLowWaterBytes: 256 * 1024 },
+  '256k': { dataHighWaterBytes: 256 * 1024, dataLowWaterBytes: 64 * 1024 },
+  '64k': { dataHighWaterBytes: 64 * 1024, dataLowWaterBytes: 16 * 1024 },
+  '16k': { dataHighWaterBytes: 16 * 1024, dataLowWaterBytes: 4 * 1024 },
+};
 
 export function fileV2MeasurementConfiguration(env = process.env) {
   const configuration = {
@@ -23,10 +29,13 @@ export function fileV2MeasurementConfiguration(env = process.env) {
     writeDelayMs: Number(env.TRANSFER_FILE_MEASUREMENT_WRITE_DELAY_MS ?? 0),
     ackDelayMs: Number(env.TRANSFER_FILE_MEASUREMENT_ACK_DELAY_MS ?? 0),
     layers: env.TRANSFER_FILE_MEASUREMENT_LAYERS === '1',
+    bufferProfile: env.TRANSFER_FILE_MEASUREMENT_BUFFER_PROFILE ?? 'production',
   };
   assert.ok(Number.isSafeInteger(configuration.sizeBytes) && configuration.sizeBytes > 0);
   if (configuration.layers) assert.ok(configuration.sizeBytes >= 16 * 1024 * 1024, 'A/B/C diagnostics require at least the 16MiB calibration sample');
   assert.ok([1, 2].includes(configuration.version));
+  assert.ok(Object.hasOwn(BUFFER_WATERMARKS, configuration.bufferProfile));
+  if (configuration.bufferProfile !== 'production') assert.equal(configuration.version, 2, 'buffer experiment requires current v2');
   for (const delay of [configuration.writeDelayMs, configuration.ackDelayMs]) {
     assert.ok(Number.isSafeInteger(delay) && delay >= 0 && delay <= 1000);
   }
@@ -49,6 +58,14 @@ export async function buildFileV2Measurement(root, configuration) {
   assert.equal(assets.length, 1);
   const assetPath = assets[0][1];
   const sources = [];
+  const experimentWatermarks = configuration.bufferProfile === 'production' ? null : BUFFER_WATERMARKS[configuration.bufferProfile];
+  const bufferExperiment = experimentWatermarks ? {
+    ...experimentWatermarks,
+    productionDataHighWaterBytes: BUFFER_WATERMARKS.production.dataHighWaterBytes,
+    productionDataLowWaterBytes: BUFFER_WATERMARKS.production.dataLowWaterBytes,
+    sourceReservationReductionBytes: BUFFER_WATERMARKS.production.dataHighWaterBytes - experimentWatermarks.dataHighWaterBytes,
+    boundary: 'Test build overrides both file-session constants after an exact source SHA guard. Source reservation decreases with the data high water. Credit, frame, write batch and fairness remain production values.',
+  } : null;
   const instrument = { name: 'bounded-file-integrity-timing', setup(builder) {
     builder.onLoad({ filter: /\/src\/lib\/transfer\/[^/]+\.(?:ts|mjs)$/ }, async args => {
       const file = path.relative(process.cwd(), args.path).split(path.sep).join('/');
@@ -77,6 +94,15 @@ export async function buildFileV2Measurement(root, configuration) {
           assert.equal(contents.split(anchor).length, 2, `expected one wait timing anchor ${anchor}`);
           contents = contents.replace(anchor, replacement); sites++;
         }
+        if (bufferExperiment) {
+          for (const [anchor, replacement] of [
+            ['export const FILE_BUFFER_BYTES_MAX = 1024 * 1024;', `export const FILE_BUFFER_BYTES_MAX = ${bufferExperiment.dataHighWaterBytes};`],
+            ['const FILE_BUFFER_BYTES_LOW = 256 * 1024;', `const FILE_BUFFER_BYTES_LOW = ${bufferExperiment.dataLowWaterBytes};`],
+          ]) {
+            assert.equal(contents.split(anchor).length, 2, `expected one buffer experiment anchor ${anchor}`);
+            contents = contents.replace(anchor, replacement); sites++;
+          }
+        }
       }
       sources.push({ file, sha256, sites });
       return { contents, loader: file.endsWith('.ts') ? 'ts' : 'js', resolveDir: path.dirname(args.path) };
@@ -85,7 +111,12 @@ export async function buildFileV2Measurement(root, configuration) {
   const options = { stdin: { contents: scripts[0][1], loader: 'ts', resolveDir: path.resolve('src/pages'), sourcefile: 'transfer-measurement-bootstrap.ts' },
     bundle: true, write: false, platform: 'browser', format: 'esm', plugins: [instrument] };
   const product = await build(options);
-  assert.equal(sources.reduce((total, item) => total + item.sites, 0), historical ? 2 : 4);
+  assert.equal(sources.reduce((total, item) => total + item.sites, 0), historical ? 2 : bufferExperiment ? 6 : 4);
+  const verificationSources = await Promise.all([
+    'scripts/verify/transfer-file-v2-measurement.mjs',
+    'scripts/verify/transfer-file-v2-measurement-observer.mjs',
+    'scripts/verify/transfer-file-v2-measurement-layers.mjs',
+  ].map(async file => ({ file, sha256: digest(await readFile(file)) })));
   const observer = await build({ stdin: { contents: `import { observeFileV2Measurement } from './scripts/verify/transfer-file-v2-measurement-observer.mjs';\nobserveFileV2Measurement(${JSON.stringify(configuration)});`,
     loader: 'js', resolveDir: process.cwd() }, bundle: true, write: false, platform: 'browser', format: 'iife' });
   const result = { productScript: product.outputFiles[0].text, observerScript: observer.outputFiles[0].text, assetPath,
@@ -93,8 +124,8 @@ export async function buildFileV2Measurement(root, configuration) {
       htmlSha256: digest(html), astroSha256: digest(astro), bootstrapSha256: digest(scripts[0][1]),
       originalAsset: { path: assetPath, sha256: digest(await readFile(path.join('dist', assetPath))) },
       productSha256: digest(product.outputFiles[0].text), observerSha256: digest(observer.outputFiles[0].text),
-      integrityTimingSites: 2, waitTimingSites: historical ? 0 : 2,
-      integrityImplementation: historical ? '@noble/hashes 2.4.0' : 'hash-wasm 4.12.0', sources,
+      integrityTimingSites: 2, waitTimingSites: historical ? 0 : 2, bufferExperiment,
+      integrityImplementation: historical ? '@noble/hashes 2.4.0' : 'hash-wasm 4.12.0', sources, verificationSources,
       boundary: historical ? 'Historical complete product JavaScript from the exact v1 checkpoint, current static HTML, identical native observer and local machine. Two transparent integrity timing sites.'
         : 'Current complete Astro bootstrap and product JavaScript with two integrity and two wait timing anchors. Wait totals use an independent start time, unaffected by adaptive counters. No private owner/ACK-slot instrumentation.' } };
   await writeFile(path.join(root, 'measurement-product.js'), result.productScript);
@@ -199,6 +230,14 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
     assert.equal(realm.text.sent, realm.text.acknowledged); assert.ok(realm.text.acknowledged > 0);
     assert.equal(realm.text.activeSent, realm.text.activeAcknowledged);
     if (sizeBytes >= 1000000000) assert.ok(realm.text.activeAcknowledged > 0, 'large normal sample requires both text directions during actual written progress');
+    if (realm.text.activeAcknowledged) {
+      const worst = realm.text.worstActive;
+      assert.equal(worst.durationMs, realm.text.activeLatency.latencyMaxMs);
+      assert.equal(worst.ackAtMs - worst.sentAtMs, worst.durationMs);
+      assert.ok(worst.writtenAtSend > 0 && worst.writtenAtSend < sizeBytes);
+      assert.ok(worst.writtenAtAck >= worst.writtenAtSend && worst.writtenAtAck <= sizeBytes);
+      assert.ok(Number.isSafeInteger(worst.fileBufferedAtSend) && worst.fileBufferedAtSend >= 0);
+    }
     for (const latency of [realm.text, realm.text.activeLatency, realm.text.completedLatency, realm.text.zeroWrittenLatency]) {
       latency.p50Bucket = percentileBucket(latency, 0.5);
       latency.p95Bucket = percentileBucket(latency, 0.95);
@@ -225,7 +264,8 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
     for (const realm of measurement.realms) {
       assert.ok(realm.direction.maxCreditBytes <= 32 * 1024 * 1024);
       assert.ok(realm.direction.maxOutstandingBytes <= 32 * 1024 * 1024);
-      assert.ok(realm.direction.maxBufferedAmountBytes <= 1024 * 1024 + 16 * 1024);
+      const { dataHighWaterBytes } = BUFFER_WATERMARKS[configuration.bufferProfile];
+      assert.ok(realm.direction.maxBufferedAmountBytes <= dataHighWaterBytes + 16 * 1024);
     }
   } else assert.equal(local.direction.firstAckChunks, 1);
   const call = remote.calls[0];

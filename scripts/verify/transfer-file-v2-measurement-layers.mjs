@@ -144,7 +144,7 @@ export async function verifyFileV2MeasurementLayers({ source, target, root, disk
         const record = { sizeBytes: file.size, initMs, writeCount: 0, writeBytes: 0, maxWriteBytes: 0,
           activation: state.layerActivation, nativeHandle: handle instanceof FileSystemFileHandle,
           nativeStream: stream instanceof FileSystemWritableFileStream,
-          readSumMs: 0, hashSumMs: 0, writeSumMs: 0, closeMs: null, getFileMs: null, chunkBytes: 256 * 1024 };
+          readSumMs: 0, hashSumMs: 0, writeSumMs: 0, closeMs: null, getFileMs: null, chunkBytes: 256 * 1024, hashChunkBytes: 16356 };
         const startedAtMs = performance.now();
         let closed = false;
         try {
@@ -153,7 +153,7 @@ export async function verifyFileV2MeasurementLayers({ source, target, root, disk
             const readStart = performance.now(), buffer = await Reflect.apply(read, blob, []);
             record.readSumMs += performance.now() - readStart;
             const bytes = new Uint8Array(buffer), hashStart = performance.now();
-            for (let index = 0; index < bytes.length; index += 16356) hash.update(bytes.subarray(index, index + 16356));
+            for (let index = 0; index < bytes.length; index += record.hashChunkBytes) hash.update(bytes.subarray(index, index + record.hashChunkBytes));
             record.hashSumMs += performance.now() - hashStart;
             const writeStart = performance.now(); await stream.write(bytes);
             record.writeSumMs += performance.now() - writeStart; record.writeCount++;
