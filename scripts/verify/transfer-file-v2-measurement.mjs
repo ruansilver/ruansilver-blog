@@ -13,10 +13,11 @@ const HASH_SOURCE_SHA256 = {
   1: '450b3dfc5e5e92672a2bcc985ccebbfb06b0dab21363a0e9a85cc9e8e8077e34',
   2: 'a141677cf339a66c7fd506b3ee99506f8d263179ef9be8d5f15b25da41c569d8',
 };
-const WAIT_SOURCE_SHA256 = 'd8af71ca96f012a258b12aab09f497e89e929ed751560842d4f56970893bd031';
+const WAIT_SOURCE_SHA256 = 'c92d95c29c4d8fceb7565bdb620f08e64a556e6d2e16f405f9a0c34dc8488534';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const BUFFER_WATERMARKS = {
-  production: { dataHighWaterBytes: 1024 * 1024, dataLowWaterBytes: 256 * 1024 },
+  production: { dataHighWaterBytes: 16 * 1024, dataLowWaterBytes: 0 },
+  '1m': { dataHighWaterBytes: 1024 * 1024, dataLowWaterBytes: 256 * 1024 },
   '256k': { dataHighWaterBytes: 256 * 1024, dataLowWaterBytes: 64 * 1024 },
   '64k': { dataHighWaterBytes: 64 * 1024, dataLowWaterBytes: 16 * 1024 },
   '16k': { dataHighWaterBytes: 16 * 1024, dataLowWaterBytes: 4 * 1024 },
@@ -63,8 +64,8 @@ export async function buildFileV2Measurement(root, configuration) {
     ...experimentWatermarks,
     productionDataHighWaterBytes: BUFFER_WATERMARKS.production.dataHighWaterBytes,
     productionDataLowWaterBytes: BUFFER_WATERMARKS.production.dataLowWaterBytes,
-    sourceReservationReductionBytes: BUFFER_WATERMARKS.production.dataHighWaterBytes - experimentWatermarks.dataHighWaterBytes,
-    boundary: 'Test build overrides both file-session constants after an exact source SHA guard. Source reservation decreases with the data high water. Credit, frame, write batch and fairness remain production values.',
+    sourceReservationDeltaBytes: experimentWatermarks.dataHighWaterBytes - BUFFER_WATERMARKS.production.dataHighWaterBytes,
+    boundary: 'Test build overrides both file-session constants after an exact source SHA guard, using production credit, frame, write batch and fairness inputs. Source reservation delta is experiment minus production.',
   } : null;
   const instrument = { name: 'bounded-file-integrity-timing', setup(builder) {
     builder.onLoad({ filter: /\/src\/lib\/transfer\/[^/]+\.(?:ts|mjs)$/ }, async args => {
@@ -96,8 +97,8 @@ export async function buildFileV2Measurement(root, configuration) {
         }
         if (bufferExperiment) {
           for (const [anchor, replacement] of [
-            ['export const FILE_BUFFER_BYTES_MAX = 1024 * 1024;', `export const FILE_BUFFER_BYTES_MAX = ${bufferExperiment.dataHighWaterBytes};`],
-            ['const FILE_BUFFER_BYTES_LOW = 256 * 1024;', `const FILE_BUFFER_BYTES_LOW = ${bufferExperiment.dataLowWaterBytes};`],
+            ['export const FILE_BUFFER_BYTES_MAX = 16 * 1024;', `export const FILE_BUFFER_BYTES_MAX = ${bufferExperiment.dataHighWaterBytes};`],
+            ['const FILE_BUFFER_BYTES_LOW = 0;', `const FILE_BUFFER_BYTES_LOW = ${bufferExperiment.dataLowWaterBytes};`],
           ]) {
             assert.equal(contents.split(anchor).length, 2, `expected one buffer experiment anchor ${anchor}`);
             contents = contents.replace(anchor, replacement); sites++;

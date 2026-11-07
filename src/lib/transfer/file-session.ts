@@ -4,9 +4,9 @@ import { createFileIntegrity, decodeFileChunk, decodeFileControl, decodeLegacyFi
 import { openFileSave, FILE_SAVE_WRITE_BYTES_MAX, type FileSave } from './file-save';
 import { fileResources } from './file-resources';
 
-export const FILE_BUFFER_BYTES_MAX = 1024 * 1024;
+export const FILE_BUFFER_BYTES_MAX = 16 * 1024;
 export const FILE_PROGRESS_TIMEOUT_MS = 120_000;
-const FILE_BUFFER_BYTES_LOW = 256 * 1024;
+const FILE_BUFFER_BYTES_LOW = 0;
 const CONTROL_RESERVE_BYTES = 16 * 1024;
 const READ_BYTES_MAX = 1024 * 1024;
 const HELLO_TIMEOUT_MS = 10_000;

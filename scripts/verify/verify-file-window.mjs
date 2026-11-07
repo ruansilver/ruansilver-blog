@@ -101,6 +101,7 @@ class Channel extends EventTarget {
     this.scheduled = true;
     setImmediate(() => {
       this.scheduled = false;
+      const bufferedBeforeDrain = this.bufferedAmount;
       const pending = this.pending.splice(0);
       for (const entry of pending) {
         this.bufferedAmount = Math.max(0, this.bufferedAmount - entry.bytes);
@@ -108,7 +109,8 @@ class Channel extends EventTarget {
         this.peer?.inject(entry.data);
         if (this.duplicateAcks && typeof entry.data === 'string' && JSON.parse(entry.data).type === 'file-ack') this.peer?.inject(entry.data);
       }
-      if (this.readyState === 'open' && this.bufferedAmount <= this.bufferedAmountLowThreshold) this.low();
+      if (this.readyState === 'open' && bufferedBeforeDrain > this.bufferedAmountLowThreshold
+        && this.bufferedAmount <= this.bufferedAmountLowThreshold) this.low();
     });
   }
   close() {
@@ -344,6 +346,34 @@ try {
       assert.ok(channel.controls.some(frame => frame.type === 'file-reject' && frame.transferId === id && frame.reason === 'busy'));
       assert.equal(owner.ready, true);
     } finally { lease.release(); }
+  }));
+  await check('s166-one-frame-data-buffer-low-threshold-and-source-reservation', () => manualSender(async ({ owner, channel }) => {
+    assert.equal(FILE_BUFFER_BYTES_MAX, 16 * 1024);
+    assert.equal(channel.bufferedAmountLowThreshold, 0);
+    const reservedBeforeOffer = fileResources.usedBytes;
+    owner.offer(source(1).file);
+    assert.equal(fileResources.usedBytes - reservedBeforeOffer,
+      module.FILE_INTEGRITY_STATE_BYTES + 2 * 1024 * 1024 + FILE_BUFFER_BYTES_MAX + module.FILE_FRAME_BYTES_MAX + 32 * 1024);
+  }));
+  await check('s166-full-frame-resumes-after-subthreshold-control-drains', () => manualSender(async ({ owner, channel }) => {
+    const heldRead = deferred(), input = source(FILE_CHUNK_BYTES_MAX, heldRead);
+    try {
+      const id = owner.offer(input.file);
+      channel.inject({ version: 2, type: 'file-accept', transferId: id, writtenBytes: 0, sendLimitBytes: input.file.size });
+      await until(() => input.stats.reading === 1 && channel.bufferedAmount === 0, 'held read with drained offer');
+      channel.bufferFloor = 1;
+      heldRead.resolve(); await until(() => input.stats.reading === 0, 'original source read settled'); await tick();
+      assert.equal(channel.stats.dataFrames, 0);
+      const lowEventsBeforeDrain = channel.stats.lowEvents, bufferedBeforeDrain = channel.bufferedAmount;
+      channel.bufferFloor = 0;
+      if (bufferedBeforeDrain > channel.bufferedAmountLowThreshold) channel.low();
+      const sample = { kind: 'subthreshold-control-drain', residualBytes: bufferedBeforeDrain,
+        lowThresholdBytes: channel.bufferedAmountLowThreshold,
+        drainLowEvents: channel.stats.lowEvents - lowEventsBeforeDrain, framesAfterDrain: 0 };
+      samples.push(sample);
+      await until(() => channel.stats.dataFrames === 1, 'full frame after residual control drain', 100);
+      sample.framesAfterDrain = channel.stats.dataFrames;
+    } finally { heldRead.resolve(); }
   }));
   await check('s166-send-turn-yields-before-payload-exceeds-256kib', () => manualSender(async ({ owner, channel }) => {
     const nativeSetTimeout = globalThis.setTimeout;
