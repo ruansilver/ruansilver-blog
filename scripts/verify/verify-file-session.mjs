@@ -214,7 +214,9 @@ async function textBothDirections() {
 }
 try {
   const lifecycle = await verifyFileSessionLifecycle(); results.push(...lifecycle);
+  stage = 'rtc-file-admission';
   results.push(...await verifyRtcFileAdmission());
+  stage = 'file-disposal-lifecycle';
   const disposal = await verifyFileDisposalLifecycle(); results.push(...disposal);
   assert.ok(disposal.every(({ passed }) => passed));
   const compiled = await build({ stdin: { contents: "export {createRtcSession} from './src/lib/transfer/rtc-session.ts'; export {openFileSave} from './src/lib/transfer/file-save.ts';", resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
@@ -367,7 +369,7 @@ try {
     for (const page of pages) assert.equal(await page.evaluate(() => window.fixture.pcs[0].connectionState), 'connected');
   }, 'native-RTC-with-injected-invalid-v2-hello');
   report.passed = true;
-} catch (error) { report.passed = false; report.failure = { stage, name: error.name }; console.error(`File session verification failed: ${stage} (${error.name})`); process.exitCode = 1; }
+} catch (error) { report.passed = false; report.failure = { stage, name: error.name, message: error.message }; console.error(`File session verification failed: ${stage} (${error.name}) ${error.message}`); process.exitCode = 1; }
 finally {
   report.finalSnapshots = await Promise.all(pages.map((p) => p.evaluate(() => ({ stats: window.fixture.stats, errors: window.fixture.errors,
     states: window.fixture.states, channels: window.fixture.channels.map((dc) => ({ label: dc.label, state: dc.readyState })) })).catch(() => ({ closedContext: true }))));

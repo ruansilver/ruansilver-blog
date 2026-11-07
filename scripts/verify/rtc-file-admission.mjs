@@ -28,6 +28,10 @@ const FakePC = class extends EventTarget {
 globalThis.RTCPeerConnection = FakePC;
 const rtc = createRtcSession('a', () => true, { states() {}, text() {}, sent() {} });
 const tick = () => new Promise((r) => setImmediate(r));
+async function until(predicate, label) {
+  const deadline = performance.now() + 5000;
+  while (!predicate()) { assert.ok(performance.now() < deadline, label); await tick(); }
+}
 try {
   for (let i = 0; i < 5; i++) {
     const peer = `z${i}`; rtc.members([{ memberId: 'a' }, { memberId: peer }]); await tick();
@@ -35,7 +39,8 @@ try {
     const file = new File(['x'], 'fixture.bin');
     file.slice = () => ({ async arrayBuffer() { reads++; await gate; return new Uint8Array([1]).buffer; } });
     const transferId = rtc.files.offer(peer, file);
-    pcs.at(-1).channels[1].receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
+    pcs.at(-1).channels[1].receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 });
+    await until(() => reads === i + 1, 'Source read must begin after integrity initialization');
     assert.equal(reads, i + 1); rtc.members([{ memberId: 'a' }]);
   }
   const peer = 'z-next'; rtc.members([{ memberId: 'a' }, { memberId: peer }]); await tick();

@@ -30,8 +30,9 @@ async function check(id, work, method = 'node-direct-production-module') {
   results.push({ id, method, passed: true });
   console.log(`PASS ${id}`);
 }
-function hashSample(sizeBytes, partBytes) {
+async function hashSample(sizeBytes, partBytes) {
   const integrity = createFileIntegrity(sizeBytes);
+  await integrity.ready;
   const oracle = createHash('sha256');
   let maxInputBytes = 0, maxFrameBytes = 0;
   for (let offset = 0; offset < sizeBytes;) {
@@ -55,10 +56,22 @@ function hashSample(sizeBytes, partBytes) {
 }
 await mkdir(out, { recursive: true });
 try {
-  await check('bounded-integrity-batches-preserve-small-wire-frames', () => {
+  await check('integrity-ready-is-void-and-disposal-blocks-late-init', async () => {
+    const h = createFileIntegrity(1);
+    assert.equal(h.state, 'opening');
+    rejects(() => h.update(0, new Uint8Array(1)), 'InvalidStateError');
+    rejects(() => h.finish(), 'InvalidStateError');
+    assert.equal(await h.ready, undefined); assert.equal(h.state, 'open');
+    h.update(0, new Uint8Array([1])); h.finish();
+    const disposed = createFileIntegrity(0); disposed.dispose(); disposed.dispose();
+    assert.equal(await disposed.ready, undefined); assert.equal(disposed.state, 'disposed');
+    rejects(() => disposed.finish(), 'InvalidStateError');
+  });
+  await check('bounded-integrity-batches-preserve-small-wire-frames', async () => {
     const lengths = [chunkMax, chunkMax + 1, 256 * 1024, 1024 * 1024];
     const totalBytes = lengths.reduce((total, length) => total + length, 0);
     const integrity = createFileIntegrity(totalBytes), oracle = createHash('sha256');
+    await integrity.ready;
     let offset = 0;
     for (const length of lengths) {
       const bytes = pattern(length, offset);
@@ -69,6 +82,7 @@ try {
     assert.equal(integrity.processedBytes, totalBytes);
     assert.equal(integrity.finish(), oracle.digest('hex'));
     const bounded = createFileIntegrity(2 * 1024 * 1024);
+    await bounded.ready;
     try {
       rejects(() => bounded.update(0, new Uint8Array(1024 * 1024 + 1)));
       for (const invalidOffset of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
@@ -172,10 +186,11 @@ try {
       rejects(() => encodeFileChunk(id, 0, new Uint8Array(1)));
     }
   });
-  await check('safe-integer-sizes-and-no-20gb-cap', () => {
+  await check('safe-integer-sizes-and-no-20gb-cap', async () => {
     for (const sizeBytes of [0, 20_000_000_000, 21_474_836_480, 100_000_000_000, Number.MAX_SAFE_INTEGER]) {
       assert.equal(decodeFileControl(encodeFileControl({ ...offer, sizeBytes })).sizeBytes, sizeBytes);
       const integrity = createFileIntegrity(sizeBytes); integrity.dispose(); assert.equal(integrity.state, 'disposed');
+      await integrity.ready; assert.equal(integrity.state, 'disposed');
     }
     for (const sizeBytes of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
       rejects(() => encodeFileControl({ ...offer, sizeBytes }));
@@ -242,26 +257,28 @@ try {
       rejects(() => decodeFileChunk(wire));
     }
   });
-  await check('published-sha256-vectors', () => {
-    assert.equal(createFileIntegrity(0).finish(), emptyDigest);
-    const h = createFileIntegrity(3); h.update(0, new TextEncoder().encode('abc'));
+  await check('published-sha256-vectors', async () => {
+    const empty = createFileIntegrity(0); await empty.ready; assert.equal(empty.finish(), emptyDigest);
+    const h = createFileIntegrity(3); await h.ready; h.update(0, new TextEncoder().encode('abc'));
     assert.equal(h.finish(), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   });
   for (const size of sizes) {
-    await check(`independent-oracle-size-${size}`, () => { samples.push(hashSample(size, chunkMax)); });
+    await check(`independent-oracle-size-${size}`, async () => { samples.push(await hashSample(size, chunkMax)); });
   }
-  await check('partition-independence-and-reused-input', () => {
-    const first = hashSample(chunkMax * 3 + 17, chunkMax);
-    assert.equal(hashSample(first.sizeBytes, 1).sha256, first.sha256);
-    assert.equal(hashSample(first.sizeBytes, 63).sha256, first.sha256);
+  await check('partition-independence-and-reused-input', async () => {
+    const first = await hashSample(chunkMax * 3 + 17, chunkMax);
+    assert.equal((await hashSample(first.sizeBytes, 1)).sha256, first.sha256);
+    assert.equal((await hashSample(first.sizeBytes, 63)).sha256, first.sha256);
     for (const sizeBytes of [1, 3, 63, 65]) {
       const h = createFileIntegrity(sizeBytes), bytes = pattern(sizeBytes);
+      await h.ready;
       const expected = createHash('sha256').update(bytes).digest('hex');
       h.update(0, bytes); bytes.fill(9); assert.equal(h.finish(), expected);
     }
   });
-  await check('integrity-contiguous-length-and-invalid-input-no-mutation', () => {
+  await check('integrity-contiguous-length-and-invalid-input-no-mutation', async () => {
     const h = createFileIntegrity(2);
+    await h.ready;
     for (const [offset, bytes] of [[1, new Uint8Array(1)], [0, new Uint8Array(3)], [0, new Uint8Array(0)],
       [0, new Uint8Array(chunkMax + 1)], [0, new Uint8Array(new SharedArrayBuffer(1))]]) {
       rejects(() => h.update(offset, bytes)); assert.equal(h.processedBytes, 0); assert.equal(h.state, 'open');
@@ -272,16 +289,17 @@ try {
     rejects(() => h.finish('x')); assert.equal(h.state, 'open');
     assert.equal(h.finish(), createHash('sha256').update(new Uint8Array([1, 2])).digest('hex'));
   });
-  await check('digest-mismatch-is-terminal-and-no-late-update', () => {
-    const h = createFileIntegrity(0); rejects(() => h.finish('0'.repeat(64)));
+  await check('digest-mismatch-is-terminal-and-no-late-update', async () => {
+    const h = createFileIntegrity(0); await h.ready; rejects(() => h.finish('0'.repeat(64)));
     assert.equal(h.state, 'failed'); rejects(() => h.finish(), 'InvalidStateError');
     rejects(() => h.update(0, new Uint8Array(1)), 'InvalidStateError'); h.dispose(); assert.equal(h.state, 'failed');
     for (const verified of [false, true]) {
-      const done = createFileIntegrity(0); done.finish(verified ? emptyDigest : undefined);
+      const done = createFileIntegrity(0); await done.ready; done.finish(verified ? emptyDigest : undefined);
       rejects(() => done.finish(), 'InvalidStateError'); rejects(() => done.update(0, new Uint8Array(1)), 'InvalidStateError');
       done.dispose(); assert.equal(done.state, verified ? 'verified' : 'finalized');
     }
     const disposed = createFileIntegrity(1); disposed.dispose(); disposed.dispose();
+    await disposed.ready; assert.equal(disposed.state, 'disposed');
     rejects(() => disposed.update(0, new Uint8Array(1)), 'InvalidStateError'); rejects(() => disposed.finish(), 'InvalidStateError');
   });
   await check('strict-completion-digest-control', () => {
@@ -297,11 +315,11 @@ try {
     try {
       if (path === '/') {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end('<!doctype html><title>File protocol module verification</title><script type="importmap">{"imports":{"@noble/hashes/":"/noble/"}}</script>');
+        res.end('<!doctype html><title>File protocol module verification</title><script type="importmap">{"imports":{"hash-wasm":"/hash-wasm.js"}}</script>');
       } else if (path === '/protocol.js') {
         res.setHeader('Content-Type', 'text/javascript'); res.end(stripTypeScriptTypes(source));
-      } else if (/^\/noble\/[a-zA-Z0-9_]+\.js$/.test(path)) {
-        const file = await readFile(new URL(`../../node_modules/@noble/hashes/${path.slice(7)}`, import.meta.url));
+      } else if (path === '/hash-wasm.js') {
+        const file = await readFile(new URL('../../node_modules/hash-wasm/dist/index.esm.js', import.meta.url));
         loadedPaths.add(path); res.setHeader('Content-Type', 'text/javascript'); res.end(file);
       } else { res.statusCode = 404; res.end(); }
     } catch { res.statusCode = 500; res.end(); }
@@ -317,6 +335,7 @@ try {
       const actual = await page.evaluate(async ({ sizeBytes, transferId }) => {
         const p = await import('/protocol.js');
         const h = p.createFileIntegrity(sizeBytes); const peer = p.createFileIntegrity(sizeBytes);
+        await Promise.all([h.ready, peer.ready]);
         let maxFrameBytes = 0;
         for (let offset = 0; offset < sizeBytes;) {
           const bytes = Uint8Array.from({ length: Math.min(p.FILE_CHUNK_BYTES_MAX, sizeBytes - offset) },
@@ -340,9 +359,10 @@ try {
     const observed = await page.evaluate(async ({ offer }) => {
       const p = await import('/protocol.js');
       const decoded = p.decodeFileControl(p.encodeFileControl(offer)); const names = [];
+      const wrongDigest = p.createFileIntegrity(0); await wrongDigest.ready;
       for (const run of [() => p.decodeFileChunk(new ArrayBuffer(28)),
         () => p.decodeFileControl(JSON.stringify({ ...offer, senderId: offer.transferId })),
-        () => p.createFileIntegrity(0).finish('0'.repeat(64)),
+        () => wrongDigest.finish('0'.repeat(64)),
         () => {
           const wire = new ArrayBuffer(29, { maxByteLength: 65536 });
           new Uint8Array(wire).set(new Uint8Array(p.encodeFileChunk(offer.transferId, 0, new Uint8Array([1]))));
@@ -354,7 +374,7 @@ try {
     }, { offer });
     assert.equal(observed.sizeBytes, 1); assert.ok(observed.frozen); assert.deepEqual(observed.names, ['DataError', 'DataError', 'DataError', 'DataError']);
     assert.deepEqual(pageErrors, []);
-    assert.ok(loadedPaths.has('/noble/sha2.js')); assert.ok(loadedPaths.has('/noble/_md.js')); assert.ok(loadedPaths.has('/noble/utils.js'));
+    assert.ok(loadedPaths.has('/hash-wasm.js'));
   }, 'system-chrome-native-esm-module-no-rtc-no-sink');
 } catch (error) {
   failure = { stage, name: error.name };
@@ -368,7 +388,7 @@ try {
     socket.on('connect', () => { socket.destroy(); resolve(false); }); socket.on('error', () => resolve(true));
   });
   await writeFile(`${out}/report.json`, JSON.stringify({ baseline: '6c5069dd2bd019a7b64afe02adb41fbf2e321663', protocolVersion: 2,
-    results, samples, failure, browserVersion, dependencyVersion: '2.4.0',
+    results, samples, failure, browserVersion, dependencyVersion: '4.12.0',
     resources: { browserConnected: browser?.isConnected() ?? false, port, portClosed },
     boundaries: { rtc: false, product: false, nativeSave: false, totalApplicationMemoryMeasured: false } }, null, 2));
   console.log(`Report: ${out}/report.json`);

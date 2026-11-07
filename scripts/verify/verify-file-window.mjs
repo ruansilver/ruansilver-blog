@@ -249,6 +249,102 @@ async function manualSender(work) {
   } finally { await endpointState.owner.dispose().catch(() => {}); await tick(); }
 }
 try {
+  for (const errorKind of ['SecurityError', 'AggregateError']) {
+    await check(`s166-wasm-init-${errorKind}-releases-budget`, async () => {
+      const isolated = await isolatedSessionModule(), state = endpoint(new Channel(), isolated);
+      const instantiate = WebAssembly.instantiate;
+      const failure = errorKind === 'AggregateError' ? new AggregateError([new Error('Injected init failure')], 'Injected init failure')
+        : new DOMException('Injected blocked WASM initialization', errorKind);
+      try {
+        WebAssembly.instantiate = async function(...args) {
+          if (args[0] instanceof WebAssembly.Module && WebAssembly.Module.exports(args[0]).some(entry => entry.name === 'Hash_Update')) throw failure;
+          return Reflect.apply(instantiate, this, args);
+        };
+        state.channel.open(); state.channel.inject({ version: 2, type: 'file-hello' });
+        const input = source(1), id = state.owner.offer(input.file);
+        await until(() => state.events.some(event => event.transferId === id && event.state === 'failed'), 'initialization failure');
+        assert.equal(input.stats.reads, 0); assert.equal(state.channel.stats.dataFrames, 0);
+        const disposal = observed(state.owner.dispose()); await disposal.done;
+        samples.push({ kind: 'wasm-init-failure', errorKind, disposalError: disposal.error?.name ?? null,
+          reservedBytes: isolated.fileResources.usedBytes });
+        assert.equal(disposal.error, null); assert.deepEqual(state.errors, []);
+        assert.equal(isolated.fileResources.usedBytes, 0);
+      } finally { WebAssembly.instantiate = instantiate; await state.owner.dispose().catch(() => {}); }
+    });
+  }
+  for (const ending of ['cancel', 'dispose', 'cancel-late-aggregate']) {
+    await check(`s166-wasm-init-held-${ending}-waits-before-releasing-budget`, async () => {
+      const isolated = await isolatedSessionModule(), state = endpoint(new Channel(), isolated);
+      const instantiate = WebAssembly.instantiate, held = deferred(), entered = deferred();
+      try {
+        WebAssembly.instantiate = async function(...args) {
+          const instance = await Reflect.apply(instantiate, this, args);
+          if (args[0] instanceof WebAssembly.Module && WebAssembly.Module.exports(args[0]).some(entry => entry.name === 'Hash_Update')) {
+            entered.resolve(); await held.promise;
+            if (ending === 'cancel-late-aggregate') throw new AggregateError([], 'Injected late initialization failure');
+          }
+          return instance;
+        };
+        state.channel.open(); state.channel.inject({ version: 2, type: 'file-hello' });
+        const input = source(1), id = state.owner.offer(input.file);
+        state.channel.inject({ version: 2, type: 'file-accept', transferId: id, writtenBytes: 0, sendLimitBytes: 1 });
+        await entered.promise;
+        const endingWork = observed(ending === 'dispose' ? state.owner.dispose() : state.owner.cancel(id));
+        await tick(); assert.equal(endingWork.settled, false);
+        assert.ok(isolated.fileResources.usedBytes >= isolated.FILE_INTEGRITY_STATE_BYTES);
+        assert.equal(input.stats.reads, 0); assert.equal(state.channel.stats.dataFrames, 0);
+        held.resolve(); await endingWork.done; assert.equal(endingWork.error, null);
+        await state.owner.dispose(); assert.equal(isolated.fileResources.usedBytes, 0);
+        assert.equal(input.stats.reads, 0); assert.equal(state.channel.stats.dataFrames, 0);
+        assert.deepEqual(state.errors, []);
+      } finally { WebAssembly.instantiate = instantiate; held.resolve(); await state.owner.dispose().catch(() => {}); }
+    });
+  }
+  await check('s166-wasm-incoming-picker-stays-synchronous-and-retirement-waits', async () => {
+    const isolated = await isolatedSessionModule(), state = endpoint(new Channel(), isolated);
+    const instantiate = WebAssembly.instantiate, heldInit = deferred(), heldAbort = deferred(), entered = deferred();
+    let factoryCalls = 0, aborts = 0;
+    try {
+      WebAssembly.instantiate = async function(...args) {
+        const instance = await Reflect.apply(instantiate, this, args);
+        if (args[0] instanceof WebAssembly.Module && WebAssembly.Module.exports(args[0]).some(entry => entry.name === 'Hash_Update')) {
+          entered.resolve(); await heldInit.promise;
+        }
+        return instance;
+      };
+      state.channel.open(); state.channel.inject({ version: 2, type: 'file-hello' });
+      const id = crypto.randomUUID();
+      state.channel.inject({ version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes: 1, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });
+      const acceptance = observed(state.owner.accept(id, (offer, signal) => {
+        factoryCalls++;
+        const output = sink(offer.sizeBytes, signal);
+        output.save.abort = async () => { aborts++; await heldAbort.promise; };
+        return Promise.resolve(output.save);
+      }));
+      assert.equal(factoryCalls, 1);
+      await entered.promise; await tick();
+      assert.equal(state.channel.controls.some(frame => frame.type === 'file-accept'), false);
+      const cancellation = observed(state.owner.cancel(id)); await tick();
+      assert.equal(cancellation.settled, false); assert.equal(aborts, 0);
+      assert.ok(isolated.fileResources.usedBytes >= isolated.FILE_INTEGRITY_STATE_BYTES);
+      heldInit.resolve(); await until(() => aborts === 1, 'abort after incoming initialization settles');
+      assert.equal(cancellation.settled, false); assert.ok(isolated.fileResources.usedBytes > 0);
+      heldAbort.resolve(); await cancellation.done; await acceptance.done;
+      assert.equal(cancellation.error, null); assert.equal(acceptance.error, null);
+      assert.equal(state.channel.controls.some(frame => frame.type === 'file-accept'), false);
+      await state.owner.dispose(); assert.equal(isolated.fileResources.usedBytes, 0); assert.deepEqual(state.errors, []);
+    } finally { WebAssembly.instantiate = instantiate; heldInit.resolve(); heldAbort.resolve(); await state.owner.dispose().catch(() => {}); }
+  });
+  await check('s166-wasm-offer-budget-admission-precedes-initialization', () => manualSender(async ({ owner, channel, events }) => {
+    const lease = fileResources.reserve(FILE_PAGE_PAYLOAD_BYTES_MAX - fileResources.usedBytes), id = crypto.randomUUID();
+    assert.ok(lease);
+    try {
+      channel.inject({ version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes: 1, mediaType: '', chunkBytes: FILE_CHUNK_BYTES_MAX });
+      assert.deepEqual(events, []);
+      assert.ok(channel.controls.some(frame => frame.type === 'file-reject' && frame.transferId === id && frame.reason === 'busy'));
+      assert.equal(owner.ready, true);
+    } finally { lease.release(); }
+  }));
   await check('s166-send-turn-yields-before-payload-exceeds-256kib', () => manualSender(async ({ owner, channel }) => {
     const nativeSetTimeout = globalThis.setTimeout;
     const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');

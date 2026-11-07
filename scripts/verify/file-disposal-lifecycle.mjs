@@ -12,6 +12,10 @@ export async function verifyFileDisposalLifecycle() {
   const [{ createFileSession }, { createRtcSession }] = modules;
   const results = [];
   const tick = () => new Promise((resolve) => setImmediate(resolve));
+  async function until(predicate, label) {
+    const deadline = performance.now() + 5000;
+    while (!predicate()) { assert.ok(performance.now() < deadline, label); await tick(); }
+  }
   const gate = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
   const id = '12345678-1234-4234-8234-123456789abc';
   const offer = { version: 2, type: 'file-offer', transferId: id, name: 'fixture.bin', sizeBytes: 0, mediaType: '', chunkBytes: 16356 };
@@ -51,8 +55,8 @@ export async function verifyFileDisposalLifecycle() {
       await work(); results.push({ name, passed: true, method: 'production-owners-deterministic-PC-channel-read-sink-gates' });
       console.log(`PASS ${name}`);
     } catch (error) {
-      results.push({ name, passed: false, failure: { stage: name, name: error.name } });
-      console.log(`FAIL ${name} (${error.name})`);
+      results.push({ name, passed: false, failure: { stage: name, name: error.name, message: error.message } });
+      console.log(`FAIL ${name} (${error.name}) ${error.message}`);
     }
   }
   for (const holdRead of [false, true]) await check(`file-dispose-in-abort-reaction-retains-failure-held-read-${holdRead}`, async () => {
@@ -63,6 +67,7 @@ export async function verifyFileDisposalLifecycle() {
       if (holdRead) {
         const transferId = s.owner.offer(heldFile(held, stats));
         s.channel.receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
+        await until(() => stats.started === 1, 'Held source read starts');
         assert.equal(stats.started, 1);
       }
       // Register before the production await. Its microtask takes the disposal
@@ -90,6 +95,7 @@ export async function verifyFileDisposalLifecycle() {
     try {
       const transferId = s.owner.offer(heldFile(held, stats));
       s.channel.receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
+      await until(() => stats.started === 1, 'Opposite held source read starts');
       s.channel.receive(offer);
       await s.owner.accept(id, async () => ({ abort: async () => { throw failure; } }));
       const state = observe(s.owner.dispose());
@@ -103,17 +109,19 @@ export async function verifyFileDisposalLifecycle() {
     } finally { held.resolve(); await s.owner.dispose().catch(() => {}); }
   });
   await check('file-dispose-waits-for-late-factory-and-sink-abort-after-read-cleanup-fails', async () => {
-    const s = fileOwner(), factory = gate(), aborted = gate(); let aborts = 0;
+    const s = fileOwner(), factory = gate(), aborted = gate(), readFailure = gate(); let aborts = 0, reads = 0;
     const failure = new AggregateError([], 'fixture');
     try {
       s.channel.receive(offer);
       const acceptance = observe(s.owner.accept(id, () => factory.promise));
       const file = new File(['x'], 'fixture.bin');
-      file.slice = () => ({ arrayBuffer: async () => { throw failure; } });
+      file.slice = () => ({ arrayBuffer: async () => { reads++; await readFailure.promise; throw failure; } });
       const transferId = s.owner.offer(file);
       s.channel.receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 });
+      await until(() => reads === 1, 'Faulting source read starts before disposal');
       const state = observe(s.owner.dispose());
       const sent = s.channel.sent.length, events = s.events.length;
+      readFailure.resolve();
       await tick(); await tick(); assert.equal(state.settled, false);
       factory.resolve({ abort: async () => { aborts++; await aborted.promise; } });
       await tick(); assert.equal(aborts, 1); assert.equal(state.settled, false);
@@ -121,7 +129,7 @@ export async function verifyFileDisposalLifecycle() {
       assert.equal(state.error, failure); assert.equal(s.errors.length, 1);
       assert.equal(s.channel.sent.length, sent); assert.equal(s.events.length, events);
     } finally {
-      factory.resolve({ abort: async () => { aborts++; } }); aborted.resolve();
+      factory.resolve({ abort: async () => { aborts++; } }); aborted.resolve(); readFailure.resolve();
       await s.owner.dispose().catch(() => {});
     }
   });
@@ -171,6 +179,7 @@ export async function verifyFileDisposalLifecycle() {
         if (holdRead) {
           const transferId = s.rtc.files.offer('z-peer', heldFile(held, stats));
           channel.receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
+          await until(() => stats.started === 1, 'RTC held source read starts');
           assert.equal(stats.started, 1);
         }
         void aborted.promise.catch(() => {
@@ -227,6 +236,7 @@ export async function verifyFileDisposalLifecycle() {
         await s.rtc.files.accept('z-fail', id, async () => ({ abort: async () => { throw failure; } }));
         const transferId = s.rtc.files.offer('z-held', heldFile(held, stats));
         heldPC.channels[1].receive({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await tick();
+        await until(() => stats.started === 1, 'Other peer held source read starts');
         const state = observe(s.rtc.dispose());
         const events = s.events.length, states = s.states.length, signals = s.signals.length;
         const sent = pcs.reduce((n, pc) => n + pc.channels.reduce((n, dc) => n + dc.sent.length, 0), 0);

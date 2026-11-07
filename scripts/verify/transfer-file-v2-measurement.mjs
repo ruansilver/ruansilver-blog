@@ -11,9 +11,9 @@ const exec = promisify(execFile);
 const V1_CHECKPOINT = '6c5069dd2bd019a7b64afe02adb41fbf2e321663';
 const HASH_SOURCE_SHA256 = {
   1: '450b3dfc5e5e92672a2bcc985ccebbfb06b0dab21363a0e9a85cc9e8e8077e34',
-  2: '59320ea9358755c6b7d68c35afa2653cb7ab006b0d12ee9dd755d47e8531f930',
+  2: 'a141677cf339a66c7fd506b3ee99506f8d263179ef9be8d5f15b25da41c569d8',
 };
-const WAIT_SOURCE_SHA256 = '653d40285b3e3354bafd381fd2933633edc6ef2ec93b892924a49572aa3c7df7';
+const WAIT_SOURCE_SHA256 = 'd8af71ca96f012a258b12aab09f497e89e929ed751560842d4f56970893bd031';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function fileV2MeasurementConfiguration(env = process.env) {
@@ -59,7 +59,8 @@ export async function buildFileV2Measurement(root, configuration) {
         assert.equal(sha256, HASH_SOURCE_SHA256[configuration.version], 'review the exact hash source before updating its timing guard');
         for (const [anchor, replacement] of [
           ['hash!.update(bytes);', "((globalThis as any).__nativeProduct?.measureHash ? (globalThis as any).__nativeProduct.measureHash('update', hash!, bytes) : hash!.update(bytes));"],
-          ['hash!.digest()', "((globalThis as any).__nativeProduct?.measureHash ? (globalThis as any).__nativeProduct.measureHash('digest', hash!) : hash!.digest())"],
+          [historical ? 'hash!.digest()' : "hash!.digest('binary')",
+            `((globalThis as any).__nativeProduct?.measureHash ? (globalThis as any).__nativeProduct.measureHash('digest', hash!) : ${historical ? 'hash!.digest()' : "hash!.digest('binary')"})`],
         ]) {
           assert.equal(contents.split(anchor).length, 2, `expected one integrity timing anchor ${anchor}`);
           contents = contents.replace(anchor, replacement); sites++;
@@ -92,7 +93,8 @@ export async function buildFileV2Measurement(root, configuration) {
       htmlSha256: digest(html), astroSha256: digest(astro), bootstrapSha256: digest(scripts[0][1]),
       originalAsset: { path: assetPath, sha256: digest(await readFile(path.join('dist', assetPath))) },
       productSha256: digest(product.outputFiles[0].text), observerSha256: digest(observer.outputFiles[0].text),
-      integrityTimingSites: 2, waitTimingSites: historical ? 0 : 2, sources,
+      integrityTimingSites: 2, waitTimingSites: historical ? 0 : 2,
+      integrityImplementation: historical ? '@noble/hashes 2.4.0' : 'hash-wasm 4.12.0', sources,
       boundary: historical ? 'Historical complete product JavaScript from the exact v1 checkpoint, current static HTML, identical native observer and local machine. Two transparent integrity timing sites.'
         : 'Current complete Astro bootstrap and product JavaScript with two integrity and two wait timing anchors. Wait totals use an independent start time, unaffected by adaptive counters. No private owner/ACK-slot instrumentation.' } };
   await writeFile(path.join(root, 'measurement-product.js'), result.productScript);
@@ -252,7 +254,7 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
   measurement.passed = true;
   if (configuration.layers) {
     measurement.layers = await verifyFileV2MeasurementLayers({ source, target, root, diskHash, dialog, setStage,
-      sizeBytes, expectedSha256: measurement.received.sha256 });
+      sizeBytes, expectedSha256: measurement.received.sha256, version: configuration.version });
     report.checks.push('bounded-diagnostic-layers-a-b-c');
   }
   report.samples.push({ id, sizeBytes, transferId, sourcePath, targetPath, sha256: measurement.received.sha256, timing: measurement.timing });

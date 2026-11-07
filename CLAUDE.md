@@ -88,7 +88,7 @@
 
 Astro 5（`output: 'static'`）· Markdoc 正文 · 自托管 Sveltia CMS 0.182.0 静态后台 · GitHub OAuth · Pagefind 中文搜索 · CSS 合成层动效 · 构建期 satori + sharp 生成 OG 图片和背景衍生图 · Cloudflare Pages。
 
-站点生产依赖共 8 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`@noble/hashes`。后者固定2.4.0，仅供文件增量SHA-256，已随RTC文件会话加载，S045提供稳定文件行，S048保留实际File草稿与独立源身份，S050提供独立有界发端调度，S052修正两层dispose清理屏障，S054准备双通道验证观察及PID运行证据，S056接通产品统一发送/接收与基本操作，S057扩展产品验收、S047原生保存验收待完成。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
+站点生产依赖共 8 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`hash-wasm`。后者固定4.12.0，用于文件增量SHA-256，S166接入异步初始化屏障和每任务128KiB实例预留。`@noble/hashes`固定2.4.0保留为开发依赖，供准确v1参考和算法对照。S045提供稳定文件行，S048保留实际File草稿与独立源身份，S050提供独立有界发端调度，S052修正两层dispose清理屏障，S054准备双通道验证观察及PID运行证据，S056接通产品统一发送/接收与基本操作，S057扩展产品验收、S047原生保存验收待完成。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
 
 ## 8. 仓库地图
 

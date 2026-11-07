@@ -6,8 +6,8 @@ import { build } from 'esbuild';
 // Diagnostic layers use separate RTC owners and direct native file operations.
 // Their results are never folded into the complete product's D throughput.
 export async function verifyFileV2MeasurementLayers({ source, target, root, diskHash, dialog, setStage,
-  sizeBytes, expectedSha256 }) {
-  const result = { sizeBytes, boundary: 'A separate cross-realm ordered DataChannel discards bytes. B direct disk source read plus the installed noble SHA-256. C direct native GTK writer plus read/hash/close. Diagnostic paths omit product protocol and UI, and do not certify product throughput.' };
+  sizeBytes, expectedSha256, version }) {
+  const result = { sizeBytes, boundary: 'A separate cross-realm ordered DataChannel discards bytes. B direct disk source read plus the matching incremental SHA-256. C direct native GTK writer plus read/hash/close. Diagnostic paths omit product protocol and UI, and do not certify product throughput.' };
   setStage('measurement-layer-a-connect');
   try {
     const offer = await source.evaluate(async () => {
@@ -91,16 +91,19 @@ export async function verifyFileV2MeasurementLayers({ source, target, root, disk
       window.__fileLayerDc?.channel?.close(); window.__fileLayerDc?.pc.close(); delete window.__fileLayerDc;
     })));
   }
-  const hash = await build({ stdin: { contents: "import { sha256 } from '@noble/hashes/sha2.js'; window.__fileLayerHash = () => sha256.create();",
+  const hash = await build({ stdin: { contents: version === 1
+    ? "import { sha256 } from '@noble/hashes/sha2.js'; window.__fileLayerHash = () => sha256.create();"
+    : "import { createSHA256 } from 'hash-wasm'; window.__fileLayerHash = createSHA256;",
     loader: 'js', resolveDir: process.cwd() }, bundle: true, write: false, platform: 'browser', format: 'iife' });
-  result.hashImplementation = { module: '@noble/hashes/sha2.js sha256, same installed dependency as product',
+  result.hashImplementation = { module: version === 1 ? '@noble/hashes 2.4.0 sha256' : 'hash-wasm 4.12.0 createSHA256',
     bundleSha256: createHash('sha256').update(hash.outputFiles[0].text).digest('hex') };
   await source.addScriptTag({ content: hash.outputFiles[0].text });
   setStage('measurement-layer-b');
   result.B = await source.evaluate(async () => {
-    const file = window.__nativeProduct.layerSource, hash = window.__fileLayerHash();
+    const file = window.__nativeProduct.layerSource, initStart = performance.now(), hash = await window.__fileLayerHash();
+    const initMs = performance.now() - initStart;
     const slice = Blob.prototype.slice, read = Blob.prototype.arrayBuffer;
-    const record = { sizeBytes: file.size, readCount: 0, readSumMs: 0, hashCount: 0, hashSumMs: 0, chunkBytes: 1024 * 1024, hashChunkBytes: 16356 };
+    const record = { sizeBytes: file.size, initMs, readCount: 0, readSumMs: 0, hashCount: 0, hashSumMs: 0, chunkBytes: 1024 * 1024, hashChunkBytes: 16356 };
     const start = performance.now();
     try {
       for (let offset = 0; offset < file.size; offset += record.chunkBytes) {
@@ -114,14 +117,14 @@ export async function verifyFileV2MeasurementLayers({ source, target, root, disk
         record.hashSumMs += performance.now() - hashStart;
       }
       const digestStart = performance.now();
-      record.sha256 = [...hash.digest()].map(byte => byte.toString(16).padStart(2, '0')).join('');
+      record.sha256 = [...hash.digest('binary')].map(byte => byte.toString(16).padStart(2, '0')).join('');
       record.digestMs = performance.now() - digestStart; record.durationMs = performance.now() - start;
       return record;
-    } finally { hash.destroy(); }
+    } finally { hash.destroy?.(); }
   });
   assert.equal(result.B.sizeBytes, sizeBytes); assert.equal(result.B.sha256, expectedSha256);
   result.B.megabytesPerSecond = sizeBytes / result.B.durationMs / 1000;
-  result.B.boundary = 'Direct original Blob reads from the same disk-backed File, bounded 1MiB read and sequential <=16356B noble SHA updates. No DataChannel or destination writer. Source cache was already exercised by D.';
+  result.B.boundary = 'Direct original Blob reads from the same disk-backed File, bounded 1MiB read and sequential <=16356B updates of the matching SHA. No DataChannel or destination writer. Source cache was already exercised by D. Initialization is separate.';
   const targetPath = path.join(root, 'layer-c-native.bin');
   setStage('measurement-layer-c-picker');
   await source.evaluate(() => {
@@ -132,11 +135,13 @@ export async function verifyFileV2MeasurementLayers({ source, target, root, disk
       state.layerActivation = { trusted: event.isTrusted, active: navigator.userActivation.isActive };
       const picker = state.layerPicker({ suggestedName: 'layer-c-native.bin' }); // Native call remains in the trusted click.
       state.layerWork = (async () => {
-        const handle = await picker, stream = await handle.createWritable({ keepExistingData: false });
+        const handle = await picker, initStart = performance.now(), hash = await window.__fileLayerHash();
+        const initMs = performance.now() - initStart;
+        const stream = await handle.createWritable({ keepExistingData: false });
         state.layerStreams.add(stream);
-        const file = state.layerSource, hash = window.__fileLayerHash();
+        const file = state.layerSource;
         const slice = Blob.prototype.slice, read = Blob.prototype.arrayBuffer;
-        const record = { sizeBytes: file.size, writeCount: 0, writeBytes: 0, maxWriteBytes: 0,
+        const record = { sizeBytes: file.size, initMs, writeCount: 0, writeBytes: 0, maxWriteBytes: 0,
           activation: state.layerActivation, nativeHandle: handle instanceof FileSystemFileHandle,
           nativeStream: stream instanceof FileSystemWritableFileStream,
           readSumMs: 0, hashSumMs: 0, writeSumMs: 0, closeMs: null, getFileMs: null, chunkBytes: 256 * 1024 };
@@ -155,7 +160,7 @@ export async function verifyFileV2MeasurementLayers({ source, target, root, disk
             record.writeBytes += bytes.byteLength; record.maxWriteBytes = Math.max(record.maxWriteBytes, bytes.byteLength);
           }
           const digestStart = performance.now();
-          record.sha256 = [...hash.digest()].map(byte => byte.toString(16).padStart(2, '0')).join('');
+          record.sha256 = [...hash.digest('binary')].map(byte => byte.toString(16).padStart(2, '0')).join('');
           record.digestMs = performance.now() - digestStart;
           const closeStart = performance.now(); await stream.close();
           record.closeMs = performance.now() - closeStart; closed = true; state.layerStreams.delete(stream);
@@ -163,7 +168,7 @@ export async function verifyFileV2MeasurementLayers({ source, target, root, disk
           record.getFileMs = performance.now() - getFileStart; record.durationMs = performance.now() - startedAtMs;
           state.layerResult = record;
         } finally {
-          hash.destroy();
+          hash.destroy?.();
           if (!closed) { await stream.abort(); state.layerStreams.delete(stream); }
         }
       })().catch(error => { state.layerError = { name: error.name, message: error.message }; });
@@ -183,7 +188,7 @@ export async function verifyFileV2MeasurementLayers({ source, target, root, disk
   result.C.host = await diskHash(targetPath); assert.equal(result.C.host.sha256, expectedSha256); assert.equal(result.C.host.sizeBytes, sizeBytes);
   result.C.megabytesPerSecond = sizeBytes / result.C.durationMs / 1000;
   result.C.targetPath = targetPath;
-  result.C.boundary = 'Direct original GTK picker and native 256KiB writes, same source disk File and sequential noble SHA, native close/getFile and independent host SHA. Serial direct API path has no RTC or application file protocol.';
+  result.C.boundary = 'Direct original GTK picker and native 256KiB writes, same source disk File and matching incremental SHA, native close/getFile and independent host SHA. Serial direct API path has no RTC or application file protocol. Initialization is separate.';
   await source.evaluate(() => {
     document.querySelector('#file-measurement-layer-save').remove();
     delete window.__fileLayerHash; delete window.__nativeProduct.layerWork;

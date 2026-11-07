@@ -1,4 +1,4 @@
-import { sha256 } from '@noble/hashes/sha2.js';
+import { createSHA256, type IHasher } from 'hash-wasm';
 
 // Per-frame protections, never a total-file limit. The RTC owner must also
 // respect the negotiated maxMessageSize and bound source/send/write queues.
@@ -10,6 +10,7 @@ export const FILE_CHUNK_BYTES_MIN = FILE_CONTROL_BYTES_MAX - FILE_CHUNK_HEADER_B
 export const FILE_WINDOW_BYTES_MIN = 4 * 1024 * 1024;
 export const FILE_WINDOW_BYTES_MAX = 32 * 1024 * 1024;
 export const FILE_INTEGRITY_BYTES_MAX = 1024 * 1024;
+export const FILE_INTEGRITY_STATE_BYTES = 128 * 1024;
 const CHUNK_MAGIC = 0x52534631; // RSF1: version, UUID bytes, uint64 byte offset.
 const encoder = new TextEncoder();
 const transferIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -153,18 +154,23 @@ export function decodeFileChunk(buffer: ArrayBuffer): { transferId: string; offs
   return { transferId, offsetBytes, bytes: new Uint8Array(buffer, FILE_CHUNK_HEADER_BYTES) };
 }
 
-export type FileIntegrityState = 'open' | 'finalized' | 'verified' | 'failed' | 'disposed';
+export type FileIntegrityState = 'opening' | 'open' | 'finalized' | 'verified' | 'failed' | 'disposed';
 
 // The source finalizes without an expected digest; the receiver verifies before
 // closing its sink. Neither result proves that a file has been saved or ACKed.
 export function createFileIntegrity(sizeBytes: number) {
   if (!safeSize(sizeBytes)) throw new RangeError('Invalid file size');
-  let hash: ReturnType<typeof sha256.create> | null = sha256.create();
+  let hash: IHasher | null = null;
   let processedBytes = 0;
-  let state: FileIntegrityState = 'open';
+  let state: FileIntegrityState = 'opening';
+  const ready = Promise.resolve().then(() => createSHA256()).then((instance) => {
+    if (state === 'disposed') return;
+    hash = instance; state = 'open';
+  }, (error) => { if (state !== 'disposed') state = 'failed'; throw error; });
   function active(): void { if (state !== 'open') throw stateError(); }
-  function destroy(): void { hash?.destroy(); hash = null; }
+  function destroy(): void { hash = null; }
   return {
+    ready,
     get state() { return state; },
     get processedBytes() { return processedBytes; },
     update(offsetBytes: number, bytes: Uint8Array): void {
@@ -182,13 +188,13 @@ export function createFileIntegrity(sizeBytes: number) {
       if (processedBytes !== sizeBytes) throw stateError();
       if (expectedSha256 !== undefined && (typeof expectedSha256 !== 'string' || !digestPattern.test(expectedSha256))) throw dataError();
       try {
-        const digest = Array.from(hash!.digest(), (byte) => byte.toString(16).padStart(2, '0')).join('');
+        const digest = Array.from(hash!.digest('binary'), (byte) => byte.toString(16).padStart(2, '0')).join('');
         if (expectedSha256 !== undefined && expectedSha256 !== digest) throw new DOMException('File integrity differs', 'DataError');
         state = expectedSha256 === undefined ? 'finalized' : 'verified';
         return digest;
       } catch (error) { state = 'failed'; throw error; }
       finally { destroy(); }
     },
-    dispose(): void { if (state === 'open') state = 'disposed'; destroy(); },
+    dispose(): void { if (state === 'opening' || state === 'open') state = 'disposed'; destroy(); },
   };
 }

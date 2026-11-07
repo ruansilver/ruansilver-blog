@@ -1,6 +1,6 @@
 import { createFileIntegrity, decodeFileChunk, decodeFileControl, decodeLegacyFileOffer, encodeFileChunk, encodeFileControl,
   FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX,
-  FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX, type FileControl, type FileOffer } from './file-protocol';
+  FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX, FILE_INTEGRITY_STATE_BYTES, type FileControl, type FileOffer } from './file-protocol';
 import { openFileSave, FILE_SAVE_WRITE_BYTES_MAX, type FileSave } from './file-save';
 import { fileResources } from './file-resources';
 
@@ -19,7 +19,7 @@ export type FileTransfer = {
   name: string; sizeBytes: number; writtenBytes: number; committed: boolean; errorName?: string; errorStage?: FileErrorStage;
 };
 export type FileSaveFactory = (offer: Readonly<FileOffer>, signal: AbortSignal) => Promise<FileSave>;
-type TaskKind = 'pump' | 'read' | 'writer' | 'opening' | 'closing';
+type TaskKind = 'integrity' | 'pump' | 'read' | 'writer' | 'opening' | 'closing';
 type Transfer = {
   offer: Readonly<FileOffer>; direction: FileTransfer['direction']; state: FileTransferState; live: boolean;
   lifetime: AbortController; hash: ReturnType<typeof createFileIntegrity>; source: File | null; sink: FileSave | null;
@@ -144,14 +144,16 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     retiredIds.push(t.offer.transferId);
     if (retiredIds.length > 2) retiredIds.shift();
     const started = Object.values(t.tasks);
+    const integrityIndex = started.indexOf(t.tasks.integrity);
     const committedAtRetirement = t.sink?.committed ?? false;
     t.cleanup = Promise.resolve().then(async () => {
       const results = await Promise.allSettled(started);
-      const factoryFailure = results.find((result) => result.status === 'rejected' && result.reason instanceof AggregateError);
+      const cleanupTaskFailure = results.find((result, index) => index !== integrityIndex
+        && result.status === 'rejected' && result.reason instanceof AggregateError);
       try {
         await t.sink?.abort();
         if (!committedAtRetirement && t.sink?.committed) publish(t, errorName, errorStage, true);
-        if (factoryFailure?.status === 'rejected') throw factoryFailure.reason;
+        if (cleanupTaskFailure?.status === 'rejected') throw cleanupTaskFailure.reason;
         t.reservation?.release(); t.reservation = null;
       } catch (error) { cleanupFailure ??= t.cleanup; throw error; }
       finally {
@@ -193,17 +195,20 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     };
     t.timer = setTimeout(check, FILE_PROGRESS_TIMEOUT_MS);
   }
-  function make(offer: Readonly<FileOffer>, direction: Transfer['direction'], source: File | null): Transfer {
+  function make(offer: Readonly<FileOffer>, direction: Transfer['direction'], source: File | null,
+    reservation: NonNullable<Transfer['reservation']>): Transfer {
     const now = performance.now();
     const t: Transfer = { offer, direction, source, state: 'offered', live: true, lifetime: new AbortController(),
       hash: createFileIntegrity(offer.sizeBytes), sink: null, writtenBytes: 0, sentBytes: 0, receivedBytes: 0,
-      limitBytes: 0, windowBytes: FILE_WINDOW_BYTES_MIN, digest: null, reservation: null,
-      tasks: { pump: null, read: null, writer: null, opening: null, closing: null }, cleanup: null,
+      limitBytes: 0, windowBytes: FILE_WINDOW_BYTES_MIN, digest: null, reservation,
+      tasks: { integrity: null, pump: null, read: null, writer: null, opening: null, closing: null }, cleanup: null,
       timer: null, tailTimer: null, progressTimer: null, adaptTimer: null, yieldTimer: null, wake: null,
       currentRead: null, nextRead: null, readOffset: 0, queue: [], queueBytes: 0, flush: false,
       waitReason: null, waitAtMs: now, creditWaitMs: 0, bufferWaitMs: 0, sampleAtMs: now,
       creditSamples: 0, lastWindowAtMs: -Infinity, lastPublishedAtMs: now, progressAtMs: now,
       pressureSamples: 0, sampleWrittenBytes: 0, creditPaused: false };
+    const initializing = track(t, 'integrity', () => t.hash.ready);
+    void initializing.catch((error) => failed(t, error));
     watch(t);
     return t;
   }
@@ -281,6 +286,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   async function pump(t: Transfer): Promise<void> {
     try {
+      await t.hash.ready;
       let turnBytes = 0, turnAtMs = performance.now();
       let wire: ArrayBuffer | null = null;
       while (active(t)) {
@@ -319,10 +325,10 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     const frame: FileOffer = { version: 2, type: 'file-offer', transferId: crypto.randomUUID(), name: file.name,
       sizeBytes: file.size, mediaType: file.type, chunkBytes: frameLimit() - FILE_CHUNK_HEADER_BYTES };
     encodeFileControl(frame);
-    const reservation = fileResources.reserve(2 * READ_BYTES_MAX + FILE_BUFFER_BYTES_MAX + FILE_FRAME_BYTES_MAX + 32 * 1024);
+    const reservation = fileResources.reserve(FILE_INTEGRITY_STATE_BYTES + 2 * READ_BYTES_MAX + FILE_BUFFER_BYTES_MAX + FILE_FRAME_BYTES_MAX + 32 * 1024);
     if (!reservation) throw new DOMException('File memory budget is in use', 'FileBudgetError');
-    const t = outgoing = make(Object.freeze(frame), 'send', file);
-    t.reservation = reservation; transferring = true;
+    const t = outgoing = make(Object.freeze(frame), 'send', file, reservation);
+    transferring = true;
     try { control(frame, t); publish(t); }
     catch (error) { failed(t, error); throw error; }
     return frame.transferId;
@@ -332,19 +338,19 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   function receiveReservation(t: Transfer, windowBytes: number, issuedLimit = t.limitBytes): number {
     const capacity = receiveCapacity(t, windowBytes, issuedLimit);
-    return 2 * capacity + 2 * FILE_SAVE_WRITE_BYTES_MAX + (Math.ceil(capacity / t.offer.chunkBytes) + 2) * 64 + 32 * 1024;
+    return FILE_INTEGRITY_STATE_BYTES + 2 * capacity + 2 * FILE_SAVE_WRITE_BYTES_MAX + (Math.ceil(capacity / t.offer.chunkBytes) + 2) * 64 + 32 * 1024;
   }
   function accept(transferId: string, factory: FileSaveFactory = (offered, signal) => openFileSave(offered.name, offered.sizeBytes, signal)): Promise<void> {
     const t = incoming;
     if (!ready() || !t || t.offer.transferId !== transferId || !active(t) || t.state !== 'offered') return Promise.reject(unavailable());
-    t.reservation = fileResources.reserve(receiveReservation(t, t.windowBytes));
-    if (!t.reservation) return Promise.reject(new DOMException('File memory budget is in use', 'FileBudgetError'));
+    if (!t.reservation?.resize(receiveReservation(t, t.windowBytes))) return Promise.reject(new DOMException('File memory budget is in use', 'FileBudgetError'));
     t.state = 'opening';
     // Reserve synchronously, then invoke the picker in the same user action.
     const opened = track(t, 'opening', () => factory(t.offer, t.lifetime.signal), (sink) => { t.sink = sink; });
     const operation = (async () => {
       try {
         await opened;
+        await t.hash.ready;
         if (!active(t)) return;
         t.state = 'transferring'; t.limitBytes = Math.min(t.offer.sizeBytes, t.windowBytes);
         control({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: t.limitBytes }, t);
@@ -477,7 +483,9 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         frameLimit();
         if (outgoing?.offer.transferId === frame.transferId || incoming?.offer.transferId === frame.transferId) throw invalid();
         if (incoming) { control({ version: 2, type: 'file-reject', transferId: frame.transferId, reason: 'busy' }); return; }
-        transferring = true; incoming = make(frame, 'receive', null); publish(incoming); return;
+        const reservation = fileResources.reserve(FILE_INTEGRITY_STATE_BYTES);
+        if (!reservation) { control({ version: 2, type: 'file-reject', transferId: frame.transferId, reason: 'busy' }); return; }
+        transferring = true; incoming = make(frame, 'receive', null, reservation); publish(incoming); return;
       }
       const t = [incoming, outgoing].find((value) => value?.offer.transferId === frame.transferId);
       if (!t || !active(t)) {

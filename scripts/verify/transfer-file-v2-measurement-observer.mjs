@@ -125,7 +125,7 @@ export function observeFileV2Measurement(configuration) {
   state.measureHash = (name, hash, bytes) => {
     const started = performance.now();
     try {
-      const result = name === 'update' ? hash.update(bytes) : hash.digest();
+      const result = name === 'update' ? hash.update(bytes) : hash.digest(configuration.version === 1 ? undefined : 'binary');
       if (name === 'update') {
         state.hashTiming.updateCount++; state.hashTiming.updateBytes += bytes.byteLength;
         if (state.hashTiming.updateBytes === state.direction?.sizeBytes) state.hashTiming.finalHashAtMs = now();
