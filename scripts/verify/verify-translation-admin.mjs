@@ -1,0 +1,376 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { extname, join, relative, resolve } from 'node:path';
+import { chromium } from 'playwright';
+
+const PUBLIC = resolve('public');
+const OUTPUT = resolve('output/s064/admin');
+const CONFIGURATION_PATH = '/api/transfer/admin/translation';
+const FIXTURE_KEY = 'isolated-admin-fixture-key';
+const PRIVATE_ERROR_MARKER = 'isolated-upstream-error-must-stay-hidden';
+const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml' };
+const report = {
+  startedAt: new Date().toISOString(),
+  scope: 'Real public/admin DOM and module in installed Chrome. page.route supplies isolated HTTP fixtures. This verifies administrator UI behavior, not Access enforcement, durable storage or a live model endpoint.',
+  checks: [],
+  screenshots: [],
+  pageErrors: [],
+  resources: { browserClosed: false, serverClosed: false },
+};
+let browser;
+const heldRequests = new Set();
+const server = createServer(async (request, response) => {
+  try {
+    let pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
+    if (pathname.endsWith('/')) pathname += 'index.html';
+    const file = resolve(PUBLIC, `.${pathname}`);
+    if (relative(PUBLIC, file).startsWith('..')) throw new Error('outside public');
+    const body = await readFile(file);
+    response.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+    response.end(body);
+  } catch {
+    response.writeHead(404);
+    response.end();
+  }
+});
+
+function pass(name) {
+  report.checks.push(name);
+  console.log(`PASS — ${name}`);
+}
+
+function deferred() {
+  let resolvePromise;
+  const promise = new Promise((done) => { resolvePromise = done; });
+  return { promise, resolve: resolvePromise };
+}
+
+function holdNext(fixture, kind) {
+  const hold = { kind, started: deferred(), released: deferred(), done: deferred() };
+  fixture.hold = hold;
+  heldRequests.add(hold);
+  return hold;
+}
+
+async function waitForStatus(page, text) {
+  await page.getByRole('status').filter({ hasText: text }).waitFor({ state: 'visible' });
+}
+
+async function openFixture(baseUrl, options = {}) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  context.setDefaultTimeout(10000);
+  await context.addInitScript(() => {
+    window.__adminFetchReceipts = [];
+    window.__adminStorageCalls = [];
+    const originalFetch = window.fetch;
+    window.fetch = (input, init = {}) => {
+      const receipt = {
+        path: new URL(typeof input === 'string' ? input : input.url, location.href).pathname,
+        method: init.method || 'GET',
+        credentials: init.credentials,
+        cache: init.cache,
+        redirect: init.redirect,
+        hasSignal: Boolean(init.signal),
+        aborted: false,
+        settled: false,
+      };
+      window.__adminFetchReceipts.push(receipt);
+      init.signal?.addEventListener('abort', () => { receipt.aborted = true; }, { once: true });
+      return originalFetch(input, init).finally(() => { receipt.settled = true; });
+    };
+    for (const method of ['getItem', 'setItem', 'removeItem', 'clear']) {
+      const original = Storage.prototype[method];
+      Storage.prototype[method] = function (...args) {
+        window.__adminStorageCalls.push(method);
+        return original.apply(this, args);
+      };
+    }
+  });
+  const page = await context.newPage();
+  page.on('pageerror', (error) => report.pageErrors.push(error.message));
+  const fixture = {
+    context,
+    page,
+    configuration: {
+      revision: 0, baseUrl: '', hasApiKey: false, model: '', dailyLimit: 1000, minuteLimit: 20,
+      usage: { day: '2026-11-07', attempts: 0 },
+      ...options.configuration,
+    },
+    models: ['chat-main', '模型-中文', '<img src=x onerror=window.__unsafeModel=true>'],
+    statuses: { load: 200, save: 200, models: 200, ...options.statuses },
+    requests: [],
+  };
+  await page.route('**/api/transfer/admin/translation**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const kind = url.pathname.endsWith('/models') ? 'models' : request.method() === 'GET' ? 'load' : 'save';
+    const body = request.postDataJSON();
+    fixture.requests.push({ kind, method: request.method(), pathname: url.pathname, query: url.search, body });
+    const hold = fixture.hold?.kind === kind ? fixture.hold : undefined;
+    if (hold) {
+      fixture.hold = undefined;
+      hold.started.resolve();
+      await hold.released.promise;
+    }
+    try {
+      const status = fixture.statuses[kind];
+      let result;
+      if (status !== 200) {
+        result = { error: PRIVATE_ERROR_MARKER, apiKey: FIXTURE_KEY };
+      } else if (kind === 'models') {
+        result = { revision: fixture.modelsRevision ?? fixture.configuration.revision, models: fixture.models };
+      } else {
+        if (kind === 'save') {
+          fixture.configuration = {
+            ...fixture.configuration,
+            revision: fixture.configuration.revision + 1,
+            baseUrl: body.baseUrl,
+            hasApiKey: fixture.configuration.hasApiKey || Boolean(body.apiKey),
+            model: body.model,
+            dailyLimit: body.dailyLimit,
+            minuteLimit: body.minuteLimit,
+          };
+        }
+        result = fixture.configuration;
+      }
+      await route.fulfill({ status, contentType: 'application/json', headers: { 'Cache-Control': 'no-store' }, body: JSON.stringify(result) });
+    } finally {
+      if (hold) {
+        heldRequests.delete(hold);
+        hold.done.resolve();
+      }
+    }
+  });
+  await page.goto(`${baseUrl}/admin/translation.html`, { waitUntil: 'domcontentloaded' });
+  return fixture;
+}
+
+async function save(page) {
+  await page.getByRole('button', { name: '保存配置', exact: true }).click();
+  await waitForStatus(page, '配置已保存');
+}
+
+async function screenshot(page, name) {
+  const path = join(OUTPUT, `${name}.png`);
+  await page.screenshot({ path, fullPage: true, animations: 'disabled' });
+  report.screenshots.push({ path, viewport: page.viewportSize() });
+}
+
+try {
+  await mkdir(OUTPUT, { recursive: true });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || process.env.CHROME_BIN || '/usr/bin/google-chrome',
+    headless: true,
+    args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'],
+  });
+  report.browser = browser.version();
+  const fixture = await openFixture(baseUrl);
+  const { page } = fixture;
+  await waitForStatus(page, '已加载最新配置');
+  assert.equal(await page.getByLabel('API Key', { exact: true }).inputValue(), '');
+  assert.equal(await page.getByLabel('API Key', { exact: true }).getAttribute('type'), 'password');
+  assert.equal(await page.getByLabel('API Key', { exact: true }).getAttribute('autocomplete'), 'off');
+  assert.equal(await page.getByLabel('每日调用上限', { exact: true }).inputValue(), '1000');
+  assert.equal(await page.getByLabel('每分钟调用上限', { exact: true }).inputValue(), '20');
+  assert.equal(await page.getByRole('button', { name: '获取模型', exact: true }).isDisabled(), true);
+  assert.equal(await page.locator('#translation-revision').textContent(), '版本 0');
+  pass('Initial redacted configuration renders revision zero, empty password Key and default limits');
+
+  await page.getByLabel('Base URL', { exact: true }).fill('https://models.example.test/proxy/v1');
+  await page.getByLabel('API Key', { exact: true }).fill(FIXTURE_KEY);
+  await page.getByLabel('每日调用上限', { exact: true }).fill('321');
+  await page.getByLabel('每分钟调用上限', { exact: true }).fill('12');
+  await save(page);
+  assert.deepEqual(fixture.requests.find((request) => request.kind === 'save').body, {
+    revision: 0, baseUrl: 'https://models.example.test/proxy/v1', apiKey: FIXTURE_KEY, model: '', dailyLimit: 321, minuteLimit: 12,
+  });
+  assert.equal(await page.getByLabel('API Key', { exact: true }).inputValue(), '');
+  assert.equal(await page.locator('#translation-key-state').textContent(), '已配置');
+  assert.doesNotMatch(await page.locator('body').innerText(), new RegExp(FIXTURE_KEY));
+  pass('Saving sends the explicit connection payload once and clears the Key without echoing it');
+
+  await page.getByRole('button', { name: '获取模型', exact: true }).click();
+  await waitForStatus(page, '已获取 3 个模型');
+  const modelsRequest = fixture.requests.find((request) => request.kind === 'models');
+  assert.equal(modelsRequest.method, 'POST');
+  assert.equal(modelsRequest.query, '');
+  assert.deepEqual(modelsRequest.body, { revision: 1 });
+  assert.deepEqual(await page.getByLabel('已保存连接的模型', { exact: true }).locator('option').allTextContents(), ['获取模型后选择，或在下方手填', ...fixture.models]);
+  assert.equal(await page.evaluate(() => window.__unsafeModel), undefined);
+  assert.equal(await page.locator('main img').count(), 0);
+  pass('Saved models use POST with revision and render hostile model IDs as option text');
+
+  await page.getByLabel('已保存连接的模型', { exact: true }).selectOption('chat-main');
+  assert.equal(await page.getByLabel('当前模型 ID', { exact: true }).inputValue(), 'chat-main');
+  assert.equal(await page.locator('#translation-current-model').textContent(), '尚未设置模型');
+  await save(page);
+  const selectedSave = fixture.requests.filter((request) => request.kind === 'save').at(-1);
+  assert.equal(selectedSave.body.model, 'chat-main');
+  assert.equal(Object.hasOwn(selectedSave.body, 'apiKey'), false);
+  assert.equal(await page.locator('#translation-current-model').textContent(), 'chat-main');
+  pass('Selecting a model requires an explicit save and unchanged Key is omitted from its payload');
+
+  await page.getByLabel('当前模型 ID', { exact: true }).fill('manual-model');
+  await save(page);
+  assert.equal(fixture.configuration.model, 'manual-model');
+  pass('Hand-entered model ID saves through the same optimistic configuration contract');
+
+  for (const status of [429, 502, 503, 504]) {
+    fixture.statuses.models = status;
+    await page.getByRole('button', { name: '获取模型', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('#translation-status').dataset.error === 'true');
+    assert.doesNotMatch(await page.locator('body').innerText(), new RegExp(`${PRIVATE_ERROR_MARKER}|${FIXTURE_KEY}`));
+    assert.equal(await page.getByLabel('当前模型 ID', { exact: true }).isEnabled(), true);
+    assert.equal(await page.getByRole('button', { name: '保存配置', exact: true }).isEnabled(), true);
+    pass(`Model list ${status} uses a bounded message and keeps manual model configuration available`);
+  }
+  fixture.statuses.models = 200;
+  await page.getByLabel('当前模型 ID', { exact: true }).fill('manual-after-list-error');
+  await save(page);
+  assert.equal(fixture.configuration.model, 'manual-after-list-error');
+  pass('Manual model save remains usable after model discovery failures');
+
+  const saveCount = fixture.requests.filter((request) => request.kind === 'save').length;
+  await page.getByLabel('Base URL', { exact: true }).fill('https://replacement.example.test/v1');
+  assert.equal(await page.getByRole('button', { name: '获取模型', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: '保存配置', exact: true }).click();
+  await waitForStatus(page, '请为当前 Base URL 输入 API Key');
+  assert.equal(fixture.requests.filter((request) => request.kind === 'save').length, saveCount);
+  assert.equal(await page.getByLabel('API Key', { exact: true }).evaluate((input) => input === document.activeElement), true);
+  pass('Changing the connection requires a new Key and blocks model discovery until saved');
+
+  await page.getByLabel('API Key', { exact: true }).fill(FIXTURE_KEY);
+  const heldSave = holdNext(fixture, 'save');
+  await page.getByRole('button', { name: '保存配置', exact: true }).click();
+  await heldSave.started.promise;
+  assert.equal(await page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: '重新加载', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: '获取模型', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByLabel('Base URL', { exact: true }).isDisabled(), true);
+  heldSave.released.resolve();
+  await heldSave.done.promise;
+  await waitForStatus(page, '配置已保存');
+  assert.equal(await page.getByLabel('API Key', { exact: true }).inputValue(), '');
+  pass('Pending requests lock all operation buttons and form fields, then restore controls');
+
+  fixture.statuses.save = 409;
+  await page.getByLabel('当前模型 ID', { exact: true }).fill('conflicting-model');
+  await page.getByRole('button', { name: '保存配置', exact: true }).click();
+  await waitForStatus(page, '配置已被更新');
+  assert.equal(await page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: '获取模型', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: '重新加载', exact: true }).isEnabled(), true);
+  fixture.statuses.save = 200;
+  fixture.configuration.revision += 1;
+  fixture.configuration.model = 'other-admin-model';
+  await page.getByRole('button', { name: '重新加载', exact: true }).click();
+  await waitForStatus(page, '已加载最新配置');
+  assert.equal(await page.getByLabel('当前模型 ID', { exact: true }).inputValue(), 'other-admin-model');
+  assert.equal(await page.getByRole('button', { name: '保存配置', exact: true }).isEnabled(), true);
+  pass('HTTP 409 locks edits until an explicit reload replaces the stale revision and model');
+
+  fixture.modelsRevision = fixture.configuration.revision + 1;
+  await page.getByRole('button', { name: '获取模型', exact: true }).click();
+  await waitForStatus(page, '配置已被更新');
+  assert.equal(await page.getByLabel('已保存连接的模型', { exact: true }).locator('option').count(), 1);
+  assert.equal(await page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
+  fixture.modelsRevision = undefined;
+  await page.getByRole('button', { name: '重新加载', exact: true }).click();
+  await waitForStatus(page, '已加载最新配置');
+  pass('A model list from another configuration revision is discarded and requires reload');
+
+  const heldModels = holdNext(fixture, 'models');
+  await page.getByRole('button', { name: '获取模型', exact: true }).click();
+  await heldModels.started.promise;
+  await page.getByLabel('当前模型 ID', { exact: true }).evaluate((input) => {
+    input.value = 'new-edit-generation';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  heldModels.released.resolve();
+  await heldModels.done.promise;
+  await waitForStatus(page, '输入已修改');
+  assert.equal(await page.getByLabel('当前模型 ID', { exact: true }).inputValue(), 'new-edit-generation');
+  assert.equal(await page.getByLabel('已保存连接的模型', { exact: true }).locator('option').count(), 1);
+  pass('A late model list cannot replace input from a newer edit generation');
+
+  await page.getByRole('button', { name: '重新加载', exact: true }).click();
+  await waitForStatus(page, '已加载最新配置');
+  const receipts = await page.evaluate(() => window.__adminFetchReceipts);
+  assert.ok(receipts.length > 10);
+  assert.ok(receipts.every((receipt) => receipt.credentials === 'same-origin' && receipt.cache === 'no-store' && receipt.hasSignal && receipt.redirect === 'error'));
+  assert.deepEqual(await page.evaluate(() => window.__adminStorageCalls), []);
+  assert.deepEqual(await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } })), { local: {}, session: {} });
+  pass('Every API request uses same-origin credentials, no-store and cancellation without browser storage');
+
+  for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const bounds = await page.getByLabel('Base URL', { exact: true }).boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width);
+    await screenshot(page, `translation-${viewport.width}`);
+    pass(`${viewport.width}px layout keeps the form within the viewport and records a screenshot`);
+  }
+
+  const previousModel = await page.locator('#translation-current-model').textContent();
+  await page.getByLabel('API Key', { exact: true }).fill(FIXTURE_KEY);
+  await page.getByLabel('当前模型 ID', { exact: true }).fill('saved-after-pagehide');
+  const hiddenSave = holdNext(fixture, 'save');
+  await page.getByRole('button', { name: '保存配置', exact: true }).click();
+  await hiddenSave.started.promise;
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  await page.waitForFunction(() => window.__adminFetchReceipts.at(-1).aborted && window.__adminFetchReceipts.at(-1).settled);
+  assert.equal(await page.getByLabel('API Key', { exact: true }).inputValue(), '');
+  hiddenSave.released.resolve();
+  await hiddenSave.done.promise;
+  assert.equal(await page.locator('#translation-current-model').textContent(), previousModel);
+  assert.deepEqual(await page.evaluate(() => window.__adminStorageCalls), []);
+  pass('Pagehide aborts the pending request, clears Key and prevents a late save response from updating the page');
+
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await waitForStatus(page, '已加载最新配置');
+  assert.equal(await page.locator('#translation-current-model').textContent(), 'saved-after-pagehide');
+  assert.equal(await page.getByLabel('API Key', { exact: true }).inputValue(), '');
+  pass('Restoring a cached page remounts once and loads the authoritative saved configuration');
+
+  for (const status of [401, 403]) {
+    const denied = await openFixture(baseUrl, { statuses: { load: status } });
+    await denied.page.waitForFunction(() => document.querySelector('#translation-status').dataset.error === 'true');
+    const text = await denied.page.getByRole('status').textContent();
+    assert.match(text, /Access/);
+    assert.match(text, status === 401 ? /登录/ : /管理员权限/);
+    assert.equal(await denied.page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
+    assert.equal(await denied.page.getByLabel('API Key', { exact: true }).inputValue(), '');
+    assert.doesNotMatch(await denied.page.locator('body').innerText(), new RegExp(`${PRIVATE_ERROR_MARKER}|${FIXTURE_KEY}`));
+    assert.deepEqual(await denied.page.evaluate(() => window.__adminStorageCalls), []);
+    await denied.context.close();
+    pass(`Initial ${status} preserves empty Key and explains Access authorization without exposing the response body`);
+  }
+
+  const index = await readFile(join(PUBLIC, 'admin/index.html'), 'utf8');
+  assert.equal((index.match(/href="\/admin\/translation\.html"/g) || []).length, 2);
+  assert.equal(report.pageErrors.length, 0);
+  pass('Desktop and mobile workspace navigation expose the settings page and all scenarios have no page errors');
+  report.fixtureRequests = fixture.requests.length;
+  report.complete = true;
+} catch (error) {
+  report.complete = false;
+  report.failure = { message: error.message, stack: error.stack };
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  for (const hold of heldRequests) hold.released.resolve();
+  if (browser) {
+    await browser.close();
+    report.resources.browserClosed = true;
+  }
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+  report.resources.serverClosed = true;
+  report.finishedAt = new Date().toISOString();
+  await mkdir(OUTPUT, { recursive: true });
+  await writeFile(join(OUTPUT, 'report.json'), JSON.stringify(report, null, 2));
+  console.log(`Report ${join(OUTPUT, 'report.json')} — ${report.checks.length} checks`);
+}

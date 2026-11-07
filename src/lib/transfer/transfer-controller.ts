@@ -7,6 +7,7 @@ import { createFileDispatch, FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapsho
 import type { FileTransfer } from './file-session';
 import type { ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
+import { createTranslationClient } from './translation-client';
 export { normalizeRoomCode } from './room-code.mjs';
 
 const FILE_SAVE_FAILURE_HINTS = new Map([
@@ -54,6 +55,21 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const fileCapabilities = new Map<string, boolean>();
   const sentMessages = new Map<string, TextSend>();
   let operationGeneration = 0;
+  let translationRenderGeneration: number | null = null;
+  const translationClient = createTranslationClient({ update: (id, translation) => {
+    if (signal.aborted || view.screen !== 'chat') return;
+    const selfId = view.selfId;
+    const message = view.messages.find((item) => item.id === id && item.senderId !== selfId);
+    if (!message) return;
+    message.translation = translation;
+    const generation = operationGeneration;
+    if (translationRenderGeneration === generation) return;
+    translationRenderGeneration = generation;
+    queueMicrotask(() => {
+      if (translationRenderGeneration === generation) translationRenderGeneration = null;
+      if (!signal.aborted && operationGeneration === generation && view.screen === 'chat') renderMessages(root, view);
+    });
+  } });
   const fileActivity = new Map<string, { state: FileTransfer['state']; cleanup?: Promise<void> }>();
   const wakeLock = new ScreenWakeLockController(null, null);
   let wakeDesired = false;
@@ -369,6 +385,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function stopRoom(preserveResume = false): void {
     operationGeneration++;
+    translationClient.reset();
     fileActivity.clear();
     updateFileActivity();
     const dispatch = fileDispatch, rtc = rtcSession, room = roomSession;
@@ -416,6 +433,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             if (!member) return;
             view.messages.push({ ...message, senderName: memberLabel(member, view.members) });
             renderMessages(root, view);
+            translationClient.enqueue(message);
           },
           sent: (message) => {
             if (!current() || view.screen !== 'chat') return;
@@ -711,8 +729,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const target = event.target;
     if (target instanceof HTMLInputElement && target.type === 'file' && target.files) selectFiles(target.files);
     if (target instanceof HTMLSelectElement && target.matches('[data-language]')) {
+      if (!['original', 'zh', 'en'].includes(target.value) || view.screen !== 'chat') return;
       root.querySelectorAll<HTMLSelectElement>('[data-language]').forEach((select) => { select.value = target.value; });
-      showComposeNotice(target.value === 'original' ? '' : '启用翻译后，文字将提交第三方；当前仍显示原文。');
+      showComposeNotice(target.value === 'original' ? '' : '已启用翻译，收到的文字将提交第三方翻译服务。');
+      for (const message of view.messages) delete message.translation;
+      renderMessages(root, view);
+      const selfId = view.selfId;
+      translationClient.setLanguage(target.value as 'original' | 'zh' | 'en', view.messages
+        .filter((message) => message.senderId !== selfId && Boolean(message.text))
+        .map((message) => ({ id: message.id, text: message.text! })));
     }
   }, { signal });
   root.addEventListener('keydown', (event) => {
@@ -843,6 +868,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
 
   return (reason) => {
     stopRoom(reason === 'pagehide');
+    translationClient.dispose();
     lifetime.abort();
     void wakeLock.destroy();
     clearFeedback();

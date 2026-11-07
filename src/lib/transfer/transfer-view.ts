@@ -1,4 +1,5 @@
 import { connectionLabels, renderConnectionState, type ConnectionState } from './connection-view';
+import type { TranslationDisplay } from './translation-client';
 
 // UI presentation inputs. The controller maps confirmed room membership here;
 // message/file transport remains separate from isolated presentation fixtures.
@@ -13,7 +14,7 @@ export interface FileView {
     phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed' }[];
   saveWarning?: string;
 }
-export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; }
+export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; translation?: TranslationDisplay; }
 export interface ChatView {
   screen: 'chat'; roomCode: string; selfId: string; connection: ConnectionState;
   members: MemberView[]; messages: MessageView[];
@@ -163,7 +164,7 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
   const member = chat.members.find(({ id }) => id === message.senderId);
   setText(sender, message.senderId === chat.selfId ? '我' : member ? memberLabel(member, chat.members) : message.senderName);
   for (const [value, selector, className, dataKey] of [
-    [message.text, '.transfer-message-text', 'transfer-message-text', ''],
+    [message.translation?.state === 'translated' ? message.translation.text : message.text, '.transfer-message-text', 'transfer-message-text', ''],
     [message.delivery, '[data-message-delivery]', 'transfer-meta', 'messageDelivery'],
   ]) {
     let node = row.querySelector<HTMLElement>(selector!);
@@ -172,6 +173,31 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
       setText(node, value);
     } else node?.remove();
   }
+  let original = row.querySelector<HTMLDetailsElement>('[data-translation-original]');
+  if (message.translation?.state === 'translated' && message.text) {
+    if (!original) {
+      original = document.createElement('details');
+      original.dataset.translationOriginal = '';
+      original.className = 'transfer-translation-original';
+      const summary = document.createElement('summary');
+      summary.textContent = '原文';
+      const text = document.createElement('p');
+      text.className = 'transfer-message-text';
+      original.append(summary, text);
+      row.insertBefore(original, row.querySelector('[data-file-content]'));
+    }
+    setText(original.querySelector('p')!, message.text);
+  } else original?.remove();
+  let translationStatus = row.querySelector<HTMLElement>('[data-translation-status]');
+  if (message.translation && message.translation.state !== 'translated') {
+    if (!translationStatus) {
+      translationStatus = document.createElement('p');
+      translationStatus.dataset.translationStatus = '';
+      translationStatus.className = 'transfer-meta';
+      row.insertBefore(translationStatus, row.querySelector('[data-file-content]'));
+    }
+    setText(translationStatus, message.translation.state === 'pending' ? '正在翻译，先显示原文' : '翻译失败，已显示原文');
+  } else translationStatus?.remove();
   if (message.file) updateFileRow(row, message.file);
   else {
     row.querySelector('[data-file-content]')?.remove(); row.classList.remove('transfer-file-message');

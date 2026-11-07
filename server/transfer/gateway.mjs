@@ -9,6 +9,16 @@ export async function transferGateway(request, env) {
     const url = new URL(request.url);
     if (request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) return jsonResponse({ error: 'origin-denied' }, 403);
     if (url.search) return jsonResponse({ error: 'query-not-allowed' }, 400);
+    if (['/api/transfer/admin/translation', '/api/transfer/admin/translation/models',
+      '/api/transfer/translation', '/api/transfer/translate'].includes(url.pathname)) {
+      if (!env.TRANSFER_ROOM) return jsonResponse({ error: 'room-binding-unavailable' }, 503);
+      const headers = new Headers({ 'Cf-Access-Jwt-Assertion': request.headers.get('Cf-Access-Jwt-Assertion') });
+      for (const name of ['Origin', 'Content-Type']) {
+        if (request.headers.has(name)) headers.set(name, request.headers.get(name));
+      }
+      const stub = env.TRANSFER_ROOM.get(env.TRANSFER_ROOM.idFromName('translation-settings'));
+      return await stub.fetch(new Request(request, { headers, redirect: 'manual' }));
+    }
     const isCreate = url.pathname === '/api/transfer/rooms';
     const roomMatch = url.pathname.match(/^\/api\/transfer\/rooms\/([^/]+)\/ws$/);
     const roomCode = roomMatch && normalizeRoomCode(roomMatch[1]);

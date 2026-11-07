@@ -1,7 +1,7 @@
 {
   "name": "ruansilver",
   "compatibility_date": "2025-06-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "pages_build_output_dir": "./dist",
   "durable_objects": {
     "bindings": [{ "name": "TRANSFER_ROOM", "class_name": "TransferRoom", "script_name": "ruansilver-transfer-room" }]

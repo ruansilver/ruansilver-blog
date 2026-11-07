@@ -140,7 +140,7 @@ verify:transfer-room-browser保留原11组产品检查，增加六个独立Brows
 
 文字帧精确为`{type:"text",sequence,text}`，确认帧为`{type:"text-ack",sequence}`。来源从绑定peer取得，消息ID为`memberId:sequence`；同来源有序，序号允许空洞，新成员不补历史，重复/倒退不重复显示。未知字段（含自报senderId）拒绝。原文保持空白/Unicode，不转换HTML，textContent展示。原文最多8KiB UTF-8，wire最多52KiB（覆盖JSON转义），还检查协商maxMessageSize；发送队列256KiB，无应用正文重试队列。每peer接收固定秒窗128帧/256KiB、最多32条待确认广播。这些文本保护不限制未来文件大小。
 
-发送目标取当时所有权威其他成员，逐端显示未发送/等待确认/已确认接收/未确认接收；ACK代表接收应用接受，不代表已读。10秒未确认或端点离开/关闭转未确认。至少一端排队才写本地消息并清空文字；完全失败保留草稿，部分成功不自动重发。S056起附件独立提交；只有实际successful offer的submitted才消费草稿，完全未提交保留，文字busy不代表文件busy。所有正文/ACK只走DataChannel和当前页内存/DOM，不进入信令、日志或持久化。翻译尚未接服务，显示语言选择不改变发送原文。
+发送目标取当时所有权威其他成员，逐端显示未发送/等待确认/已确认接收/未确认接收；ACK代表接收应用接受，不代表已读。10秒未确认或端点离开/关闭转未确认。至少一端排队才写本地消息并清空文字；完全失败保留草稿，部分成功不自动重发。S056起附件独立提交；只有实际successful offer的submitted才消费草稿，完全未提交保留，文字busy不代表文件busy。所有正文/ACK只走DataChannel和当前页内存/DOM，不进入信令、日志或持久化。显示语言仅影响接收端，发送原文保持独立。M06翻译配置与接入见本文末节。
 
 `verify:transfer-rtc`在实际JWT/JWKS→Pages→DO上运行两个独立BrowserContext的产品原生RTC和双向文字，并用第三端观察部分故障；故意拦ACK、重排ICE、发送异常/坏帧及迟到Promise分别标记。原产品26组和信令9组的旧“无RTC”消费者同步更新；六人正常广播由S030补证，完整故障与生命周期矩阵由S033/S034/S035及S032继续承接，本地直连不代表受限公网/中继/真机通过。可一次复用运行时运行`npm run verify:transfer-rooms -- --browser --rtc --signaling`。
 
@@ -199,3 +199,19 @@ S057已拆为S058～S062；多目标/容量、代表故障、started生命周期
 `verify:transfer-file-product` 增加独立32源场景，首份保存后自动推进，其余31份拒绝；保留全部原 sourceId 核对恰好32次 offer。第33个实际 File 在混合排队和全部终态两阶段均保留且不读取，关闭一条终态记录后显式提交才读取原 File 并保存。三端代表检查以权威 memberId/transferId 证明部分保存、非终态进度、拒绝/取消后的显式重试只重发未保存者，保留主行/details/目标节点；两份同名不同内容独立核对 sink 和摘要，同昵称替换成员不继承旧责任，也不接历史 offer。
 
 picker 探针按实际点击行的 transferId 关联 sink，逐目标 saved 与聚合 saved 分开核验；报告仅保存安全元数据。保存 I/O 和 write gate 仍明确注入，这些三端检查不代替S006六人文件矩阵。S060代表故障、S061 started清理、S062完整UI/原父DoD合计仍待执行。
+
+## M06 管理员翻译配置
+
+后台入口为 `/admin/translation.html`，从现有桌面/移动后台导航进入。该页面通过受Access保护的API维护运行时配置，服务端还核管理员sub名单。GitHub内容后台登录和运行时管理员授权各有职责。
+
+独立Worker配置 `TRANSLATION_ADMIN_SUBJECTS` 为JSON字符串数组，值来自已验签Access token的非空sub。`TRANSLATION_KEYRING` 使用Worker secret，JSON结构为active版本名与keys字典，各版本值为随机32字节的base64。示意结构为 `{"active":"v1","keys":{"v1":"<32-byte-base64>"}}`，占位符须替换成安全生成的根密钥。Key明文与真实secret值只经受保护的运维渠道输入。
+
+根密钥轮换依次增加新版本并指定active、暂保留旧版本，管理员重读并保存配置以重封密文，确认保存和实际调用使用新版本后再移除旧版。过早移除旧版会失败关闭。上游Base URL、API Key、当前模型与日/分钟上限通过页面保存，无需改代码或构建。更换地址须同时提交新Key，同一规范地址可省略Key保留。读响应仅有hasApiKey，保存后密码框清空。
+
+Base URL支持公共HTTPS根、末尾/v1及代理子路径，自动补充一次/v1。列表从已保存连接的models读取，必要时手填模型ID并保存。列表成功、模型可调用和质量分别验收。配置通过revision原子比较保存，多管理员冲突须重新加载。调用无自动重试，上游重定向以manual接收后拒绝，Bearer不会转发到重定向目标。
+
+新增API均在现有 `/api/transfer/*` Functions范围。管理员GET/PUT `/api/transfer/admin/translation` 与POST同路径 `/models`，普通GET `/api/transfer/translation` 只读配置代际/可用标志，POST `/api/transfer/translate` 只收语言、原文及revision。两层Access验签，写入要求同源Origin，有界JSON读取。普通成员不能读取连接/模型/密文或修改配置。
+
+默认日1000/分钟20，上限按Asia/Singapore自然日和整分钟共享计数，管理员可维护日1～100000/分钟1～600。models与chat每次准入在调用前事务计次，失败、超时、已准入取消均保留，配置变更不清零计数。最多6个上游进行中调用，20秒整体期限、1MiB响应上限。无聊天/译文持久化，浏览器页内缓存有界，换语言/房间/卸载取消旧操作，翻译失败继续显示原文。
+
+本地专项入口为 `node scripts/verify/verify-translation-contract.mjs`、`verify-translation-service.mjs`、`verify-translation-runtime.mjs` 和 `verify-translation-admin.mjs`，在Node22运行。夹具与真实上游结果分列，实际服务与云端保护验收见当前2.1阶段证据。

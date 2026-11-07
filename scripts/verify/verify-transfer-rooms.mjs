@@ -15,6 +15,7 @@ import { verifyRoomResume } from './transfer-room-resume.mjs';
 import { verifyRoomResumeBrowser } from './transfer-room-resume-browser.mjs';
 import { verifyRtcBrowser } from './transfer-rtc-browser.mjs';
 import { verifyRtcMeshBrowser } from './transfer-rtc-mesh-browser.mjs';
+import { verifyTranslationBrowser } from './transfer-translation-browser.mjs';
 import { verifyRtcFaultsBrowser } from './transfer-rtc-faults-browser.mjs';
 import { verifyRtcLimitsBrowser } from './transfer-rtc-limits-browser.mjs';
 import { verifyRtcAcksBrowser } from './transfer-rtc-acks-browser.mjs';
@@ -39,6 +40,7 @@ const measurementReferences = process.argv.filter(argument => argument.startsWit
 const withSignaling = process.argv.includes('--signaling');
 const withRtc = process.argv.includes('--rtc');
 const withMesh = process.argv.includes('--mesh');
+const withTranslation = process.argv.includes('--translation');
 const withFaults = process.argv.includes('--faults');
 const withLimits = process.argv.includes('--limits');
 const withAcks = process.argv.includes('--acks');
@@ -115,7 +117,7 @@ function start(name, args) {
   let log = '';
   child.stdout.on('data', (data) => { log += data; });
   child.stderr.on('data', (data) => { log += data; });
-  processes.push({ child, name, log: () => log, identity: (measurementModes.length || fileMeshModes.length || withFileProductNativeV2Measurement) ? processIdentity(child.pid, 'wrangler-workerd') : null });
+  processes.push({ child, name, log: () => log, identity: (measurementModes.length || fileMeshModes.length || withFileProductNativeV2Measurement || withTranslation) ? processIdentity(child.pid, 'wrangler-workerd') : null });
   return child;
 }
 async function ready(url, child) {
@@ -342,6 +344,11 @@ try {
   if (withBrowser) { stage = 'browser'; report.browser = await verifyRoomBrowser({ base, signed, out }); }
   if (withRtc) { stage = 'rtc'; report.rtc = await verifyRtcBrowser({ base, signed, out }); }
   if (withMesh) { stage = 'mesh'; report.mesh = await verifyRtcMeshBrowser({ base, signed, out }); }
+  if (withTranslation) {
+    stage = 'translation';
+    report.runtime.processRoots = await Promise.all(processes.map(item => item.identity));
+    report.translation = await verifyTranslationBrowser({ base, signed, out });
+  }
   if (withFaults) { stage = 'faults'; report.faults = await verifyRtcFaultsBrowser({ base, signed, out }); }
   if (withAcks) { stage = 'acks'; report.acks = await verifyRtcAcksBrowser({ base, signed, out }); }
   if (withSignaling) { stage = 'signaling'; report.signaling = await verifySignaling({ base, signed, out, connect, frame, send, join, leave, createRoom, check }); }

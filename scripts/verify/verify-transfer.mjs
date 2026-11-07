@@ -114,9 +114,16 @@ try {
     URL.createObjectURL = forbid('createObjectURL');
   });
   const page = await context.newPage();
-  const errors = [], roomRequests = [];
+  const errors = [], roomRequests = [], translationRequests = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  page.on('request', (request) => { if (new URL(request.url()).pathname.startsWith('/api/transfer')) roomRequests.push(request.url()); });
+  await page.route('**/api/transfer/translation', (route) => route.fulfill({
+    contentType: 'application/json', body: JSON.stringify({ revision: 0, available: false }),
+  }));
+  page.on('request', (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (['/api/transfer/translation', '/api/transfer/translate'].includes(pathname)) translationRequests.push(pathname);
+    else if (pathname.startsWith('/api/transfer')) roomRequests.push(request.url());
+  });
   page.on('websocket', (socket) => roomRequests.push(socket.url()));
   await fresh(page, baseUrl + '/transfer/');
   const initialStorage = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
@@ -258,6 +265,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.__forbiddenCalls), []);
   assert.deepEqual(roomRequests, []);
   assert.deepEqual(await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } })), storageBeforeChat);
+  assert.ok(translationRequests.length > 0 && translationRequests.every((path) => path === '/api/transfer/translation'));
   pass('隔离chat：成员/就地昵称、真实复制分享、第三方翻译提示、文件选择/图片粘贴/拖放元数据、Enter/Shift+Enter，无假发送/读取/持久化');
 
   await page.evaluate(() => {
@@ -516,7 +524,7 @@ try {
   report.styleComparison = join(OUTPUT, 'style-comparison.png');
   report.limitations = [
     '失败点与失败文件行沿用现有yellow及文本；现有样式无红色，遵守不新增颜色。',
-    'chat/进行中文件为隔离UI夹具，真实入房、发送、取消、改名及翻译仍由对应后续步骤实现。',
+    'chat/进行中文件为隔离UI夹具，翻译metadata返回不可用。真实入房、收发、取消、改名和翻译由各专项独立验收。',
     'AA按浏览器计算的前景/合成实色背景测量工具文本与占位符；不宣称全站导航装饰均已通过AA。',
   ];
   report.status = 'passed';

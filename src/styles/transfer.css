@@ -51,6 +51,10 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-message-stream{height:100%;overflow-y:auto;overscroll-behavior:contain;padding:24px;scrollbar-gutter:stable}
 .transfer-message{padding:16px 0;overflow-wrap:anywhere;font-size:16px;line-height:1.75}
 .transfer-message-text{white-space:pre-wrap}
+.transfer-translation-original{margin-top:8px;font-size:14px;color:var(--transfer-muted)}
+.transfer-translation-original summary{cursor:pointer;width:fit-content}
+.transfer-translation-original .transfer-message-text{margin:8px 0 0;color:var(--transfer-muted)}
+.transfer-message [data-translation-status]{white-space:normal}
 .transfer-message+.transfer-message{border-top:1px solid var(--rule)}
 .transfer-sender{display:block;margin-bottom:4px;font-size:13px;color:var(--transfer-muted)}
 .transfer-message.is-own{text-align:right}
