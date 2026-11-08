@@ -350,11 +350,14 @@ function verifyNativeWindow({ sourceFrames, receiverFrames, call, sizeBytes, chu
   return { source, receiver, batches: batches.length, minimumBatches, readCount: reads?.length };
 }
 
-export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success', runtimeRoots = [], configureContext }) {
+export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success', runtimeRoots = [], configureContext, allowAuthorizationRefresh = false }) {
   const mesh = ['mesh-normal', 'mesh-faults'].includes(scenario);
   const measurement = scenario === 'v2-measurement';
   const measured = mesh || measurement;
   const measurementConfiguration = measurement ? fileV2MeasurementConfiguration() : null;
+  const experimentBudgetMs = measurementConfiguration?.budgetMs ?? 2400000;
+  const measuredClaimsSeconds = Math.ceil(experimentBudgetMs / 1000) + 300;
+  if (allowAuthorizationRefresh) assert.equal(typeof configureContext, 'function');
   const narrowUi = {
     'narrow-ui-dark-320': { theme: 'dark', width: 320, height: 844 },
     'narrow-ui-dark-390': { theme: 'dark', width: 390, height: 844 },
@@ -2896,7 +2899,9 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] };
     if (measured) {
       const disk = await statfs(root);
-      report.preflight = { startedAtMs: Date.now(), expectedBrowserBudgetMs: 2400000, explicitClaimsSeconds: 2700,
+      report.preflight = { startedAtMs: Date.now(), expectedBrowserBudgetMs: experimentBudgetMs,
+        explicitClaimsSeconds: configureContext ? null : measuredClaimsSeconds, requestedClaimsSeconds: measuredClaimsSeconds,
+        authorizationRefreshExpected: allowAuthorizationRefresh,
         productLeaseSeconds: 3600, availableMemoryBytes: freemem(), availableDiskBytes: disk.bavail * disk.bsize,
         plannedFixtureDiskBytes: measurement ? measurementConfiguration.sizeBytes * 3 + 512 * 1024 ** 2 : 512 * 1024 ** 2, exclusiveDisplay: first.display,
         contention: 'One owned experiment at a time. No heavy regressions during transfer.' };
@@ -2918,15 +2923,19 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await meshSample('registered');
     } else browser = await chromium.launch(launchOptions);
     for (const sub of (mesh ? ['native-a', 'native-b', 'native-c', 'native-d', 'native-e', 'native-f'] : scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
-      const lifetimeSeconds = measured ? 2700 : scenario === 'peer-lifecycle' ? 1800 : 900;
+      const lifetimeSeconds = measured ? measuredClaimsSeconds : scenario === 'peer-lifecycle' ? 1800 : 900;
       const token = await signed({ sub, exp: Math.floor(Date.now() / 1000) + lifetimeSeconds });
       if (measured || scenario === 'peer-lifecycle') {
         const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
         const budgetMs = measured ? report.preflight.expectedBrowserBudgetMs : 1500000;
-        assert.ok(claims.exp * 1000 - Date.now() > budgetMs);
+        assert.ok(claims.exp * 1000 - Date.now() > (allowAuthorizationRefresh ? 120000 : budgetMs));
         report.authorizations ??= [];
-        report.authorizations.push({ subject: sub, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: 300,
-          explicitLifetimeSeconds: lifetimeSeconds, productLeaseSeconds: 3600 });
+        report.authorizations.push({ subject: sub, exp: claims.exp, issuedAtMs: Date.now(), defaultLifetimeSeconds: configureContext ? null : 300,
+          explicitLifetimeSeconds: configureContext && Number.isInteger(claims.iat) ? claims.exp - claims.iat : lifetimeSeconds,
+          requestedLifetimeSeconds: lifetimeSeconds, productLeaseSeconds: 3600,
+          subjectKind: configureContext ? 'client-alias' : 'fixture-subject',
+          credentialSubjectSha256: createHash('sha256').update(claims.sub).digest('hex'),
+          credentialIssuedAtSeconds: claims.iat ?? null, actualLifetimeSeconds: Number.isInteger(claims.iat) ? claims.exp - claims.iat : null });
       }
       const context = await browser.newContext({ viewport: narrowUi ? { width: narrowUi.width, height: narrowUi.height } : { width: 1280, height: 820 },
         extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });

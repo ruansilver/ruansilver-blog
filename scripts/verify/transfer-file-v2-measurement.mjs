@@ -32,18 +32,22 @@ export function fileV2MeasurementConfiguration(env = process.env) {
     layers: env.TRANSFER_FILE_MEASUREMENT_LAYERS === '1',
     bufferProfile: env.TRANSFER_FILE_MEASUREMENT_BUFFER_PROFILE ?? 'production',
     liveTranslation: Boolean(env.TRANSFER_TRANSLATION_PROVIDER_FILE),
+    budgetMs: Number(env.TRANSFER_FILE_MEASUREMENT_BUDGET_MS ?? 2400000),
+    textIntervalMs: Number(env.TRANSFER_FILE_MEASUREMENT_TEXT_INTERVAL_MS ?? 500),
   };
   assert.ok(Number.isSafeInteger(configuration.sizeBytes) && configuration.sizeBytes > 0);
   if (configuration.layers) assert.ok(configuration.sizeBytes >= 16 * 1024 * 1024, 'A/B/C diagnostics require at least the 16MiB calibration sample');
   assert.ok([1, 2].includes(configuration.version));
   assert.ok(Object.hasOwn(BUFFER_WATERMARKS, configuration.bufferProfile));
+  assert.ok(Number.isSafeInteger(configuration.budgetMs) && configuration.budgetMs >= 120000 && configuration.budgetMs <= 7200000);
+  assert.ok(Number.isSafeInteger(configuration.textIntervalMs) && configuration.textIntervalMs >= 500 && configuration.textIntervalMs <= 30000);
   if (configuration.bufferProfile !== 'production') assert.equal(configuration.version, 2, 'buffer experiment requires current v2');
   for (const delay of [configuration.writeDelayMs, configuration.ackDelayMs]) {
     assert.ok(Number.isSafeInteger(delay) && delay >= 0 && delay <= 1000);
   }
   const minimumInjectedMs = Math.ceil(configuration.sizeBytes / (configuration.version === 1 ? 16356 : 256 * 1024))
     * (configuration.writeDelayMs + (configuration.version === 1 ? configuration.ackDelayMs : 0));
-  assert.ok(minimumInjectedMs + 120000 < 2400000, 'injected minimum duration must fit the explicit 40-minute experiment budget');
+  assert.ok(minimumInjectedMs + 120000 < configuration.budgetMs, 'injected minimum duration must fit the explicit experiment budget');
   return configuration;
 }
 
@@ -154,7 +158,7 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
   const id = `v${configuration.version}-${sizeBytes}-w${configuration.writeDelayMs}-a${configuration.ackDelayMs}`;
   const sourcePath = path.join(root, `${id}-source.bin`), targetPath = path.join(root, `${id}-saved.bin`);
   const measurement = report.measurement = { configuration, id, sourcePath, targetPath,
-    boundary: 'D complete signed local product, real disk FileChooser source, native GTK writable file, two saved states and independent host SHA. Fixed-capacity telemetry, no per-frame/read/write history.' };
+    boundary: 'Complete product with caller-supplied service authentication, real disk FileChooser source, native GTK writable file, two saved states and independent host SHA. Telemetry uses fixed-capacity counters and histograms.' };
   setStage('measurement-fixture'); await fixture(sourcePath, sizeBytes);
   measurement.sourceBefore = await diskHash(sourcePath);
   setStage('measurement-select');
@@ -238,7 +242,7 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
         await sender.waitForFunction(() => window.__nativeProduct.text.pending === null);
         await sender.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
       }
-      if (!stopped) await new Promise(resolve => setTimeout(resolve, 500));
+      if (!stopped) await new Promise(resolve => setTimeout(resolve, configuration.textIntervalMs));
     }
   };
   let textFailure;
@@ -250,7 +254,7 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
   try {
     await Promise.race([workerFailed, Promise.all([[source, sourceId], [target, receiverId]].map(async ([page, messageId]) => {
       await page.waitForFunction(id => ['saved', 'failed', 'cancelled', 'rejected'].includes(
-        document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase), messageId, { timeout: 2400000 });
+        document.querySelector(`[data-message-id="${id}"]`)?.dataset.filePhase), messageId, { timeout: configuration.budgetMs });
       const phase = await row(page, messageId).getAttribute('data-file-phase');
       assert.equal(phase, 'saved', `Product transfer ${messageId} ended as ${phase}`);
     }))]);
