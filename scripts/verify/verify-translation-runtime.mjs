@@ -24,7 +24,7 @@ const fixtureApiKey = 's064-runtime-isolated-key';
 const replacementApiKey = 's064-runtime-isolated-replacement';
 const rootKey = Buffer.alloc(32, 31).toString('base64');
 const redactions = [fixtureApiKey, replacementApiKey, rootKey];
-const report = { scope: 'local real workerd/Pages; signed JWT; production gateway and DO; no external model request',
+const report = { scope: 'local real workerd/Pages; signed tool JWT; production gateway/DO with isolated GitHub permission responses; no external model request',
   results, resources: { outputDirectory, stateDirectories, ports, processes: [] } };
 const clean = (value) => redactions.reduce((text, secret) => text.replaceAll(secret, '[redacted-fixture]'), String(value));
 const event = (target, name, timeoutMs = 10000) => once(target, name, { signal: AbortSignal.timeout(timeoutMs) });
@@ -69,11 +69,26 @@ const workerName = `s064-translation-${process.pid}`;
 const workerConfigPath = path.join(outputDirectory, 'worker.local.json');
 const upstreamFixturePath = path.join(outputDirectory, 'worker-upstream-fixture.mjs');
 const env = { ACCESS_ISSUER: issuer, ACCESS_AUD: audience,
-  TRANSLATION_ADMIN_SUBJECTS: JSON.stringify(['admin']),
   TRANSLATION_KEYRING: JSON.stringify({ active: 'fixture-v1', keys: { 'fixture-v1': rootKey } }) };
 const workerConfig = JSON.parse(await readFile('workers/transfer-room/wrangler.jsonc', 'utf8'));
 workerConfig.name = workerName;
-workerConfig.main = path.resolve('workers/transfer-room/index.mjs');
+const githubFixturePath = path.join(outputDirectory, 'worker-github-fixture.mjs');
+const productionModulePath = JSON.stringify(path.resolve('workers/transfer-room/index.mjs'));
+await writeFile(githubFixturePath, `import { TransferRoom as ProductionTransferRoom } from ${productionModulePath};
+export { default } from ${productionModulePath};
+export class TransferRoom extends ProductionTransferRoom {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.translation.githubFetcher = async (url, init) => {
+      if (url !== 'https://api.github.com/repos/ruansilver/ruansilver') throw new Error('unexpected GitHub URL');
+      if (init.headers.Authorization === ${JSON.stringify(`Bearer ${adminToken}`)}) return Response.json({ permissions: { push: true } });
+      if (init.headers.Authorization === ${JSON.stringify(`Bearer ${memberToken}`)}) return Response.json({ permissions: { push: false } });
+      return Response.json({}, { status: 401 });
+    };
+  }
+}
+`);
+workerConfig.main = githubFixturePath;
 workerConfig.vars = env;
 await writeFile(workerConfigPath, JSON.stringify(workerConfig));
 
@@ -127,7 +142,9 @@ async function startPair(suffix, runtimePorts) {
   return { worker, pages, workerBase, base };
 }
 function request(base, pathname, { token = adminToken, method = 'GET', body, origin = base, signal } = {}) {
-  const headers = new Headers(token ? { 'Cf-Access-Jwt-Assertion': token } : {});
+  const isAdmin = ['/api/transfer/admin/translation', '/api/transfer/admin/translation/models'].includes(pathname.split('?')[0]);
+  const credential = isAdmin ? { Authorization: `Bearer ${token}` } : { 'Cf-Access-Jwt-Assertion': token };
+  const headers = new Headers(token ? credential : {});
   if (origin !== null) headers.set('Origin', origin);
   if (body !== undefined) headers.set('Content-Type', 'application/json');
   return fetch(`${base}${pathname}`, { method, headers, signal: signal ?? AbortSignal.timeout(10000),
@@ -206,13 +223,21 @@ try {
     revision, baseUrl: 'https://fixture.example.com/proxy/v1', apiKey: fixtureApiKey,
     model: 'fixture-model', dailyLimit: 1000, minuteLimit: 20, ...changes,
   } });
-  await check('real Pages to private translation DO uses signed administrator identity', async () => {
+  await check('real Pages to private translation DO accepts GitHub Bearer without Access JWT', async () => {
     const settings = await getSettings();
     assert.equal(settings.revision, 0);
     assert.equal(settings.hasApiKey, false);
     assert.equal((await request(pair.base, settingsPath, { token: null })).status, 401);
     assert.equal((await request(pair.base, settingsPath, { token: memberToken })).status, 403);
     assert.equal((await request(pair.base, settingsPath, { token: forgedToken })).status, 401);
+    const oldAccessOnly = await fetch(`${pair.base}${settingsPath}`, {
+      headers: { 'Cf-Access-Jwt-Assertion': adminToken },
+    });
+    assert.equal(oldAccessOnly.status, 401);
+    for (const pathname of ['/api/transfer/translation', '/api/transfer/admin/translation/extra']) {
+      const githubOnly = await fetch(`${pair.base}${pathname}`, { headers: { Authorization: `Bearer ${adminToken}` } });
+      assert.equal(githubOnly.status, 401);
+    }
   });
   await check('saved connection is immediately re-readable without plaintext key', async () => {
     const response = await save(0);
@@ -252,7 +277,7 @@ try {
     for (const route of [settingsPath, '/api/transfer/translation', '/api/transfer/rooms']) {
       assert.equal((await request(pair.workerBase, route)).status, 404);
     }
-    for (const route of ['/', '/transfer/', '/admin/', '/admin/translation.html', '/admin/translation.js', '/admin/translation.css']) {
+    for (const route of ['/', '/transfer/', '/admin/', '/admin/translation.html', '/admin/translation.js', '/admin/translation.css', '/admin/github-auth.js']) {
       assert.equal((await fetch(`${pair.base}${route}`)).status, 200, route);
     }
     const unknown = await fetch(`${pair.base}/s064-unknown-static-path`);
@@ -290,7 +315,7 @@ try {
   await check('client-cancelled Pages POST attempts retain quota and release within the hard deadline', async () => {
     await stop(pair.pages);
     await stop(pair.worker);
-    const productionModule = JSON.stringify(path.resolve('workers/transfer-room/index.mjs'));
+    const productionModule = JSON.stringify(githubFixturePath);
     await writeFile(upstreamFixturePath, `import { TransferRoom as ProductionTransferRoom } from ${productionModule};
 export { default } from ${productionModule};
 export class TransferRoom extends ProductionTransferRoom {

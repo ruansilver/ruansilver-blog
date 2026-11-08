@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
 import { TranslationService } from '../../workers/transfer-room/translation.mjs';
+import { transferGateway } from '../../server/transfer/gateway.mjs';
 
 // These fixtures exercise the translation service's own authorization, persisted
 // settings and attempt accounting. Real workerd routing is a separate check.
@@ -23,7 +24,6 @@ const issuer = `http://127.0.0.1:${jwksServer.address().port}`;
 const environment = {
   ACCESS_ISSUER: issuer,
   ACCESS_AUD: 's064-service-fixture',
-  TRANSLATION_ADMIN_SUBJECTS: JSON.stringify(['admin']),
   TRANSLATION_KEYRING: JSON.stringify({ active: 'v1', keys: { v1: Buffer.alloc(32, 17).toString('base64') } }),
 };
 const sign = (subject, signingKey = keys.privateKey, claims = {}) => new SignJWT({
@@ -88,9 +88,20 @@ function createFixture(options = {}) {
   };
   const ctx = { storage: memory.storage, blockConcurrencyWhile: (work) => work() };
   const env = { ...environment, ...options.env };
-  const service = new TranslationService(ctx, env, { fetcher, now: () => nowMs });
+  const githubCalls = [];
+  const githubFetcher = async (url, init) => {
+    githubCalls.push({ url, authorization: init.headers.Authorization });
+    assert.equal(url, 'https://api.github.com/repos/ruansilver/ruansilver');
+    if (options.githubFetcher) return options.githubFetcher(url, init);
+    if (init.headers.Authorization === `Bearer ${tokens.admin}`) return Response.json({ permissions: { push: true } });
+    if (init.headers.Authorization === `Bearer ${tokens.member}`) return Response.json({ permissions: { push: false } });
+    return Response.json({}, { status: 401 });
+  };
+  const service = new TranslationService(ctx, env, { fetcher, githubFetcher, now: () => nowMs });
   const invoke = async (pathname, { method = 'GET', body, token = tokens.admin, headers = {}, signal } = {}) => {
-    const requestHeaders = new Headers({ ...(token ? { 'Cf-Access-Jwt-Assertion': token } : {}), ...headers });
+    const isAdmin = ['/api/transfer/admin/translation', '/api/transfer/admin/translation/models'].includes(pathname.split('?')[0]);
+    const credential = isAdmin ? { Authorization: `Bearer ${token}` } : { 'Cf-Access-Jwt-Assertion': token };
+    const requestHeaders = new Headers({ ...(token ? credential : {}), ...headers });
     if (method !== 'GET') requestHeaders.set('Origin', 'http://127.0.0.1');
     if (body !== undefined && !requestHeaders.has('Content-Type')) requestHeaders.set('Content-Type', 'application/json');
     const request = new Request(`http://127.0.0.1${pathname}`, {
@@ -118,7 +129,7 @@ function createFixture(options = {}) {
     return invoke('/api/transfer/translate', { method: 'POST', token: tokens.member,
       body: { revision: current.revision, targetLanguage: 'en', text: '你好，世界！', ...body }, ...options });
   };
-  return { memory, calls, service, invoke, getConfig, save, translate,
+  return { memory, calls, githubCalls, service, invoke, getConfig, save, translate,
     setNow(value) { nowMs = value; }, setUpstream(value) { upstream = value; } };
 }
 
@@ -146,9 +157,40 @@ try {
       assert.equal(fixture.memory.records.size, 0);
     });
   }
-  await check('administrator authorization configuration fails closed', async () => {
-    const fixture = createFixture({ env: { TRANSLATION_ADMIN_SUBJECTS: undefined } });
+  await check('GitHub permission service fails closed without a separate administrator list', async () => {
+    const fixture = createFixture({ githubFetcher: async () => Response.json({}, { status: 503 }) });
     assert.equal((await fixture.invoke('/api/transfer/admin/translation')).status, 503);
+  });
+  await check('GitHub-only management queries permissions once and Access-only management is denied', async () => {
+    const fixture = createFixture();
+    assert.equal((await fixture.invoke('/api/transfer/admin/translation')).status, 200);
+    assert.equal(fixture.githubCalls.length, 1);
+    const response = await fixture.service.fetch(new Request('http://127.0.0.1/api/transfer/admin/translation', {
+      headers: { 'Cf-Access-Jwt-Assertion': tokens.admin, 'X-Translation-Admin': 'admin' },
+    }));
+    assert.equal(response.status, 401);
+    assert.equal(fixture.githubCalls.length, 1);
+    assert.equal((await fixture.invoke('/api/transfer/translation', { token: null,
+      headers: { Authorization: `Bearer ${tokens.admin}` } })).status, 401);
+  });
+  await check('gateway and service together make one GitHub lookup and keep exact management routing', async () => {
+    const fixture = createFixture();
+    const env = { TRANSFER_ROOM: {
+      idFromName(name) { assert.equal(name, 'translation-settings'); return name; },
+      get() { return { fetch: (request) => fixture.service.fetch(request) }; },
+    } };
+    const request = new Request('http://127.0.0.1/api/transfer/admin/translation', {
+      headers: { Authorization: `Bearer ${tokens.admin}`, 'X-Translation-Admin': 'untrusted' },
+    });
+    assert.equal((await transferGateway(request, env)).status, 200);
+    assert.equal(fixture.githubCalls.length, 1);
+    for (const pathname of ['/api/transfer/admin/translation/extra', '/api/transfer/admin/translation/', '/api/transfer/translation']) {
+      const response = await transferGateway(new Request(`http://127.0.0.1${pathname}`, {
+        headers: { Authorization: `Bearer ${tokens.admin}` },
+      }), environment);
+      assert.equal(response.status, 401);
+    }
+    assert.equal(fixture.githubCalls.length, 1);
   });
   await check('public metadata and translation require signed Access identity', async () => {
     const fixture = createFixture();
@@ -165,13 +207,13 @@ try {
   await check('cross-origin mutation and spoofed administrator header are rejected', async () => {
     const fixture = createFixture();
     const request = new Request('http://127.0.0.1/api/transfer/admin/translation', {
-      method: 'PUT', headers: { 'Cf-Access-Jwt-Assertion': tokens.admin, Origin: 'https://untrusted.example', 'Content-Type': 'application/json' }, body: '{}',
+      method: 'PUT', headers: { Authorization: `Bearer ${tokens.admin}`, Origin: 'https://untrusted.example', 'Content-Type': 'application/json' }, body: '{}',
     });
     assert.equal((await fixture.service.fetch(request)).status, 403);
     assert.equal((await fixture.invoke('/api/transfer/admin/translation', { token: tokens.member, headers: { 'X-Translation-Admin': 'admin' } })).status, 403);
     assert.equal((await fixture.invoke('/api/transfer/admin/translation', { token: tokens.member, method: 'PUT', body: {} })).status, 403);
     const missingOrigin = new Request('http://127.0.0.1/api/transfer/admin/translation', {
-      method: 'PUT', headers: { 'Cf-Access-Jwt-Assertion': tokens.admin, 'Content-Type': 'application/json' }, body: '{}',
+      method: 'PUT', headers: { Authorization: `Bearer ${tokens.admin}`, 'Content-Type': 'application/json' }, body: '{}',
     });
     assert.equal((await fixture.service.fetch(missingOrigin)).status, 403);
   });
@@ -444,7 +486,7 @@ try {
   });
 } finally {
   await new Promise((resolve) => jwksServer.close(resolve));
-  const report = { scope: 'real signed Access identity; service module; isolated serialized memory storage and upstream fixtures', results,
+  const report = { scope: 'real signed Access for tools; isolated GitHub repository permission responses for management; service module, serialized memory storage and model fixtures', results,
     passed: results.filter(({ passed }) => passed).length, failed: results.filter(({ passed }) => !passed).length };
   await mkdir(outputDirectory, { recursive: true });
   await writeFile(`${outputDirectory}/service-report.json`, `${JSON.stringify(report, null, 2)}\n`);

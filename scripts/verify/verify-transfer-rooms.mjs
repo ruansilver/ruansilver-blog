@@ -106,7 +106,6 @@ const translationSecrets = [];
 if (translationProviderFile) {
   const rootKey = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
   translationSecrets.push(rootKey);
-  env.TRANSLATION_ADMIN_SUBJECTS = '["translation-live-admin"]';
   env.TRANSLATION_KEYRING = JSON.stringify({ active: 'fixture-live', keys: {
     'fixture-live': rootKey,
   } });
@@ -284,6 +283,23 @@ try {
   for (const directory of stateDirectories) await mkdir(directory, translationProviderFile ? { mode: 0o700 } : undefined);
   const config = JSON.parse(await readFile('workers/transfer-room/wrangler.jsonc', 'utf8'));
   config.name = name; config.main = path.resolve('workers/transfer-room/index.mjs'); config.vars = env;
+  if (translationProviderFile) {
+    const githubFixturePath = path.join(out, 'worker-github-fixture.mjs');
+    const productionModule = JSON.stringify(config.main);
+    await writeFile(githubFixturePath, `import { TransferRoom as ProductionTransferRoom } from ${productionModule};
+export { default } from ${productionModule};
+export class TransferRoom extends ProductionTransferRoom {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.translation.githubFetcher = async (url, init) => {
+      if (url !== 'https://api.github.com/repos/ruansilver/ruansilver') throw new Error('unexpected GitHub URL');
+      return Response.json({ permissions: { push: init.headers.Authorization === 'Bearer isolated-native-admin' } });
+    };
+  }
+}
+`);
+    config.main = githubFixturePath;
+  }
   const configPath = path.join(out, 'worker.local.json');
   await writeFile(configPath, JSON.stringify(config), translationProviderFile ? { mode: 0o600 } : undefined);
   const worker = start('worker', ['dev', '--config', configPath, '--ip', '127.0.0.1', '--port', String(workerPort), '--inspector-port', String(workerInspectorPort), '--persist-to', stateDirectories[0]]);
@@ -297,14 +313,14 @@ try {
     const provider = JSON.parse(await readFile(translationProviderFile, 'utf8'));
     translationSecrets.push(provider.apiKey);
     const response = await fetch(`${base}/api/transfer/admin/translation`, { method: 'PUT',
-      headers: { 'Cf-Access-Jwt-Assertion': await signed({ sub: 'translation-live-admin' }),
+      headers: { Authorization: 'Bearer isolated-native-admin',
         Origin: base, 'Content-Type': 'application/json' },
       body: JSON.stringify({ revision: 0, ...provider, dailyLimit: 1000, minuteLimit: 600 }),
       signal: AbortSignal.timeout(10000) });
     assert.equal(response.status, 200);
     const settings = await response.json();
     report.liveTranslationProvider = { baseUrl: settings.baseUrl, model: settings.model, revision: settings.revision,
-      boundary: 'Explicit private configuration sent through the real protected admin API. No translation API fixtures.' };
+      boundary: 'Explicit private configuration sent through the real admin API with isolated GitHub permission responses. Translation calls use the actual provider.' };
   }
   // Run against the fresh allocator before optional browser suites. A burst at
   // the end of an existing global fixed window may legally use both windows.

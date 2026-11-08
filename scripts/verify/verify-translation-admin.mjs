@@ -8,11 +8,12 @@ const PUBLIC = resolve('public');
 const OUTPUT = resolve('output/s064/admin');
 const CONFIGURATION_PATH = '/api/transfer/admin/translation';
 const FIXTURE_KEY = 'isolated-admin-fixture-key';
+const FIXTURE_GITHUB_TOKEN = 'isolated-cms-github-token';
 const PRIVATE_ERROR_MARKER = 'isolated-upstream-error-must-stay-hidden';
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml' };
 const report = {
   startedAt: new Date().toISOString(),
-  scope: 'Real public/admin DOM and module in installed Chrome. page.route supplies isolated HTTP fixtures. This verifies administrator UI behavior, not Access enforcement, durable storage or a live model endpoint.',
+  scope: 'Real public/admin DOM and module in installed Chrome. page.route supplies isolated HTTP fixtures. GitHub login state and management API responses are isolated fixtures; durable storage and live GitHub authorization are separate checks.',
   checks: [],
   screenshots: [],
   pageErrors: [],
@@ -57,10 +58,17 @@ async function waitForStatus(page, text) {
   await page.getByRole('status').filter({ hasText: text }).waitFor({ state: 'visible' });
 }
 
+async function assertCmsTokenReads(page) {
+  const calls = await page.evaluate(() => window.__adminStorageCalls);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(({ method, key }) => method === 'getItem' && key === 'sveltia-cms.user'));
+}
+
 async function openFixture(baseUrl, options = {}) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   context.setDefaultTimeout(10000);
-  await context.addInitScript(() => {
+  await context.addInitScript(({ githubToken }) => {
+    if (githubToken !== null) localStorage.setItem('sveltia-cms.user', JSON.stringify({ token: githubToken }));
     window.__adminFetchReceipts = [];
     window.__adminStorageCalls = [];
     const originalFetch = window.fetch;
@@ -72,6 +80,7 @@ async function openFixture(baseUrl, options = {}) {
         cache: init.cache,
         redirect: init.redirect,
         hasSignal: Boolean(init.signal),
+        hasGitHubAuthorization: init.headers?.Authorization === `Bearer ${githubToken}`,
         aborted: false,
         settled: false,
       };
@@ -82,11 +91,11 @@ async function openFixture(baseUrl, options = {}) {
     for (const method of ['getItem', 'setItem', 'removeItem', 'clear']) {
       const original = Storage.prototype[method];
       Storage.prototype[method] = function (...args) {
-        window.__adminStorageCalls.push(method);
+        window.__adminStorageCalls.push({ method, key: args[0] ?? null });
         return original.apply(this, args);
       };
     }
-  });
+  }, { githubToken: options.githubToken === undefined ? FIXTURE_GITHUB_TOKEN : options.githubToken });
   const page = await context.newPage();
   page.on('pageerror', (error) => report.pageErrors.push(error.message));
   const fixture = {
@@ -167,6 +176,34 @@ try {
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'],
   });
   report.browser = browser.version();
+  for (const [user, expectedText, expectedRequests] of [
+    [{ backendName: 'local' }, '本地仓库需要', 0],
+    [{}, '请先在 Sveltia 内容库完成 GitHub 登录', 0],
+    [{ token: FIXTURE_GITHUB_TOKEN }, '没有可展示的博客节点', 1],
+  ]) {
+    const contentContext = await browser.newContext();
+    await contentContext.addInitScript((storedUser) => {
+      localStorage.setItem('sveltia-cms.user', JSON.stringify(storedUser));
+    }, user);
+    const contentPage = await contentContext.newPage();
+    const contentErrors = [];
+    const githubRequests = [];
+    contentPage.on('pageerror', (error) => contentErrors.push(error.message));
+    await contentPage.route('**/sveltia-cms.js', (route) => route.fulfill({ contentType: 'text/javascript', body: '' }));
+    await contentPage.route('https://api.github.com/**', async (route) => {
+      githubRequests.push(route.request().headers().authorization === `Bearer ${FIXTURE_GITHUB_TOKEN}`);
+      await route.fulfill({ contentType: 'application/json', body: '[]' });
+    });
+    await contentPage.goto(`${baseUrl}/admin/index.html`, { waitUntil: 'domcontentloaded' });
+    await contentPage.locator('#tree-empty-text').filter({ hasText: expectedText }).waitFor({ state: 'visible', timeout: 5000 });
+    assert.deepEqual(contentErrors, []);
+    assert.equal(await contentPage.locator('#tree-refresh').isEnabled(), true);
+    assert.equal(githubRequests.length, expectedRequests);
+    assert.ok(githubRequests.every(Boolean));
+    await contentContext.close();
+  }
+  pass('The actual content tree preserves local, signed-out and GitHub login modes through the shared reader');
+
   const fixture = await openFixture(baseUrl);
   const { page } = fixture;
   await waitForStatus(page, '已加载最新配置');
@@ -298,12 +335,31 @@ try {
 
   await page.getByRole('button', { name: '重新加载', exact: true }).click();
   await waitForStatus(page, '已加载最新配置');
+  const changedLogin = holdNext(fixture, 'load');
+  await page.getByRole('button', { name: '重新加载', exact: true }).click();
+  await changedLogin.started.promise;
+  await page.evaluate(() => {
+    localStorage.setItem('sveltia-cms.user', JSON.stringify({ token: 'different-fixture-account' }));
+    window.__adminStorageCalls = [];
+  });
+  changedLogin.released.resolve();
+  await changedLogin.done.promise;
+  await waitForStatus(page, 'GitHub 登录');
+  assert.equal(await page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
+  await page.evaluate((token) => {
+    localStorage.setItem('sveltia-cms.user', JSON.stringify({ token }));
+    window.__adminStorageCalls = [];
+  }, FIXTURE_GITHUB_TOKEN);
+  await page.getByRole('button', { name: '重新加载', exact: true }).click();
+  await waitForStatus(page, '已加载最新配置');
+  pass('A response from the previous CMS login cannot populate the current account');
+
   const receipts = await page.evaluate(() => window.__adminFetchReceipts);
   assert.ok(receipts.length > 10);
-  assert.ok(receipts.every((receipt) => receipt.credentials === 'same-origin' && receipt.cache === 'no-store' && receipt.hasSignal && receipt.redirect === 'error'));
-  assert.deepEqual(await page.evaluate(() => window.__adminStorageCalls), []);
-  assert.deepEqual(await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } })), { local: {}, session: {} });
-  pass('Every API request uses same-origin credentials, no-store and cancellation without browser storage');
+  assert.ok(receipts.every((receipt) => receipt.credentials === 'same-origin' && receipt.cache === 'no-store' && receipt.hasSignal && receipt.redirect === 'error' && receipt.hasGitHubAuthorization));
+  await assertCmsTokenReads(page);
+  assert.deepEqual(await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } })), { local: { 'sveltia-cms.user': JSON.stringify({ token: FIXTURE_GITHUB_TOKEN }) }, session: {} });
+  pass('Every API request reuses the CMS GitHub token and reads only the existing CMS login record');
 
   for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
@@ -326,7 +382,7 @@ try {
   hiddenSave.released.resolve();
   await hiddenSave.done.promise;
   assert.equal(await page.locator('#translation-current-model').textContent(), previousModel);
-  assert.deepEqual(await page.evaluate(() => window.__adminStorageCalls), []);
+  await assertCmsTokenReads(page);
   pass('Pagehide aborts the pending request, clears Key and prevents a late save response from updating the page');
 
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
@@ -335,18 +391,26 @@ try {
   assert.equal(await page.getByLabel('API Key', { exact: true }).inputValue(), '');
   pass('Restoring a cached page remounts once and loads the authoritative saved configuration');
 
+  const missingLogin = await openFixture(baseUrl, { githubToken: null });
+  await waitForStatus(missingLogin.page, 'GitHub 登录');
+  assert.equal(missingLogin.requests.length, 0);
+  assert.equal(await missingLogin.page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
+  await assertCmsTokenReads(missingLogin.page);
+  await missingLogin.context.close();
+  pass('A missing CMS login asks for the existing GitHub sign-in before sending management requests');
+
   for (const status of [401, 403]) {
     const denied = await openFixture(baseUrl, { statuses: { load: status } });
     await denied.page.waitForFunction(() => document.querySelector('#translation-status').dataset.error === 'true');
     const text = await denied.page.getByRole('status').textContent();
-    assert.match(text, /Access/);
-    assert.match(text, status === 401 ? /登录/ : /管理员权限/);
+    assert.match(text, /GitHub/);
+    assert.match(text, status === 401 ? /登录/ : /写权限/);
     assert.equal(await denied.page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
     assert.equal(await denied.page.getByLabel('API Key', { exact: true }).inputValue(), '');
     assert.doesNotMatch(await denied.page.locator('body').innerText(), new RegExp(`${PRIVATE_ERROR_MARKER}|${FIXTURE_KEY}`));
-    assert.deepEqual(await denied.page.evaluate(() => window.__adminStorageCalls), []);
+    await assertCmsTokenReads(denied.page);
     await denied.context.close();
-    pass(`Initial ${status} preserves empty Key and explains Access authorization without exposing the response body`);
+    pass(`Initial ${status} preserves empty Key and explains GitHub authorization without exposing the response body`);
   }
 
   const index = await readFile(join(PUBLIC, 'admin/index.html'), 'utf8');

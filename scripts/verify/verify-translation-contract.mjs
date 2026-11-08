@@ -47,16 +47,68 @@ await check('base URL rejects unsafe host, credentials, query and resource paths
     'https://api.example.com/\nproxy',
   ]) assert.throws(() => normalizeTranslationBaseUrl(input), errorIs(400, 'translation-base-url-invalid'));
 });
-await check('administrator requires configured explicit verified subject', () => {
-  const env = { TRANSLATION_ADMIN_SUBJECTS: '["admin-fixture"]' };
-  assert.equal(requireTranslationAdmin({ sub: 'admin-fixture' }, env), undefined);
-  for (const identity of [null, {}, { sub: 'member-fixture' }, { sub: 'ADMIN-FIXTURE' }]) {
-    assert.throws(() => requireTranslationAdmin(identity, env), errorIs(403, 'translation-admin-required'));
+const adminRequest = (authorization = 'Bearer github-writer-fixture', options = {}) => new Request(
+  'https://site.example.com/api/transfer/admin/translation', {
+    headers: authorization ? { Authorization: authorization } : {}, ...options,
+  });
+await check('administrator reuses fixed repository write permission with one GitHub request', async () => {
+  const calls = [];
+  await requireTranslationAdmin(adminRequest(), async (url, init) => {
+    calls.push({ url, init });
+    return Response.json({ permissions: { push: true } });
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.github.com/repos/ruansilver/ruansilver');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer github-writer-fixture');
+  assert.equal(calls[0].init.redirect, 'manual');
+});
+await check('administrator requires Bearer and strict authenticated repository write permission', async () => {
+  for (const authorization of [null, '', 'Basic fixture', 'Bearer', 'Bearer two tokens', 'Bearer ' + 'x'.repeat(4097)]) {
+    await assert.rejects(requireTranslationAdmin(adminRequest(authorization), () => {
+      throw new Error('missing credentials must not reach GitHub');
+    }), errorIs(401, 'github-auth-required'));
   }
-  for (const value of [undefined, '', '{}', '[]', '[null]', '[""]', '[" "]']) {
-    assert.throws(() => requireTranslationAdmin({ sub: 'admin-fixture' }, { TRANSLATION_ADMIN_SUBJECTS: value }),
-      errorIs(503, 'translation-admin-not-configured'));
+  for (const repository of [{}, { permissions: {} }, { permissions: { push: false } }, { permissions: { push: 'true' } }]) {
+    await assert.rejects(requireTranslationAdmin(adminRequest(), async () => Response.json(repository)),
+      errorIs(403, 'translation-admin-required'));
   }
+});
+await check('GitHub credential denial and unavailable permission service remain distinct', async () => {
+  for (const [status, headers, expectedStatus, code] of [
+    [401, {}, 401, 'github-auth-invalid'],
+    [403, {}, 403, 'translation-admin-required'],
+    [404, {}, 403, 'translation-admin-required'],
+    [403, { 'X-RateLimit-Remaining': '0' }, 503, 'github-permissions-unavailable'],
+    [403, { 'Retry-After': '60' }, 503, 'github-permissions-unavailable'],
+    [429, {}, 503, 'github-permissions-unavailable'],
+    [500, {}, 503, 'github-permissions-unavailable'],
+    [302, { Location: 'https://untrusted.example' }, 503, 'github-permissions-unavailable'],
+  ]) {
+    await assert.rejects(requireTranslationAdmin(adminRequest(), async () => new Response('{}', { status, headers })),
+      errorIs(expectedStatus, code));
+  }
+  for (const response of [new Response('not-json'), Response.json({ junk: 'x'.repeat(65536) })]) {
+    await assert.rejects(requireTranslationAdmin(adminRequest(), async () => response),
+      errorIs(503, 'github-permissions-unavailable'));
+  }
+  await assert.rejects(requireTranslationAdmin(adminRequest(), async () => { throw new Error('fixture network'); }),
+    errorIs(503, 'github-permissions-unavailable'));
+});
+await check('GitHub permission lookup follows cancellation and has a finite request deadline', async () => {
+  const controller = new AbortController();
+  let called = false;
+  const lookup = requireTranslationAdmin(adminRequest(undefined, { signal: controller.signal }), async (_, init) => {
+    called = true;
+    return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+  });
+  controller.abort();
+  await assert.rejects(lookup, errorIs(503, 'github-permissions-unavailable'));
+  assert.equal(called, true);
+  const started = performance.now();
+  await assert.rejects(requireTranslationAdmin(adminRequest(), async (_, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(new Error('deadline')), { once: true });
+  })), errorIs(503, 'github-permissions-unavailable'));
+  assert.ok(performance.now() - started >= 4900);
 });
 await check('JSON reader checks content type and object-only JSON', async () => {
   assert.deepEqual(await readTranslationJson(jsonRequest('{"text":"中文"}')), { text: '中文' });

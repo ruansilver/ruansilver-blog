@@ -29,10 +29,11 @@ function singaporeDay(nowMs) {
 // A dedicated logical DO owns configuration and counters. No chat content or
 // plaintext connection key is written to storage, and room alarms never run here.
 export class TranslationService {
-  constructor(ctx, env, { fetcher = fetch, now = Date.now } = {}) {
+  constructor(ctx, env, { fetcher = fetch, githubFetcher = fetch, now = Date.now } = {}) {
     this.ctx = ctx;
     this.env = env;
     this.fetcher = fetcher;
+    this.githubFetcher = githubFetcher;
     this.now = now;
     this.pending = 0;
   }
@@ -146,14 +147,14 @@ export class TranslationService {
   }
   async fetch(request) {
     try {
-      const identity = await verifyAccess(request, this.env);
       const url = new URL(request.url);
-      if (url.search) throw new TranslationFailure(400, 'query-not-allowed');
       const admin = [SETTINGS_PATH, `${SETTINGS_PATH}/models`].includes(url.pathname);
+      if (admin) await requireTranslationAdmin(request, this.githubFetcher);
+      else await verifyAccess(request, this.env);
+      if (url.search) throw new TranslationFailure(400, 'query-not-allowed');
       if (![SETTINGS_PATH, `${SETTINGS_PATH}/models`, PUBLIC_PATH, TRANSLATE_PATH].includes(url.pathname)) {
         throw new TranslationFailure(404, 'not-found');
       }
-      if (admin) requireTranslationAdmin(identity, this.env);
       if (request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) throw new TranslationFailure(403, 'origin-denied');
       if (url.pathname === SETTINGS_PATH && request.method === 'GET') {
         if (!await hasEmptyRequestBody(request)) throw new TranslationFailure(400, 'body-not-allowed');

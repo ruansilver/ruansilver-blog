@@ -170,6 +170,10 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 - **发版**：本地全绿后先向用户展示精确范围并取得确认，再提交；随后 `git pull --rebase origin main` 吸收后台可能产生的远程内容，重跑守卫与构建，最后 `git push origin main` 触发 Pages。冲突时远程后台内容是第一事实。
 - **外部资源边界**：不得擅自部署 OAuth Worker、修改线上机密、删除旧 GitHub App / OAuth App 或触发生产发布。
 
+### 翻译管理身份
+
+`/admin/translation.html`复用同源内容后台的GitHub登录，与内容树共用 `public/admin/github-auth.js`。管理请求携带现有token，由私有DO一次查询固定本站仓库并要求 `permissions.push === true`。管理授权沿GitHub仓库写权限维护。工具用户的房间/WS/翻译API继续使用Cloudflare Access，根密钥继续为 `TRANSLATION_KEYRING`。详细路径、云保护匹配与测试边界见 `docs/Transfer网关.md`。
+
 ### 开发测试模型服务
 
 本项目后续需要真实模型的开发与测试，默认读取代码仓的 `.local/dev-model-service.json`。该文件保存 `baseUrl`、`apiKey`、`model` 三个连接字段，目录权限为0700，文件权限为0600，并由Git忽略。

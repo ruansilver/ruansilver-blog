@@ -126,14 +126,42 @@ export async function openTranslationKey(envelope, revision, env) {
   }
 }
 
-export function requireTranslationAdmin(identity, env) {
-  let subjects;
-  try {
-    subjects = JSON.parse(env.TRANSLATION_ADMIN_SUBJECTS);
-    if (!Array.isArray(subjects) || !subjects.length
-      || subjects.some((subject) => typeof subject !== 'string' || !subject.trim() || subject.length > 256)) throw new Error();
-  } catch {
-    throw new TranslationFailure(503, 'translation-admin-not-configured');
+export async function requireTranslationAdmin(request, fetcher = fetch) {
+  const authorization = request.headers.get('Authorization');
+  if (!authorization || !/^Bearer [!-~]{1,4096}$/u.test(authorization)) {
+    throw new TranslationFailure(401, 'github-auth-required');
   }
-  if (!subjects.includes(identity?.sub)) throw new TranslationFailure(403, 'translation-admin-required');
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  request.signal.addEventListener('abort', abort, { once: true });
+  if (request.signal.aborted) abort();
+  const timer = setTimeout(abort, 5000);
+  let response;
+  try {
+    if (controller.signal.aborted) throw new Error();
+    response = await fetcher('https://api.github.com/repos/ruansilver/ruansilver', {
+      headers: { Authorization: authorization, Accept: 'application/vnd.github+json',
+        'User-Agent': 'ruansilver-admin', 'X-GitHub-Api-Version': '2022-11-28' },
+      redirect: 'manual', signal: controller.signal,
+    });
+    if (response.status === 401) throw new TranslationFailure(401, 'github-auth-invalid');
+    if (response.status === 429 || (response.status === 403
+      && (response.headers.get('X-RateLimit-Remaining') === '0' || response.headers.has('Retry-After')))) {
+      throw new TranslationFailure(503, 'github-permissions-unavailable');
+    }
+    if (response.status === 403 || response.status === 404) throw new TranslationFailure(403, 'translation-admin-required');
+    if (!response.ok) throw new TranslationFailure(503, 'github-permissions-unavailable');
+    let repository;
+    try { repository = await readTranslationJson(response, 65536); }
+    catch { throw new TranslationFailure(503, 'github-permissions-unavailable'); }
+    if (controller.signal.aborted) throw new Error();
+    if (repository.permissions?.push !== true) throw new TranslationFailure(403, 'translation-admin-required');
+  } catch (error) {
+    if (error instanceof TranslationFailure) throw error;
+    throw new TranslationFailure(503, 'github-permissions-unavailable');
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener('abort', abort);
+    response?.body?.cancel().catch(() => {});
+  }
 }

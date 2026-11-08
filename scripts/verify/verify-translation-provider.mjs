@@ -20,7 +20,7 @@ const output = path.resolve('output/translation-provider', `run-${process.pid}`)
 await mkdir(path.dirname(output), { recursive: true });
 await mkdir(output);
 const report = { startedAt: new Date().toISOString(), baseUrl: provider.baseUrl, model: provider.model,
-  boundary: 'Production TranslationService with signed local Access, serialized in-memory storage and real upstream HTTP. Provider quality and bounded capacity, no cloud deployment claim.',
+  boundary: 'Production TranslationService with signed local Access for tools, isolated GitHub management permissions, serialized in-memory storage and real upstream HTTP. Provider quality and bounded capacity, no cloud deployment claim.',
   checks: [], samples: [], network: [] };
 const pair = await generateKeyPair('RS256', { extractable: true });
 const jwk = { ...await exportJWK(pair.publicKey), kid: 'live-provider', alg: 'RS256' };
@@ -30,7 +30,7 @@ const jwks = createServer((_, response) => {
 });
 await new Promise(resolve => jwks.listen(0, '127.0.0.1', resolve));
 const issuer = `http://127.0.0.1:${jwks.address().port}`;
-const env = { ACCESS_ISSUER: issuer, ACCESS_AUD: 'live-provider', TRANSLATION_ADMIN_SUBJECTS: '["admin"]',
+const env = { ACCESS_ISSUER: issuer, ACCESS_AUD: 'live-provider',
   TRANSLATION_KEYRING: JSON.stringify({ active: 'fixture', keys: {
     fixture: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'),
   } }) };
@@ -55,7 +55,7 @@ const storage = {
     } finally { release(); }
   },
 };
-const service = new TranslationService({ storage }, env, { fetcher: async (url, init) => {
+const service = new TranslationService({ storage }, env, { githubFetcher: async () => Response.json({ permissions: { push: true } }), fetcher: async (url, init) => {
   const startedAtMs = Date.now();
   active++; maxActive = Math.max(maxActive, active);
   try {
@@ -68,7 +68,8 @@ const service = new TranslationService({ storage }, env, { fetcher: async (url, 
 } });
 const invoke = async (pathname, body, method = 'POST') => {
   const response = await service.fetch(new Request(`http://127.0.0.1${pathname}`, { method,
-    headers: { 'Cf-Access-Jwt-Assertion': token, Origin: 'http://127.0.0.1', 'Content-Type': 'application/json' },
+    headers: { ...(pathname.startsWith('/api/transfer/admin/')
+      ? { Authorization: 'Bearer isolated-provider-admin' } : { 'Cf-Access-Jwt-Assertion': token }), Origin: 'http://127.0.0.1', 'Content-Type': 'application/json' },
     body: JSON.stringify(body) }));
   return { status: response.status, ...await response.json() };
 };

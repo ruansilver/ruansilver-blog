@@ -8,7 +8,7 @@ S040新增独立桌面保存模块与真实原生picker验证，S056已接入产
 
 ## 配置与信任边界
 
-Pages 和独立 Worker 都需配置服务端 `ACCESS_ISSUER`、`ACCESS_AUD`，分别为真实 Access team origin（`https://<team>.cloudflareaccess.com`，不带路径）及该应用 AUD。默认配置未填这些值，API 返回 503。JWKS 只能从配置 issuer 的 `/cdn-cgi/access/certs` 获取；验 RS256 签名、iss/aud/exp/nbf 和非空 sub，不信任邮箱头、成员 ID 或 token 自带的密钥地址。网关丢弃自报内部身份头，DO 再验原始 JWT；不会把身份或 JWT 返回前端、写日志或存储。
+工具用户API在Pages和独立Worker都需配置服务端 `ACCESS_ISSUER`、`ACCESS_AUD`，分别为真实 Access team origin（`https://<team>.cloudflareaccess.com`，不带路径）及该应用 AUD。默认配置未填这些值，API 返回 503。JWKS 只能从配置 issuer 的 `/cdn-cgi/access/certs` 获取；验 RS256 签名、iss/aud/exp/nbf 和非空 sub，不信任邮箱头、成员 ID 或 token 自带的密钥地址。网关丢弃自报内部身份头，DO 再验原始 JWT；不会把身份或 JWT 返回前端、写日志或存储。
 
 本地测试仅在回环请求与回环 HTTP issuer 同时成立时接受隔离 JWKS。测试脚本临时生成私钥、JWT、公钥服务，私钥/JWT 仅在内存；隔离 issuer/AUD 仅写 Git 忽略的 `output/s017-gateway/worker.local.json`，不进入生产配置。没有 skipAuth、浏览器长期密钥或 query token。
 
@@ -55,7 +55,7 @@ S054的独立RTC与共享Mesh观察器复用 `transfer-rtc-frame-metadata.mjs`�
 | --- | --- |
 | GET `/api/transfer/probe` | 已验签的最小状态，无房间或成员身份 |
 | GET `/api/transfer/ws` | 已验签 WS101，仅接受精确 `{"type":"ping"}`，回复 pong |
-| API 父路径及未知子路由 | 先鉴权，再返回 404 |
+| API 父路径及未知子路由 | 先验证工具Access，再返回404 |
 | 缺 token / 非法 token | 401 |
 | 缺配置 / JWKS 故障 / 绑定不可用 | 503 |
 
@@ -202,16 +202,25 @@ picker 探针按实际点击行的 transferId 关联 sink，逐目标 saved 与�
 
 ## M06 管理员翻译配置
 
-后台入口为 `/admin/translation.html`，从现有桌面/移动后台导航进入。该页面通过受Access保护的API维护运行时配置，服务端还核管理员sub名单。GitHub内容后台登录和运行时管理员授权各有职责。
+后台入口为 `/admin/translation.html`，从现有桌面/移动后台导航进入，复用同源Sveltia内容工作台的GitHub登录。内容树与翻译设置共用 `public/admin/github-auth.js` 读取既有 `sveltia-cms.user`，每个管理请求携带同一Bearer。
 
-独立Worker配置 `TRANSLATION_ADMIN_SUBJECTS` 为JSON字符串数组，值来自已验签Access token的非空sub。`TRANSLATION_KEYRING` 使用Worker secret，JSON结构为active版本名与keys字典，各版本值为随机32字节的base64。示意结构为 `{"active":"v1","keys":{"v1":"<32-byte-base64>"}}`，占位符须替换成安全生成的根密钥。Key明文与真实secret值只经受保护的运维渠道输入。
+管理GET/PUT `/api/transfer/admin/translation`与POST同路径`/models`由网关精确分流到私有DO，DO每次只向固定 `https://api.github.com/repos/ruansilver/ruansilver` 查询一次，并严格要求GitHub响应的 `permissions.push === true`。当前规则沿用本站仓库写权限，无单独管理员邮箱、Access sub或GitHub用户ID名单。GitHub权限错误、限流、超时和无效响应均失败关闭。GitHub权限查询不进入模型计次，不持久化token。
+
+独立Worker的 `TRANSLATION_KEYRING` 使用Worker secret，JSON结构为active版本名与keys字典，各版本值为随机32字节的base64。示意结构为 `{"active":"v1","keys":{"v1":"<32-byte-base64>"}}`，占位符须替换成安全生成的根密钥。Key明文与真实secret值只经受保护的运维渠道输入。
 
 根密钥轮换依次增加新版本并指定active、暂保留旧版本，管理员重读并保存配置以重封密文，确认保存和实际调用使用新版本后再移除旧版。过早移除旧版会失败关闭。上游Base URL、API Key、当前模型与日/分钟上限通过页面保存，无需改代码或构建。更换地址须同时提交新Key，同一规范地址可省略Key保留。读响应仅有hasApiKey，保存后密码框清空。
 
 Base URL支持公共HTTPS根、末尾/v1及代理子路径，自动补充一次/v1。列表从已保存连接的models读取，必要时手填模型ID并保存。列表成功、模型可调用和质量分别验收。配置通过revision原子比较保存，多管理员冲突须重新加载。调用无自动重试，上游重定向以manual接收后拒绝，Bearer不会转发到重定向目标。
 
-新增API均在现有 `/api/transfer/*` Functions范围。管理员GET/PUT `/api/transfer/admin/translation` 与POST同路径 `/models`，普通GET `/api/transfer/translation` 只读配置代际/可用标志，POST `/api/transfer/translate` 只收语言、原文及revision。两层Access验签，写入要求同源Origin，有界JSON读取。普通成员不能读取连接/模型/密文或修改配置。
+新增API均在现有 `/api/transfer/*` Functions范围。管理员GET/PUT `/api/transfer/admin/translation` 与POST同路径 `/models`，普通GET `/api/transfer/translation` 只读配置代际/可用标志，POST `/api/transfer/translate` 只收语言、原文及revision。管理路径在DO验证GitHub仓库写权限，普通可用性/翻译路径在网关和DO验证工具用户Access。写入要求同源Origin及有界JSON。工具Access身份无法单独读写管理配置。
 
 默认日1000/分钟20，上限按Asia/Singapore自然日和整分钟共享计数，管理员可维护日1～100000/分钟1～600。models与chat每次准入在调用前事务计次，失败、超时、已准入取消均保留，配置变更不清零计数。最多6个上游进行中调用，20秒整体期限、1MiB响应上限。无聊天/译文持久化，浏览器页内缓存有界，换语言/房间/卸载取消旧操作，翻译失败继续显示原文。
 
 本地专项入口为 `node scripts/verify/verify-translation-contract.mjs`、`verify-translation-service.mjs`、`verify-translation-runtime.mjs` 和 `verify-translation-admin.mjs`，在Node22运行。夹具与真实上游结果分列，实际服务与云端保护验收见当前2.1阶段证据。
+
+
+### 管理路径与云保护匹配
+
+云端Access按工具页面与工具用户API范围配置。管理页及精确管理API需要能使用GitHub凭据到达应用校验，整个hostname或整个/api/transfer/*一律要求邮箱OTP的策略须按管理路径重新核对。替代域亦按同一规则验证。
+
+复用登录以同源页面为前提。隔离预览域使用该origin的CMS登录状态或显式隔离测试凭据。开发验证中的GitHub权限响应夹具与真实GitHub登录验收分列，M07继续负责实际云接入。

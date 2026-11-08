@@ -1,4 +1,5 @@
 import { buildTree, parsePostSource, planMove, updateFrontmatter } from './content-tree-model.js';
+import { readCmsUser as storedUser, readGitHubToken as tokenOf } from './github-auth.js';
 
 const CONFIG = {
   repo: 'ruansilver/ruansilver',
@@ -49,20 +50,6 @@ const state = {
   pendingMove: null,
   toastTimer: 0,
 };
-
-function storedUser() {
-  try {
-    const value = localStorage.getItem('sveltia-cms.user');
-    return value ? JSON.parse(value) : null;
-  } catch {
-    return null;
-  }
-}
-
-function tokenOf() {
-  const user = storedUser();
-  return typeof user?.token === 'string' && user.token ? user.token : null;
-}
 
 function setStateMessage(message, tone = '') {
   if (!elements.state) return;

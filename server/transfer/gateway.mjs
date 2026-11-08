@@ -5,14 +5,17 @@ import { normalizeRoomCode } from './room-code.mjs';
 
 export async function transferGateway(request, env) {
   try {
-    await verifyAccess(request, env);
     const url = new URL(request.url);
+    const isAdmin = ['/api/transfer/admin/translation', '/api/transfer/admin/translation/models'].includes(url.pathname);
+    if (!isAdmin) await verifyAccess(request, env);
     if (request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) return jsonResponse({ error: 'origin-denied' }, 403);
     if (url.search) return jsonResponse({ error: 'query-not-allowed' }, 400);
     if (['/api/transfer/admin/translation', '/api/transfer/admin/translation/models',
       '/api/transfer/translation', '/api/transfer/translate'].includes(url.pathname)) {
       if (!env.TRANSFER_ROOM) return jsonResponse({ error: 'room-binding-unavailable' }, 503);
-      const headers = new Headers({ 'Cf-Access-Jwt-Assertion': request.headers.get('Cf-Access-Jwt-Assertion') });
+      const headers = new Headers();
+      const credentialHeader = isAdmin ? 'Authorization' : 'Cf-Access-Jwt-Assertion';
+      if (request.headers.has(credentialHeader)) headers.set(credentialHeader, request.headers.get(credentialHeader));
       for (const name of ['Origin', 'Content-Type']) {
         if (request.headers.has(name)) headers.set(name, request.headers.get(name));
       }

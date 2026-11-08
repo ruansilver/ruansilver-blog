@@ -1,10 +1,12 @@
+import { readGitHubToken } from './github-auth.js';
+
 const CONFIGURATION_PATH = '/api/transfer/admin/translation';
 const REQUEST_TIMEOUT_MS = 30000;
 
 const FAILURE_MESSAGES = {
   400: '配置输入有误。请检查完整 Base URL、Key、模型 ID 和调用上限。',
-  401: '请通过 Cloudflare Access 登录后重新加载。内容工作台的 GitHub 登录单独管理。',
-  403: '当前 Access 身份没有管理员权限。请使用已授权的管理员身份重新加载。',
+  401: '请先在内容工作台通过 GitHub 登录，再重新加载翻译设置。',
+  403: '当前 GitHub 账号没有本站内容仓库的写权限。',
   409: '配置已被更新。请重新加载最新配置后再编辑和保存。',
   429: '调用过于频繁或已达到上限，请稍后重试。',
   502: '模型服务返回异常。请检查已保存的连接、Key 和模型权限。',
@@ -107,12 +109,15 @@ function mountTranslationSettings() {
       operation.controller.abort();
     }, REQUEST_TIMEOUT_MS);
     try {
+      const token = readGitHubToken();
+      if (!token) throw Object.assign(new Error('github-login-required'), { status: 401 });
       const response = await fetch(path, {
         method,
         credentials: 'same-origin',
         cache: 'no-store',
         redirect: 'error',
-        headers: body ? { Accept: 'application/json', 'Content-Type': 'application/json' } : { Accept: 'application/json' },
+        headers: { Accept: 'application/json', Authorization: `Bearer ${token}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         signal: operation.controller.signal,
       });
@@ -122,6 +127,7 @@ function mountTranslationSettings() {
       }
       const result = await response.json();
       if (lifecycle.signal.aborted || pending !== operation) return;
+      if (readGitHubToken() !== token) throw Object.assign(new Error('github-login-changed'), { status: 401 });
       if (generation !== editGeneration) {
         if (kind !== 'models') needsReload = true;
         showStatus(kind === 'models' ? '输入已修改，请再次获取模型。' : '输入已修改，请重新加载配置后继续。');
@@ -153,10 +159,11 @@ function mountTranslationSettings() {
     } catch (error) {
       if (lifecycle.signal.aborted || pending !== operation) return;
       if (error.status === 409) needsReload = true;
+      if (error.status === 401 || error.status === 403) configuration = undefined;
       if (kind === 'save' && !error.status) needsReload = true;
       const message = operation.timedOut ? '请求超时，请重新加载后重试。'
         : error.message === 'invalid-response' || error instanceof SyntaxError ? '服务返回格式异常，请重新加载后重试。'
-        : FAILURE_MESSAGES[error.status] || '请求未完成，请检查网络和 Access 登录后重新加载。';
+        : FAILURE_MESSAGES[error.status] || '请求未完成，请检查网络和 GitHub 登录后重新加载。';
       showStatus(message, true);
     } finally {
       clearTimeout(operation.timeout);
