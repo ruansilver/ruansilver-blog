@@ -350,7 +350,7 @@ function verifyNativeWindow({ sourceFrames, receiverFrames, call, sizeBytes, chu
   return { source, receiver, batches: batches.length, minimumBatches, readCount: reads?.length };
 }
 
-export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success', runtimeRoots = [] }) {
+export async function verifyFileProductNativeBrowser({ base, signed, out, scenario = 'success', runtimeRoots = [], configureContext }) {
   const mesh = ['mesh-normal', 'mesh-faults'].includes(scenario);
   const measurement = scenario === 'v2-measurement';
   const measured = mesh || measurement;
@@ -369,7 +369,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
   displayOwner.stderr.on('data', (bytes) => { ownerErrors += bytes; });
   const lines = createInterface({ input: displayOwner.stdout });
   const contexts = [], pages = [], errors = [];
-  const report = { scenario, checks: [], samples: [], cancellations: [], faults: [], dialogs: [], texts: [], captures: [], boundary: 'Actual signed local product + native RTC + product attach/filechooser.setFiles(owned host path) + native GTK save/cancel. No permission bypass. Faults explicitly inject method rejection/size getter/end digest or hold picker/createWritable/read/write/close after native settle before product exposure; actual native/product/finally work is separate. A picker exposure gate is not an OS dialog still pending. Source chooser is intercepted, not OS dialog interaction. Not full lifecycle, full S044, 20GB, mobile, total memory or cloud acceptance.' };
+  const report = { scenario, checks: [], samples: [], cancellations: [], faults: [], dialogs: [], texts: [], captures: [], boundary: 'Actual product, native RTC and caller-supplied authentication. Source files use filechooser.setFiles with owned host paths. Save and cancel use native GTK dialogs. Fault modes inject API outcomes or delayed exposure after native operations settle. Native work, injected gates, cleanup and selected scenario results are reported separately. Scale, environment and authentication coverage come from the caller and samples.' };
   report.protocolMigration = { version: measurementConfiguration?.version ?? 2,
     cause: 'v1 expected one native write/read/ACK per network frame. v2 batches native I/O and acknowledges cumulative completed writes.',
     retainedEvidence: 'Native and product API ledgers, trusted picker activation, each original lifecycle gate, exact wire offsets and issued credit, bounded reads/writes, independent source and saved-file hashes.' };
@@ -2931,6 +2931,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       const context = await browser.newContext({ viewport: narrowUi ? { width: narrowUi.width, height: narrowUi.height } : { width: 1280, height: 820 },
         extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': token } });
       contexts.push(context);
+      if (configureContext) await configureContext(context, { token, clientAlias: sub });
       context.on('page', page => page.on('dialog', async dialog => {
         assert.ok(['confirm', 'beforeunload'].includes(dialog.type()));
         if (dialog.type() === 'confirm') assert.equal(dialog.message(), '仍有文件传输或资源清理未完成，离开会取消传输。确定离开？');
