@@ -170,6 +170,26 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 - **发版**：本地全绿后先向用户展示精确范围并取得确认，再提交；随后 `git pull --rebase origin main` 吸收后台可能产生的远程内容，重跑守卫与构建，最后 `git push origin main` 触发 Pages。冲突时远程后台内容是第一事实。
 - **外部资源边界**：不得擅自部署 OAuth Worker、修改线上机密、删除旧 GitHub App / OAuth App 或触发生产发布。
 
+### 开发测试模型服务
+
+本项目后续需要真实模型的开发与测试，默认读取代码仓的 `.local/dev-model-service.json`。该文件保存 `baseUrl`、`apiKey`、`model` 三个连接字段，目录权限为0700，文件权限为0600，并由Git忽略。
+
+| 项目 | 留存信息 |
+| --- | --- |
+| 协议 | OpenAI兼容的models/chat接口 |
+| 已验证Base URL | `https://api.ruansilver.com/v1` |
+| 推荐模型 | `deepseek-v4.1-flash` |
+| 可选思维深度 | 用户提供的 `low`、`high`、`max`，后续专项试验按用途显式选择 |
+| API Key | 从上述私密文件读取 |
+
+显式模型验收入口已默认读取该文件，路径锚定代码仓。`TRANSFER_TRANSLATION_PROVIDER_FILE`可覆盖为其他私密连接。正式翻译请求当前使用上游默认思维设置，三字段连接格式沿服务端配置契约保存，思维档说明由本节维护。
+
+```bash
+node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
+```
+
+原生文件与真实模型共存验证通过显式 `TRANSFER_TRANSLATION_PROVIDER_FILE=.local/dev-model-service.json` 开启。后续会话需要模型连接时先读取此私密文件，旧 `output/s063/private/live-provider.json` 保留为既有验收记录的兼容输入。
+
 ## 12. 内容、后台与沉浸配置
 
 - `posts`：展示分析 / 博客长文，字段以 `src/content.config.ts` 与 `public/admin/config.yml` 为准；支持 `parent` / `order` 组成层级系列。

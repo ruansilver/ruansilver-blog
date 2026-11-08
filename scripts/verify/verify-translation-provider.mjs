@@ -6,10 +6,11 @@ import { generateKeyPair, exportJWK, SignJWT } from 'jose';
 import { TranslationService } from '../../workers/transfer-room/translation.mjs';
 import { protectTranslationText } from '../../src/lib/transfer/translation-text.mjs';
 
-// Deliberate live-provider acceptance. Credentials come only from an explicitly
-// selected private JSON file, and are never copied to reports or browser code.
-const providerFile = process.env.TRANSFER_TRANSLATION_PROVIDER_FILE;
-assert.ok(providerFile, 'Set TRANSFER_TRANSLATION_PROVIDER_FILE to a private connection JSON file');
+// Deliberate live-provider acceptance. The private project connection is the
+// default, with an explicit environment override for other test connections.
+const providerFile = process.env.TRANSFER_TRANSLATION_PROVIDER_FILE
+  ?? new URL('../../.local/dev-model-service.json', import.meta.url);
+assert.ok(providerFile, 'Choose a private model service connection file');
 const qualityOnly = process.argv.includes('--quality-only');
 const capacityOnly = process.argv.includes('--capacity-only');
 assert.ok(!(qualityOnly && capacityOnly), 'Choose quality-only or capacity-only');
