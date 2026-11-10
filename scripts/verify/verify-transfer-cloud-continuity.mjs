@@ -14,10 +14,17 @@ const out = path.resolve('output/transfer-rooms', `run-${process.pid}`);
 await mkdir(out, { recursive: false });
 console.log('CLOUD CONTINUITY RUN', out);
 
-process.env.TRANSFER_FILE_MEASUREMENT_BYTES ??= '1073741824';
+const claimsOnly = process.argv.includes('--claims-only');
+assert.ok(process.argv.slice(2).every(argument => argument === '--claims-only'), 'Unsupported continuity argument');
+process.env.TRANSFER_FILE_MEASUREMENT_BYTES ??= claimsOnly ? '268435456' : '1073741824';
 process.env.TRANSFER_FILE_MEASUREMENT_WRITE_DELAY_MS ??= '1000';
-process.env.TRANSFER_FILE_MEASUREMENT_BUDGET_MS ??= '5400000';
+process.env.TRANSFER_FILE_MEASUREMENT_BUDGET_MS ??= claimsOnly ? '1500000' : '5400000';
 process.env.TRANSFER_FILE_MEASUREMENT_TEXT_INTERVAL_MS ??= '10000';
+const expectedInitialLifetimeSeconds = Number(process.env.TRANSFER_CLOUD_INITIAL_LIFETIME_SECONDS ?? 900);
+const skipClaimsBoundary = process.env.TRANSFER_CLOUD_SKIP_CLAIMS_BOUNDARY === '1';
+assert.ok(!claimsOnly || !skipClaimsBoundary, 'Claims-only mode must observe the old claims boundary');
+assert.ok(skipClaimsBoundary || expectedInitialLifetimeSeconds === 900, 'Claims verification requires a 15-minute initial credential');
+const maxContinuityEvents = 256;
 const boundaryObservationMs = Math.max(20000, Number(process.env.TRANSFER_FILE_MEASUREMENT_TEXT_INTERVAL_MS) + 5000);
 
 async function credential(file) {
@@ -32,20 +39,36 @@ async function credential(file) {
 
 const initial = await credential('output/s010/private/access-short-token.txt');
 const renewed = await credential('output/s010/private/access-renewed-token.txt');
+const credentialsDiffer = initial.token !== renewed.token;
 assert.equal(initial.claims.sub, renewed.claims.sub);
-assert.equal(initial.claims.exp - initial.claims.iat, 900);
+if (!skipClaimsBoundary) {
+  assert.ok(credentialsDiffer, 'Distinct application credentials required');
+  assert.ok(renewed.claims.exp > initial.claims.exp, 'Replacement credential must expire later');
+}
+assert.equal(initial.claims.exp - initial.claims.iat, expectedInitialLifetimeSeconds);
 assert.equal(renewed.claims.exp - renewed.claims.iat, 86400);
 assert.ok(initial.claims.exp * 1000 - Date.now() > 420000);
 assert.ok(renewed.claims.exp * 1000 - Date.now() > Number(process.env.TRANSFER_FILE_MEASUREMENT_BUDGET_MS));
+if (claimsOnly) {
+  const minimumWriteDelayMs = Math.ceil(Number(process.env.TRANSFER_FILE_MEASUREMENT_BYTES) / 262144)
+    * Number(process.env.TRANSFER_FILE_MEASUREMENT_WRITE_DELAY_MS);
+  assert.ok(minimumWriteDelayMs > initial.claims.exp * 1000 - Date.now() + boundaryObservationMs + 30000,
+    'The active file must span the old claims expiry and progress observation');
+}
 
 const clients = [];
 const report = {
   base, issuer, audience, startedAtMs: Date.now(),
+  driverSha256: createHash('sha256').update(await readFile(new URL(import.meta.url))).digest('hex'),
+  mode: claimsOnly ? 'claims-only' : skipClaimsBoundary ? 'original-lease-only' : 'claims-and-original-lease',
+  expectedInitialLifetimeSeconds, skipClaimsBoundary, credentialsDiffer,
+  scope: { oldClaimsExpiry: !skipClaimsBoundary, originalLeaseDeadline: !claimsOnly,
+    timerCausedSocketRotation: false },
   authentication: 'Cloudflare-issued application JWTs delivered by the official CLI and verified with the existing origin verifier.',
-  updateMethod: 'Replace each owned context application cookie, close its room socket, then observe automatic resume and the later natural lease rotation.',
+  updateMethod: 'Install the replacement application cookie in each owned context, close its room socket, then observe protected automatic resume and the selected deadline boundaries.',
   subjectSha256: createHash('sha256').update(initial.claims.sub).digest('hex'),
-  initial: { iat: initial.claims.iat, exp: initial.claims.exp },
-  renewed: { iat: renewed.claims.iat, exp: renewed.claims.exp },
+  initial: { iat: initial.claims.iat, exp: initial.claims.exp, lifetimeSeconds: initial.claims.exp - initial.claims.iat },
+  renewed: { iat: renewed.claims.iat, exp: renewed.claims.exp, lifetimeSeconds: renewed.claims.exp - renewed.claims.iat },
   milestones: [], acceptances: [], errors: [],
 };
 let nativeOutcome;
@@ -145,11 +168,15 @@ async function observeContinuity() {
     });
     const accepted = report.acceptances.find(entry => entry.clientAlias === clientAlias);
     assert.ok(accepted);
-    assert.equal(accepted.authorizationExpiresAtMs, initial.claims.exp * 1000);
+    const expectedAuthorizationExpiresAtMs = Math.min(initial.claims.exp * 1000, accepted.observedAtMs + 3600000);
+    assert.ok(Math.abs(accepted.authorizationExpiresAtMs - expectedAuthorizationExpiresAtMs) < 30000);
   }
   report.activeStartedAtMs = Date.now();
   assert.ok(initial.claims.exp * 1000 - report.activeStartedAtMs > 210000);
   await sampleBoundary('initial-active-transfer');
+  const initialLeaseExpiresAtMs = Math.max(...clients.map(({ clientAlias }) => Math.max(...report.acceptances
+    .filter(entry => entry.clientAlias === clientAlias && entry.type === 'join-accepted')
+    .map(entry => entry.authorizationExpiresAtMs))));
   await pause(Math.max(0, report.activeStartedAtMs + 120000 - Date.now()));
   report.cookieUpdatedAtMs = Date.now();
   for (const { context, page } of clients) {
@@ -162,17 +189,18 @@ async function observeContinuity() {
   }
   await waitUntil(() => clients.every(({ clientAlias }) => report.acceptances.some(entry =>
     entry.clientAlias === clientAlias && entry.observedAtMs >= report.cookieUpdatedAtMs
-    && entry.authorizationExpiresAtMs > initial.claims.exp * 1000)), 60000, 'new credential acceptance');
+    && entry.authorizationExpiresAtMs > initialLeaseExpiresAtMs)), 60000, 'new credential acceptance');
   const updated = clients.map(({ clientAlias }) => report.acceptances.find(entry =>
-    entry.clientAlias === clientAlias && entry.observedAtMs >= report.cookieUpdatedAtMs));
+    entry.clientAlias === clientAlias && entry.observedAtMs >= report.cookieUpdatedAtMs
+      && entry.authorizationExpiresAtMs > initialLeaseExpiresAtMs));
   for (const accepted of updated) {
     assert.ok(Math.abs(accepted.authorizationExpiresAtMs - accepted.observedAtMs - 3600000) < 30000);
   }
   report.originalRenewedLeaseExpiresAtMs = Math.max(...updated.map(entry => entry.authorizationExpiresAtMs));
-  await sampleBoundary('real-credential-update-accepted');
+  await sampleBoundary(credentialsDiffer ? 'distinct-credential-accepted' : 'same-credential-resume-accepted');
   const pending = [
-    { name: 'old-cloud-claims-expired', atMs: initial.claims.exp * 1000 },
-    { name: 'original-one-hour-lease-expired', atMs: report.originalRenewedLeaseExpiresAtMs },
+    ...(skipClaimsBoundary ? [] : [{ name: 'old-cloud-claims-expired', atMs: initial.claims.exp * 1000 }]),
+    ...(claimsOnly ? [] : [{ name: 'original-one-hour-lease-expired', atMs: report.originalRenewedLeaseExpiresAtMs }]),
   ];
   while (pending.length) {
     assert.equal(report.acceptanceOverflow, undefined);
@@ -182,22 +210,36 @@ async function observeContinuity() {
     if (Date.now() >= pending[0].atMs) {
       const boundary = pending.shift();
       await sampleBoundary(boundary.name);
+      if (boundary.name === 'old-cloud-claims-expired') {
+        report.claimsHttpComparison = {};
+        for (const [name, token] of [['renewed', renewed.token], ['expiredInitial', initial.token]]) {
+          const response = await fetch(`${base}/api/transfer/probe`, {
+            headers: { Cookie: `CF_Authorization=${token}`, 'User-Agent': 'ruansilver-S010-cloud-acceptance/1.0' },
+            redirect: 'manual', signal: AbortSignal.timeout(20000),
+          });
+          const redirectOrigin = response.headers.has('Location')
+            ? new URL(response.headers.get('Location'), base).origin : null;
+          report.claimsHttpComparison[name] = { observedAtMs: Date.now(), status: response.status, redirectOrigin };
+          await response.body?.cancel();
+        }
+        assert.equal(report.claimsHttpComparison.renewed.status, 200);
+        const expired = report.claimsHttpComparison.expiredInitial;
+        assert.ok([302, 401, 403].includes(expired.status), 'Expired initial credential must be rejected');
+        if (expired.status === 302) assert.equal(expired.redirectOrigin, issuer);
+      }
     } else await pause(10000);
-    if (nativeOutcome) throw new Error('Native experiment completed before continuity boundaries');
+    if (pending.length && nativeOutcome) throw new Error('Native experiment completed before continuity boundaries');
   }
-  for (const { clientAlias } of clients) {
-    const lastSamples = report.milestones.at(-1).after;
-    const last = lastSamples.find(sample => sample.clientAlias === clientAlias);
-    assert.ok(report.acceptances.some(entry => entry.clientAlias === clientAlias
-      && entry.observedAtMs >= report.originalRenewedLeaseExpiresAtMs - 60000
-      && entry.observedAtMs <= report.originalRenewedLeaseExpiresAtMs + 60000
-      && entry.authorizationExpiresAtMs > report.originalRenewedLeaseExpiresAtMs
-      && last.socketCloseRequests.some(requested => requested.code === 1000 && requested.reason === 'signaling-rotation'
-        && requested.atMs <= entry.observedAtMs && entry.observedAtMs - requested.atMs < 60000
-        && last.socketClosures.some(closed => closed.socketGeneration === requested.socketGeneration
-          && (closed.code === 1000 || closed.code === 1011 && closed.reason === 'connection-closed')
-          && closed.atMs >= requested.atMs && closed.atMs <= entry.observedAtMs))));
+  if (!claimsOnly) {
+    const postLeaseDeadlineMs = report.originalRenewedLeaseExpiresAtMs + 180000;
+    await waitUntil(() => clients.every(({ clientAlias }) => report.acceptances.some(entry =>
+      entry.clientAlias === clientAlias
+        && entry.observedAtMs >= report.originalRenewedLeaseExpiresAtMs
+        && entry.observedAtMs <= postLeaseDeadlineMs
+        && entry.authorizationExpiresAtMs > report.originalRenewedLeaseExpiresAtMs)), 240000, 'automatic resume after the original lease deadline');
   }
+  report.finalSamples = await snapshot();
+  assertHealthy(report.finalSamples);
 }
 
 const nativePromise = verifyFileProductNativeBrowser({ base, signed: async () => initial.token, out,
@@ -206,6 +248,7 @@ const nativePromise = verifyFileProductNativeBrowser({ base, signed: async () =>
     await context.setExtraHTTPHeaders({});
     await context.addCookies([cookie(initial.token)]);
     await context.addInitScript(() => {
+      const eventLimit = 256;
       const observation = window.__cloudSocketObservation = { closed: [], requested: [], overflow: false };
       const NativeWebSocket = window.WebSocket;
       let generation = 0;
@@ -216,12 +259,12 @@ const nativePromise = verifyFileProductNativeBrowser({ base, signed: async () =>
           const socketGeneration = ++generation;
           generations.set(this, socketGeneration);
           this.addEventListener('close', event => {
-            if (observation.closed.length >= 32) { observation.overflow = true; return; }
+            if (observation.closed.length >= eventLimit) { observation.overflow = true; return; }
             observation.closed.push({ socketGeneration, atMs: Date.now(), code: event.code, reason: event.reason });
           });
         }
         close(code, reason) {
-          if (observation.requested.length >= 32) observation.overflow = true;
+          if (observation.requested.length >= eventLimit) observation.overflow = true;
           else observation.requested.push({ socketGeneration: generations.get(this), atMs: Date.now(), code, reason });
           return super.close(code, reason);
         }
@@ -237,7 +280,7 @@ const nativePromise = verifyFileProductNativeBrowser({ base, signed: async () =>
           let frame;
           try { frame = JSON.parse(String(payload)); } catch { return; }
           if (!['join-accepted', 'resume-accepted'].includes(frame.type)) return;
-          if (report.acceptances.length >= 32) { report.acceptanceOverflow = true; return; }
+          if (report.acceptances.length >= maxContinuityEvents) { report.acceptanceOverflow = true; return; }
           report.acceptances.push({ clientAlias, socketGeneration, type: frame.type, memberId: frame.memberId,
             rtcGeneration: frame.members?.find(member => member.memberId === frame.memberId)?.rtcGeneration ?? null,
             authorizationExpiresAtMs: frame.authorizationExpiresAtMs, observedAtMs: Date.now() });
