@@ -109,10 +109,21 @@ try {
     assert.equal(events.length, 1); assert.equal(events[0][1].available, true);
     lease.stop(); await lease.start(); assert.equal(calls, 1); lease.dispose();
   });
+  await check('A credential response within the provider deadline survives the browser request window', async (clock) => {
+    const gate = deferred(), events = [];
+    const lease = api.createTurnCredentialLease(() => gate.promise, (_servers, state) => events.push(state));
+    const ready = lease.start();
+    await clock.advance(9000);
+    gate.resolve(credentials());
+    await ready;
+    assert.equal(events.at(-1).available, true);
+    lease.dispose();
+  });
   await check('Initial source timeout settles even when a source ignores AbortSignal', async (clock) => {
     const events = []; const lease = api.createTurnCredentialLease(() => new Promise(() => {}), (...args) => events.push(args));
     let settled = false; void lease.start().then(() => { settled = true; });
-    await clock.advance(8000); assert.equal(settled, true); assert.equal(events[0][1].available, false);
+    await clock.advance(14999); assert.equal(settled, false);
+    await clock.advance(1); assert.equal(settled, true); assert.equal(events[0][1].available, false);
     assert.equal(lease.servers()[0].urls, 'stun:stun.cloudflare.com:3478'); lease.dispose();
   });
   await check('Disposal aborts pending source and rejects late credential application', async () => {
@@ -125,6 +136,24 @@ try {
     let calls = 0; const lease = api.createTurnCredentialLease(async () => credentials(++calls), () => {});
     await lease.start(); clock.now += 70000;
     document.dispatchEvent(new Event('visibilitychange')); await flush(); assert.equal(calls, 2); lease.dispose();
+  });
+  await check('A timed-out renewal retries within the remaining short application lease', async (clock) => {
+    let calls = 0;
+    const events = [];
+    const lease = api.createTurnCredentialLease(async () => {
+      calls++;
+      if (calls === 2) return new Promise(() => {});
+      return { ...credentials(calls), expiresAtMs: Date.now() + 90000, refreshAfterMs: 54000 };
+    }, (_servers, state) => events.push(state));
+    await lease.start();
+    await clock.advance(69000);
+    assert.equal(calls, 2);
+    assert.equal(events.at(-1).available, false);
+    await clock.advance(20000);
+    assert.equal(calls, 3);
+    assert.equal(events.at(-1).available, true);
+    assert.ok(events.at(-1).expiresAtMs > Date.now());
+    lease.dispose();
   });
   await check('Budget rejection removes TURN configuration and preserves its reason through application expiry', async (clock) => {
     let calls = 0; const events = [];
@@ -151,7 +180,7 @@ try {
   await check('RTC receive queue waits for credentials and initial timeout still permits direct offer', async (clock) => {
     const rtc = api.createRtcSession('a', () => true, callbacks(() => new Promise(() => {})), 'self');
     rtc.members(members); answer(rtc); await flush(); assert.equal(pcs[0].remoteDescription, undefined);
-    await clock.advance(8000); await flush();
+    await clock.advance(15000); await flush();
     assert.equal(pcs[0].offers.length, 1); assert.equal(pcs[0].remoteDescription.type, 'answer'); await rtc.dispose();
   });
   await check('Early remote offer and candidate wait for credentials before native application', async () => {
@@ -256,7 +285,7 @@ try {
       return credentials(calls);
     }), 'self');
     rtc.members(members); const pc = pcs[0]; pc.connectionState = 'connecting';
-    await clock.advance(8000); answer(rtc); await flush();
+    await clock.advance(15000); answer(rtc); await flush();
     assert.equal(pc.offers.length, 1); await clock.advance(5000);
     assert.equal(calls, 2); assert.equal(pc.offers.length, 2); assert.deepEqual(pc.offers[1], { iceRestart: true });
     await rtc.dispose();
@@ -274,18 +303,18 @@ try {
     let calls = 0;
     const rtc = api.createRtcSession('a', () => true, callbacks(async () => {
       calls++;
-      if (calls === 2) throw new api.TurnCredentialFailure('turn-authorization-expiring');
+      if (calls === 2 || calls === 3) throw new api.TurnCredentialFailure('turn-authorization-expiring');
       return { ...credentials(calls), expiresAtMs: Date.now() + 35000, refreshAfterMs: 20000 };
     }), 'self');
     rtc.members(members); await flush(); const pc = pcs[0], channels = [...pc.channels]; pc.relay = true;
     answer(rtc); await flush(); rtc.signalingRestored(); await flush(); assert.equal(calls, 1);
     await clock.advance(20000); assert.equal(calls, 2);
-    await clock.advance(10000); rtc.members(members); await flush(); assert.equal(calls, 2);
+    await clock.advance(10000); rtc.members(members); await flush(); assert.equal(calls, 3);
     rtc.signalingRestored(); rtc.signalingRestored(); await flush();
-    assert.equal(calls, 3); assert.equal(pc.configuration.iceServers[0].username, 'fixture-user-3');
+    assert.equal(calls, 4); assert.equal(pc.configuration.iceServers[0].username, 'fixture-user-4');
     assert.equal(pc.offers.length, 2); answer(rtc, 'remote-2'); await flush();
-    rtc.signalingRestored(); await flush(); assert.equal(calls, 3); assert.deepEqual(pc.channels, channels);
-    await rtc.dispose(); rtc.signalingRestored(); await flush(); assert.equal(calls, 3);
+    rtc.signalingRestored(); await flush(); assert.equal(calls, 4); assert.deepEqual(pc.channels, channels);
+    await rtc.dispose(); rtc.signalingRestored(); await flush(); assert.equal(calls, 4);
   });
   await check('Receiver retries cached restart answer idempotently and rejects changed-SDP replay', async () => {
     const signals = [];

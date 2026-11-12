@@ -12,7 +12,8 @@ export interface TurnState {
 export type TurnCredentialSource = (signal: AbortSignal) => Promise<TurnCredentials>;
 
 export const TURN_STUN_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.cloudflare.com:3478' }];
-const REQUEST_TIMEOUT_MS = 8000;
+// The provider request permits 10 seconds, followed by room reauthorization.
+const REQUEST_TIMEOUT_MS = 15000;
 const RETRY_AFTER_MS = 30000;
 const HARD_PROTECTION_REASONS = new Set(['turn-budget-exhausted', 'turn-safety-reserve', 'turn-disabled',
   'turn-not-configured', 'turn-analytics-unavailable', 'turn-billing-unavailable',
@@ -122,9 +123,14 @@ export function createTurnCredentialLease(source: TurnCredentialSource,
         if (pending !== operation || !active || disposed) return;
         available = false;
         servers = TURN_STUN_SERVERS;
-        nextRefreshAtMs = Date.now() + (credentials ? RETRY_AFTER_MS : 5000);
         const reason = error instanceof TurnCredentialFailure ? error.code : 'turn-unavailable';
         if (HARD_PROTECTION_REASONS.has(reason)) protectionReason = reason;
+        const nowMs = Date.now();
+        let retryAfterMs = credentials ? RETRY_AFTER_MS : 5000;
+        if (!protectionReason && credentials && credentials.expiresAtMs > nowMs) {
+          retryAfterMs = Math.min(retryAfterMs, Math.max(1000, Math.floor((credentials.expiresAtMs - nowMs) / 2)));
+        }
+        nextRefreshAtMs = nowMs + retryAfterMs;
         // A transient error cannot authorize relay after an explicit stop.
         changed(servers, { available: false, reason: protectionReason ?? reason,
           expiresAtMs: credentials?.expiresAtMs ?? null }, false);
