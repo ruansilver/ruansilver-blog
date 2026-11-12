@@ -224,3 +224,57 @@ Base URL支持公共HTTPS根、末尾/v1及代理子路径，自动补充一次/
 云端Access按工具页面与工具用户API范围配置。管理页及精确管理API需要能使用GitHub凭据到达应用校验，整个hostname或整个/api/transfer/*一律要求邮箱OTP的策略须按管理路径重新核对。替代域亦按同一规则验证。
 
 复用登录以同源页面为前提。隔离预览域使用该origin的CMS登录状态或显式隔离测试凭据。开发验证中的GitHub权限响应夹具与真实GitHub登录验收分列，M07继续负责实际云接入。
+
+
+## Cloudflare Realtime TURN与额度保护
+
+2026-11-12接入实现沿现有Functions→私有TransferRoom DO。`turn-budget`逻辑实例持久化账号用量、预算保护、签发限频和有效凭据，自己的alarm每分钟采集，独立于房间清理。管理页为`/admin/turn.html`，沿内容后台GitHub登录及固定本站仓库写权限。
+
+### 服务端配置
+
+| 配置名 | 用途 |
+| --- | --- |
+| CF_ACCOUNT_ID | 当前Cloudflare账号ID |
+| CF_TURN_KEY_ID | 本站专用TURN Key ID |
+| CF_TURN_API_TOKEN | 此TURN Key的签发及撤销令牌，存Worker Secret |
+| CF_ANALYTICS_API_TOKEN | 本账号Account Analytics Read令牌，存Worker Secret |
+| CF_BILLING_API_TOKEN | 本账号Billing Read令牌，存Worker Secret，可与监控令牌共用同一只读凭据 |
+| CF_REALTIME_SUBSCRIPTION_ID | 可选，精确匹配Realtime订阅；初期无账单行时使用账期信息保守确定窗口 |
+
+本机私密连接位置为`.local/cloudflare-turn.json`，文件0600、目录0700，已有独立Git忽略规则。真实令牌在Cloudflare创建并验证后保存。浏览器获得有期限的标准iceServers，长期令牌由独立Worker使用。
+
+### 实际接口
+
+- `POST /api/transfer/turn/credentials`接收`{roomCode,memberId,rtcGeneration}`，验证Access及房间成员。成功201返回`{available,iceServers,expiresAtMs,refreshAfterMs}`，时间单位均为毫秒，refreshAfterMs为相对收到结果后的续签延迟。
+- `GET /api/transfer/admin/turn`返回settings、configured、usage、protection和billing，缺失用量为null。
+- `POST /api/transfer/admin/turn/refresh`主动采集官方数据。
+- `PUT /api/transfer/admin/turn/settings`接收revision、enabled、warningPercent、stopPercent和credentialTtlSeconds，revision冲突返回409。
+
+管理员接口沿GitHub权限，普通凭据接口沿Access。写请求要求同源Origin。私有房间授权路径由DO内部使用，网关公开路由只接受上述明确定义路径。
+
+### 默认保护与续签
+
+默认80%预警、90%停签、凭据300秒。这些是工程默认值。后台可设置50～90%的预警、比预警更高且最多95%的停签、60～600秒TTL。服务端还按统计峰值、有效凭据剩余寿命和最多五个peer的流量估计预留余量，实际保护可能更早触发。100Mbps投影属于工程假设，官方公平使用提示不足以构成严格速率上限。
+
+用量由账号全部TURN Key的官方出站数据、本站Key数据及每日Realtime账务组成。对账务已覆盖的完整历史TURN分片扣重，部分覆盖和进行中区间保守计算。账号账期由API信息推导，按周期保留用量高水位和停签状态，新的已核周期释放上期保护。统计失败或过期会暂停签发/续签并撤销登记的活跃凭据，失败记录保留供alarm重试。当前最多24个有效凭据，撤销以有界集合并发处理。
+
+暂时失去WS的保留成员，可在当前Access、原成员授权和120秒恢复宽限的交集内续签。退出、替换、旧RTC代际和过期继续拒绝。客户端按成员共享短期凭据，保留现有PC配置，relay路径按固定发起端执行ICE restart。已送出的offer重发同一SDP，接收端幂等重发缓存answer。WS恢复时立即重试失败凭据，健康凭据继续复用。
+
+官方统计存在延迟，账务按日更新，凭据可重复使用且撤销传播需要实际验证，应用层保护仍有超额风险。[TURN Analytics](https://developers.cloudflare.com/realtime/turn/analytics/)、[凭据文档](https://developers.cloudflare.com/realtime/turn/generate-credentials/)、[FAQ](https://developers.cloudflare.com/realtime/turn/faq/)
+
+### 验证入口
+
+`npm run verify:turn`依次运行服务、客户端、Chrome原生协商与后台检查。原生脚本使用本机host路径和显式relay统计分类注入，包含1MiB File、延迟测试sink、续签、信令恢复及独立hash。Cloudflare真实allocation、跨凭据原有效期和官方账务字段需独立联调。当前云激活及本地验收恢复位置见资料仓S011的20261112-cloudflare-feasibility。
+
+
+### 实际服务边界与应用侧主动保护
+
+2026-11-12真实实验中，请求TTL60的原凭据在响应70秒后仍可建立新中继数据通道，原连接到约129秒仍转发。账号/Key聚合同期仍记录流量，username维度为零。撤销204后5～50秒也仍可创建不同分配。最终日更账务收费未知。此处按S011-D07记录当前证据，应用请求期限与撤销受理均缺少即时账务截断保证。
+
+expiresAtMs表达本次服务端批准的应用使用期限。更新后的网页收到明确保护时关闭选中relay或无法确认路径的连接，普通临时网络/上游/限频失败可在已获期限内重试，到期仍未续签则停用中继，已确认直连保持。正在经中继传输的文件可能因此失败，旧页面需刷新以加载保护。选中candidate pair变化和晚getStats结果按peer/租约版本隔离，检查最长2秒，缺事件支持时仅保护态有界重查。
+
+服务端204标记revocationRequestedAtMs，登记/槽位/安全余量按本地登记期限继续保留，后台显示revocationAccepted。此计数表达本地登记状态，供应商实际连接仍需分开判断。服务端预算锁存、客户端主动关闭及安全余量共同降低费用风险，绕过网页复用凭据的客户端与最终账务仍缺少硬上限保证。
+
+实际产品TLS入口的控制实测中，持续软503到应用期限后4ms关闭PC/DC，明确budget保护后5ms关闭；文件failed、后续native send停止，保护提示持续显示。正常UDP/TLS、文件hash、续签恢复和已知host保持另有独立验证。最终npm run verify:turn为43服务、38客户端、13原生及23管理员检查，共117项。云端真实Access→房间→签发与逐端文字确认、管理员保存/恢复及匿名/无效Bearer拒绝也已通过，完整证据见资料仓本轮verified及README。
+
+2026-11-12最终授权复核补强签发期间的成员期限收缩。生成凭据后再次读取房间授权，向网页返回的应用期限取原请求期限、当前Access期限及最新成员期限交集，刷新延迟和同成员限频窗口同步收紧。生成耗时已耗尽期限或剩余不超过1000毫秒时返回turn-authorization-expiring，未返回凭据沿原撤销流程处理。持久计量预留保留原供应商请求期限及余量。新增三组回归后服务46项，结合未变客户端38、原生13、管理员23共120项。

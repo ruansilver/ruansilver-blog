@@ -234,9 +234,16 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       const before = await a.locator('.transfer-message-text').count();
       await a.evaluate(() => { window.__rtc.throwText = true; });
       await send(a, 'retain on total failure');
+      report.sendException = {
+        draft: await a.getByLabel('输入消息').inputValue(),
+        messageCount: await a.locator('.transfer-message-text').count(),
+        before,
+        notice: await a.locator('[data-compose-notice]').textContent(),
+        pendingFiles: await a.locator('[data-pending-files]').textContent(),
+      };
       assert.equal(await a.getByLabel('输入消息').inputValue(), 'retain on total failure');
       assert.equal(await a.locator('.transfer-message-text').count(), before);
-      assert.match(await a.locator('[data-compose-notice]').textContent(), /暂时无法发送/);
+      assert.match(await a.locator('[data-compose-notice]').textContent(), /连接已失效，请退出房间后重新加入再发送/);
       assert.match(await a.locator('[data-pending-files]').textContent(), /unsent.txt/);
       await a.evaluate(() => { window.__rtc.throwText = false; });
     });

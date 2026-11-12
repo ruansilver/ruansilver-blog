@@ -7,7 +7,7 @@ export async function verifyFileChannelObservation(a, b, observer) {
   const bundled = await build({ entryPoints: ['src/lib/transfer/file-protocol.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
   const { encodeFileControl, encodeFileChunk } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
   const transferId = '00000000-0000-4000-8000-000000000054';
-  const control = encodeFileControl({ version: 1, type: 'file-cancel', transferId, reason: 'cancelled' });
+  const control = encodeFileControl({ version: 2, type: 'file-cancel', transferId, reason: 'cancelled' });
   const chunk = Array.from(new Uint8Array(encodeFileChunk(transferId, 0, new Uint8Array(17).fill(84))));
   const pages = [a, b], directions = [];
   const ids = observer === 'mesh' ? await Promise.all(pages.map((page) => page.evaluate(() => window.__mesh.selfId))) : [null, null];

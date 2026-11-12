@@ -21,6 +21,7 @@ npm-debug.log*
 !.env.example
 .dev.vars
 /.local/dev-model-service.json
+/.local/cloudflare-turn.json
 
 # os / editor
 .DS_Store

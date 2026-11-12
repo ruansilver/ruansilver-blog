@@ -1,6 +1,7 @@
 import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError, RtcSignal } from './room-session';
 import type { ConnectionState } from './connection-view';
 import { createFileSession, type FileSaveFactory, type FileTransfer } from './file-session';
+import { createTurnCredentialLease, turnLeaseRequiresStop, type TurnCredentialSource, type TurnState } from './turn-credentials';
 
 const TEXT_MAX_BYTES = 8 * 1024;
 const FRAME_MAX_BYTES = 52 * 1024;
@@ -19,6 +20,13 @@ type Peer = {
   tail: Promise<void>; queued: number; candidates: (RTCIceCandidateInit | null)[];
   lastSequence: number; windowAtMs: number; frames: number; bytes: number;
   fileChannel: RTCDataChannel | null; files: ReturnType<typeof createFileSession> | null;
+  awaitingRestart: boolean; restartAfterAnswer: boolean;
+  previousIceUsernameFragment: string | null; restartTimer: ReturnType<typeof setTimeout> | null;
+  restartOffer: { type: 'offer'; sdp: string } | null;
+  completedRestartAnswer: string | null; answeredRestart: { offerSdp: string; answerSdp: string } | null;
+  iceTransport: RTCIceTransport | null; routeChanged: () => void;
+  routeTimer: ReturnType<typeof setTimeout> | null;
+  routeCheck: { again: boolean; cancel: () => void } | null;
 };
 
 // One room mount owns all pairs. Signaling carries only SDP/ICE; text and ACKs
@@ -30,7 +38,10 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   file?: (event: FileTransfer) => void;
   fileCapability?: (event: { memberId: string; ready: boolean }) => void;
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
+  turn?: (state: TurnState) => void;
+  turnSource?: TurnCredentialSource;
 }, selfRtcGeneration?: string) {
+  const turnSource = callbacks.turnSource;
   let disposed = false;
   let sequence = 0;
   let memberIds = new Set<string>();
@@ -40,6 +51,9 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   let fileCleanupFailure: Promise<void> | null = null;
   let fileCleanupFailed = false;
   let disposal: Promise<void> | null = null;
+  let turnAvailable = false;
+  let turnState: TurnState | null = null;
+  let turnStateRevision = 0;
   function releaseFiles(peer: Peer): void {
     if (!peer.files) return;
     const cleanup = peer.files.dispose();
@@ -50,6 +64,111 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     });
   }
   const alive = (peer: Peer) => !disposed && !peer.lifetime.signal.aborted && peers.get(peer.id) === peer;
+  const needsTurnCredentials = () => Array.from(peers.values()).some((peer) => alive(peer) && (peer.isOnline || peer.state === 'connected'));
+  const turnLease = turnSource ? createTurnCredentialLease(turnSource, (iceServers, state) => {
+    if (disposed) return;
+    turnState = state;
+    turnStateRevision++;
+    turnAvailable = state.available;
+    for (const peer of peers.values()) {
+      if (!alive(peer)) continue;
+      try { peer.pc.setConfiguration({ ...peer.pc.getConfiguration(), iceServers }); } catch { fail(peer); continue; }
+      if (!state.available) clearTimeout(peer.restartTimer ?? undefined);
+      enforceTurnLease(peer);
+      // Existing direct paths keep their current ICE session. An unfinished
+      // STUN-only negotiation can gather relay candidates when service recovers.
+      if (state.available && selfId < peer.id && peer.pc.localDescription) {
+        if (peer.pc.signalingState === 'have-local-offer') peer.restartAfterAnswer = true;
+        enqueue(peer, () => restartRelay(peer));
+      }
+    }
+    callbacks.turn?.(state);
+  }) : null;
+  const iceUsernameFragment = (sdp: string | undefined) => sdp?.match(/^a=ice-ufrag:([^\r\n]+)/m)?.[1] ?? null;
+  async function usesRelay(peer: Peer): Promise<boolean | null> {
+    try {
+      const reports = await peer.pc.getStats();
+      const transport = Array.from(reports.values()).find((item) => item.type === 'transport' && item.selectedCandidatePairId);
+      const pair = transport ? reports.get(transport.selectedCandidatePairId)
+        : Array.from(reports.values()).find((item) => item.type === 'candidate-pair' && item.nominated && item.state === 'succeeded');
+      const candidates = [pair?.localCandidateId, pair?.remoteCandidateId].map((id) => id && reports.get(id));
+      if (candidates.some((candidate) => candidate?.candidateType === 'relay')) return true;
+      return candidates.every((candidate) => ['host', 'srflx', 'prflx'].includes(candidate?.candidateType)) ? false : null;
+    } catch { return null; }
+  }
+  function enforceTurnLease(peer: Peer): void {
+    clearTimeout(peer.routeTimer ?? undefined);
+    peer.routeTimer = null;
+    if (!turnState || !alive(peer) || !turnLeaseRequiresStop(turnState)
+      || !['connected', 'disconnected'].includes(peer.pc.connectionState)) return;
+    watchSelectedRoute(peer);
+    if (peer.routeCheck) { peer.routeCheck.again = true; return; }
+    const revision = turnStateRevision;
+    let cancel: () => void = () => {};
+    const cancelled = new Promise<null>((resolve) => { cancel = () => resolve(null); });
+    const check = { again: false, cancel };
+    peer.routeCheck = check;
+    const timeout = setTimeout(cancel, 2000);
+    void Promise.race([usesRelay(peer), cancelled]).then((relay) => {
+      if (check.again || !alive(peer) || revision !== turnStateRevision || !turnState || !turnLeaseRequiresStop(turnState)) return;
+      // An unavailable route classification cannot establish a permitted direct path.
+      if (relay !== false) fail(peer);
+    }).finally(() => {
+      clearTimeout(timeout);
+      if (peer.routeCheck !== check) return;
+      peer.routeCheck = null;
+      if (!alive(peer)) return;
+      if (check.again) enforceTurnLease(peer);
+      else if (turnState && turnLeaseRequiresStop(turnState)
+        && (!peer.iceTransport || !('onselectedcandidatepairchange' in peer.iceTransport))) {
+        peer.routeTimer = setTimeout(() => { peer.routeTimer = null; enforceTurnLease(peer); }, 1000);
+      }
+    });
+  }
+  function watchSelectedRoute(peer: Peer): void {
+    if (!turnSource) return;
+    const transport = peer.pc.sctp?.transport?.iceTransport ?? null;
+    if (transport === peer.iceTransport) return;
+    peer.iceTransport?.removeEventListener('selectedcandidatepairchange', peer.routeChanged);
+    peer.iceTransport = transport;
+    transport?.addEventListener('selectedcandidatepairchange', peer.routeChanged, { signal: peer.lifetime.signal });
+  }
+  async function rollbackRestart(peer: Peer): Promise<void> {
+    clearTimeout(peer.restartTimer ?? undefined);
+    peer.restartTimer = null;
+    if (peer.awaitingRestart && alive(peer) && peer.pc.signalingState === 'have-local-offer') {
+      await peer.pc.setLocalDescription({ type: 'rollback' });
+    }
+    peer.awaitingRestart = false;
+    peer.restartOffer = null;
+  }
+  function retryRestart(peer: Peer, sent: boolean): void {
+    clearTimeout(peer.restartTimer ?? undefined);
+    if (alive(peer)) peer.restartTimer = setTimeout(() => {
+      peer.restartTimer = null;
+      enqueue(peer, () => restartRelay(peer));
+    }, sent ? 10000 : 5000);
+  }
+  async function restartRelay(peer: Peer): Promise<void> {
+    if (!alive(peer) || !turnAvailable) return;
+    // Resend one exact pending offer so a delayed answer remains associated with
+    // the same ICE generation across signaling reconnects.
+    if (peer.awaitingRestart && peer.restartOffer && peer.pc.signalingState === 'have-local-offer') {
+      retryRestart(peer, signal(peer, { description: peer.restartOffer }));
+      return;
+    }
+    if (!alive(peer) || peer.pc.signalingState !== 'stable' || !peer.pc.remoteDescription) return;
+    if (peer.state === 'connected' && !await usesRelay(peer)) return;
+    if (!alive(peer) || peer.pc.signalingState !== 'stable') return;
+    peer.awaitingRestart = true;
+    peer.restartAfterAnswer = false;
+    await peer.pc.setLocalDescription(await peer.pc.createOffer({ iceRestart: true }));
+    if (!alive(peer)) return;
+    peer.restartOffer = { type: 'offer', sdp: peer.pc.localDescription!.sdp };
+    const sent = signal(peer, { description: peer.restartOffer });
+    if (!sent) await rollbackRestart(peer);
+    retryRestart(peer, sent);
+  }
   const textId = (memberId: string, rtcGeneration: string | undefined, number: number) =>
     rtcGeneration ? `${memberId}:${rtcGeneration}:${number}` : `${memberId}:${number}`;
   const snapshot = (message: TextSend): TextSend => ({ id: message.id, recipients: message.recipients.map((recipient) => ({ ...recipient })) });
@@ -68,8 +187,14 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   function closePeer(peer: Peer): void {
     peer.files?.disconnect();
     peer.lifetime.abort();
+    peer.iceTransport?.removeEventListener('selectedcandidatepairchange', peer.routeChanged);
+    peer.iceTransport = null;
+    clearTimeout(peer.routeTimer ?? undefined);
+    peer.routeTimer = null;
+    peer.routeCheck?.cancel();
     releaseFiles(peer);
     if (peer.timer !== null) clearTimeout(peer.timer);
+    if (peer.restartTimer !== null) clearTimeout(peer.restartTimer);
     peer.timer = null;
     peer.candidates.length = 0;
     try { peer.channel?.close(); } catch {}
@@ -83,6 +208,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     if (!alive(peer)) return;
     peer.state = 'failed';
     closePeer(peer);
+    if (!needsTurnCredentials()) turnLease?.stop();
     publish();
   }
   function enqueue(peer: Peer, work: () => Promise<void>): void {
@@ -91,19 +217,21 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     peer.tail = peer.tail.then(async () => { if (alive(peer)) await work(); })
       .catch(() => fail(peer)).finally(() => { peer.queued--; });
   }
-  function signal(peer: Peer, payload: RtcSignalPayload): void {
-    // A signaling rotation has no replay queue. Keep an established data path
-    // and let an unfinished negotiation use its existing connection deadline.
-    if (alive(peer)) sendSignal(peer.id, payload);
+  function signal(peer: Peer, payload: RtcSignalPayload): boolean {
+    // Initial signaling uses its connection deadline. Relay renewals explicitly
+    // retry one pending SDP offer while the established data path stays usable.
+    return alive(peer) && sendSignal(peer.id, payload);
   }
   function syncState(peer: Peer): void {
     if (!alive(peer)) return;
+    watchSelectedRoute(peer);
     if (peer.pc.connectionState === 'failed' || peer.pc.connectionState === 'closed') { fail(peer); return; }
     if (peer.pc.connectionState === 'disconnected') peer.files?.disconnect();
     peer.state = peer.channel?.readyState === 'open' && peer.pc.connectionState === 'connected' ? 'connected'
       : peer.pc.connectionState === 'disconnected' ? 'disconnected' : 'joined';
     if (peer.state === 'connected' && peer.timer !== null) { clearTimeout(peer.timer); peer.timer = null; }
     if (peer.state !== 'connected' && peer.timer === null) peer.timer = setTimeout(() => fail(peer), 30000);
+    enforceTurnLease(peer);
     publish();
   }
   function useChannel(peer: Peer, channel: RTCDataChannel): void {
@@ -169,13 +297,16 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   function addPeer(member: RoomMember): void {
     const { memberId: id, rtcGeneration } = member;
     let pc: RTCPeerConnection;
-    try { pc = new RTCPeerConnection(); } catch {
+    try { pc = turnLease ? new RTCPeerConnection({ iceServers: turnLease.servers() }) : new RTCPeerConnection(); } catch {
       // Unsupported native RTC is visible for this member; no fake connected state.
       return;
     }
     const peer: Peer = { id, rtcGeneration, isOnline: member.isOnline !== false, pc, channel: null, lifetime: new AbortController(), state: 'joined',
-      timer: null, tail: Promise.resolve(), queued: 0, candidates: [], lastSequence: 0,
-      windowAtMs: Date.now(), frames: 0, bytes: 0, fileChannel: null, files: null };
+      timer: null, tail: turnLease?.start() ?? Promise.resolve(), queued: 0, candidates: [], lastSequence: 0,
+      windowAtMs: Date.now(), frames: 0, bytes: 0, fileChannel: null, files: null,
+      awaitingRestart: false, restartAfterAnswer: false, previousIceUsernameFragment: null, restartTimer: null,
+      restartOffer: null, completedRestartAnswer: null, answeredRestart: null,
+      iceTransport: null, routeChanged: () => enforceTurnLease(peer), routeTimer: null, routeCheck: null };
     peers.set(id, peer);
     peer.timer = setTimeout(() => fail(peer), 30000);
     const options = { signal: peer.lifetime.signal };
@@ -205,6 +336,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       } else peer.isOnline = member.isOnline !== false;
     }
     for (const member of members) if (ids.has(member.memberId) && member.isOnline !== false && !peers.has(member.memberId)) addPeer(member);
+    if (!needsTurnCredentials()) turnLease?.stop();
     publish();
   }
   function receive(data: RtcSignal): void {
@@ -215,20 +347,51 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     enqueue(peer, async () => {
       if ('description' in data) {
         const { description } = data;
-        // The two fixed channels share exactly one offer/answer per pair.
-        if (peer.pc.remoteDescription || (description.type === 'offer' ? selfId < peer.id || peer.pc.signalingState !== 'stable'
+        // TURN renewals permit an ICE restart by the same fixed offerer.
+        const previousFragment = iceUsernameFragment(peer.pc.remoteDescription?.sdp);
+        const nextFragment = iceUsernameFragment(description.sdp);
+        const restart = Boolean(turnSource && previousFragment && nextFragment && nextFragment !== previousFragment);
+        if (turnSource && selfId > peer.id && description.type === 'offer' && peer.pc.signalingState === 'stable'
+          && peer.answeredRestart?.offerSdp === description.sdp) {
+          signal(peer, { description: { type: 'answer', sdp: peer.answeredRestart.answerSdp } });
+          return;
+        }
+        if (description.type === 'answer' && ((peer.completedRestartAnswer === description.sdp && peer.pc.signalingState === 'stable')
+          || (peer.awaitingRestart && previousFragment && nextFragment === previousFragment))) return;
+        if ((peer.pc.remoteDescription && !(description.type === 'offer' ? restart : peer.awaitingRestart))
+          || (description.type === 'offer' ? selfId < peer.id || peer.pc.signalingState !== 'stable'
           : selfId > peer.id || peer.pc.signalingState !== 'have-local-offer')) throw new Error('Unexpected description');
         await peer.pc.setRemoteDescription(description);
         if (!alive(peer)) return;
+        peer.previousIceUsernameFragment = previousFragment;
+        if (description.type === 'answer') {
+          if (peer.awaitingRestart) peer.completedRestartAnswer = description.sdp;
+          peer.awaitingRestart = false;
+          peer.restartOffer = null;
+          clearTimeout(peer.restartTimer ?? undefined);
+          peer.restartTimer = null;
+        }
         for (const candidate of peer.candidates.splice(0)) {
+          if (turnSource && candidate?.usernameFragment && candidate.usernameFragment !== nextFragment) continue;
           await peer.pc.addIceCandidate(candidate);
           if (!alive(peer)) return;
         }
         if (description.type === 'offer') {
           await peer.pc.setLocalDescription(await peer.pc.createAnswer());
-          if (alive(peer)) signal(peer, { description: { type: 'answer', sdp: peer.pc.localDescription!.sdp } });
+          if (alive(peer)) {
+            if (restart) peer.answeredRestart = { offerSdp: description.sdp, answerSdp: peer.pc.localDescription!.sdp };
+            signal(peer, { description: { type: 'answer', sdp: peer.pc.localDescription!.sdp } });
+          }
+        } else if (peer.restartAfterAnswer) {
+          peer.restartAfterAnswer = false;
+          enqueue(peer, () => restartRelay(peer));
         }
-      } else if (!peer.pc.remoteDescription) {
+      } else if (turnSource && data.candidate?.usernameFragment
+        && data.candidate.usernameFragment === peer.previousIceUsernameFragment) {
+        // A late candidate for the previous ICE generation cannot change this path.
+        return;
+      } else if (!peer.pc.remoteDescription || (turnSource && data.candidate?.usernameFragment
+        && data.candidate.usernameFragment !== iceUsernameFragment(peer.pc.remoteDescription.sdp))) {
         if (peer.candidates.length >= 64) throw new Error('Too many early candidates');
         peer.candidates.push(data.candidate);
       } else await peer.pc.addIceCandidate(data.candidate);
@@ -296,6 +459,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     disposal = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
     void disposal.catch(() => { /* File cleanup callback and await dispose() expose failure. */ });
     disposed = true;
+    turnLease?.dispose();
     for (const message of pending.values()) clearTimeout(message.timer);
     pending.clear();
     for (const peer of peers.values()) closePeer(peer);
@@ -308,5 +472,6 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     }).then(resolve, reject);
     return disposal;
   }
-  return { members, receive, signalFailed, sendText, files, dispose };
+  return { members, receive, signalFailed, sendText, files, dispose,
+    signalingRestored() { void turnLease?.refreshIfUnavailable(); } };
 }

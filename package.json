@@ -60,7 +60,12 @@
     "verify:transfer-file-product-native-peer-lifecycle": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native-peer-lifecycle",
     "verify:transfer-launcher-evidence": "node scripts/verify/verify-transfer-launcher-evidence.mjs",
     "verify:transfer-rtc-observers": "node scripts/verify/verify-rtc-observers.mjs",
-    "verify:transfer-file-dispatch": "node scripts/verify/verify-file-dispatch.mjs"
+    "verify:transfer-file-dispatch": "node scripts/verify/verify-file-dispatch.mjs",
+    "verify:turn": "npm run verify:turn-service && npm run verify:turn-client && npm run verify:turn-client-native && npm run verify:turn-admin",
+    "verify:turn-service": "node scripts/verify/verify-turn-service.mjs",
+    "verify:turn-client": "node scripts/verify/verify-turn-client.mjs",
+    "verify:turn-client-native": "node scripts/verify/verify-turn-client-native.mjs",
+    "verify:turn-admin": "node scripts/verify/verify-turn-admin.mjs"
   },
   "dependencies": {
     "@astrojs/markdoc": "^0.15.11",

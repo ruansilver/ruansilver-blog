@@ -206,6 +206,19 @@ export class RoomMembership {
   async fetchAuthorized(request, identity, subject, url) {
     if (identity.expiresAt <= Date.now()) return jsonResponse({ error: 'access-invalid' }, 401);
     if (url.pathname === '/api/transfer/rooms' && request.method === 'POST') return await this.allocate(request, subject);
+    const turnMember = url.pathname.match(/^\/internal\/transfer\/turn\/([^/]+)\/([^/]+)$/);
+    if (turnMember && request.method === 'GET') {
+      const room = await this.reconcile();
+      const member = room?.members.find((item) => item.subject === subject
+        && item.memberId === turnMember[1] && item.rtcGeneration === turnMember[2]);
+      const online = member && this.members(room).some((socket) => this.currentMember(socket, room) === member);
+      // A transient signaling outage retains the member and healthy RTC paths.
+      // The relay lease follows that same bounded recovery window.
+      const retained = member?.suspendedUntilAtMs > Date.now() && member.authorizationExpiresAtMs > Date.now();
+      if (!online && !retained) return jsonResponse({ error: 'turn-member-required' }, 403);
+      return jsonResponse({ authorized: true, expiresAtMs: Math.min(member.authorizationExpiresAtMs,
+        identity.expiresAt, member.suspendedUntilAtMs ?? Infinity) });
+    }
     const create = url.pathname.match(/^\/internal\/transfer\/rooms\/(Room-\d{12})$/);
     if (create && request.method === 'POST') {
       if (await this.ctx.storage.get('room')) return jsonResponse({ error: 'room-code-collision' }, 409);

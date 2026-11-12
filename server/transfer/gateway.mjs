@@ -2,16 +2,19 @@ import { jsonResponse } from './http-response.mjs';
 import { verifyAccess, failureResponse } from './access.mjs';
 import { hasEmptyRequestBody } from './request-body.mjs';
 import { normalizeRoomCode } from './room-code.mjs';
+import { TURN_ADMIN_PATH, TURN_CREDENTIALS_PATH } from './turn-contract.mjs';
 
 export async function transferGateway(request, env) {
   try {
     const url = new URL(request.url);
-    const isAdmin = ['/api/transfer/admin/translation', '/api/transfer/admin/translation/models'].includes(url.pathname);
+    const isTurn = [TURN_ADMIN_PATH, `${TURN_ADMIN_PATH}/settings`, `${TURN_ADMIN_PATH}/refresh`, TURN_CREDENTIALS_PATH].includes(url.pathname);
+    const isAdmin = ['/api/transfer/admin/translation', '/api/transfer/admin/translation/models',
+      TURN_ADMIN_PATH, `${TURN_ADMIN_PATH}/settings`, `${TURN_ADMIN_PATH}/refresh`].includes(url.pathname);
     if (!isAdmin) await verifyAccess(request, env);
     if (request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) return jsonResponse({ error: 'origin-denied' }, 403);
     if (url.search) return jsonResponse({ error: 'query-not-allowed' }, 400);
     if (['/api/transfer/admin/translation', '/api/transfer/admin/translation/models',
-      '/api/transfer/translation', '/api/transfer/translate'].includes(url.pathname)) {
+      '/api/transfer/translation', '/api/transfer/translate'].includes(url.pathname) || isTurn) {
       if (!env.TRANSFER_ROOM) return jsonResponse({ error: 'room-binding-unavailable' }, 503);
       const headers = new Headers();
       const credentialHeader = isAdmin ? 'Authorization' : 'Cf-Access-Jwt-Assertion';
@@ -19,7 +22,7 @@ export async function transferGateway(request, env) {
       for (const name of ['Origin', 'Content-Type']) {
         if (request.headers.has(name)) headers.set(name, request.headers.get(name));
       }
-      const stub = env.TRANSFER_ROOM.get(env.TRANSFER_ROOM.idFromName('translation-settings'));
+      const stub = env.TRANSFER_ROOM.get(env.TRANSFER_ROOM.idFromName(isTurn ? 'turn-budget' : 'translation-settings'));
       return await stub.fetch(new Request(request, { headers, redirect: 'manual' }));
     }
     const isCreate = url.pathname === '/api/transfer/rooms';

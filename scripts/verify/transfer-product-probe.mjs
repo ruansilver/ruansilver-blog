@@ -12,7 +12,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const hash = source => createHash('sha256').update(source).digest('hex');
 const sources = {
   'transfer-controller.ts': {
-    sha256: 'f9734316b502e23009658a1c7f99eb77b831c6361cc499858cd94240d086399f',
+    sha256: 'd9660db68a8a11ded22228315c379f2d11917add2d30e590d5509fa364eae85c',
     edits: [
       ['  const lifetime = new AbortController();',
         "  const __probeMount = {};\n  const lifetime = new AbortController();"],
@@ -67,7 +67,7 @@ const sources = {
     ],
   },
   'rtc-session.ts': {
-    sha256: '41c59ce1ca690bd16197e6f125a90baa4ec96f8258c4cb771d3d9bef08bc5cff',
+    sha256: '51c3cb80ee5f9d0cbb775ba1249bb21c9326ed916557ffd13e0c077be58b3aed',
     edits: [
       ['  let disposed = false;',
         "  const __probeRtc = {};\n  __transferProbe.event('rtc-created', { rtc: __probeRtc, selfId });\n  let disposed = false;"],
@@ -97,8 +97,8 @@ const sources = {
         "        try { __transferProbe.invoke('text-send', { rtc: __probeRtc, peer, channel: peer.channel, sequence: number, data: frame }, () => peer.channel!.send(frame)); status = 'queued'; } catch { fail(peer); }"],
       ['    callbacks.sent(snapshot(message));',
         "    __transferProbe.event('text-settle', { rtc: __probeRtc, sequence: number, message });\n    callbacks.sent(snapshot(message));"],
-      ['    disposed = true;\n    for (const message of pending.values())',
-        "    __transferProbe.event('rtc-dispose', { rtc: __probeRtc, pending });\n    disposed = true;\n    for (const message of pending.values())"],
+      ['    disposed = true;\n    turnLease?.dispose();\n    for (const message of pending.values())',
+        "    __transferProbe.event('rtc-dispose', { rtc: __probeRtc, pending });\n    disposed = true;\n    turnLease?.dispose();\n    for (const message of pending.values())"],
     ],
   },
   'file-session.ts': {

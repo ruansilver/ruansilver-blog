@@ -8,6 +8,7 @@ import type { FileTransfer } from './file-session';
 import type { ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
 import { createTranslationClient } from './translation-client';
+import { fetchTurnCredentials, turnLeaseRequiresStop } from './turn-credentials';
 export { normalizeRoomCode } from './room-code.mjs';
 
 const FILE_SAVE_FAILURE_HINTS = new Map([
@@ -48,6 +49,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let viewportFrame: number | null = null;
   let roomSession: RoomSession | null = null;
   let rtcSession: ReturnType<typeof createRtcSession> | null = null;
+  let turnProtectionNotice = '';
   let fileDispatch: ReturnType<typeof createFileDispatch> | null = null;
   const fileSources = new Map<string, { name: string; size: number; snapshot?: FileDispatchSnapshot }>();
   const incomingCleanups = new Map<string, Promise<void>>();
@@ -232,6 +234,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const notice = root.querySelector<HTMLElement>('[data-compose-notice]');
     if (notice) notice.textContent = text;
   }
+  function showTurnProtectionNotice(text: string): void {
+    turnProtectionNotice = text;
+    const notice = root.querySelector<HTMLElement>('[data-turn-protection]');
+    if (notice) { notice.textContent = text; notice.hidden = !text; }
+  }
   function updateSendButton(): void {
     const slot = root.querySelector<HTMLElement>('[data-send-slot]');
     if (!slot) return;
@@ -385,6 +392,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function stopRoom(preserveResume = false): void {
     operationGeneration++;
+    showTurnProtectionNotice('');
     translationClient.reset();
     fileActivity.clear();
     updateFileActivity();
@@ -400,11 +408,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (rtc) observeFileWork('rtc-dispose', () => rtc.dispose());
     room?.dispose(preserveResume);
     delete root.dataset.signaling;
+    delete root.dataset.turn;
   }
   function requestRoom(roomCode?: string): void {
     if (roomSession || signal.aborted) return;
     const generation = ++operationGeneration;
     const current = () => !signal.aborted && operationGeneration === generation;
+    let turnNotice = '';
     const memberViews = (members: RoomMember[]) => members.map(({ memberId, displayName }) => ({
       id: memberId, name: displayName, connection: peerStates.get(memberId) ?? 'joined' as ConnectionState,
     }));
@@ -415,6 +425,29 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         changeView({ screen: 'chat', roomCode: room.roomCode, selfId: room.memberId,
           connection: 'joined', members: memberViews(room.members), messages: [] });
         rtcSession = createRtcSession(room.memberId, (id, payload) => current() && Boolean(roomSession?.sendSignal(id, payload)), {
+          turnSource: (credentialSignal) => fetchTurnCredentials({ roomCode: room.roomCode, memberId: room.memberId,
+            rtcGeneration: room.members.find(member => member.memberId === room.memberId)?.rtcGeneration }, credentialSignal),
+          turn: (state) => {
+            if (!current() || view.screen !== 'chat') return;
+            root.dataset.turn = state.available ? 'available' : 'unavailable';
+            if (state.available) {
+              showTurnProtectionNotice('');
+              if (root.querySelector('[data-compose-notice]')?.textContent === turnNotice) showComposeNotice('');
+              turnNotice = '';
+              return;
+            }
+            const previousTurnNotice = turnNotice;
+            turnNotice = /budget|quota|protect|reserve|disabled/.test(state.reason) ? '中继额度保护已生效。'
+              : /analytics|billing|history|usage-stale/.test(state.reason) ? '中继用量暂时无法核实。'
+              : /limit/.test(state.reason) ? '中继请求已达上限，稍后会自动重试。'
+              : state.reason === 'turn-credentials-expired' ? '中继使用期限已到。' : '中继暂时不可用。';
+            const mustStopRelay = turnLeaseRequiresStop(state);
+            turnNotice += mustStopRelay ? '中继连接已暂停，经中继传输的文件可能中断，直连传输可继续。'
+              : '正在重试，中继授权到期后相关文件传输可能中断。';
+            showTurnProtectionNotice(mustStopRelay ? turnNotice : '');
+            if (!mustStopRelay) showComposeNotice(turnNotice);
+            else if (root.querySelector('[data-compose-notice]')?.textContent === previousTurnNotice) showComposeNotice('');
+          },
           states: (states) => {
             if (!current() || view.screen !== 'chat') return;
             peerStates = states;
@@ -447,7 +480,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           fileCapability: ({ memberId, ready }) => {
             if (!current() || view.screen !== 'chat') return;
             fileCapabilities.set(memberId, ready);
-            if (!ready) showComposeNotice(FILE_PROTOCOL_UNAVAILABLE_HINT);
+            if (!ready && !turnProtectionNotice) showComposeNotice(FILE_PROTOCOL_UNAVAILABLE_HINT);
             else if (!Array.from(fileCapabilities.values()).includes(false)
               && root.querySelector('[data-compose-notice]')?.textContent === FILE_PROTOCOL_UNAVAILABLE_HINT) showComposeNotice('');
             for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
@@ -498,7 +531,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         const recovering = root.dataset.signaling === 'reconnecting';
         root.dataset.signaling = state;
         if (state === 'reconnecting') showComposeNotice('正在恢复房间连接，现有传输可继续');
-        else if (recovering) showComposeNotice('房间连接已恢复');
+        else if (recovering) {
+          rtcSession?.signalingRestored();
+          showComposeNotice('房间连接已恢复');
+        }
       },
     }, roomCode);
   }
