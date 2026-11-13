@@ -2912,7 +2912,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         freeMemoryBytes: freemem(), availableDiskBytes: disk.bavail * disk.bsize,
         plannedFixtureDiskBytes: measurement ? measurementConfiguration.sizeBytes * (2 * measurementConfiguration.recipientCount + 1) + 512 * 1024 ** 2 : 512 * 1024 ** 2, exclusiveDisplay: first.display,
         contention: process.env.TRANSFER_FILE_MEASUREMENT_CONTEXT
-          ?? 'One owned file experiment; other desktop and system activity is outside the owned process set.' };
+          ?? 'One owned file experiment. Other desktop and system activity is outside the owned process set.' };
       assert.ok(report.preflight.availableMemoryBytes > 1024 ** 3);
       assert.ok(report.preflight.availableDiskBytes > report.preflight.plannedFixtureDiskBytes);
       server = await chromium.launchServer(launchOptions);
