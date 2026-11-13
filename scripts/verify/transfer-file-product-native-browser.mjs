@@ -355,6 +355,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
   const measurement = scenario === 'v2-measurement';
   const measured = mesh || measurement;
   const measurementConfiguration = measurement ? fileV2MeasurementConfiguration() : null;
+  const sixEndpoints = mesh || measurementConfiguration?.recipientCount === 5;
   const experimentBudgetMs = measurementConfiguration?.budgetMs ?? 2400000;
   const measuredClaimsSeconds = Math.ceil(experimentBudgetMs / 1000) + 300;
   if (allowAuthorizationRefresh) assert.equal(typeof configureContext, 'function');
@@ -383,7 +384,10 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       realmId: window.__nativeProduct.realmId, timeOrigin: performance.timeOrigin, nowMs: performance.now(),
       memberId: window.__nativeProduct.memberId, liveStreams: window.__nativeProduct.liveStreamCount,
       measurement: typeof window.__nativeProduct.snapshot === 'function' ? {
-        direction: window.__nativeProduct.snapshot().direction, hash: window.__nativeProduct.hashTiming,
+        directions: window.__nativeProduct.snapshot().directions.map(record => ({ transferId: record.transferId,
+          outgoing: record.outgoing, sizeBytes: record.sizeBytes, writtenBytes: record.writtenBytes,
+          wireBytes: record.wireBytes, readPending: record.readPending, savedAtMs: record.savedAtMs })),
+        hash: window.__nativeProduct.hashTiming, lease: window.__nativeProduct.leaseSnapshot(),
         actualWrittenBytes: window.__nativeProduct.calls[0]?.actualWrittenBytes ?? 0,
         productWrittenBytes: window.__nativeProduct.calls[0]?.productWrittenBytes ?? 0,
       } : null,
@@ -2903,7 +2907,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         explicitClaimsSeconds: configureContext ? null : measuredClaimsSeconds, requestedClaimsSeconds: measuredClaimsSeconds,
         authorizationRefreshExpected: allowAuthorizationRefresh,
         productLeaseSeconds: 3600, availableMemoryBytes: freemem(), availableDiskBytes: disk.bavail * disk.bsize,
-        plannedFixtureDiskBytes: measurement ? measurementConfiguration.sizeBytes * 3 + 512 * 1024 ** 2 : 512 * 1024 ** 2, exclusiveDisplay: first.display,
+        plannedFixtureDiskBytes: measurement ? measurementConfiguration.sizeBytes * (2 * measurementConfiguration.recipientCount + 1) + 512 * 1024 ** 2 : 512 * 1024 ** 2, exclusiveDisplay: first.display,
         contention: 'One owned experiment at a time. No heavy regressions during transfer.' };
       assert.ok(report.preflight.availableMemoryBytes > 1024 ** 3);
       assert.ok(report.preflight.availableDiskBytes > report.preflight.plannedFixtureDiskBytes);
@@ -2922,7 +2926,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       browser = await chromium.connect(server.wsEndpoint());
       await meshSample('registered');
     } else browser = await chromium.launch(launchOptions);
-    for (const sub of (mesh ? ['native-a', 'native-b', 'native-c', 'native-d', 'native-e', 'native-f'] : scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
+    for (const sub of (sixEndpoints ? ['native-a', 'native-b', 'native-c', 'native-d', 'native-e', 'native-f'] : scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
       const lifetimeSeconds = measured ? measuredClaimsSeconds : scenario === 'peer-lifecycle' ? 1800 : 900;
       const token = await signed({ sub, exp: Math.floor(Date.now() / 1000) + lifetimeSeconds });
       if (measured || scenario === 'peer-lifecycle') {
@@ -2975,6 +2979,19 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
     if (measurement) {
+      for (const page of pages.slice(2)) {
+        await page.getByLabel('房间码', { exact: true }).fill(code);
+        await page.getByRole('button', { name: '加入', exact: true }).click();
+        await page.waitForSelector('#transfer-app[data-screen=chat]');
+      }
+      await Promise.all(pages.map(page => page.waitForFunction(count =>
+        document.querySelector('[data-member-count]')?.textContent === `${count}/6`
+        && document.querySelector('#transfer-app')?.dataset.connection === 'connected'
+        && window.__nativeProduct.pcs.filter(pc => pc.connectionState === 'connected').length === count - 1,
+      pages.length)));
+      if (measurementConfiguration.requireLeaseRotation) {
+        report.initialLease = await Promise.all(pages.map(page => page.evaluate(() => window.__nativeProduct.captureLeaseBaseline())));
+      }
       await verifyFileV2Measurement({ pages, report, root, row, fixture, diskHash, prepareReceive, capture, dialog,
         setStage: value => { stage = value; }, configuration: measurementConfiguration });
     } else if (mesh) {
