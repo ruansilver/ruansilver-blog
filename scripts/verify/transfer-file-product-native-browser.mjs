@@ -2903,12 +2903,16 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900'] };
     if (measured) {
       const disk = await statfs(root);
+      const memory = (await readFile('/proc/meminfo', 'utf8')).match(/^MemAvailable:\s+(\d+)\s+kB$/m);
+      assert.ok(memory, 'Linux MemAvailable is required for the owned process experiment');
       report.preflight = { startedAtMs: Date.now(), expectedBrowserBudgetMs: experimentBudgetMs,
         explicitClaimsSeconds: configureContext ? null : measuredClaimsSeconds, requestedClaimsSeconds: measuredClaimsSeconds,
         authorizationRefreshExpected: allowAuthorizationRefresh,
-        productLeaseSeconds: 3600, availableMemoryBytes: freemem(), availableDiskBytes: disk.bavail * disk.bsize,
+        productLeaseSeconds: 3600, availableMemoryBytes: Number(memory[1]) * 1024,
+        freeMemoryBytes: freemem(), availableDiskBytes: disk.bavail * disk.bsize,
         plannedFixtureDiskBytes: measurement ? measurementConfiguration.sizeBytes * (2 * measurementConfiguration.recipientCount + 1) + 512 * 1024 ** 2 : 512 * 1024 ** 2, exclusiveDisplay: first.display,
-        contention: 'One owned experiment at a time. No heavy regressions during transfer.' };
+        contention: process.env.TRANSFER_FILE_MEASUREMENT_CONTEXT
+          ?? 'One owned file experiment; other desktop and system activity is outside the owned process set.' };
       assert.ok(report.preflight.availableMemoryBytes > 1024 ** 3);
       assert.ok(report.preflight.availableDiskBytes > report.preflight.plannedFixtureDiskBytes);
       server = await chromium.launchServer(launchOptions);
