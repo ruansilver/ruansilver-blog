@@ -196,9 +196,35 @@ async function createUserChromeTestPage() {
     await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
     await session.detach();
   }
+  await page.addInitScript(() => {
+    window.__rsAsyncStyleFailed = false;
+    document.addEventListener('error', event => {
+      if (event.target instanceof HTMLLinkElement && event.target.as === 'style') window.__rsAsyncStyleFailed = true;
+    }, true);
+  });
   userChromeTestPages.add(page);
   page.once('close', () => userChromeTestPages.delete(page));
   return page;
+}
+
+async function waitForAsyncStyles(page) {
+  await page.bringToFront();
+  const outcome = await page.waitForFunction(() => {
+    const pending = document.querySelector('link[rel="preload"][as="style"]');
+    return !pending ? 'applied' : window.__rsAsyncStyleFailed ? 'failed' : false;
+  });
+  report.environment.asyncStyles ??= [];
+  report.environment.asyncStyles.push({ url: page.url(), outcome: await outcome.jsonValue() });
+  await outcome.dispose();
+}
+
+async function waitForOwnedDisplayExit() {
+  let timer;
+  try {
+    return await Promise.race([displayExit, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Owned display exit exceeded 15 seconds')), 15000);
+    })]);
+  } finally { clearTimeout(timer); }
 }
 
 async function closeUserChromeTestPages(pages) {
@@ -272,8 +298,21 @@ async function cleanup() {
   if (displayOwner) {
     await attempt('owned-display-close', async () => {
       displayOwner.stdin.end();
-      report.environment.ownedChrome.displayExit = await displayExit;
-      report.environment.ownedChrome.isolationClosed = JSON.parse(await readFile(join(ownedRunRoot, 'file-product-native', 'isolation-closed.json'), 'utf8'));
+      try { report.environment.ownedChrome.displayExit = await waitForOwnedDisplayExit(); }
+      catch {
+        displayOwner.kill('SIGTERM');
+        report.environment.ownedChrome.displayExit = await waitForOwnedDisplayExit();
+      }
+      const closed = JSON.parse(await readFile(join(ownedRunRoot, 'file-product-native', 'isolation-closed.json'), 'utf8'));
+      report.environment.ownedChrome.isolationClosed = closed;
+      assert.equal(report.environment.ownedChrome.displayExit.code, 0);
+      const initial = report.environment.ownedChrome.isolation;
+      for (const field of ['launcherPid', 'ownerPid', 'xephyrPid', 'xephyrStart', 'hostWindow', 'hostDisplay', 'display']) {
+        assert.equal(closed[field], initial[field]);
+      }
+      assert.ok(Number.isInteger(closed.xephyrExitCode));
+      const remaining = await processIdentity(initial.xephyrPid, 'display');
+      assert.ok(!remaining || remaining.startTicks !== initial.xephyrStart);
     });
     displayOwner = undefined;
   }
@@ -1194,11 +1233,13 @@ async function verifyHiddenPages() {
   const clockSession = await userChromeContext.newCDPSession(clockPage);
   try {
     await focusPage.goto(`${baseUrl}/focus/`, { waitUntil: 'load' });
+    await waitForAsyncStyles(focusPage);
     await focusPage.bringToFront();
     await focusPage.getByRole('button', { name: '开始专注倒计时' }).click({ force: true });
     await focusPage.waitForFunction(() => document.getElementById('focus-app')?.dataset.phase === 'running');
     assert.equal(await focusPage.locator('[data-immersive-wake-lock]').isChecked(), false);
     await clockPage.goto(`${baseUrl}/clock/`, { waitUntil: 'load' });
+    await waitForAsyncStyles(clockPage);
     await focusPage.bringToFront();
     await focusPage.waitForFunction(() => !document.hidden);
     const focusBefore = await readFocusRemainingSeconds(focusPage);
@@ -1416,12 +1457,14 @@ async function verifyOneHourSoak() {
   try {
     await Promise.all([focusSession.send('Performance.enable'), clockSession.send('Performance.enable')]);
     await focusPage.goto(`${baseUrl}/focus/`, { waitUntil: 'load' });
+    await waitForAsyncStyles(focusPage);
     await focusPage.bringToFront();
     await focusPage.locator('#focus-duration-input').fill('120');
     await focusPage.getByRole('button', { name: '开始专注倒计时' }).click({ force: true });
     await focusPage.waitForFunction(() => document.getElementById('focus-app')?.dataset.phase === 'running');
     assert.equal(await focusPage.locator('[data-immersive-wake-lock]').isChecked(), false);
     await clockPage.goto(`${baseUrl}/clock/`, { waitUntil: 'load' });
+    await waitForAsyncStyles(clockPage);
     await clockPage.bringToFront();
     await focusPage.waitForFunction(() => document.hidden);
     const { baseline, attempts } = await collectStableSoakBaseline(
