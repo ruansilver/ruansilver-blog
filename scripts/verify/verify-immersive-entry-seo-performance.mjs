@@ -5,6 +5,10 @@ import { cpus, homedir, platform, release } from 'node:os';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { chromium } from 'playwright';
 import { gunzipSync } from 'node:zlib';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { processIdentity } from './transfer-process-sampler-client.mjs';
 
 const PROJECT_ROOT = process.cwd();
 const DIST = join(PROJECT_ROOT, 'dist');
@@ -13,6 +17,7 @@ const RESULT_PATH = join(OUTPUT, 'immersive-step09-results.json');
 const TRACE_PREFIX = 'immersive-step09-failure-';
 const SHORT_MODE = process.argv.includes('--short');
 const ENTRY_ONLY = process.argv.includes('--entry-only');
+const OWNED_CHROME = process.argv.includes('--owned-chrome');
 const TOOL_PATHS = ['/clock/', '/focus/', '/transfer/'];
 const SOAK_DURATION_MS = 60 * 60 * 1_000;
 const SOAK_SAMPLE_INTERVAL_MS = 5 * 60 * 1_000;
@@ -68,6 +73,48 @@ let server;
 let baseUrl;
 let pendingFailureTrace = null;
 let shuttingDown = false;
+let ownedChromeServer;
+let displayOwner;
+let displayExit;
+let ownedChromeRoot;
+let ownedChromeProfile;
+const ownedRunRoot = join(PROJECT_ROOT, 'output', 'transfer-rooms', `run-${process.pid}`);
+
+async function startOwnedChrome() {
+  report.environment.ownedChrome = { runRoot: ownedRunRoot };
+  await mkdir(ownedRunRoot, { recursive: true });
+  displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], {
+    cwd: PROJECT_ROOT, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
+  let displayError = '';
+  displayOwner.stderr.on('data', bytes => { displayError = (displayError + bytes).slice(-4096); });
+  const lines = createInterface({ input: displayOwner.stdout });
+  const isolation = await Promise.race([
+    once(lines, 'line').then(([line]) => JSON.parse(line)),
+    displayExit.then(() => { throw new Error(`Owned display startup failed ${displayError}`); }),
+  ]);
+  lines.close();
+  report.environment.ownedChrome.isolation = isolation;
+  report.environment.ownedChrome.displayRoot = await processIdentity(displayOwner.pid, 'Node-driver');
+  ownedChromeServer = await chromium.launchServer({ channel: 'chrome', headless: false,
+    env: { ...process.env, DISPLAY: isolation.display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/immersive-owned-no-bus', GTK_USE_PORTAL: '0' },
+    args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--window-size=1280,900', '--remote-debugging-port=0'],
+  });
+  ownedChromeRoot = await processIdentity(ownedChromeServer.process().pid, 'browser');
+  assert.ok(ownedChromeRoot);
+  const args = (await readFile(`/proc/${ownedChromeRoot.pid}/cmdline`, 'utf8')).split('\0');
+  ownedChromeProfile = args.find(value => value.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length);
+  assert.ok(ownedChromeProfile);
+  const [debuggingPort] = (await readFile(join(ownedChromeProfile, 'DevToolsActivePort'), 'utf8')).trim().split('\n');
+  assert.match(debuggingPort, /^\d+$/);
+  userChromeBrowser = await chromium.connectOverCDP(`http://127.0.0.1:${debuggingPort}`, { noDefaults: true });
+  userChromeContext = userChromeBrowser.contexts()[0];
+  assert.ok(userChromeContext);
+  report.environment.userChrome = { version: userChromeBrowser.version(),
+    connection: 'Owned headed Chrome with an isolated Xephyr display', mode: 'owned', root: ownedChromeRoot };
+  report.environment.ownedChrome.profile = ownedChromeProfile;
+}
 
 function pass(name) {
   console.log(`PASS — ${name}`);
@@ -144,6 +191,11 @@ async function connectUserChrome() {
 async function createUserChromeTestPage() {
   assert.ok(userChromeContext, '用户 Chrome 尚未连接');
   const page = await userChromeContext.newPage();
+  if (OWNED_CHROME) {
+    const session = await userChromeContext.newCDPSession(page);
+    await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    await session.detach();
+  }
   userChromeTestPages.add(page);
   page.once('close', () => userChromeTestPages.delete(page));
   return page;
@@ -204,18 +256,47 @@ async function startStaticServer() {
 async function cleanup() {
   if (shuttingDown) return;
   shuttingDown = true;
+  const failures = [];
+  async function attempt(stage, work) {
+    try { await work(); }
+    catch (error) { failures.push({ stage, error }); }
+  }
   await closeUserChromeTestPages([...userChromeTestPages]);
   // 对 connectOverCDP 附着的 Browser，当前 Playwright 只关闭 CDP transport；
   // 不向外部 Chrome 发送 Browser.close，也不改变用户浏览器生命周期。
   if (userChromeBrowser) await userChromeBrowser.close().catch(() => {});
   userChromeBrowser = undefined;
   userChromeContext = undefined;
+  if (ownedChromeServer) await attempt('owned-browser-close', () => ownedChromeServer.close());
+  ownedChromeServer = undefined;
+  if (displayOwner) {
+    await attempt('owned-display-close', async () => {
+      displayOwner.stdin.end();
+      report.environment.ownedChrome.displayExit = await displayExit;
+      report.environment.ownedChrome.isolationClosed = JSON.parse(await readFile(join(ownedRunRoot, 'file-product-native', 'isolation-closed.json'), 'utf8'));
+    });
+    displayOwner = undefined;
+  }
+  if (ownedChromeRoot) {
+    await attempt('owned-profile-release', async () => {
+      const remaining = await processIdentity(ownedChromeRoot.pid, 'browser');
+      report.environment.ownedChrome.browserExited = !remaining || remaining.startTicks !== ownedChromeRoot.startTicks;
+      assert.equal(report.environment.ownedChrome.browserExited, true);
+      await rm(ownedChromeProfile, { recursive: true, force: true });
+      report.environment.ownedChrome.profileRemoved = true;
+    });
+  }
   if (browser) await browser.close().catch(() => {});
   browser = undefined;
   if (server?.listening) {
     await new Promise((resolvePromise) => server.close(resolvePromise));
   }
   server = undefined;
+  if (failures.length) {
+    report.status = 'failed';
+    report.cleanupErrors = failures.map(({ stage, error }) => ({ stage, name: error.name, message: error.message }));
+    throw new AggregateError(failures.map(({ error }) => error), 'Performance verification resource cleanup failed');
+  }
 }
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -1112,12 +1193,12 @@ async function verifyHiddenPages() {
   const focusSession = await userChromeContext.newCDPSession(focusPage);
   const clockSession = await userChromeContext.newCDPSession(clockPage);
   try {
-    await focusPage.goto(`${baseUrl}/focus/`, { waitUntil: 'domcontentloaded' });
+    await focusPage.goto(`${baseUrl}/focus/`, { waitUntil: 'load' });
     await focusPage.bringToFront();
     await focusPage.getByRole('button', { name: '开始专注倒计时' }).click({ force: true });
     await focusPage.waitForFunction(() => document.getElementById('focus-app')?.dataset.phase === 'running');
     assert.equal(await focusPage.locator('[data-immersive-wake-lock]').isChecked(), false);
-    await clockPage.goto(`${baseUrl}/clock/`, { waitUntil: 'domcontentloaded' });
+    await clockPage.goto(`${baseUrl}/clock/`, { waitUntil: 'load' });
     await focusPage.bringToFront();
     await focusPage.waitForFunction(() => !document.hidden);
     const focusBefore = await readFocusRemainingSeconds(focusPage);
@@ -1197,7 +1278,7 @@ async function verifyHiddenPages() {
     }));
     report.environment.userChrome.viewport = viewport;
     report.hidden = {
-      browser: 'user Chrome via Playwright CDP',
+      browser: OWNED_CHROME ? 'owned headed Chrome on isolated Xephyr' : 'user Chrome via Playwright CDP',
       windowSeconds: 10,
       focus: {
         ...focusHidden,
@@ -1334,13 +1415,13 @@ async function verifyOneHourSoak() {
   };
   try {
     await Promise.all([focusSession.send('Performance.enable'), clockSession.send('Performance.enable')]);
-    await focusPage.goto(`${baseUrl}/focus/`, { waitUntil: 'domcontentloaded' });
+    await focusPage.goto(`${baseUrl}/focus/`, { waitUntil: 'load' });
     await focusPage.bringToFront();
     await focusPage.locator('#focus-duration-input').fill('120');
     await focusPage.getByRole('button', { name: '开始专注倒计时' }).click({ force: true });
     await focusPage.waitForFunction(() => document.getElementById('focus-app')?.dataset.phase === 'running');
     assert.equal(await focusPage.locator('[data-immersive-wake-lock]').isChecked(), false);
-    await clockPage.goto(`${baseUrl}/clock/`, { waitUntil: 'domcontentloaded' });
+    await clockPage.goto(`${baseUrl}/clock/`, { waitUntil: 'load' });
     await clockPage.bringToFront();
     await focusPage.waitForFunction(() => document.hidden);
     const { baseline, attempts } = await collectStableSoakBaseline(
@@ -1436,12 +1517,13 @@ async function main() {
     report.soak = { skipped: true, reason: '--entry-only 只验证入口与索引，不执行性能或一小时 soak' };
     return;
   }
-  await connectUserChrome();
+  if (OWNED_CHROME) await startOwnedChrome();
+  else await connectUserChrome();
   browser = await launchBrowser();
   report.environment.chromium = browser.version();
   console.log(
     `环境 — 自动化 Chromium ${report.environment.chromium} · ${MOBILE_VIEWPORT.width}×${MOBILE_VIEWPORT.height} @2x`
-    + `；用户 Chrome ${report.environment.userChrome.version}`,
+    + `；${OWNED_CHROME ? '独占测试 Chrome' : '用户 Chrome'} ${report.environment.userChrome.version}`,
   );
   await verifyEntryAndSeo();
   await verifyStaticPerformanceContracts();
@@ -1465,5 +1547,6 @@ try {
   await saveReport('failed', error).catch(() => {});
   throw error;
 } finally {
-  await cleanup();
+  try { await cleanup(); }
+  finally { if (report.status) await writeFile(RESULT_PATH, `${JSON.stringify(report, null, 2)}\n`); }
 }
