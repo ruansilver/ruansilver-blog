@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { build } from 'esbuild';
 
 // Deterministic production-session boundaries. Channels, source timing and save
 // sinks are fixtures. This suite does not claim native RTC, disk or RSS evidence.
-const compiled = await build({ stdin: {
+const compilationOptions = { stdin: {
   contents: `export * from './src/lib/transfer/file-session.ts';
     export * from './src/lib/transfer/file-protocol.ts';
     export * from './src/lib/transfer/file-save.ts';
     export * from './src/lib/transfer/file-resources.ts';`,
   resolveDir: process.cwd(),
-}, bundle: true, write: false, format: 'esm', platform: 'node' });
+}, bundle: true, write: false, format: 'esm', platform: 'node' };
+const compiled = await build(compilationOptions);
 const module = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 const { decodeFileChunk, encodeFileChunk, FILE_CHUNK_BYTES_MAX, FILE_SAVE_WRITE_BYTES_MAX,
   FILE_BUFFER_BYTES_MAX, FILE_PAGE_PAYLOAD_BYTES_MAX, fileResources } = module;
@@ -21,6 +23,7 @@ let isolatedModuleCount = 0;
 const out = process.env.FILE_WINDOW_OUTPUT || `output/s165-file-window/run-${process.pid}`;
 await mkdir(out, { recursive: true });
 let stage = 'start';
+const realNow = performance.now.bind(performance);
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function deferred() {
@@ -34,9 +37,9 @@ function observed(promise) {
   return result;
 }
 async function until(predicate, label, timeoutMs = 10_000) {
-  const deadline = performance.now() + timeoutMs;
+  const deadline = realNow() + timeoutMs;
   while (!predicate()) {
-    assert.ok(performance.now() < deadline, `Timed out waiting for ${label}`);
+    assert.ok(realNow() < deadline, `Timed out waiting for ${label}`);
     await pause(1);
   }
 }
@@ -128,9 +131,10 @@ function endpoint(channel, sessionModule = module, onTransfer = () => {}) {
   });
   return { owner, channel, events, errors };
 }
-async function fixturePair(work) {
+async function fixturePair(work, sessionModule = module) {
+  const baseline = sessionModule.fileResources.usedBytes;
   const left = new Channel(), right = new Channel(); left.peer = right; right.peer = left;
-  const a = endpoint(left), b = endpoint(right), gates = [], ledger = new Map();
+  const a = endpoint(left, sessionModule), b = endpoint(right, sessionModule), gates = [], ledger = new Map();
   const pair = { a, b, ledger, gate() { const gate = deferred(); gates.push(gate); return gate; } };
   const trace = (data) => {
     if (typeof data === 'string') {
@@ -164,6 +168,7 @@ async function fixturePair(work) {
     await tick();
     assert.deepEqual(a.errors, []);
     assert.deepEqual(b.errors, []);
+    assert.equal(sessionModule.fileResources.usedBytes, baseline, 'Pair cleanup retained a payload reservation');
   }
 }
 function source(sizeBytes, held = null) {
@@ -250,7 +255,176 @@ async function manualSender(work) {
     await work(endpointState);
   } finally { await endpointState.owner.dispose().catch(() => {}); await tick(); }
 }
+let finalizationModule;
+const finalizationBuild = { originalSourceSha256: null, transformedSourceSha256: null, bundleSha256: null,
+  boundary: 'Timing-only fixture changes 16MiB/s to 1B/s after an exact source digest and unique anchor guard. Actual 256-byte file, production codec, SHA, write and close ownership remain. A fake monotonic clock exercises long deadlines without large input or elapsed-hour claims.' };
+async function finalizationSessionModule() {
+  if (finalizationModule) return finalizationModule;
+  const expectedSourceSha256 = '67919e292aa197f4882a83b94acb778dc0a2d7eb18aa78704684d85aecf76fb1';
+  const anchor = 'const FILE_FINALIZATION_BYTES_PER_SECOND = 16 * 1024 * 1024;';
+  const buildResult = await build({ ...compilationOptions, plugins: [{ name: 'finalization-small-file-timing', setup(builder) {
+    builder.onLoad({ filter: /\/file-session\.ts$/ }, async args => {
+      assert.equal(args.path, path.resolve('src/lib/transfer/file-session.ts'));
+      const original = await readFile(args.path, 'utf8');
+      finalizationBuild.originalSourceSha256 = createHash('sha256').update(original).digest('hex');
+      assert.equal(finalizationBuild.originalSourceSha256, expectedSourceSha256, 'Review finalization timing source before changing its guard');
+      assert.equal(original.split(anchor).length, 2, 'Expected one finalization scan-rate anchor');
+      const transformed = original.replace(anchor, 'const FILE_FINALIZATION_BYTES_PER_SECOND = 1;');
+      finalizationBuild.transformedSourceSha256 = createHash('sha256').update(transformed).digest('hex');
+      return { contents: transformed, loader: 'ts', resolveDir: path.dirname(args.path) };
+    });
+  } }] });
+  finalizationBuild.bundleSha256 = createHash('sha256').update(buildResult.outputFiles[0].text).digest('hex');
+  finalizationModule = await import(`data:text/javascript;base64,${Buffer.from(buildResult.outputFiles[0].text).toString('base64')}`);
+  return finalizationModule;
+}
+
+async function withFinalizationClock(work) {
+  const originalSetTimeout = globalThis.setTimeout, originalClearTimeout = globalThis.clearTimeout;
+  const originalPerformance = globalThis.performance;
+  const timers = new Map(), callbacks = [];
+  let nowMs = 0, timerId = 0;
+  const clock = {
+    get nowMs() { return nowMs; },
+    get pending() { return timers.size; },
+    callbacks,
+    advanceTo(nextMs) {
+      assert.ok(nextMs >= nowMs, 'Fixture clock must be monotonic'); nowMs = nextMs;
+      for (;;) {
+        const due = [...timers.values()].filter(timer => timer.deadlineAtMs <= nowMs)
+          .sort((left, right) => left.deadlineAtMs - right.deadlineAtMs)[0];
+        if (!due) break;
+        timers.delete(due.id); due.callback(...due.args);
+      }
+    },
+    replayRetired() { for (const timer of callbacks.filter(timer => timer.delayMs === 120000)) timer.callback(...timer.args); },
+  };
+  globalThis.performance = { now: () => nowMs };
+  globalThis.setTimeout = (callback, delayMs, ...args) => {
+    if (delayMs < 1000) return originalSetTimeout(callback, delayMs, ...args);
+    assert.ok(delayMs <= 120000, `Finalization timer exceeded platform-safe slice ${delayMs}`);
+    const timer = { id: ++timerId, callback, args, delayMs, deadlineAtMs: nowMs + delayMs };
+    callbacks.push(timer); timers.set(timer.id, timer); return timer;
+  };
+  globalThis.clearTimeout = timer => {
+    if (timer && timers.get(timer.id) === timer) timers.delete(timer.id);
+    else originalClearTimeout(timer);
+  };
+  try { await work(clock); }
+  finally {
+    globalThis.setTimeout = originalSetTimeout; globalThis.clearTimeout = originalClearTimeout;
+    globalThis.performance = originalPerformance;
+    assert.equal(timers.size, 0, 'Finalization fixture retained a timer');
+  }
+}
+
 try {
+  await check('finalization-size-rule-boundaries-and-invalid-sizes', async () => {
+    const cases = [
+      [0, 120000], [1, 120000], [2013265920, 120000], [2013265921, 121000],
+      [20000000000, 1193000], [Number.MAX_SAFE_INTEGER, 536870912000],
+    ];
+    for (const [sizeBytes, receiveMs] of cases) {
+      assert.equal(module.fileFinalizationTimeoutMs(sizeBytes, 'receive'), receiveMs);
+      assert.equal(module.fileFinalizationTimeoutMs(sizeBytes, 'send'), receiveMs + 120000);
+      assert.ok(Number.isSafeInteger(receiveMs + 120000));
+    }
+    for (const sizeBytes of [-1, 0.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, '256', null]) {
+      for (const direction of ['send', 'receive']) assert.throws(() => module.fileFinalizationTimeoutMs(sizeBytes, direction), RangeError);
+    }
+    samples.push({ kind: 'finalization-size-policy', cases: cases.map(([sizeBytes, receiveMs]) => ({ sizeBytes, receiveMs, sendMs: receiveMs + 120000 })) });
+  });
+  await check('finalization-held-close-survives-121-seconds-and-saves-before-deadline', async () => {
+    const timed = await finalizationSessionModule();
+    assert.equal(timed.fileFinalizationTimeoutMs(256, 'receive'), 256000);
+    assert.equal(timed.fileFinalizationTimeoutMs(256, 'send'), 376000);
+    await withFinalizationClock(clock => fixturePair(async pair => {
+      const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
+      await until(() => transfer.output.stats.closes === 1, 'held finalization close');
+      assert.equal(pair.a.events.at(-1).state, 'waiting-saved'); assert.equal(pair.b.events.at(-1).state, 'saving');
+      clock.advanceTo(121000); await tick();
+      assert.ok([pair.a, pair.b].every(endpoint => !endpoint.events.some(event => event.state === 'failed')));
+      assert.equal(transfer.output.save.committed, false);
+      clock.advanceTo(255999); held.resolve(); await completed(pair, transfer);
+      await tick(); assert.equal(clock.pending, 0);
+      const before = clock.callbacks.length; clock.replayRetired(); await tick();
+      assert.equal(clock.pending, 0); assert.equal(clock.callbacks.length, before);
+      samples.push({ kind: 'finalization-after-old-deadline', payloadBytes: 256, savedAtMs: clock.nowMs, receiveBudgetMs: 256000, sendBudgetMs: 376000 });
+    }, timed));
+  });
+  await check('finalization-cancel-during-save-budget-keeps-close-barrier-and-late-commit', async () => {
+    const timed = await finalizationSessionModule();
+    await withFinalizationClock(clock => fixturePair(async pair => {
+      const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
+      await until(() => transfer.output.stats.closes === 1, 'held close before expiration');
+      const finalAck = pair.b.channel.controls.filter(frame => frame.type === 'file-ack').at(-1);
+      for (const atMs of [121000, 200000, 255999]) {
+        clock.advanceTo(atMs); pair.a.channel.inject(finalAck); await tick();
+        assert.ok([pair.a, pair.b].every(endpoint => !endpoint.events.some(event => event.state === 'failed')));
+      }
+      const cancellation = observed(pair.b.owner.cancel(transfer.id)); await tick();
+      assert.equal(cancellation.settled, false); assert.ok(timed.fileResources.usedBytes > 0);
+      held.resolve(); await cancellation.done; await tick();
+      assert.equal(cancellation.error, null); assert.equal(transfer.output.save.committed, true);
+      assert.equal(pair.b.events.at(-1).state, 'cancelled');
+      assert.equal(pair.b.events.at(-1).committed, true);
+      assert.equal(pair.b.events.some(event => event.state === 'saved'), false);
+    }, timed));
+  });
+  await check('finalization-timeout-at-fixed-deadline-preserves-late-commit-without-saved-revival', async () => {
+    const timed = await finalizationSessionModule();
+    await withFinalizationClock(clock => fixturePair(async pair => {
+      const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
+      await until(() => transfer.output.stats.closes === 1, 'held close at finalization timeout');
+      const finalAck = pair.b.channel.controls.filter(frame => frame.type === 'file-ack').at(-1);
+      clock.advanceTo(255000); pair.a.channel.inject(finalAck); await tick();
+      assert.equal(pair.b.events.some(event => event.state === 'failed'), false);
+      clock.advanceTo(256000); await tick();
+      assert.equal(pair.b.events.find(event => event.state === 'failed')?.errorName, 'TimeoutError');
+      assert.equal(pair.a.events.at(-1).state, 'failed');
+      const disposal = observed(pair.b.owner.dispose()); await tick();
+      assert.equal(disposal.settled, false); assert.ok(timed.fileResources.usedBytes > 0);
+      held.resolve(); await disposal.done; await tick();
+      assert.equal(disposal.error, null); assert.equal(transfer.output.save.committed, true);
+      assert.equal(pair.b.events.some(event => event.state === 'saved'), false);
+      assert.equal(pair.b.events.at(-1).committed, true);
+      const before = clock.callbacks.length; clock.replayRetired(); await tick();
+      assert.equal(clock.pending, 0); assert.equal(clock.callbacks.length, before);
+    }, timed));
+  });
+  await check('finalization-sender-delivery-margin-expires-independently-of-lost-receiver-cancel', async () => {
+    const timed = await finalizationSessionModule();
+    await withFinalizationClock(clock => fixturePair(async pair => {
+      const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
+      await until(() => transfer.output.stats.closes === 1, 'held close before lost cancellation');
+      const finalAck = pair.b.channel.controls.filter(frame => frame.type === 'file-ack').at(-1);
+      const originalPeer = pair.b.channel.peer; pair.b.channel.peer = null;
+      try {
+        clock.advanceTo(256000); await tick();
+        assert.equal(pair.b.events.find(event => event.state === 'failed')?.errorName, 'TimeoutError');
+        assert.equal(pair.a.events.at(-1).state, 'waiting-saved');
+        clock.advanceTo(375000); pair.a.channel.inject(finalAck); await tick();
+        assert.equal(pair.a.events.at(-1).state, 'waiting-saved');
+        clock.advanceTo(376000); await tick();
+        assert.equal(pair.a.events.find(event => event.state === 'failed')?.errorName, 'TimeoutError');
+        held.resolve(); await tick();
+      } finally { pair.b.channel.peer = originalPeer; }
+    }, timed));
+  });
+  await check('finalization-disconnect-awaits-held-close-and-keeps-old-callbacks-retired', async () => {
+    const timed = await finalizationSessionModule();
+    await withFinalizationClock(clock => fixturePair(async pair => {
+      const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
+      await until(() => transfer.output.stats.closes === 1, 'held close before disconnect');
+      clock.advanceTo(121000); pair.a.owner.disconnect(); await tick();
+      assert.equal(pair.a.events.at(-1).state, 'failed'); assert.equal(pair.b.events.at(-1).state, 'failed');
+      const disposal = observed(pair.b.owner.dispose()); await tick(); assert.equal(disposal.settled, false);
+      const before = clock.callbacks.length; clock.replayRetired(); await tick(); assert.equal(clock.callbacks.length, before);
+      held.resolve(); await disposal.done; await tick(); assert.equal(disposal.error, null);
+      assert.equal(transfer.output.save.committed, true); assert.equal(pair.b.events.some(event => event.state === 'saved'), false);
+      assert.equal(clock.pending, 0);
+    }, timed));
+  });
   for (const errorKind of ['SecurityError', 'AggregateError']) {
     await check(`s166-wasm-init-${errorKind}-releases-budget`, async () => {
       const isolated = await isolatedSessionModule(), state = endpoint(new Channel(), isolated);
@@ -967,7 +1141,7 @@ try {
   console.error(`FAIL ${stage}: ${error.name} ${error.message}`); process.exitCode = 1;
 } finally {
   await writeFile(`${out}/report.json`, JSON.stringify({ protocolVersion: 2, bundleSha256: createHash('sha256').update(compiled.outputFiles[0].text).digest('hex'),
-    results, samples, faultSamples,
+    results, samples, faultSamples, finalizationBuild,
     finalReservedBytes: fileResources.usedBytes, boundaries: { nativeRtc: false, nativeSave: false, realDisk: false, rssMeasured: false } }, null, 2));
   console.log(`Report: ${out}/report.json`);
 }

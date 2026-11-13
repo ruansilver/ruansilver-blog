@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { build } from 'esbuild';
@@ -13,7 +13,7 @@ const HASH_SOURCE_SHA256 = {
   1: '450b3dfc5e5e92672a2bcc985ccebbfb06b0dab21363a0e9a85cc9e8e8077e34',
   2: 'a141677cf339a66c7fd506b3ee99506f8d263179ef9be8d5f15b25da41c569d8',
 };
-const WAIT_SOURCE_SHA256 = 'c92d95c29c4d8fceb7565bdb620f08e64a556e6d2e16f405f9a0c34dc8488534';
+const WAIT_SOURCE_SHA256 = '67919e292aa197f4882a83b94acb778dc0a2d7eb18aa78704684d85aecf76fb1';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const BUFFER_WATERMARKS = {
   production: { dataHighWaterBytes: 16 * 1024, dataLowWaterBytes: 0 },
@@ -26,6 +26,7 @@ const BUFFER_WATERMARKS = {
 export function fileV2MeasurementConfiguration(env = process.env) {
   const configuration = {
     sizeBytes: Number(env.TRANSFER_FILE_MEASUREMENT_BYTES ?? 16777216),
+    sourceFilePath: env.TRANSFER_FILE_MEASUREMENT_SOURCE ? path.resolve(env.TRANSFER_FILE_MEASUREMENT_SOURCE) : null,
     version: Number(env.TRANSFER_FILE_MEASUREMENT_VERSION ?? 2),
     recipientCount: Number(env.TRANSFER_FILE_MEASUREMENT_RECIPIENTS ?? 1),
     requireLeaseRotation: env.TRANSFER_FILE_MEASUREMENT_REQUIRE_LEASE_ROTATION === '1',
@@ -176,17 +177,31 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
   assert.equal(targets.length, recipientCount);
   const sizeBytes = configuration.sizeBytes;
   const id = `v${configuration.version}-${sizeBytes}-w${configuration.writeDelayMs}-a${configuration.ackDelayMs}${recipientCount === 5 ? '-five-receivers' : ''}`;
-  const sourcePath = path.join(root, `${id}-source.bin`);
-  const measurement = report.measurement = { configuration, id, sourcePath, targets: [],
+  const sourcePath = configuration.sourceFilePath ?? path.join(root, `${id}-source.bin`);
+  const measurement = report.measurement = { configuration, id, sourcePath, sourceGenerated: !configuration.sourceFilePath, targets: [],
     boundary: 'Complete product with caller-supplied service authentication, one disk FileChooser source, serialized native GTK authorization and concurrent real saves. Fixed-capacity per-direction counters and histograms, independent host SHA.' };
-  setStage('measurement-fixture'); await fixture(sourcePath, sizeBytes);
+  setStage('measurement-fixture');
+  if (!configuration.sourceFilePath) await fixture(sourcePath, sizeBytes);
   measurement.sourceBefore = await diskHash(sourcePath);
+  assert.equal(measurement.sourceBefore.sizeBytes, sizeBytes);
   setStage('measurement-select');
   await source.bringToFront();
   const ready = source.waitForEvent('filechooser');
   await source.getByRole('button', { name: '添加附件', exact: true }).click();
   await (await ready).setFiles(sourcePath);
   await source.waitForFunction(size => window.__nativeProduct.selected[0]?.sizeBytes === size, sizeBytes);
+  const sourceSession = await source.context().newCDPSession(source);
+  try {
+    const file = await sourceSession.send('Runtime.evaluate', {
+      expression: 'window.__nativeProduct.layerSource',
+    });
+    assert.ok(file.result.objectId);
+    try {
+      const info = await sourceSession.send('DOM.getFileInfo', { objectId: file.result.objectId });
+      measurement.browserSourcePath = await realpath(info.path);
+      assert.equal(measurement.browserSourcePath, await realpath(sourcePath));
+    } finally { await sourceSession.send('Runtime.releaseObject', { objectId: file.result.objectId }); }
+  } finally { await sourceSession.detach(); }
   measurement.selection = await source.evaluate(() => window.__nativeProduct.selected[0]);
   assert.equal(measurement.selection.nativeFile, true); assert.equal(measurement.selection.trusted, true);
   await source.getByRole('button', { name: '发送', exact: true }).click();

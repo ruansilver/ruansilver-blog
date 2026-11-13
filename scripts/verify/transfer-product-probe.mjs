@@ -102,7 +102,7 @@ const sources = {
     ],
   },
   'file-session.ts': {
-    sha256: 'c92d95c29c4d8fceb7565bdb620f08e64a556e6d2e16f405f9a0c34dc8488534',
+    sha256: '67919e292aa197f4882a83b94acb778dc0a2d7eb18aa78704684d85aecf76fb1',
     edits: [
       ['  let disposed = false;',
         "  const __probeFiles = {};\n  __transferProbe.event('files-created', { files: __probeFiles, memberId, channel });\n  let disposed = false;"],
@@ -110,8 +110,8 @@ const sources = {
         "    __transferProbe.invoke('file-send', { files: __probeFiles, memberId, channel, data }, () => {\n      if (typeof data === 'string') channel.send(data); else channel.send(data);\n    });"],
       ['    t.live = false;',
         "    __transferProbe.event('transfer-retire', { files: __probeFiles, transfer: t, state });\n    t.live = false;"],
-      ["      else failed(t, new DOMException('File transfer made no progress', 'TimeoutError'));",
-        "      else {\n        __transferProbe.event('file-progress-timeout', { files: __probeFiles, transfer: t });\n        failed(t, new DOMException('File transfer made no progress', 'TimeoutError'));\n      }"],
+      ["      else failed(t, new DOMException('File transfer deadline exceeded', 'TimeoutError'));",
+        "      else {\n        __transferProbe.event('file-progress-timeout', { files: __probeFiles, transfer: t });\n        failed(t, new DOMException('File transfer deadline exceeded', 'TimeoutError'));\n      }"],
       ['    void t.cleanup.catch((error: unknown) => {',
         "    __transferProbe.event('transfer-cleanup', { files: __probeFiles, transfer: t, promise: t.cleanup });\n    void t.cleanup.catch((error: unknown) => {"],
       ["    const t = outgoing = make(Object.freeze(frame), 'send', file, reservation);",

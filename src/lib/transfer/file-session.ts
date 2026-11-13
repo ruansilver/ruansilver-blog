@@ -6,6 +6,7 @@ import { fileResources } from './file-resources';
 
 export const FILE_BUFFER_BYTES_MAX = 16 * 1024;
 export const FILE_PROGRESS_TIMEOUT_MS = 120_000;
+const FILE_FINALIZATION_BYTES_PER_SECOND = 16 * 1024 * 1024;
 const FILE_BUFFER_BYTES_LOW = 0;
 const CONTROL_RESERVE_BYTES = 16 * 1024;
 const READ_BYTES_MAX = 1024 * 1024;
@@ -33,6 +34,7 @@ type Transfer = {
   queue: { bytes: Uint8Array<ArrayBuffer>; position: number }[]; queueBytes: number; flush: boolean;
   waitReason: 'credit' | 'buffer' | null; waitAtMs: number; creditWaitMs: number; bufferWaitMs: number;
   sampleAtMs: number; creditSamples: number; lastWindowAtMs: number; lastPublishedAtMs: number; progressAtMs: number;
+  finalizationDeadlineAtMs: number | null;
   pressureSamples: number; sampleWrittenBytes: number; creditPaused: boolean;
 };
 type PendingControl = { wire: string; owner?: Transfer; sent?: () => void; terminal: boolean };
@@ -40,6 +42,13 @@ const invalid = () => new DOMException('Invalid file session frame', 'DataError'
 const unavailable = () => new DOMException('File channel is unavailable', 'InvalidStateError');
 const cancelled = () => new DOMException('File transfer cancelled', 'AbortError');
 const encoder = new TextEncoder();
+
+export function fileFinalizationTimeoutMs(sizeBytes: number, direction: FileTransfer['direction']): number {
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) throw new RangeError('Invalid file size');
+  const scanMs = Math.ceil(sizeBytes / FILE_FINALIZATION_BYTES_PER_SECOND) * 1000;
+  const saveMs = Math.max(FILE_PROGRESS_TIMEOUT_MS, scanMs);
+  return saveMs + (direction === 'send' ? FILE_PROGRESS_TIMEOUT_MS : 0);
+}
 
 // Every task owns fixed read/pump/writer slots. Credit bounds payload awaiting
 // remote writes, while the document reservation also covers retired owners.
@@ -184,14 +193,16 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (active(t)) observe(retire(t, 'failed', true, error instanceof Error ? error.name : 'Error', stage));
   }
   function watch(t: Transfer): void {
+    if (!active(t)) return;
     t.progressAtMs = performance.now();
     if (t.timer !== null) return;
     const check = () => {
       t.timer = null;
       if (!active(t)) return;
-      const remainingMs = FILE_PROGRESS_TIMEOUT_MS - (performance.now() - t.progressAtMs);
-      if (remainingMs > 0) t.timer = setTimeout(check, remainingMs);
-      else failed(t, new DOMException('File transfer made no progress', 'TimeoutError'));
+      const deadlineAtMs = t.finalizationDeadlineAtMs ?? (t.progressAtMs + FILE_PROGRESS_TIMEOUT_MS);
+      const remainingMs = deadlineAtMs - performance.now();
+      if (remainingMs > 0) t.timer = setTimeout(check, Math.min(remainingMs, FILE_PROGRESS_TIMEOUT_MS));
+      else failed(t, new DOMException('File transfer deadline exceeded', 'TimeoutError'));
     };
     t.timer = setTimeout(check, FILE_PROGRESS_TIMEOUT_MS);
   }
@@ -206,7 +217,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       currentRead: null, nextRead: null, readOffset: 0, queue: [], queueBytes: 0, flush: false,
       waitReason: null, waitAtMs: now, creditWaitMs: 0, bufferWaitMs: 0, sampleAtMs: now,
       creditSamples: 0, lastWindowAtMs: -Infinity, lastPublishedAtMs: now, progressAtMs: now,
-      pressureSamples: 0, sampleWrittenBytes: 0, creditPaused: false };
+      pressureSamples: 0, sampleWrittenBytes: 0, creditPaused: false, finalizationDeadlineAtMs: null };
     const initializing = track(t, 'integrity', () => t.hash.ready);
     void initializing.catch((error) => failed(t, error));
     watch(t);
@@ -294,6 +305,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         if (t.sentBytes === t.offer.sizeBytes) {
           if (t.writtenBytes !== t.offer.sizeBytes) { await wait(t, 'credit'); continue; }
           t.digest = t.hash.finish(); t.state = 'waiting-saved'; clearTimer(t, 'adaptTimer');
+          t.finalizationDeadlineAtMs = performance.now() + fileFinalizationTimeoutMs(t.offer.sizeBytes, 'send');
           control({ version: 2, type: 'file-end', transferId: t.offer.transferId, sizeBytes: t.offer.sizeBytes, sha256: t.digest }, t);
           watch(t); publish(t); return;
         }
@@ -423,7 +435,9 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   async function finish(t: Transfer, frame: Extract<FileControl, { type: 'file-end' | 'file-saved' }>): Promise<void> {
     let stage: FileErrorStage = 'receive-verify';
     try {
-      t.digest = t.hash.finish(frame.sha256); t.state = 'saving'; t.reservation?.cancelGrowth(); publish(t);
+      t.digest = t.hash.finish(frame.sha256); t.state = 'saving';
+      t.finalizationDeadlineAtMs = performance.now() + fileFinalizationTimeoutMs(t.offer.sizeBytes, 'receive');
+      t.reservation?.cancelGrowth(); publish(t);
       if (!active(t)) return;
       stage = 'receive-close';
       const saved = await t.sink!.close();

@@ -2914,7 +2914,11 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         contention: process.env.TRANSFER_FILE_MEASUREMENT_CONTEXT
           ?? 'One owned file experiment. Other desktop and system activity is outside the owned process set.' };
       assert.ok(report.preflight.availableMemoryBytes > 1024 ** 3);
-      assert.ok(report.preflight.availableDiskBytes > report.preflight.plannedFixtureDiskBytes);
+      report.preflight.requiredAdditionalDiskBytes = measurement
+        ? measurementConfiguration.sizeBytes * (2 * measurementConfiguration.recipientCount + Number(!measurementConfiguration.sourceFilePath)) + 512 * 1024 ** 2
+        : report.preflight.plannedFixtureDiskBytes;
+      assert.ok(report.preflight.availableDiskBytes > report.preflight.requiredAdditionalDiskBytes);
+      launchOptions.args.push('--remote-debugging-port=0');
       server = await chromium.launchServer(launchOptions);
       const browserRoot = await processIdentity(server.process().pid, 'browser');
       assert.ok(browserRoot);
@@ -2927,7 +2931,10 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       report.registration = sampler.registration;
       report.sampling = { samples: 0, ownedIncompleteSamples: 0, rawIncompleteSamples: 0, memoryMissing: 0, ioMissing: 0, cpuMissing: 0,
         targetPeriodMs: 1000, maxCycleMs: 0, boundary: 'Serialized awaited /proc samples. Gaps and disappearing identities remain in raw ledgers.' };
-      browser = await chromium.connect(server.wsEndpoint());
+      const [debuggingPort] = (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).trim().split('\n');
+      assert.match(debuggingPort, /^\d+$/);
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${debuggingPort}`, { isLocal: true });
+      report.preflight.sourceSelection = 'Direct local filesystem paths through the owned CDP browser connection';
       await meshSample('registered');
     } else browser = await chromium.launch(launchOptions);
     for (const sub of (sixEndpoints ? ['native-a', 'native-b', 'native-c', 'native-d', 'native-e', 'native-f'] : scenario === 'root-retired-incoming' ? ['native-a', 'native-b', 'native-c', 'native-d'] : (['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario) ? ['native-a', 'native-b', 'native-c'] : ['native-a', 'native-b']))) {
