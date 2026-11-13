@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { cpus, homedir, platform, release } from 'node:os';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { chromium } from 'playwright';
 import { gunzipSync } from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -336,12 +337,6 @@ async function cleanup() {
     report.cleanupErrors = failures.map(({ stage, error }) => ({ stage, name: error.name, message: error.message }));
     throw new AggregateError(failures.map(({ error }) => error), 'Performance verification resource cleanup failed');
   }
-}
-
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.once(signal, () => {
-    void cleanup().finally(() => process.exit(128 + (signal === 'SIGINT' ? 2 : 15)));
-  });
 }
 
 async function removeOldFailureTraces() {
@@ -781,7 +776,7 @@ async function verifyIdlePerformance() {
   }
 }
 
-async function installRuntimeInstrumentation(context) {
+export async function installRuntimeInstrumentation(context) {
   await context.addInitScript(() => {
     const nativeSetTimeout = window.setTimeout.bind(window);
     const nativeClearTimeout = window.clearTimeout.bind(window);
@@ -1348,7 +1343,7 @@ async function verifyHiddenPages() {
   }
 }
 
-async function collectSoakPageSample(page, session) {
+export async function collectSoakPageSample(page, session) {
   const metrics = metricMap(await session.send('Performance.getMetrics'));
   const state = await page.evaluate(() => ({
     hidden: document.hidden,
@@ -1373,6 +1368,13 @@ async function collectSoakPageSample(page, session) {
     taskDurationSeconds: metrics.TaskDuration,
     ...state,
   };
+}
+
+export async function collectRetainedSoakPageSample(page, session) {
+  const gcStartedAt = new Date().toISOString();
+  await session.send('HeapProfiler.collectGarbage');
+  const gcCompletedAt = new Date().toISOString();
+  return { ...await collectSoakPageSample(page, session), gcStartedAt, gcCompletedAt };
 }
 
 async function collectSoakSample(elapsedMinutes, clockPage, clockSession, focusPage, focusSession) {
@@ -1447,12 +1449,15 @@ async function verifyOneHourSoak() {
   const focusSession = await userChromeContext.newCDPSession(focusPage);
   const clockSession = await userChromeContext.newCDPSession(clockPage);
   const samples = [];
+  const retainedSamples = [];
   report.soak = {
     status: 'starting',
     durationMinutes: 60,
     sampleIntervalMinutes: 5,
     baselineStabilization: [],
     samples,
+    retainedSamples,
+    heapTrendBasis: 'Explicit-GC retained samples. Raw allocation samples are recorded separately.',
   };
   try {
     await Promise.all([focusSession.send('Performance.enable'), clockSession.send('Performance.enable')]);
@@ -1476,6 +1481,7 @@ async function verifyOneHourSoak() {
     report.soak.baselineStabilization = attempts;
     report.soak.status = 'running';
     samples.push(baseline);
+    retainedSamples.push(baseline);
     console.log('SOAK 00/60 分钟 — 基线已采样（Clock 前台 / Focus 后台运行）');
 
     const startedAt = Date.now();
@@ -1489,6 +1495,9 @@ async function verifyOneHourSoak() {
       const elapsedMinutes = index * 5;
       const sample = await collectSoakSample(elapsedMinutes, clockPage, clockSession, focusPage, focusSession);
       samples.push(sample);
+      retainedSamples.push({ elapsedMinutes, capturedAt: new Date().toISOString(),
+        clock: await collectRetainedSoakPageSample(clockPage, clockSession),
+        focus: await collectRetainedSoakPageSample(focusPage, focusSession) });
       console.log(
         `SOAK ${String(elapsedMinutes).padStart(2, '0')}/60 分钟 — `
         + `Clock heap ${(sample.clock.heapBytes / 1024 / 1024).toFixed(2)}MiB · `
@@ -1510,9 +1519,13 @@ async function verifyOneHourSoak() {
         clock: final.clock.heapBytes - baseline.clock.heapBytes,
         focus: final.focus.heapBytes - baseline.focus.heapBytes,
       },
-      heapMonotonicGrowth: {
+      rawHeapMonotonicGrowth: {
         clock: samples.every((sample, index) => index === 0 || sample.clock.heapBytes > samples[index - 1].clock.heapBytes),
         focus: samples.every((sample, index) => index === 0 || sample.focus.heapBytes > samples[index - 1].focus.heapBytes),
+      },
+      heapMonotonicGrowth: {
+        clock: retainedSamples.every((sample, index) => index === 0 || sample.clock.heapBytes > retainedSamples[index - 1].clock.heapBytes),
+        focus: retainedSamples.every((sample, index) => index === 0 || sample.focus.heapBytes > retainedSamples[index - 1].focus.heapBytes),
       },
     });
     for (const [name, label] of [['clock', 'Clock'], ['focus', 'Focus']]) {
@@ -1523,11 +1536,11 @@ async function verifyOneHourSoak() {
       assertStableResourceMetric(baseline[name], final[name], 'listeners', label);
       assertStableResourceMetric(baseline[name].timers, final[name].timers, 'timeouts', `${label} timer`);
       assertStableResourceMetric(baseline[name].timers, final[name].timers, 'intervals', `${label} timer`);
-      const heapTrend = samples.map((sample) => sample[name].heapBytes);
+      const heapTrend = retainedSamples.map((sample) => sample[name].heapBytes);
       const monotonicallyGrowing = heapTrend.every((value, index) => (
         index === 0 || value > heapTrend[index - 1]
       ));
-      assert.equal(monotonicallyGrowing, false, `${label} 一小时 heap 持续单调增长`);
+      assert.equal(monotonicallyGrowing, false, `${label} 一小时 GC 后保留 heap 持续单调增长`);
     }
 
     await focusPage.bringToFront();
@@ -1582,14 +1595,23 @@ async function main() {
   }
 }
 
-try {
-  await main();
-  await saveReport('passed');
-  console.log(`\n✓ ${ENTRY_ONLY ? '入口 / SEO（未执行性能）' : '步骤 09 入口 / SEO / 性能'}验证通过。测量 JSON：${RESULT_PATH}`);
-} catch (error) {
-  await saveReport('failed', error).catch(() => {});
-  throw error;
-} finally {
-  try { await cleanup(); }
-  finally { if (report.status) await writeFile(RESULT_PATH, `${JSON.stringify(report, null, 2)}\n`); }
+const isMain = process.argv[1] && await realpath(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => {
+      void cleanup().finally(() => process.exit(128 + (signal === 'SIGINT' ? 2 : 15)));
+    });
+  }
+
+  try {
+    await main();
+    await saveReport('passed');
+    console.log(`\n✓ ${ENTRY_ONLY ? '入口 / SEO（未执行性能）' : '步骤 09 入口 / SEO / 性能'}验证通过。测量 JSON：${RESULT_PATH}`);
+  } catch (error) {
+    await saveReport('failed', error).catch(() => {});
+    throw error;
+  } finally {
+    try { await cleanup(); }
+    finally { if (report.status) await writeFile(RESULT_PATH, `${JSON.stringify(report, null, 2)}\n`); }
+  }
 }
