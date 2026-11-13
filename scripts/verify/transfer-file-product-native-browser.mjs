@@ -2981,7 +2981,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await verifyFileMeshNative({ pages, report, root, row, offerFile, fixture, diskHash, prepareReceive, capture, dialog, verifyNativeWindow,
         setStage: value => { stage = value; }, mode: scenario.slice('mesh-'.length) });
     } else if (narrowUi) {
-      await verifyNativeFileUi({ source: a, good: b, target: pages[2], report, root, row, fixture, diskHash, prepareReceive, capture, dialog, setStage: (value) => { stage = value; }, ui: narrowUi });
+      await verifyNativeFileUi({ source: a, good: b, target: pages[2], report, root, row, fixture, diskHash, prepareReceive, capture, dialog, verifyNativeWindow, setStage: (value) => { stage = value; }, ui: narrowUi });
     } else if (scenario === 'multi-target') {
       await multiTargetMatrix(a, b, pages[2]);
     } else if (scenario === 'multi-attachment') {

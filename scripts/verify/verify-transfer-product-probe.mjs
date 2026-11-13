@@ -34,6 +34,7 @@ const plain = await import(`data:text/javascript;base64,${Buffer.from(baseline.o
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const id = '12345678-1234-4234-8234-123456789abc';
 const emptyHash = digest(new Uint8Array());
+await Promise.all([api.createFileIntegrity(0).ready, plain.createFileIntegrity(0).ready]);
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -43,16 +44,23 @@ const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve()
 const probe = (event = () => {}, invoke = (_name, _context, call) => call()) => { globalThis[key] = { event, invoke }; };
 async function check(name, call) {
   try { await call(); report.checks.push({ name, passed: true }); }
-  catch (error) { report.passed = false; report.checks.push({ name, passed: false, error: error.stack }); }
+  catch (error) { report.passed = false; report.checks.push({ name, passed: false, error: error.stack }); console.error(name, error.message); }
   finally { delete globalThis[key]; }
 }
 class Channel extends EventTarget {
   readyState = 'open'; bufferedAmount = 0; ordered = true; maxRetransmits = null; maxPacketLifeTime = null;
   constructor(kind = 'file') { super(); this.label = this.protocol = `transfer-${kind}-v1`; this.sent = []; }
-  send(data) { assert.equal(this.readyState, 'open'); assert.ok(this.sent.length < 32); this.sent.push(data); }
+  send(data) {
+    assert.equal(this.readyState, 'open');
+    if (typeof data === 'string' && JSON.parse(data).type === 'file-hello') {
+      this.receive({ type: 'file-hello' });
+      return;
+    }
+    assert.ok(this.sent.length < 32); this.sent.push(data);
+  }
   receive(frame) {
     this.dispatchEvent(new MessageEvent('message', { data: frame instanceof ArrayBuffer || typeof frame === 'string'
-      ? frame : JSON.stringify({ version: 1, transferId: id, ...frame }) }));
+      ? frame : JSON.stringify({ version: 2, ...(frame.type === 'file-hello' ? {} : { transferId: id }), ...frame }) }));
   }
   close() { if (this.readyState !== 'closed') { this.readyState = 'closed'; this.dispatchEvent(new Event('close')); } }
 }
@@ -97,8 +105,16 @@ await check('plain-and-pass-through-instrumented-session-have-identical-wire-and
 
 await check('progress-timeout-origin-precedes-retirement-and-abort-with-the-original-deadline', async () => {
   const setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout, timers = new Map();
+  const originalPerformance = globalThis.performance;
+  let nowMs = 0;
+  globalThis.performance = { now: () => nowMs };
   const order = []; let transfer, s;
-  globalThis.setTimeout = (callback, ms) => { assert.equal(ms, 120000); const token = {}; timers.set(token, callback); return token; };
+  globalThis.setTimeout = (callback, ms) => {
+    assert.ok([10000, 120000].includes(ms));
+    const token = {};
+    timers.set(token, () => { timers.delete(token); callback(); });
+    return token;
+  };
   globalThis.clearTimeout = token => { timers.delete(token); };
   probe((name, context) => {
     if (name === 'transfer-created') {
@@ -112,19 +128,20 @@ await check('progress-timeout-origin-precedes-retirement-and-abort-with-the-orig
   });
   try {
     s = session(); offer(s.channel); const callback = [...timers.values()][0];
-    callback(); await flush();
+    callback(); assert.deepEqual(order, []);
+    nowMs = 120000; [...timers.values()][0](); await flush();
     assert.deepEqual(order, ['file-progress-timeout', 'transfer-retire', 'signal']);
     assert.equal(transfer.state, 'failed'); assert.equal(timers.size, 0);
     assert.equal(JSON.parse(s.channel.sent[0]).type, 'file-cancel');
     assert.equal(JSON.parse(s.channel.sent[0]).reason, 'failed');
     callback(); assert.equal(order.length, 3);
-  } finally { await s?.owner.dispose(); globalThis.setTimeout = setTimer; globalThis.clearTimeout = clearTimer; }
+  } finally { await s?.owner.dispose(); globalThis.setTimeout = setTimer; globalThis.clearTimeout = clearTimer; globalThis.performance = originalPerformance; }
 });
 
 await check('ordinary-TimeoutError-and-retired-timer-do-not-emit-progress-timeout', async () => {
   const setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout, timers = new Map();
   let timeouts = 0, callback, s;
-  globalThis.setTimeout = (call, ms) => { assert.equal(ms, 120000); const token = {}; timers.set(token, call); return token; };
+  globalThis.setTimeout = (call, ms) => { assert.ok([10000, 120000].includes(ms)); const token = {}; timers.set(token, call); return token; };
   globalThis.clearTimeout = token => { timers.delete(token); };
   probe(name => { if (name === 'file-progress-timeout') timeouts++; });
   try {
@@ -281,7 +298,7 @@ await check('source-operation-preserves-original-Promise-and-synchronous-throw',
       const result = call(); assert.equal(result, originalPromise); return result;
     });
     const transferId = s.owner.offer(file);
-    s.channel.receive({ type: 'file-accept', transferId }); assert.equal(observed, 1);
+    s.channel.receive({ type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 1 }); await flush(); assert.equal(observed, 1);
     gate.resolve(new Uint8Array([1]).buffer); await flush(); await s.owner.cancel(transferId); await s.owner.dispose();
   }
 });
@@ -302,19 +319,21 @@ await check('save-open-retains-sync-factory-stack-args-and-original-result', asy
 });
 
 await check('original-factory-and-native-send-throw-identities-survive-probe', async () => {
-  const error = new DOMException('fixture', 'OperationError'), s = session(); let factoryThrows = 0, sendThrows = 0;
+  const error = new DOMException('fixture', 'NetworkError'), s = session(); let factoryThrows = 0, sendThrows = 0;
   probe(() => {}, (name, _context, call) => {
     if (name === 'save-open') { assert.throws(call, value => value === error); factoryThrows++; throw error; }
     return call();
   });
   offer(s.channel); await assert.rejects(s.owner.accept(id, () => { throw error; }), value => value === error);
   assert.equal(factoryThrows, 1); await s.owner.dispose();
-  const other = session(); other.channel.send = function () { assert.equal(this, other.channel); throw error; };
+  let failedName;
+  const other = session(api, { transfer(event) { if (event.state === 'failed' && event.errorName) failedName = event.errorName; } }); other.channel.send = function () { assert.equal(this, other.channel); throw error; };
   probe(() => {}, (name, _context, call) => {
     if (name === 'file-send') { assert.throws(call, value => value === error); sendThrows++; throw error; }
     return call();
   });
-  assert.throws(() => other.owner.offer(new File(['x'], 'fixture.bin')), value => value === error);
+  assert.doesNotThrow(() => other.owner.offer(new File(['x'], 'fixture.bin')));
+  assert.equal(failedName, error.name);
   assert.ok(sendThrows >= 1); await other.owner.dispose();
 });
 
@@ -382,9 +401,9 @@ await check('reverse-read-settlement-keeps-exact-transfer-context-and-original-w
   });
   try {
     for (let i = 0; i < 2; i++) {
-      const s = session(); owners.push(s); const transferId = s.owner.offer(file); s.channel.receive({ type: 'file-accept', transferId });
+      const s = session(); owners.push(s); const transferId = s.owner.offer(file); s.channel.receive({ type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: file.size });
     }
-    assert.equal(contexts, 2); gates[1].resolve(new Uint8Array([7]).buffer); await flush();
+    await flush(); assert.equal(contexts, 2); gates[1].resolve(new Uint8Array([7]).buffer); await flush();
     assert.equal(owners[0].channel.sent.length, 1); assert.equal(owners[1].channel.sent.length, 2);
     gates[0].resolve(new Uint8Array([7]).buffer); await flush();
     assert.equal(owners[0].channel.sent.length, 2);
@@ -525,19 +544,20 @@ await check('real-FileChooser-controller-source-and-native-read-Promise-through-
       if (state.draft.file !== state.originalFile || !(state.originalFile instanceof File) || !state.rtc) throw new Error('Authority/source mismatch');
       const done = new Promise(resolve => { state.done = resolve; });
       class Channel extends EventTarget {
-        readyState = 'open'; bufferedAmount = 0;
+        readyState = 'open'; bufferedAmount = 0; ordered = true; maxRetransmits = null; maxPacketLifeTime = null;
         send(data) {
           if (typeof data === 'string') {
             const frame = JSON.parse(data);
-            if (frame.type === 'file-offer') queueMicrotask(() => this.receive({ type: 'file-accept', transferId: frame.transferId }));
+            if (frame.type === 'file-hello') queueMicrotask(() => this.receive({ type: 'file-hello' }));
+            if (frame.type === 'file-offer') queueMicrotask(() => this.receive({ type: 'file-accept', transferId: frame.transferId, writtenBytes: 0, sendLimitBytes: frame.sizeBytes }));
             if (frame.type === 'file-end') queueMicrotask(() => this.receive({ ...frame, type: 'file-saved' }));
           } else {
             const bytes = new Uint8Array(data, 28);
             if (bytes.length !== 3 || bytes[0] !== 1 || bytes[1] !== 2 || bytes[2] !== 3) throw new Error('Disk payload differs');
-            queueMicrotask(() => this.receive({ type: 'file-ack', transferId: state.transfer.offer.transferId, writtenBytes: 3 }));
+            queueMicrotask(() => this.receive({ type: 'file-ack', transferId: state.transfer.offer.transferId, writtenBytes: 3, sendLimitBytes: 3 }));
           }
         }
-        receive(frame) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ version: 1, ...frame }) })); }
+        receive(frame) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ version: 2, ...frame }) })); }
         close() { this.readyState = 'closed'; }
       }
       const channel = new Channel(); let dispatch;
@@ -554,6 +574,7 @@ await check('real-FileChooser-controller-source-and-native-read-Promise-through-
         if (failures.length) throw new AggregateError(failures, 'Browser fixture cleanup failed');
       }
       try {
+        await new Promise(resolve => queueMicrotask(resolve));
         dispatch.submit([state.draft], ['peer']); await done;
       } finally { await cleanup(); }
       return { sameFile: true, samePromise: state.samePromise, reads: state.reads, sourceState: sourceApi.snapshot(), nativeMethodsRestored: state.nativeRestored(),

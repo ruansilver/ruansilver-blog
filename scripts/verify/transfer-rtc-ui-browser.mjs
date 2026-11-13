@@ -88,7 +88,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     const sourceId = await selfId(source), startedAtMs = Date.now();
     await source.getByLabel('输入消息').fill(text); await source.getByLabel('输入消息').press('Enter');
     assert.equal(await source.getByLabel('输入消息').inputValue(), '');
-    const id = await source.locator('[data-message-id].is-own').last().getAttribute('data-message-id');
+    const id = await source.locator('[data-message-id].is-own:has(.transfer-message-text)').last().getAttribute('data-message-id');
     assert.ok(id.startsWith(`${sourceId}:`));
     for (const page of group) expected.get(page).set(id, text);
     await Promise.all(group.map(async (page) => {
@@ -249,6 +249,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
       }, watcherId);
       const id = await broadcast(watcher, group, 'real ACK gate original', false); await confirmed(watcher, id, 4);
       await newcomer.waitForFunction(() => window.__mesh.ackGate.pending.length === 1);
+      await watcher.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'ack-held-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('pending attachment') });
       await watcher.getByLabel('输入消息').fill('draft after native send'); await watcher.getByLabel('输入消息').focus(); await retain(watcher);
       const releasedAtMs = Date.now(); await newcomer.evaluate(() => window.__mesh.ackGate.release()); await confirmed(watcher, id); await retained(watcher);
       report.ackGate = { messageId: id, sourceId: watcherId, targetId: await selfId(newcomer), heldNativeSends: 1, releasedAtMs, injectedReceives: 0 };
@@ -308,7 +309,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
           }
         }
       }
-      const newcomerRows = await newcomer.locator('[data-message-id]').evaluateAll((rows) => rows.map((row) => ({ id: row.dataset.messageId, text: row.querySelector('.transfer-message-text').textContent })));
+      const newcomerRows = await newcomer.locator('[data-message-id]:has(.transfer-message-text)').evaluateAll((rows) => rows.map((row) => ({ id: row.dataset.messageId, text: row.querySelector('.transfer-message-text').textContent })));
       assert.deepEqual(newcomerRows.map((r) => r.id), [...expected.get(newcomer).keys()]);
       for (const row of newcomerRows) assert.equal(row.text, expected.get(newcomer).get(row.id));
       for (const { page } of pages) {

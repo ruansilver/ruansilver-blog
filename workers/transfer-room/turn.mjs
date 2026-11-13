@@ -1,4 +1,4 @@
-import { verifyAccess, failureResponse } from '../../server/transfer/access.mjs';
+import { verifyAccess, failureResponse, hashAccessSubject } from '../../server/transfer/access.mjs';
 import { jsonResponse } from '../../server/transfer/http-response.mjs';
 import { hasEmptyRequestBody } from '../../server/transfer/request-body.mjs';
 import { requireTranslationAdmin } from '../../server/transfer/translation-contract.mjs';
@@ -51,6 +51,20 @@ export class TurnService {
   }
 
   async schedule() {
+    const window = await this.ctx.storage.get('turn-issuance-window');
+    if (window && window.minute !== Math.floor(this.now() / POLL_MS)) {
+      await this.ctx.storage.delete('turn-issuance-window');
+    } else if (window && Object.keys(window.subjects).some((key) => key.startsWith('subject:'))) {
+      const subjects = {};
+      const issuer = URL.canParse(this.env.ACCESS_ISSUER) ? new URL(this.env.ACCESS_ISSUER).origin : '';
+      for (const [key, count] of Object.entries(window.subjects)) {
+        const nextKey = key.startsWith('subject:') ? `sha256:${await hashAccessSubject({
+          issuer, audience: this.env.ACCESS_AUD, sub: key.slice('subject:'.length),
+        })}` : key;
+        subjects[nextKey] = (subjects[nextKey] ?? 0) + count;
+      }
+      await this.ctx.storage.put('turn-issuance-window', { ...window, subjects });
+    }
     await this.ctx.storage.put('turn-budget-instance', true);
     const current = await this.ctx.storage.getAlarm();
     const next = this.now() + POLL_MS;
@@ -246,7 +260,7 @@ export class TurnService {
     const minute = Math.floor(nowMs / 60000);
     const window = await this.ctx.storage.get('turn-issuance-window');
     const budget = window?.minute === minute ? window : { minute, count: 0, subjects: {} };
-    const subjectKey = `subject:${identity.sub}`;
+    const subjectKey = `sha256:${await hashAccessSubject(identity)}`;
     if (budget.count >= 30 || (budget.subjects[subjectKey] ?? 0) >= 12
       || entries.some((entry) => entry.memberId === member.memberId
         && entry.rtcGeneration === member.rtcGeneration

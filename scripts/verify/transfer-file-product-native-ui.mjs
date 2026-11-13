@@ -13,7 +13,7 @@ export function installNativeFileUiObservation() {
   }, true);
 }
 
-export async function verifyNativeFileUi({ source, good, target, report, root, row, fixture, diskHash, capture, dialog, setStage, ui = { theme: 'dark', width: 320, height: 844 } }) {
+export async function verifyNativeFileUi({ source, good, target, report, root, row, fixture, diskHash, capture, dialog, setStage, verifyNativeWindow, ui = { theme: 'dark', width: 320, height: 844 } }) {
   const evidence = report.narrowUi = { theme: ui.theme, width: ui.width, height: ui.height, states: [], retention: [], cleanupCases: [],
     boundary: 'Three headed independent contexts at an emulated viewport. Intercepted disk FileChooser source, actual GTK sinks. Native write settles before its product exposure hold. Failed abort rejects before the native method; only that exact sink may use original-native finally. No physical mobile claim.' };
   report.expectedFinallySinks = [];
@@ -277,9 +277,8 @@ export async function verifyNativeFileUi({ source, good, target, report, root, r
   healthy.saved = await diskHash(healthy.targetPath); healthy.sourceAfter = await diskHash(sourcePath);
   assert.deepEqual(healthy.saved, sourceBefore); assert.deepEqual(healthy.sourceAfter, sourceBefore);
   const offer = await source.evaluate((id) => window.__nativeProduct.frames.find((f) => f.type === 'file-offer' && f.transferId === id), b.transferId);
-  const chunks = Math.ceil(sourceBefore.sizeBytes / offer.chunkBytes);
   for (const ledger of ['actualNative', 'productExposed']) {
-    for (const [op, count] of [['picker', 1], ['createWritable', 1], ['write', chunks], ['close', 1], ['getFile', 1]]) {
+    for (const [op, count] of [['picker', 1], ['createWritable', 1], ['close', 1], ['getFile', 1]]) {
       assert.equal(healthy.call[ledger][op].started, count); assert.equal(healthy.call[ledger][op].settled, count); assert.equal(healthy.call[ledger][op].rejected, 0);
     }
     assert.equal(healthy.call[ledger].abort, undefined);
@@ -287,8 +286,10 @@ export async function verifyNativeFileUi({ source, good, target, report, root, r
   assert.equal(healthy.call.actualWrittenBytes, sourceBefore.sizeBytes); assert.equal(healthy.call.finalSizeBytes, sourceBefore.sizeBytes);
   const frames = await source.evaluate((id) => window.__nativeProduct.frames.filter((f) => f.transferId === id), b.transferId);
   assert.equal(frames.filter((f) => f.type === 'file-saved' && f.direction === 'received' && f.trusted && f.sha256 === sourceBefore.sha256 && f.sizeBytes === sourceBefore.sizeBytes).length, 1);
-  const offsets = Array.from({ length: chunks }, (_, i) => Math.min(sourceBefore.sizeBytes, (i + 1) * offer.chunkBytes));
-  assert.deepEqual(frames.filter((f) => f.type === 'file-ack' && f.direction === 'received').map((f) => f.writtenBytes), offsets);
+  healthy.window = verifyNativeWindow({ sourceFrames: frames,
+    receiverFrames: await good.evaluate((id) => window.__nativeProduct.frames.filter((frame) => frame.transferId === id), b.transferId),
+    call: healthy.call, sizeBytes: sourceBefore.sizeBytes, chunkBytes: offer.chunkBytes,
+    reads: await source.evaluate((selectedId) => window.__nativeProduct.reads.filter((read) => read.selectedId === selectedId), selection.selectedId) });
   healthy.frames = frames; healthy.sourceId = sourceId; healthy.sourcePath = sourcePath; healthy.sourceBefore = sourceBefore; healthy.selection = selection;
   report.samples.push(healthy); report.checks.push('narrow-ui-healthy-gtk-save'); evidence.healthy = healthy;
   const frozenB = evidence.frozenHealthy = await fileState(good);
@@ -367,7 +368,7 @@ export async function verifyNativeFileUi({ source, good, target, report, root, r
   }
   evidence.sourceAfter = await diskHash(sourcePath); assert.deepEqual(evidence.sourceAfter, sourceBefore);
   const reads = await source.evaluate((id) => window.__nativeProduct.reads.filter((r) => r.selectedId === id), selection.selectedId);
-  assert.equal(reads.length, chunks + 2); assert.ok(reads.every((r) => r.settledAtMs && !r.rejected)); evidence.originalFileReads = reads;
+  assert.equal(reads.length, healthy.window.readCount + 2); assert.ok(reads.every((r) => r.settledAtMs && !r.rejected)); evidence.originalFileReads = reads;
   for (const page of [source, target]) {
     await page.locator('[data-action=latest]').click();
     const latest = await page.evaluate(() => { const s = document.querySelector('[data-message-stream]'); return { scrollTop: s.scrollTop, distance: s.scrollHeight - s.scrollTop - s.clientHeight, hidden: document.querySelector('[data-action=latest]').hidden }; });
@@ -384,7 +385,7 @@ export async function verifyNativeFileUi({ source, good, target, report, root, r
     memberId: window.__nativeProduct.memberId, selected: window.__nativeProduct.selected, reads: window.__nativeProduct.reads,
     sendRows: [...document.querySelectorAll('[data-direction=send]')].map((n) => n.dataset.messageId),
     sentOffers: window.__nativeProduct.frames.filter((f) => f.type === 'file-offer' && f.direction === 'sent') }))));
-  assert.deepEqual(evidence.pendingFiles[0].reads.map((r) => r.selectedId), Array(chunks + 2).fill(selection.selectedId));
+  assert.deepEqual(evidence.pendingFiles[0].reads.map((r) => r.selectedId), Array(healthy.window.readCount + 2).fill(selection.selectedId));
   assert.equal(evidence.pendingFiles[0].selected.length, 2); assert.equal(evidence.pendingFiles[0].sentOffers.length, 3);
   assert.deepEqual(evidence.pendingFiles[1].reads, []); assert.deepEqual(evidence.pendingFiles[1].sentOffers, []);
   assert.equal(evidence.pendingFiles[1].selected.length, 1);

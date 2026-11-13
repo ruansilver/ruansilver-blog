@@ -149,6 +149,43 @@ try {
     }
     assert.equal(f.ctx.data.get('turn-credentials')[0].username, 'isolated-user-1');
   });
+  await check('issuance persists only scoped subject digests and preserves the twelve-per-minute limit', async () => {
+    const f = fixture();
+    for (let index = 0; index < 12; index++) {
+      assert.equal((await f.credentials({ ...member, memberId: crypto.randomUUID() })).status, 201);
+    }
+    assert.equal((await f.credentials({ ...member, memberId: crypto.randomUUID() })).status, 429);
+    const budget = f.ctx.data.get('turn-issuance-window');
+    assert.equal(budget.count, 12);
+    assert.equal(JSON.stringify(budget).includes('turn-fixture-member'), false);
+    assert.equal(Object.keys(budget.subjects).length, 1);
+    assert.match(Object.keys(budget.subjects)[0], /^sha256:[a-f0-9]{64}$/);
+    assert.equal(f.generated(), 12);
+  });
+  await check('legacy raw subjects migrate within their current minute without resetting limits', async () => {
+    const f = fixture();
+    f.ctx.data.set('turn-issuance-window', { minute: Math.floor(fixtureNow / 60000), count: 11,
+      subjects: { 'subject:turn-fixture-member': 11 } });
+    assert.equal((await f.credentials()).status, 201);
+    assert.equal((await f.credentials({ ...member, memberId: crypto.randomUUID() })).status, 429);
+    const budget = f.ctx.data.get('turn-issuance-window');
+    assert.equal(budget.count, 12);
+    assert.deepEqual(Object.values(budget.subjects), [12]);
+    assert.equal(JSON.stringify(budget).includes('turn-fixture-member'), false);
+  });
+  await check('expired issuance subjects are cleared after restart even without provider configuration or analytics', async () => {
+    for (const failure of ['none', 'configuration', 'analytics']) {
+      const f = fixture();
+      f.ctx.data.set('turn-issuance-window', { minute: Math.floor(fixtureNow / 60000), count: 1,
+        subjects: { 'subject:turn-fixture-member': 1 } });
+      f.advance(120001);
+      if (failure === 'configuration') delete f.env.CF_TURN_API_TOKEN;
+      if (failure === 'analytics') f.failAnalytics();
+      const service = new TurnService(f.ctx, f.env, { fetcher: f.fetcher, now: () => fixtureNow + 120001 });
+      await service.alarm();
+      assert.equal(f.ctx.data.has('turn-issuance-window'), false);
+    }
+  });
   await check('missing identity and foreign room members cannot issue', async () => {
     const f = fixture({ memberDenied: true });
     assert.equal((await f.credentials()).status, 403);

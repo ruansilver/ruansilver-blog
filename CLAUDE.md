@@ -214,6 +214,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 | `docs/规范审查记录.md` | 存量分类审查与具体处置 |
 | `README.md` | 仓库门面、本地运行与目录索引 |
 | `docs/后台上手指南.md` | 日常 Sveltia 发文、配置、图片与故障恢复 |
+| `docs/第三方软件与字体.md` | 精确依赖版本、分发归属、字体OFL及复用候选处置 |
 | `docs/需求文档.md` | 活需求、历史架构与每轮实现记录；旧实现必须保留时代边界 |
 | `docs/archive/需求整理.md` | 已被活需求文档取代的原始想法，只留档 |
 | `docs/home-prototype.html` | 首页高保真设计参照 |

@@ -247,12 +247,13 @@ export function createRoomSession(callbacks: {
           const data = JSON.parse(event.data);
           if (data.type === 'join-required' && !commandSent) {
             if (data.nextResumeToken !== undefined) {
-              if (!isResumeToken(data.nextResumeToken) || resumeCandidates.includes(data.nextResumeToken)
+              const candidate = data.nextResumeToken;
+              if (!isResumeToken(candidate) || resumeCandidates.includes(candidate)
                 || resumeCandidates.length >= RESUME_ATTEMPTS_MAX + 1) return fail('unavailable');
-              nextResumeToken = data.nextResumeToken;
+              nextResumeToken = candidate;
               // Record the server-issued candidate before a send can commit
               // remotely and then throw or lose the acceptance reply.
-              resumeCandidates.unshift(nextResumeToken);
+              resumeCandidates.unshift(candidate);
               saveResume(Math.max(Date.now(), authorizationExpiresAtMs) + RESUME_GRACE_MS);
             }
             commandSent = true;

@@ -1,4 +1,4 @@
-import { verifyAccess, failureResponse } from '../../server/transfer/access.mjs';
+import { verifyAccess, failureResponse, hashAccessSubject } from '../../server/transfer/access.mjs';
 import { jsonResponse } from '../../server/transfer/http-response.mjs';
 import { hasEmptyRequestBody } from '../../server/transfer/request-body.mjs';
 import { generateRoomCode, normalizeRoomCode } from '../../server/transfer/room-code.mjs';
@@ -194,7 +194,7 @@ export class RoomMembership {
   async fetch(request) {
     try {
       const identity = await verifyAccess(request, this.env);
-      const subject = await hash(JSON.stringify([identity.issuer, identity.audience, identity.sub]));
+      const subject = await hashAccessSubject(identity);
       const url = new URL(request.url);
       if (url.search || !await hasEmptyRequestBody(request)) return jsonResponse({ error: 'invalid-request' }, 400);
       return await this.ctx.blockConcurrencyWhile(() => this.fetchAuthorized(request, identity, subject, url));

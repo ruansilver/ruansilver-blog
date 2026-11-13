@@ -35,6 +35,12 @@ export function isRtcSignalPayload(value) {
     && candidate.sdpMLineIndex >= 0 && candidate.sdpMLineIndex <= 65535);
 }
 
+/**
+ * @template {string} IdentityKey
+ * @param {unknown} value
+ * @param {IdentityKey} identityKey
+ * @returns {(Record<IdentityKey, string> & ({description: {type: 'offer' | 'answer', sdp: string}} | {candidate: RTCIceCandidateInit | null}) & {fromRtcGeneration?: string, targetRtcGeneration?: string}) | null}
+ */
 export function readRtcSignal(value, identityKey) {
   if (!exactKeys(value, ['type', identityKey, 'description', 'candidate', 'fromRtcGeneration', 'targetRtcGeneration'])
     || value.type !== 'rtc-signal' || !isMemberId(value[identityKey])) return null;
