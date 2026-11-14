@@ -5,5 +5,9 @@
   "pages_build_output_dir": "./dist",
   "durable_objects": {
     "bindings": [{ "name": "TRANSFER_ROOM", "class_name": "TransferRoom", "script_name": "ruansilver-transfer-room" }]
+  },
+  "vars": {
+    "ACCESS_ISSUER": "https://abci-lab.cloudflareaccess.com",
+    "ACCESS_AUD": "bccce9f589478769dc29ab17f8134171d9d51f97669e7f9d5b20b1b2e8141e37"
   }
 }
