@@ -1,5 +1,5 @@
 import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
-import { normalizeRoomCode } from './room-code.mjs';
+import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
 import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
@@ -17,6 +17,8 @@ const FILE_SAVE_FAILURE_HINTS = new Map([
   ['QuotaExceededError', '可用空间或存储配额不足，请检查保存位置后让发送方重试'],
   ['FileBudgetError', '文件处理容量暂时占用，请等待当前文件清理完成后重试'],
 ]);
+const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入新的六位房间码加入。';
+const INVALID_ROOM_HINT = '请输入六位数字房间码，不带 Room- 前缀。';
 const FILE_PROTOCOL_UNAVAILABLE_HINT = '文件协议不兼容或不可用，请双方刷新后重试';
 
 export function detectFileSaveCapabilities() {
@@ -38,8 +40,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   root.dataset.controllerReady = 'true';
   const lifetime = new AbortController();
   const { signal } = lifetime;
-  const sharedRoomCode = normalizeRoomCode(new URL(location.href).searchParams.get('room') ?? '');
-  let view: TransferView = initialView ?? { screen: 'lobby', ...(sharedRoomCode ? { sharedRoomCode } : {}) };
+  const sharedRoomInput = new URL(location.href).searchParams.get('room');
+  const sharedRoomCode = normalizeRoomCode(sharedRoomInput);
+  const sharedRoomNotice = sharedRoomInput !== null && !sharedRoomCode
+    ? isLegacyRoomCode(sharedRoomInput) ? LEGACY_ROOM_HINT : '分享链接中的房间码无效，请创建新房间或输入六位房间码加入。' : '';
+  let view: TransferView = initialView ?? { screen: 'lobby', notice: sharedRoomNotice, ...(sharedRoomCode ? { sharedRoomCode } : {}) };
   const fileDraft = createFileDraft();
   let dialog: HTMLDialogElement | null = null;
   let dialogLifetime: AbortController | null = null;
@@ -422,6 +427,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     roomSession = createRoomSession({
       joined: (room) => {
         if (!current()) return;
+        if (sharedRoomNotice) {
+          const url = new URL(location.href);
+          if (url.searchParams.get('room') === sharedRoomInput) {
+            url.searchParams.delete('room');
+            history.replaceState(history.state, '', url);
+          }
+        }
         changeView({ screen: 'chat', roomCode: room.roomCode, selfId: room.memberId,
           connection: 'joined', members: memberViews(room.members), messages: [] });
         rtcSession = createRtcSession(room.memberId, (id, payload) => current() && Boolean(roomSession?.sendSignal(id, payload)), {
@@ -740,7 +752,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const normalized = normalizeRoomCode(code.value);
     code.setAttribute('aria-invalid', String(!normalized));
     if (!normalized) {
-      root.querySelector('#transfer-room-notice')!.textContent = '请输入有效房间码：Room- 后接十二位数字';
+      root.querySelector('#transfer-room-notice')!.textContent = isLegacyRoomCode(code.value) ? LEGACY_ROOM_HINT : INVALID_ROOM_HINT;
       code.focus();
       return;
     }
@@ -899,8 +911,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.querySelector<HTMLButtonElement>('[data-action="latest"]')!.hidden = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
   }, { signal, capture: true });
 
-  const resumableRoomCode = !initialView && readResumableRoomCode(sharedRoomCode ?? undefined);
-  if (resumableRoomCode) requestRoom(resumableRoomCode);
+  const resumableRoomCode = !initialView && readResumableRoomCode(sharedRoomCode ?? undefined, () => {
+    if (view.screen === 'lobby' && !sharedRoomNotice) root.querySelector('#transfer-room-notice')!.textContent = LEGACY_ROOM_HINT;
+  });
+  // An invalid explicit invitation must not silently resume a different room.
+  if (resumableRoomCode && (sharedRoomInput === null || sharedRoomCode)) requestRoom(resumableRoomCode);
 
   return (reason) => {
     stopRoom(reason === 'pagehide');

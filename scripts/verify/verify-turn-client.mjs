@@ -84,7 +84,7 @@ try {
   await check('HTTP request sends room identity and accepts bounded official ICE credentials', async () => {
     let request;
     globalThis.fetch = async (url, options) => { request = { url, options }; return Response.json({ available: true, ...credentials() }, { status: 201 }); };
-    const identity = { roomCode: 'Room-123456789012', memberId: 'member', rtcGeneration: 'generation' };
+    const identity = { roomCode: '789012', memberId: 'member', rtcGeneration: 'generation' };
     const value = await api.fetchTurnCredentials(identity, new AbortController().signal);
     assert.equal(value.iceServers[0].username, 'fixture-user-1');
     assert.equal(request.url, '/api/transfer/turn/credentials');

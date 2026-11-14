@@ -24,7 +24,7 @@ export async function readTurnJson(request) {
 
 export function readTurnMember(value) {
   if (!value || Object.keys(value).sort().join(',') !== 'memberId,roomCode,rtcGeneration'
-    || normalizeRoomCode(value.roomCode) !== value.roomCode || !isMemberId(value.memberId)
+    || typeof value.roomCode !== 'string' || normalizeRoomCode(value.roomCode) !== value.roomCode || !isMemberId(value.memberId)
     || !isMemberId(value.rtcGeneration)) throw new TurnFailure(400, 'turn-input-invalid');
   return value;
 }

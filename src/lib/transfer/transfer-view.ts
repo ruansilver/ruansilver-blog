@@ -19,7 +19,7 @@ export interface ChatView {
   screen: 'chat'; roomCode: string; selfId: string; connection: ConnectionState;
   members: MemberView[]; messages: MessageView[];
 }
-export type TransferView = { screen: 'lobby'; sharedRoomCode?: string }
+export type TransferView = { screen: 'lobby'; sharedRoomCode?: string; notice?: string }
   | { screen: 'connecting' } | { screen: 'error'; reason: 'full' | 'expired' | 'unauthorized' | 'unavailable' }
   | ChatView;
 
@@ -28,7 +28,7 @@ export const lobbyMarkup = `<section class="transfer-lobby" aria-label="加入�
   <button class="transfer-button transfer-primary" type="button" data-action="create">创建房间</button>
   <div class="transfer-divider"><span>或</span></div>
   <form data-join-form novalidate>
-    <input id="transfer-room-code" aria-label="房间码" aria-describedby="transfer-room-notice" name="room" placeholder="输入房间码" autocomplete="off" autocapitalize="off" spellcheck="false" />
+    <input id="transfer-room-code" aria-label="房间码" aria-describedby="transfer-room-notice" name="room" type="text" inputmode="numeric" placeholder="输入六位房间码" autocomplete="off" autocapitalize="off" spellcheck="false" />
     <button class="transfer-button transfer-join" type="submit">加入</button>
   </form>
   <p id="transfer-room-notice" class="transfer-notice" role="status" aria-live="polite"></p>
@@ -252,6 +252,7 @@ export function renderTransferView(root: HTMLElement, view: TransferView): void 
   root.dataset.connection = 'disconnected';
   if (view.screen === 'lobby') {
     root.innerHTML = lobbyMarkup;
+    root.querySelector('#transfer-room-notice')!.textContent = view.notice ?? '';
     if (view.sharedRoomCode) {
       root.querySelector('form')!.remove();
       root.querySelector('.transfer-divider')!.remove();

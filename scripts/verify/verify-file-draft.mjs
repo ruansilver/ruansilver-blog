@@ -70,7 +70,7 @@ try {
     window.root = document.querySelector('#transfer-app');
     window.reset = () => {
       window.cleanup?.();
-      window.cleanup = api.mountTransferPage(root, { screen: 'chat', roomCode: 'Room-000000000001', selfId: 'self',
+      window.cleanup = api.mountTransferPage(root, { screen: 'chat', roomCode: '000001', selfId: 'self',
         connection: 'joined', members: [{ id: 'self', name: 'A', connection: 'joined' }], messages: [] });
       window.draft = window.__drafts.at(-1);
     };
@@ -192,7 +192,7 @@ try {
     assert.equal(await page.evaluate(() => {
       cleanup(); window.cleanup = api.mountTransferPage(root); window.draft = window.__drafts.at(-1);
       root.querySelector('[data-action="create"]').click();
-      window.__roomCallbacks.joined({ roomCode: 'Room-000000000001', memberId: 'self',
+      window.__roomCallbacks.joined({ roomCode: '000001', memberId: 'self',
         members: [{ memberId: 'self', displayName: 'A' }] });
       select([new File([], 'same.bin')]);
       if (draft.size !== 1) return false;

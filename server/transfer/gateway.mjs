@@ -1,7 +1,7 @@
 import { jsonResponse } from './http-response.mjs';
 import { verifyAccess, failureResponse } from './access.mjs';
 import { hasEmptyRequestBody } from './request-body.mjs';
-import { normalizeRoomCode } from './room-code.mjs';
+import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { TURN_ADMIN_PATH, TURN_CREDENTIALS_PATH } from './turn-contract.mjs';
 
 export async function transferGateway(request, env) {
@@ -28,6 +28,7 @@ export async function transferGateway(request, env) {
     const isCreate = url.pathname === '/api/transfer/rooms';
     const roomMatch = url.pathname.match(/^\/api\/transfer\/rooms\/([^/]+)\/ws$/);
     const roomCode = roomMatch && normalizeRoomCode(roomMatch[1]);
+    if (roomMatch && isLegacyRoomCode(roomMatch[1])) return jsonResponse({ error: 'room-expired' }, 410);
     const isProbe = ['/api/transfer/probe', '/api/transfer/ws'].includes(url.pathname);
     if (!isCreate && !roomCode && !isProbe) return jsonResponse({ error: 'not-found' }, 404);
     if (request.method !== (isCreate ? 'POST' : 'GET')) return jsonResponse({ error: 'method-not-allowed' }, 405);

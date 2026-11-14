@@ -43,15 +43,39 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     await open(page); await page.getByLabel('房间码', { exact: true }).fill(code);
     await page.getByRole('button', { name: '加入', exact: true }).click();
   }
-  const exit = (page) => page.getByRole('button', { name: '退出房间', exact: true }).click();
+  async function exit(page) {
+    const approve = async (dialog) => {
+      assert.equal(dialog.type(), 'confirm');
+      assert.match(dialog.message(), /离开会取消传输/);
+      await dialog.accept();
+    };
+    page.on('dialog', approve);
+    try { await page.getByRole('button', { name: '退出房间', exact: true }).click(); }
+    finally { page.off('dialog', approve); }
+  }
   let first, second, third, roomCode, shareUrl;
   try {
+    await check('old invitation recovers by explicit create and refresh resumes the new room', async () => {
+      const recovered = await pageFor('browser-old-invitation');
+      await open(recovered, '?room=Room-123456789012');
+      assert.match(await recovered.locator('#transfer-room-notice').textContent(), /旧版房间码已失效/);
+      assert.equal(recovered.roomSockets.length, 0);
+      await recovered.getByRole('button', { name: '创建房间', exact: true }).click();
+      await screen(recovered, 'chat');
+      assert.equal(new URL(recovered.url()).searchParams.has('room'), false);
+      const before = await recovered.evaluate(() => JSON.parse(sessionStorage.getItem('rs-transfer-resume')));
+      assert.match(before.roomCode, /^\d{6}$/);
+      await recovered.reload({ waitUntil: 'domcontentloaded' }); await screen(recovered, 'chat');
+      const after = await recovered.evaluate(() => JSON.parse(sessionStorage.getItem('rs-transfer-resume')));
+      assert.equal(after.roomCode, before.roomCode); assert.equal(after.memberId, before.memberId);
+      await exit(recovered); await recovered.context().close();
+    });
     first = await pageFor('browser-first');
     await check('invalid/short/alphabetic codes are rejected without any room request', async () => {
       await open(first);
       const requests = [];
       first.on('request', (request) => { if (request.url().includes('/api/transfer')) requests.push(request.url()); });
-      for (const value of ['Room-abc', '123456', '１２３４５６７８９０１２', '<script>']) {
+      for (const value of ['Room-abc', '12345', 'Room-123456', '123456789012', 'Room-123456789012', '１２３４５６７８９０１２', '<script>']) {
         await first.getByLabel('房间码', { exact: true }).fill(value);
         await first.getByRole('button', { name: '加入', exact: true }).click();
         assert.equal(await first.getByLabel('房间码', { exact: true }).getAttribute('aria-invalid'), 'true');
@@ -66,7 +90,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await first.getByRole('button', { name: '创建房间', exact: true }).click();
       await screen(first, 'chat'); await count(first, 1);
       roomCode = await first.locator('[data-action="copy-code"]').textContent();
-      assert.match(roomCode, /^Room-\d{12}$/);
+      assert.match(roomCode, /^\d{6}$/);
       assert.equal(creates.length, 1); assert.equal(creates[0].method(), 'POST'); assert.equal(creates[0].postData(), null);
       assert.equal(frames.length, 1);
       assert.equal(frames[0].type, 'join');
@@ -124,7 +148,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await first.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'metadata-only.txt', mimeType: 'text/plain', buffer: Buffer.from('not transferred') });
       await first.getByLabel('输入消息').focus();
       second = await pageFor('browser-second');
-      await joinCode(second, ` room-${roomCode.slice(5)} `); await screen(second, 'chat');
+      await joinCode(second, ` ${roomCode} `); await screen(second, 'chat');
       await count(first, 2); await count(second, 2);
       assert.equal(await first.getByLabel('输入消息').inputValue(), 'local draft');
       assert.match(await first.locator('[data-pending-files]').textContent(), /metadata-only/);
@@ -187,7 +211,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       }), roomCode);
       assert.deepEqual(observed, { error: { type: 'Event', status: null }, code: 1006, reason: '' });
       report.browserHandshake = observed;
-      await joinCode(first, '000000000000'); await screen(first, 'error');
+      await joinCode(first, '000000'); await screen(first, 'error');
       assert.equal(await first.locator('[data-connection-label]').textContent(), '房间已失效');
       const anonymous = await pageFor('none', null); await joinCode(anonymous, roomCode); await screen(anonymous, 'error');
       assert.equal(await anonymous.locator('[data-connection-label]').textContent(), '授权已过期');

@@ -535,7 +535,7 @@ await check('real-FileChooser-controller-source-and-native-read-Promise-through-
       window.unmount = product.mountTransferPage(document.querySelector('#transfer-app'));
     });
     await page.getByRole('button', { name: '创建房间', exact: true }).click();
-    await page.evaluate(() => fixtureRoomCallbacks.joined({ roomCode: 'Room-000000000001', memberId: 'self', members: [{ memberId: 'self', displayName: 'Self' }] }));
+    await page.evaluate(() => fixtureRoomCallbacks.joined({ roomCode: '000001', memberId: 'self', members: [{ memberId: 'self', displayName: 'Self' }] }));
     const choosing = page.waitForEvent('filechooser'); await page.getByRole('button', { name: '添加附件', exact: true }).click(); const chooser = await choosing;
     await page.evaluate(input => { input.addEventListener('change', () => { state.originalFile = input.files[0]; }, { capture: true, once: true }); }, chooser.element());
     await chooser.setFiles(source);

@@ -13,7 +13,7 @@ export { createRtcSession } from './src/lib/transfer/rtc-session.ts';`, resolveD
 const report = { boundary: 'Production room-session with deterministic clock, EventTarget sockets and HTTP fixtures. No native browser, RTC, Access service or actual elapsed-hour acceptance.',
   sourceSha256: createHash('sha256').update(await readFile(entry)).digest('hex'),
   rtcSourceSha256: createHash('sha256').update(await readFile('src/lib/transfer/rtc-session.ts')).digest('hex'), checks: [], passed: false };
-const roomCode = 'Room-000000000001';
+const roomCode = '000000';
 const selfId = '00000000-0000-0000-0000-000000000001';
 const peerId = '00000000-0000-0000-0000-000000000002';
 const replacementId = '00000000-0000-0000-0000-000000000003';
@@ -129,12 +129,12 @@ function fixture(stored = new Map()) {
     }
     now = targetAtMs; await flush();
   };
-  api.start = async () => {
+  api.start = async (input = roomCode) => {
     api.session = api.createRoomSession({
       joined: value => events.joined.push(value), members: value => events.members.push(value),
       failed: value => events.failed.push({ reason: value, atMs: now }), signaling: value => events.signaling.push(value),
       signal: value => events.signals.push(value),
-    }, roomCode);
+    }, input);
     await flush();
     return sockets.at(-1);
   };
@@ -168,6 +168,37 @@ async function check(name, run) {
 await mkdir(output, { recursive: true });
 console.log(`ROOM_SESSION_RUN ${JSON.stringify({ outputRoot: output })}`);
 try {
+  await check('legacy-resume-clears-with-one-notice-and-new-resume-remains-intact', async () => {
+    const original = fixture(); await original.join(); original.session.dispose(true);
+    for (const oldCode of ['123456789012', 'Room-123456789012']) {
+      const saved = JSON.parse(original.storage.get(storageKey)); saved.roomCode = oldCode;
+      const f = fixture(new Map([[storageKey, JSON.stringify(saved)]])); let notices = 0;
+      assert.equal(f.readResumableRoomCode(undefined, () => notices++), null);
+      assert.equal(notices, 1); assert.equal(f.storage.size, 0);
+      f.readResumableRoomCode(undefined, () => notices++); assert.equal(notices, 1);
+      assert.equal(f.sockets.length, 0); assert.equal(f.requests.length, 0);
+    }
+    const current = fixture(original.storage); let notices = 0;
+    assert.equal(current.readResumableRoomCode(undefined, () => notices++), '000000');
+    assert.equal(notices, 0); assert.equal(current.storage.get(storageKey), original.storage.get(storageKey));
+  });
+  await check('null-room-code-is-not-a-canonical-resume-identity', async () => {
+    const saved = { roomCode: null, memberId: null, resumeTokens: [token(1)], expiresAtMs: epoch + 60000, state: 'suspended' };
+    const f = fixture(new Map([[storageKey, JSON.stringify(saved)]]));
+    assert.equal(f.readResumableRoomCode(), null); assert.equal(f.storage.size, 0);
+  });
+  await check('invalid-direct-session-input-never-creates-or-connects-a-room', async () => {
+    for (const code of ['123456789012', 'Room-123456789012', 'Room-123456', 'bad', '']) {
+      const f = fixture(); await f.start(code);
+      assert.equal(f.events.failed[0].reason, /^(?:Room-)?\d{12}$/.test(code) ? 'expired' : 'unavailable');
+      assert.equal(f.sockets.length, 0); assert.equal(f.requests.length, 0); f.finish();
+    }
+  });
+  await check('leading-zero-room-code-is-preserved-in-websocket-and-session-storage', async () => {
+    const f = fixture(), socket = await f.join();
+    assert.equal(new URL(socket.url).pathname, '/api/transfer/rooms/000000/ws');
+    assert.equal(JSON.parse(f.storage.get(storageKey)).roomCode, '000000'); f.finish();
+  });
   await check('join-stores-only-active-short-term-capability', async () => {
     const f = fixture(), socket = await f.join();
     assert.equal(socket.sent.length, 1); assert.equal(socket.sent[0].type, 'join');
@@ -291,7 +322,7 @@ try {
   });
   await check('saved-resume-expiry-and-cross-room-selection-are-validated', async () => {
     const initial = fixture(); await initial.join(); initial.session.dispose(true);
-    const f = fixture(initial.storage); assert.equal(f.readResumableRoomCode('Room-000000000002'), null);
+    const f = fixture(initial.storage); assert.equal(f.readResumableRoomCode('000002'), null);
     await f.advance(120000); assert.equal(f.readResumableRoomCode(), null); assert.equal(f.storage.size, 0);
     const socket = await f.start(); socket.open(); assert.equal(socket.sent[0].type, 'join'); f.finish();
   });

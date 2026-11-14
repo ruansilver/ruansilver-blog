@@ -23,7 +23,7 @@ const anchor = new Date(fixtureNow);
 anchor.setUTCDate(7);
 anchor.setUTCHours(0, 0, 0, 0);
 if (anchor.getTime() > fixtureNow) anchor.setUTCMonth(anchor.getUTCMonth() - 1);
-const member = { roomCode: 'Room-123456789012', memberId: '16f64e00-e288-4805-947b-886c89ff3b95',
+const member = { roomCode: '000000', memberId: '16f64e00-e288-4805-947b-886c89ff3b95',
   rtcGeneration: 'e6889cda-bae5-497f-b069-8abd16ae069f' };
 
 function memory() {
@@ -57,7 +57,7 @@ function fixture(options = {}) {
     CF_TURN_KEY_ID: 'b'.repeat(32), CF_TURN_API_TOKEN: 'isolated-turn-secret',
     CF_ANALYTICS_API_TOKEN: 'isolated-analytics-secret', CF_BILLING_API_TOKEN: 'isolated-billing-secret',
     CF_REALTIME_SUBSCRIPTION_ID: 'realtime-fixture',
-    TRANSFER_ROOM: { idFromName: (name) => name, get: () => ({ fetch: async () =>
+    TRANSFER_ROOM: { idFromName: (name) => { assert.equal(name, `room:${member.roomCode}`); return name; }, get: () => ({ fetch: async () =>
       options.memberDenied ? Response.json({}, { status: 403 }) : Response.json({ authorized: true,
         expiresAtMs: options.memberExpiresAtMs ? options.memberExpiresAtMs() : fixtureNow + 3600000 }) }) },
   };
@@ -123,6 +123,13 @@ async function check(name, test) {
 }
 
 try {
+  await check('six-digit TURN member preserves leading zeros and rejects old/noncanonical codes', async () => {
+    for (const code of ['123456789012', 'Room-123456789012', 'Room-000000', null, 0, ' 000000 ', '00000']) {
+      const f = fixture(); assert.equal((await f.credentials({ ...member, roomCode: code })).status, 400);
+      assert.equal(f.generated(), 0);
+    }
+    const f = fixture(); assert.equal((await f.credentials()).status, 201);
+  });
   await check('new subscription without daily rows can collect verified TURN usage', async () => {
     const f = fixture({ totalBytes: 2e9 });
     const response = await f.refresh();

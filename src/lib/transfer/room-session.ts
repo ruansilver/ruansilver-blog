@@ -1,4 +1,4 @@
-import { normalizeRoomCode } from './room-code.mjs';
+import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { RTC_SIGNAL_MAX_BYTES, isMemberId, isRtcSignalPayload, readRtcSignal } from './rtc-signal.mjs';
 
 export type RoomFailure = 'full' | 'expired' | 'unauthorized' | 'unavailable';
@@ -22,21 +22,22 @@ const RESUME_ATTEMPTS_MAX = 12;
 type SavedResume = { roomCode: string; memberId: string | null; resumeTokens: string[]; expiresAtMs: number; state: 'active' | 'suspended' };
 const isResumeToken = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{32,256}$/.test(value);
 
-function readSavedResume(): SavedResume | null {
+function readSavedResume(onLegacy?: () => void): SavedResume | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(RESUME_STORAGE_KEY) ?? 'null');
-    if (value && normalizeRoomCode(value.roomCode) === value.roomCode && (value.memberId === null || isMemberId(value.memberId))
+    if (value && typeof value.roomCode === 'string' && normalizeRoomCode(value.roomCode) === value.roomCode && (value.memberId === null || isMemberId(value.memberId))
       && Array.isArray(value.resumeTokens) && value.resumeTokens.length > 0 && value.resumeTokens.length <= RESUME_ATTEMPTS_MAX + 1
       && value.resumeTokens.every(isResumeToken) && new Set(value.resumeTokens).size === value.resumeTokens.length && Number.isSafeInteger(value.expiresAtMs)
       && (value.state === 'active' || value.state === 'suspended')
       && value.expiresAtMs > Date.now() && value.expiresAtMs <= Date.now() + AUTHORIZATION_MAX_MS + RESUME_GRACE_MS) return value;
     sessionStorage.removeItem(RESUME_STORAGE_KEY);
+    if (isLegacyRoomCode(value?.roomCode)) onLegacy?.();
   } catch { /* Storage may be unavailable in a protected browser context. */ }
   return null;
 }
 
-export function readResumableRoomCode(sharedRoomCode?: string): string | null {
-  const saved = readSavedResume();
+export function readResumableRoomCode(sharedRoomCode?: string, onLegacy?: () => void): string | null {
+  const saved = readSavedResume(onLegacy);
   return saved?.state === 'suspended' && (!sharedRoomCode || saved.roomCode === sharedRoomCode) ? saved.roomCode : null;
 }
 
@@ -69,7 +70,7 @@ export function createRoomSession(callbacks: {
   const { signal } = lifetime;
   let socket: WebSocket | null = null;
   let socketLifetime: AbortController | null = null;
-  let roomCode = inputRoomCode;
+  let roomCode = normalizeRoomCode(inputRoomCode) ?? undefined;
   const saved = readSavedResume();
   const restoring = saved?.state === 'suspended' && saved.roomCode === roomCode ? saved : null;
   let resumeCandidates: string[] = restoring ? [...restoring.resumeTokens] : [];
@@ -333,6 +334,7 @@ export function createRoomSession(callbacks: {
     } catch { retry(); }
   }
   async function start(): Promise<void> {
+    if (inputRoomCode !== undefined && !roomCode) return fail(isLegacyRoomCode(inputRoomCode) ? 'expired' : 'unavailable');
     try {
       if (!roomCode) {
         const response = await fetch('/api/transfer/rooms', {

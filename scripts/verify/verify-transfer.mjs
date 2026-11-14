@@ -32,7 +32,7 @@ const viewModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transf
 const controllerBundle = await build({ entryPoints: ['src/lib/transfer/transfer-controller.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
 const controllerModule = moduleUrl(controllerBundle.outputFiles[0].text);
 const chatFixture = {
-  screen: 'chat', roomCode: 'Room-000000583921', selfId: 'self-01', connection: 'connected',
+  screen: 'chat', roomCode: '000000', selfId: 'self-01', connection: 'connected',
   members: [
     { id: 'self-01', name: '访客-01', connection: 'connected' },
     { id: 'peer-02', name: '访客-02', connection: 'connected' },
@@ -141,10 +141,10 @@ try {
   await page.keyboard.press('Enter');
   assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby');
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.evaluate(() => navigator.clipboard.writeText(' room-000000123456 '));
+  await page.evaluate(() => navigator.clipboard.writeText(' 000000 '));
   await page.getByLabel('房间码', { exact: true }).fill('');
   await page.keyboard.press('Control+V');
-  await page.waitForFunction(() => document.getElementById('transfer-room-code').value.includes('000000123456'));
+  await page.waitForFunction(() => document.getElementById('transfer-room-code').value.includes('000000'));
   assert.equal(await page.locator('.transfer-join').evaluate((el) => el.classList.contains('is-ready')), true);
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.getElementById('transfer-app').dataset.screen === 'error');
@@ -154,10 +154,56 @@ try {
   assert.deepEqual(await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } })), initialStorage);
   pass('lobby仅三项操作、无隐藏模块/灰禁用按钮，键盘/格式/原生粘贴/有效点亮与静态服务404时真实不可用反馈');
 
-  await fresh(page, baseUrl + '/transfer/?room=Room-000000123457');
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const oldCode of ['123456789012', 'Room-123456789012']) {
+      const beforeRequests = roomRequests.length;
+      await fresh(page, `${baseUrl}/transfer/?room=${oldCode}`);
+      assert.match(await page.locator('#transfer-room-notice').textContent(), /旧版房间码已失效.*创建新房间.*六位房间码/);
+      assert.equal(await page.getByRole('button', { name: '创建房间', exact: true }).count(), 1);
+      const input = page.getByLabel('房间码', { exact: true });
+      assert.equal(await input.getAttribute('inputmode'), 'numeric');
+      assert.equal(await input.getAttribute('maxlength'), null);
+      await input.fill(oldCode); await page.getByRole('button', { name: '加入', exact: true }).click();
+      assert.equal(await input.inputValue(), oldCode, 'Old input is never truncated');
+      assert.equal(await input.getAttribute('aria-invalid'), 'true');
+      assert.match(await page.locator('#transfer-room-notice').textContent(), /旧版房间码已失效/);
+      assert.equal(roomRequests.length, beforeRequests);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await input.fill('000000');
+      assert.equal(await page.locator('.transfer-join').evaluate(el => el.classList.contains('is-ready')), true);
+      assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby', 'Six digits still require explicit join');
+      assert.equal(await page.locator('#transfer-room-notice').textContent(), '');
+    }
+    await screenshot(page, `six-digit-lobby-${width}`, 'six-digit-input');
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await fresh(page, baseUrl + '/transfer/');
+  const saved = { roomCode: 'Room-123456789012', memberId: null, resumeTokens: ['a'.repeat(64)], expiresAtMs: Date.now() + 60000, state: 'suspended' };
+  for (const oldCode of ['123456789012', 'Room-123456789012']) {
+    await page.evaluate(value => sessionStorage.setItem('rs-transfer-resume', JSON.stringify(value)), { ...saved, roomCode: oldCode });
+    const beforeRequests = roomRequests.length;
+    await fresh(page, baseUrl + '/transfer/');
+    assert.match(await page.locator('#transfer-room-notice').textContent(), /旧版房间码已失效/);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('rs-transfer-resume')), null);
+    assert.equal(roomRequests.length, beforeRequests);
+  }
+  const currentResume = { ...saved, roomCode: '000000' };
+  await page.evaluate(value => sessionStorage.setItem('rs-transfer-resume', JSON.stringify(value)), currentResume);
+  const beforeInvalidLink = roomRequests.length;
+  await fresh(page, baseUrl + '/transfer/?room=Room-123456789012');
+  assert.match(await page.locator('#transfer-room-notice').textContent(), /旧版房间码已失效/);
+  assert.equal(roomRequests.length, beforeInvalidLink, 'Old invitation must not resume another valid room');
+  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.getItem('rs-transfer-resume'))), currentResume);
+  await page.evaluate(() => sessionStorage.removeItem('rs-transfer-resume'));
+  await fresh(page, baseUrl + '/transfer/?room=%3Cscript%3E');
+  assert.match(await page.locator('#transfer-room-notice').textContent(), /分享链接中的房间码无效/);
+  pass('六位前导零、旧链接/手输/续接恢复，320与390无溢出；旧码不截断且非法邀请不误续接其他房间');
+
+  await fresh(page, baseUrl + '/transfer/?room=000007');
   assert.equal(await page.locator('#transfer-app input').count(), 0);
   assert.equal(await page.locator('#transfer-app button').count(), 1);
-  await page.getByRole('button', { name: '加入 Room-000000123457', exact: true }).click();
+  await page.getByRole('button', { name: '加入 000007', exact: true }).click();
   await page.waitForFunction(() => document.getElementById('transfer-app').dataset.screen === 'error');
   await fresh(page, baseUrl + '/transfer/');
   assert.equal(await page.evaluate(async () => {
@@ -215,18 +261,18 @@ try {
   assert.equal(await page.getByRole('button', { name: '成员，3/6', exact: true }).evaluate((el) => el === document.activeElement), true);
   await page.getByRole('button', { name: '分享', exact: true }).click();
   await page.getByRole('button', { name: '已复制', exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), baseUrl + '/transfer/?room=Room-000000583921');
-  await page.getByRole('button', { name: 'Room-000000583921', exact: true }).click();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'Room-000000583921');
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), baseUrl + '/transfer/?room=000000');
+  await page.getByRole('button', { name: '000000', exact: true }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '000000');
   await page.waitForFunction(() => document.querySelector('[data-action-feedback]')?.textContent === '房间号已复制');
   assert.equal(await page.locator('[data-action-feedback]').isVisible(), true);
   await page.evaluate(() => {
     window.__nativeClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } } });
   });
-  await page.getByRole('button', { name: 'Room-000000583921', exact: true }).click();
+  await page.getByRole('button', { name: '000000', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[data-action-feedback]')?.textContent.includes('复制失败'));
-  assert.equal(await page.evaluate(() => getSelection().toString()), 'Room-000000583921');
+  assert.equal(await page.evaluate(() => getSelection().toString()), '000000');
   await page.evaluate(() => { delete navigator.clipboard; });
   await page.getByLabel('翻译显示语言').selectOption('en');
   assert.match(await page.locator('[data-compose-notice]').textContent(), /第三方/);
@@ -341,7 +387,7 @@ try {
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } } }));
   await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '分享', exact: true }).click();
   await page.getByRole('dialog', { name: '更多操作' }).getByLabel('分享链接').waitFor();
-  assert.equal(await page.getByLabel('分享链接', { exact: true }).inputValue(), baseUrl + '/transfer/?room=Room-000000583921');
+  assert.equal(await page.getByLabel('分享链接', { exact: true }).inputValue(), baseUrl + '/transfer/?room=000000');
   assert.match(await page.getByRole('dialog', { name: '更多操作' }).getByRole('status').textContent(), /复制失败/);
   await page.evaluate(() => { delete navigator.clipboard; });
   await page.getByRole('button', { name: '退出房间', exact: true }).click();

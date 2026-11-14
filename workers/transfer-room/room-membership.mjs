@@ -219,8 +219,8 @@ export class RoomMembership {
       return jsonResponse({ authorized: true, expiresAtMs: Math.min(member.authorizationExpiresAtMs,
         identity.expiresAt, member.suspendedUntilAtMs ?? Infinity) });
     }
-    const create = url.pathname.match(/^\/internal\/transfer\/rooms\/(Room-\d{12})$/);
-    if (create && request.method === 'POST') {
+    const create = url.pathname.match(/^\/internal\/transfer\/rooms\/([^/]+)$/);
+    if (create && normalizeRoomCode(create[1]) === create[1] && request.method === 'POST') {
       if (await this.ctx.storage.get('room')) return jsonResponse({ error: 'room-code-collision' }, 409);
       const room = { roomCode: create[1], hasJoined: false, emptyExpiresAtMs: Date.now() + EMPTY_ROOM_TIMEOUT_MS, members: [] };
       this.room = room;

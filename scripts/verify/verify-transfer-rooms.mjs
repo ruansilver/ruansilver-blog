@@ -210,12 +210,23 @@ try {
     assert.ok(Date.now() - startedAtMs < 3000);
   });
   await check('room-code normalization and CSPRNG output have one canonical rule', async () => {
-    assert.equal(normalizeRoomCode(' room-123456789012 '), 'Room-123456789012');
-    assert.equal(normalizeRoomCode('123456789012'), 'Room-123456789012');
-    for (const code of ['', 'Room-abc', '123456', '１２３４５６７８９０１２', 'Room-1234567890123']) assert.equal(normalizeRoomCode(code), null);
-    const codes = new Set(Array.from({ length: 1000 }, generateRoomCode));
-    assert.equal(codes.size, 1000);
-    assert.ok([...codes].every((code) => /^Room-\d{12}$/.test(code)));
+    assert.equal(normalizeRoomCode(' 000000 '), '000000');
+    assert.equal(normalizeRoomCode('012345'), '012345');
+    for (const code of [0, 123456, null, '', '12345', '1234567', 'Room-123456', '１２３４５６',
+      '123456789012', 'Room-123456789012', 'room-000000000000']) assert.equal(normalizeRoomCode(code), null);
+    const nativeRandom = crypto.getRandomValues;
+    let calls = 0;
+    try {
+      crypto.getRandomValues = bytes => {
+        bytes.fill(255);
+        if (++calls === 2) bytes.set([0, 10, 20, 30, 40, 50]);
+        return bytes;
+      };
+      assert.equal(generateRoomCode(), '000000'); assert.equal(calls, 2, 'Rejected bytes do not become digits');
+      crypto.getRandomValues = bytes => { bytes.set([0, 1, 2, 3, 4, 249]); return bytes; };
+      assert.equal(generateRoomCode(), '012349');
+    } finally { crypto.getRandomValues = nativeRandom; }
+    assert.ok(Array.from({ length: 1000 }, generateRoomCode).every(code => /^\d{6}$/.test(code)));
   });
   await check('focused lifecycle/allocator branches: collision retry, live marker immutable, failed final broadcast cannot revive', async () => {
     const values = new Map();
@@ -228,20 +239,28 @@ try {
       },
       getWebSockets: () => [],
     };
-    let attempts = 0;
+    let attempts = 0, forceCollision = false;
+    const destinations = [];
     const fixture = new RoomMembership(context, { ...env, TRANSFER_ROOM: {
-      idFromName: (name) => name,
-      get: () => ({ fetch: async () => new Response('{}', { status: ++attempts === 1 ? 409 : 201 }) }),
+      idFromName: (name) => { assert.match(name, /^room:\d{6}$/); destinations.push(name); return name; },
+      get: () => ({ fetch: async () => { attempts++; return new Response('{}', { status: forceCollision || attempts === 1 ? 409 : 201 }); } }),
     } });
     const token = await signed();
     const creation = new Request('http://127.0.0.1/api/transfer/rooms', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } });
     assert.equal((await fixture.allocate(creation, 'fixture-hash')).status, 201);
     assert.equal(attempts, 2);
+    assert.equal(destinations.length, 2);
+    attempts = 0; forceCollision = true;
+    const exhausted = await fixture.allocate(creation, 'fixture-hash');
+    assert.equal(exhausted.status, 503);
+    assert.deepEqual(await exhausted.json(), { error: 'room-allocation-unavailable' });
+    assert.equal(attempts, 6);
     values.clear();
-    const internal = new Request('http://127.0.0.1/internal/transfer/rooms/Room-123456789012', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } });
+    const internal = new Request('http://127.0.0.1/internal/transfer/rooms/000000', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } });
     assert.equal((await fixture.fetch(internal)).status, 201);
+    assert.equal(values.get('room').roomCode, '000000');
     const marker = structuredClone(values.get('room'));
-    const diagnostic = await fixture.fetch(new Request('http://127.0.0.1/api/transfer/rooms/Room-123456789012/ws', {
+    const diagnostic = await fixture.fetch(new Request('http://127.0.0.1/api/transfer/rooms/000000/ws', {
       headers: { 'Cf-Access-Jwt-Assertion': token },
     }));
     assert.equal(diagnostic.status, 426);
@@ -401,11 +420,11 @@ export class TransferRoom extends ProductionTransferRoom {
     const created = await createRoom(base, token);
     assert.equal(created.status, 201, JSON.stringify(created.body));
     roomCode = created.body.roomCode;
-    assert.match(roomCode, /^Room-\d{12}$/);
+    assert.match(roomCode, /^\d{6}$/);
     assert.deepEqual(Object.keys(created.body), ['roomCode']);
     abandonedRoom = (await createRoom(base, await signed({ sub: 'empty-room' }))).body.roomCode;
     report.emptyRoomCreatedAtMs = Date.now();
-    assert.equal((await createRoom(base, token, '{"roomCode":"Room-000000000000"}')).status, 400);
+    assert.equal((await createRoom(base, token, '{"roomCode":"000000"}')).status, 400);
     const another = await createRoom(base, token);
     assert.equal(another.status, 201);
     assert.notEqual(another.body.roomCode, roomCode);
@@ -422,11 +441,18 @@ export class TransferRoom extends ProductionTransferRoom {
     assert.equal((await connect(base, token, roomCode, { Origin: 'https://untrusted.invalid' })).status, 403);
     assert.equal((await fetch(`${base}/api/transfer/rooms`, { headers: { 'Cf-Access-Jwt-Assertion': token } })).status, 405);
     assert.equal((await fetch(`${base}/api/transfer/rooms?token=fixture`, { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': token } })).status, 400);
-    for (const code of ['Room-1', 'Room-abc', 'Room-1234567890123']) assert.equal((await connect(base, token, code)).status, 404);
+    for (const code of ['Room-1', 'Room-abc', 'Room-123456', 'Room-1234567890123']) assert.equal((await connect(base, token, code)).status, 404);
+  });
+  await check('old bare/prefixed codes are expired at the gateway for already-loaded clients', async () => {
+    for (const code of ['123456789012', 'Room-123456789012', 'room-000000000000']) {
+      const response = await fetch(`${base}/api/transfer/rooms/${code}/ws`, { headers: { 'Cf-Access-Jwt-Assertion': token } });
+      assert.equal(response.status, 410);
+      assert.deepEqual(await response.json(), { error: 'room-expired' });
+    }
   });
   await check('unknown room cannot be joined or implicitly created', async () => {
-    assert.equal((await connect(base, token, 'Room-000000000000')).status, 410);
-    assert.equal((await connect(base, token, 'Room-000000000000')).status, 410);
+    assert.equal((await connect(base, token, '000000')).status, 410);
+    assert.equal((await connect(base, token, '000000')).status, 410);
   });
   let members = [];
   await check('pending is not a member; same Access subject has five distinct authoritative sessions', async () => {

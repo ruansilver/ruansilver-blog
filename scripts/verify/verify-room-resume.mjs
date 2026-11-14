@@ -173,7 +173,7 @@ try {
       method, headers: { ...authorization, ...headers },
     }));
   }
-  async function createFixture(code = 'Room-123456789012') {
+  async function createFixture(code = '789012') {
     const context = createContext();
     const env = { ...defaultEnv };
     const fixture = { code, context, env, room: new RoomMembership(context, env) };
@@ -294,7 +294,7 @@ try {
       const original = await join(fixture);
       let target = fixture;
       const options = {};
-      if (boundary === 'room') target = await createFixture('Room-987654321098');
+      if (boundary === 'room') target = await createFixture('321098');
       if (boundary === 'subject') options.claims = { sub: 'different-member' };
       if (boundary === 'issuer') fixture.env.ACCESS_ISSUER = otherIssuer;
       if (boundary === 'audience') fixture.env.ACCESS_AUD = 'other-authorized-audience';
@@ -612,7 +612,7 @@ try {
     await check(`creation ${operation} failure rolls back room metadata and its Alarm together`, async (observations) => {
       const context = createContext();
       const env = { ...defaultEnv };
-      const fixture = { code: 'Room-123456789012', context, env, room: new RoomMembership(context, env) };
+      const fixture = { code: '789012', context, env, room: new RoomMembership(context, env) };
       context.failures[operation] = 1;
       const response = await request(fixture, `/internal/transfer/rooms/${fixture.code}`, { method: 'POST' });
       observations.responseStatus = response.status;

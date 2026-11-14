@@ -52,7 +52,7 @@ try {
     window.reset = (messages) => {
       window.cleanup?.();
       window.root = document.querySelector('#transfer-app');
-      window.chat = { screen: 'chat', roomCode: 'Room-000000000001', selfId: 'self', connection: 'connected',
+      window.chat = { screen: 'chat', roomCode: '000001', selfId: 'self', connection: 'connected',
         members: [{ id: 'self', name: 'A', connection: 'connected' }, { id: 'peer', name: 'B', connection: 'connected' }], messages };
       window.cleanup = window.api.mountTransferPage(window.root, window.chat);
     };
