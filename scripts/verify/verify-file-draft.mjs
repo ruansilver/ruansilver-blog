@@ -40,7 +40,7 @@ const server = createServer(async (req, res) => {
 });
 async function check(stage, run) {
   try { await run(); report.checks.push(stage); console.log('PASS ' + stage); }
-  catch (error) { report.failures.push({ stage, name: error.name }); console.log('FAIL ' + stage + ' ' + error.name); }
+  catch (error) { report.failures.push({ stage, name: error.name, message: error.message, stack: error.stack }); console.log('FAIL ' + stage + ' ' + error.name); }
 }
 try {
   await mkdir(output, { recursive: true });
@@ -148,14 +148,26 @@ try {
         && !root.querySelector('[data-action="send"]');
     }), true);
   });
-  await check('unsubmitted-file-and-text-failure-preserve-original-source', async () => {
-    await page.evaluate(() => { reset(); window.original = new File([], 'same.bin'); select([original]); });
-    await page.locator('[data-action="send"]').click();
-    assert.match(await page.locator('[data-compose-notice]').textContent(), /附件尚未提交/);
-    await page.locator('textarea').fill('fixture');
-    await page.locator('[data-action="send"]').click();
-    assert.equal(await page.locator('textarea').inputValue(), 'fixture');
-    assert.equal(await page.evaluate(() => draft.size === 1 && draft.entries()[0].file === original), true);
+  await check('no-ready-file-recipient-preserves-original-source-and-unsent-text', async () => {
+    const sourceId = await page.evaluate(() => {
+      reset(); window.original = new File([], 'same.bin'); select([original]);
+      return draft.entries()[0].sourceId;
+    });
+    assert.match(sourceId, /^[0-9a-f-]{36}$/);
+    for (const text of ['', 'fixture']) {
+      await page.locator('textarea').fill(text);
+      await page.locator('[data-action="send"]').click();
+      assert.equal(await page.locator('[data-compose-notice]').textContent(),
+        `${text ? '暂时无法发送，请稍后重试；' : ''}正在确认文件传输能力，请稍后重试`);
+      assert.equal(await page.locator('textarea').inputValue(), text);
+      assert.deepEqual(await page.evaluate(() => ({
+        size: draft.size,
+        sources: draft.entries().map((source) => ({ sourceId: source.sourceId, originalFile: source.file === original })),
+        pendingSourceIds: Array.from(root.querySelectorAll('[data-remove-file]'), (button) => button.dataset.removeFile),
+        messageCount: root.querySelectorAll('[data-message-stream] [data-message-id]').length,
+        forbidden: window.__forbidden,
+      })), { size: 1, sources: [{ sourceId, originalFile: true }], pendingSourceIds: [sourceId], messageCount: 0, forbidden: [] });
+    }
   });
   await check('exit-clears-real-draft-and-reentry-starts-empty', async () => {
     assert.equal(await page.locator('.transfer-desktop [data-action="exit"]').isVisible(), false);
@@ -197,7 +209,7 @@ try {
     assert.deepEqual(await page.evaluate(() => window.__forbidden), []);
     assert.deepEqual(report.pageErrors, []);
   });
-} catch (error) { report.failures.push({ stage: 'setup-or-cleanup', name: error.name }); }
+} catch (error) { report.failures.push({ stage: 'setup-or-cleanup', name: error.name, message: error.message, stack: error.stack }); }
 finally {
   await browser?.close(); report.resources.browserConnected = browser?.isConnected() ?? false;
   await new Promise((done) => server.close(done)); report.resources.serverListening = server.listening;
