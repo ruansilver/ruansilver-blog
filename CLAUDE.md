@@ -76,11 +76,11 @@
 
 ## 6. 项目快照
 
-- **产品**：阮银的个人「数字星球」，包含博客、随心、层级系列、关于、知识星图，以及 Clock / Focus 两个沉浸式工具。
+- **产品**：阮银的个人「数字星球」，包含博客、随心、层级系列、关于、知识星图，以及 Clock / Focus 沉浸式工具和 Transfer 实时传输。
 - **线上**：`https://ruansilver.com`；生产后台 `https://ruansilver.com/admin/`；星图 `/star/`；工具页 `/clock/`、`/focus/`。
 - **内容规模**：19 篇 posts + 5 篇 notes（以工作区实时内容为准，不把这个数字写进守卫）。
 - **仓库**：`github.com/ruansilver/ruansilver`；生产分支 `main`。
-- **托管**：Cloudflare Pages 纯静态站点；push `main` 后自动构建。GitHub OAuth 由独立的 Sveltia OAuth Worker 中转，不进入站点运行时。
+- **托管**：Cloudflare Pages 静态页面与限定 `/api/transfer` 范围的 Functions，实时房间、翻译和TURN控制面由独立DO Worker承担。push `main` 后自动构建。GitHub OAuth沿独立的Sveltia OAuth Worker。
 - **当前迁移事实**：Keystatic、React、MDX、Cloudflare Astro adapter 已从站点代码与依赖中移除；旧 GitHub App 与 Pages `KEYSTATIC_*` 机密只作为未引用的历史资源保留，未经用户确认不得清理。
 - **品牌语言**：杂志 / 编辑设计感 × 电光质感；默认深色；电光青 `#1AE3C9` × 亮黄 `#FFE14D`。
 
@@ -88,7 +88,7 @@
 
 Astro 5（`output: 'static'`）· Markdoc 正文 · 自托管 Sveltia CMS 0.182.0 静态后台 · GitHub OAuth · Pagefind 中文搜索 · CSS 合成层动效 · 构建期 satori + sharp 生成 OG 图片和背景衍生图 · Cloudflare Pages。
 
-站点生产依赖共 8 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`hash-wasm`。后者固定4.12.0，用于文件增量SHA-256，S166接入异步初始化屏障和每任务128KiB实例预留。`@noble/hashes`固定2.4.0保留为开发依赖，供准确v1参考和算法对照。S045提供稳定文件行，S048保留实际File草稿与独立源身份，S050提供独立有界发端调度，S052修正两层dispose清理屏障，S054准备双通道验证观察及PID运行证据，S056接通产品统一发送/接收与基本操作，S057扩展产品验收、S047原生保存验收待完成。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
+站点生产依赖共 8 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`hash-wasm`。后者固定4.12.0，用于文件增量SHA-256。`@noble/hashes`固定2.4.0作为开发依赖承担v1和算法对照。Transfer已具备六人Mesh、v2有界流水文件传输、原生保存、长时续接、管理员翻译和TURN预算保护。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
 
 ## 8. 仓库地图
 
@@ -166,8 +166,8 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 - **本地 Sveltia**：Astro dev 下使用 `http://localhost:4321/admin/index.html`，Chrome / Edge 点击 `Work with Local Repository` 后选择仓库根目录。`/admin/` 在 Astro dev 下会进入站点 404；生产和 Pages / workerd 才使用 `/admin/`。
 - **专项验证**：`package.json` 的 `verify:*` 覆盖 Clock、Focus、沉浸偏好、背景 manifest / 图库、性能、Zoom 与移动导航。浏览器脚本需要已有 `dist/` 时，不得用旧产物冒充本轮结果。
 - **本机代理**：验证 loopback 的 curl 统一加 `--noproxy '*'`；浏览器夹具保留仓库脚本中的 proxy bypass 参数。
-- **Transfer 网关**：运行与部署边界见 `docs/Transfer网关.md`。独立 DO 与 Pages 配置分开；缺 Access 配置失败关闭。S025/S026接通房间和成员，S027提供定向信令，S028接入原生RTC/DataChannel文字及逐接收方确认；S030已补六人正常Mesh/广播及成员替换，S033已补逐目标故障，S034已补ACK身份/待确认及旧结果随名单刷新；S035已补精确保护边界；S032拆为S036六人生命周期和S037综合UI/完整合计验收，S043提供独立文件DC与双端会话/背压，S045提供稳定文件行，S048保留实际File草稿，S050提供独立有界发端调度，S052修正两层dispose清理屏障，S054准备双通道验证观察及PID运行证据，S056接通产品统一发送/接收与基本操作，S057扩展产品验收、S047原生保存验收待完成，resume仍未实现。未部署云端，不可直接 push main 触发发布。
-- **发版**：本地全绿后先向用户展示精确范围并取得确认，再提交；随后 `git pull --rebase origin main` 吸收后台可能产生的远程内容，重跑守卫与构建，最后 `git push origin main` 触发 Pages。冲突时远程后台内容是第一事实。
+- **Transfer 网关**：运行契约见 `docs/Transfer网关.md`，发布和故障操作见 `docs/运维发布.md`。Functions→独立TransferRoom DO，页面与API分别执行Access/GitHub权限校验。M08已完成本机双端20GB、一发五收各20GB、完整60分钟soak及实际服务回归。preview云资源已接通，正式生产状态以资源清单的最新日期为准。
+- **发版**：按当前版本协议先形成本地代码checkpoint、fetch远端并核CMS内容，以普通merge保留提交历史，可快进则快进。冲突结合远端后台内容处理，按实际diff重跑守卫、构建及回归。精确发布包、生产配置和main push范围取得对应批准后执行生产发布，记录实际commit、Pages deployment和Worker version。
 - **外部资源边界**：不得擅自部署 OAuth Worker、修改线上机密、删除旧 GitHub App / OAuth App 或触发生产发布。
 
 ### 翻译管理身份
@@ -214,6 +214,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 | `docs/规范审查记录.md` | 存量分类审查与具体处置 |
 | `README.md` | 仓库门面、本地运行与目录索引 |
 | `docs/后台上手指南.md` | 日常 Sveltia 发文、配置、图片与故障恢复 |
+| `docs/运维发布.md` | 2.1生产发布、回滚、轮换、停用与故障操作 |
 | `docs/第三方软件与字体.md` | 精确依赖版本、分发归属、字体OFL及复用候选处置 |
 | `docs/需求文档.md` | 活需求、历史架构与每轮实现记录；旧实现必须保留时代边界 |
 | `docs/archive/需求整理.md` | 已被活需求文档取代的原始想法，只留档 |

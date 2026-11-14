@@ -177,7 +177,19 @@ async function verifyBrowser() {
         },
       })),
     };
-    browser = await chromium.launch({ headless: true });
+    const launchOptions = {
+      headless: true,
+      args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'],
+    };
+    try {
+      browser = await chromium.launch(launchOptions);
+    } catch {
+      try {
+        browser = await chromium.launch({ ...launchOptions, channel: 'msedge' });
+      } catch {
+        browser = await chromium.launch({ ...launchOptions, channel: 'chrome' });
+      }
+    }
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
     const page = await context.newPage();
     const errors = [];
