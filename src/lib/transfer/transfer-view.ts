@@ -158,6 +158,8 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
 }
 
 function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView): void {
+  const focused = row.querySelector<HTMLElement>('[data-translation-feedback]:focus-within, [data-translation-original]:focus-within')
+    ? document.activeElement as HTMLElement : null;
   row.classList.toggle('is-own', message.senderId === chat.selfId);
   let sender = row.querySelector<HTMLElement>('.transfer-sender');
   if (!sender) { sender = document.createElement('span'); sender.className = 'transfer-sender'; row.prepend(sender); }
@@ -188,16 +190,38 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
     }
     setText(original.querySelector('p')!, message.text);
   } else original?.remove();
-  let translationStatus = row.querySelector<HTMLElement>('[data-translation-status]');
+  let translationFeedback = row.querySelector<HTMLElement>('[data-translation-feedback]');
   if (message.translation && message.translation.state !== 'translated') {
-    if (!translationStatus) {
-      translationStatus = document.createElement('p');
+    if (!translationFeedback) {
+      translationFeedback = document.createElement('div');
+      translationFeedback.dataset.translationFeedback = '';
+      translationFeedback.className = 'transfer-translation-feedback';
+      const translationStatus = document.createElement('p');
       translationStatus.dataset.translationStatus = '';
       translationStatus.className = 'transfer-meta';
-      row.insertBefore(translationStatus, row.querySelector('[data-file-content]'));
+      translationStatus.setAttribute('role', 'status');
+      translationFeedback.append(translationStatus);
+      row.insertBefore(translationFeedback, row.querySelector('[data-file-content]'));
     }
-    setText(translationStatus, message.translation.state === 'pending' ? '正在翻译，先显示原文' : '翻译失败，已显示原文');
-  } else translationStatus?.remove();
+    const pending = message.translation.state === 'pending';
+    setText(translationFeedback.querySelector('[data-translation-status]')!, pending ? '正在翻译，先显示原文' : '翻译失败，已显示原文');
+    let retry = translationFeedback.querySelector<HTMLButtonElement>('[data-action="retry-translation"]');
+    if (message.text && message.senderId !== chat.selfId) {
+      if (!pending && !retry) {
+        retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'transfer-text-button';
+        retry.dataset.action = 'retry-translation';
+        retry.setAttribute('aria-label', '重试翻译');
+        translationFeedback.append(retry);
+      }
+      if (retry) { retry.disabled = pending; setText(retry, pending ? '重试中' : '重试'); }
+    } else retry?.remove();
+  } else translationFeedback?.remove();
+  if (focused && (!focused.isConnected || focused.closest('[hidden]') || focused.matches(':disabled'))) {
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+  }
   if (message.file) updateFileRow(row, message.file);
   else {
     row.querySelector('[data-file-content]')?.remove(); row.classList.remove('transfer-file-message');
@@ -240,7 +264,7 @@ export function renderMessages(root: HTMLElement, chat: ChatView): void {
     setText(empty, alone ? '等待另一端加入' : '还没有消息');
     if (alone) { const hint = document.createElement('span'); hint.textContent = '分享房间链接，邀请其他成员加入。'; empty.append(hint); }
   }
-  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+  if (focused?.isConnected && !focused.closest('[hidden]') && !focused.matches(':disabled') && document.activeElement !== focused) focused.focus({ preventScroll: true });
   if (nearBottom) stream.scrollTop = stream.scrollHeight;
   else stream.scrollTop = previousScrollTop;
   const latest = root.querySelector<HTMLButtonElement>('[data-action="latest"]')!;

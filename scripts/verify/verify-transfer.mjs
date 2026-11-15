@@ -497,6 +497,127 @@ try {
   }
   pass('同一会话390→1440→3440→320缩放保留输入焦点、文字和待发送附件DOM');
 
+  const retryOriginal = '失败后原地翻译 English，保留这一条原文。';
+  const retryPosts = [];
+  let retryStatus = 502, nextRetryReply;
+  const retryMetadata = (route) => route.fulfill({ json: { revision: 1, available: true } });
+  const retryTranslation = async (route) => {
+    const body = route.request().postDataJSON();
+    retryPosts.push(body);
+    if (body.text === retryOriginal && nextRetryReply) {
+      const held = nextRetryReply;
+      nextRetryReply = undefined;
+      held.started();
+      await held.promise;
+    }
+    const status = body.text === retryOriginal ? retryStatus : 200;
+    await route.fulfill({ status, json: status === 200 ? { revision: 1, text: `Translated · ${body.text}` } : { error: 'fixture' } });
+  };
+  const holdRetryReply = () => {
+    let release, started;
+    const promise = new Promise((done) => { release = done; });
+    const began = new Promise((done) => { started = done; });
+    nextRetryReply = { promise, started };
+    return { release, began };
+  };
+  async function waitForRetryReply(promise) {
+    let timer;
+    try {
+      await Promise.race([promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Translation retry request did not start')), 20000);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+  await page.route('**/api/transfer/translation', retryMetadata);
+  await page.route('**/api/transfer/translate', retryTranslation);
+  report.translationRetry = [];
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+    for (const theme of ['dark', 'light']) {
+      retryStatus = 502;
+      await page.evaluate((theme) => document.documentElement.dataset.theme = theme, theme);
+      const model = structuredClone(chatFixture);
+      model.messages = [
+        { id: 'translation-stable', senderId: 'peer-02', senderName: '访客-02', text: '已经翻译的原文 English' },
+        { id: 'translation-retry', senderId: 'peer-02', senderName: '访客-02', text: retryOriginal, translation: { state: 'failed' } },
+        { id: 'translation-own', senderId: model.selfId, senderName: '我', text: '自己的消息 English', translation: { state: 'failed' } },
+        { ...structuredClone(chatFixture.messages[1]), translation: { state: 'failed' } },
+        ...Array.from({ length: 25 }, (_, index) => ({ id: `retry-scroll-${index}`, senderId: 'peer-02', senderName: '访客-02', text: '1234567890 '.repeat(8) })),
+      ];
+      await fixture(page, model);
+      const retryRow = page.locator('[data-message-id="translation-retry"]');
+      const retryButton = retryRow.getByRole('button', { name: '重试翻译', exact: true });
+      assert.equal(await page.getByRole('button', { name: '重试翻译', exact: true }).count(), 1, 'Own and file-only rows cannot offer translation retries');
+      const beforeOriginal = retryPosts.length;
+      await retryButton.click();
+      assert.equal(retryPosts.length, beforeOriginal, 'Original mode never admits translation');
+      if (width < 800) await page.getByRole('button', { name: '更多', exact: true }).click();
+      await page.getByLabel('翻译显示语言', { exact: true }).filter({ visible: true }).selectOption('en');
+      if (width < 800) await page.keyboard.press('Escape');
+      await page.waitForFunction(() => document.querySelector('[data-message-id="translation-retry"] [data-translation-status]')?.textContent === '翻译失败，已显示原文'
+        && Boolean(document.querySelector('[data-message-id="translation-stable"] [data-translation-original]')));
+      const stableOriginal = page.locator('[data-message-id="translation-stable"] [data-translation-original]');
+      await stableOriginal.locator('summary').click();
+      await page.getByLabel('输入消息', { exact: true }).fill('重试不影响输入草稿');
+      await page.evaluate(() => {
+        const data = new DataTransfer(); data.items.add(new File(['metadata'], 'retry-draft.txt'));
+        document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        window.__retryRow = document.querySelector('[data-message-id="translation-retry"]');
+        window.__retryButton = window.__retryRow.querySelector('button');
+        window.__retryInput = document.querySelector('textarea');
+        window.__retryDraft = document.querySelector('[data-pending-files] li');
+        document.querySelector('[data-message-stream]').scrollTop = 0;
+      });
+      assert.equal(await page.evaluate(() => Boolean(window.__retryDraft?.isConnected)
+        && window.__retryDraft.textContent.includes('retry-draft.txt')), true);
+      const rowCount = await page.locator('[data-message-id]').count();
+      const beforeRetry = retryPosts.filter(({ text }) => text === retryOriginal).length;
+      await screenshot(page, `translation-retry-${width}-${theme}-failed`, 'isolated-translation-retry-failed');
+      const failedReply = holdRetryReply();
+      await retryButton.focus(); await page.keyboard.press('Enter');
+      await waitForRetryReply(failedReply.began);
+      await page.waitForFunction(() => window.__retryButton.disabled && document.activeElement === window.__retryRow);
+      await retryButton.evaluate((button) => { for (let i = 0; i < 3; i++) button.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      assert.equal(retryPosts.filter(({ text }) => text === retryOriginal).length, beforeRetry + 1);
+      assert.equal(await retryButton.textContent(), '重试中');
+      assert.equal(await retryRow.locator(':scope > .transfer-message-text').textContent(), retryOriginal);
+      assert.notEqual(await retryRow.evaluate((row) => getComputedStyle(row).outlineStyle), 'none');
+      await screenshot(page, `translation-retry-${width}-${theme}-pending`, 'isolated-translation-retry-pending');
+      failedReply.release();
+      await page.waitForFunction(() => !window.__retryButton.disabled && window.__retryButton.textContent === '重试');
+      assert.equal(await page.evaluate(() => document.querySelector('[data-message-id="translation-retry"] button') === window.__retryButton), true);
+      retryStatus = 200;
+      const successReply = holdRetryReply();
+      await retryButton.focus(); await page.keyboard.press('Enter');
+      await waitForRetryReply(successReply.began);
+      await page.waitForFunction(() => window.__retryButton.disabled && document.activeElement === window.__retryRow);
+      successReply.release();
+      await page.waitForFunction(() => Boolean(document.querySelector('[data-message-id="translation-retry"] [data-translation-original]')));
+      assert.equal(await retryRow.locator(':scope > .transfer-message-text').textContent(), `Translated · ${retryOriginal}`);
+      assert.equal(await retryRow.locator('[data-translation-original] p').textContent(), retryOriginal);
+      assert.equal(await retryButton.count(), 0);
+      assert.equal(await page.locator('[data-message-id]').count(), rowCount);
+      assert.equal(await page.evaluate(() => document.querySelector('[data-message-id="translation-retry"]') === window.__retryRow
+        && document.activeElement === window.__retryRow && document.querySelector('textarea') === window.__retryInput
+        && window.__retryDraft?.isConnected && document.querySelector('[data-pending-files] li') === window.__retryDraft), true);
+      assert.equal(await page.getByLabel('输入消息', { exact: true }).inputValue(), '重试不影响输入草稿');
+      assert.equal(await stableOriginal.evaluate((details) => details.open), true);
+      assert.equal(await page.locator('[data-message-stream]').evaluate((stream) => stream.scrollTop), 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      const geometry = await retryRow.evaluate((row) => ({ row: row.getBoundingClientRect().toJSON(), width: innerWidth }));
+      assert.ok(geometry.row.left >= 0 && geometry.row.right <= geometry.width);
+      assert.equal(retryPosts.filter(({ text }) => text === retryOriginal).length, beforeRetry + 2);
+      assert.deepEqual(retryPosts.at(-1), { revision: 1, targetLanguage: 'en', text: retryOriginal });
+      const samples = await textContrast(page);
+      assert.deepEqual(samples.filter(({ ratio }) => ratio < 4.5), []);
+      await screenshot(page, `translation-retry-${width}-${theme}-translated`, 'isolated-translation-retry-success');
+      report.translationRetry.push({ width, theme, rowCount, originalPreserved: true, retries: 2, focusAndDraftPreserved: true });
+    }
+  }
+  await page.unroute('**/api/transfer/translation', retryMetadata);
+  await page.unroute('**/api/transfer/translate', retryTranslation);
+  pass('1440/390/320明暗翻译重试：原文/本人/文件准入，键盘pending焦点、连点单请求、再次失败再成功、原行/展开/滚动及文字附件草稿保持');
+
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
     for (const state of ['lobby', 'chat', 'error']) {
@@ -679,7 +800,7 @@ try {
   report.styleComparison = join(OUTPUT, 'style-comparison.png');
   report.limitations = [
     '失败点与失败文件行沿用现有yellow及文本；现有样式无红色，遵守不新增颜色。',
-    'chat/进行中文件为隔离UI夹具，翻译metadata返回不可用。真实入房、收发、取消、改名和翻译由各专项独立验收。',
+    'chat/进行中文件为隔离UI夹具；重试测试注入metadata和翻译响应，其余metadata返回不可用。真实入房、收发、取消、改名和翻译由各专项独立验收。',
     'AA按浏览器计算的前景/合成实色背景测量工具文本与占位符；不宣称全站导航装饰均已通过AA。',
   ];
   report.status = 'passed';

@@ -875,6 +875,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       target.hidden = true;
       if (hadFocus) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
     }
+    if (action === 'retry-translation' && !target.disabled && view.screen === 'chat') {
+      const id = target.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
+      const message = view.messages.find((item) => item.id === id);
+      const language = root.querySelector<HTMLSelectElement>('[data-language]')?.value;
+      if (message?.translation?.state === 'failed' && message.senderId !== view.selfId && message.text
+        && (language === 'zh' || language === 'en')) translationClient.enqueue({ id: message.id, text: message.text });
+    }
     if (action && ['accept-file', 'reject-file', 'cancel-file', 'retry-file', 'close-file'].includes(action)) actOnFile(action, target);
   }, { signal });
   root.addEventListener('paste', (event) => {

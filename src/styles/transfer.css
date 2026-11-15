@@ -7,7 +7,7 @@ body:has(#transfer-app){--soft:color-mix(in srgb,var(--ink) 72%,var(--bg))}
 .transfer-page h2{font-size:18px;line-height:1.4}
 .transfer-page button,.transfer-page input,.transfer-page textarea,.transfer-page select{font:inherit;color:var(--ink)}
 .transfer-page button{cursor:pointer}
-.transfer-page button:focus-visible,.transfer-page input:focus-visible,.transfer-page textarea:focus-visible,.transfer-page select:focus-visible,.transfer-page summary:focus-visible{outline:2px solid var(--teal);outline-offset:3px}
+.transfer-page button:focus-visible,.transfer-page input:focus-visible,.transfer-page textarea:focus-visible,.transfer-page select:focus-visible,.transfer-page summary:focus-visible,.transfer-message:focus-visible{outline:2px solid var(--teal);outline-offset:3px}
 .transfer-page input,.transfer-page textarea,.transfer-page select{border:1px solid var(--rule);border-radius:8px;background:var(--bg);min-width:0}
 .transfer-page input::placeholder,.transfer-page textarea::placeholder{color:var(--transfer-muted);opacity:1}
 .transfer-button{min-height:44px;border:1px solid var(--rule);border-radius:8px;background:transparent;padding:8px 16px}
@@ -57,6 +57,9 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-translation-original summary{cursor:pointer;width:fit-content}
 .transfer-translation-original .transfer-message-text{margin:8px 0 0;color:var(--transfer-muted)}
 .transfer-message [data-translation-status]{white-space:normal}
+.transfer-translation-feedback{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-top:4px}
+.transfer-translation-feedback>.transfer-text-button{font-size:14px;text-decoration:underline;text-underline-offset:3px}
+.transfer-translation-feedback>.transfer-text-button:disabled{cursor:default;color:var(--transfer-muted);text-decoration:none}
 .transfer-message+.transfer-message{border-top:1px solid var(--rule)}
 .transfer-sender{display:block;margin-bottom:4px;font-size:13px;color:var(--transfer-muted)}
 .transfer-message.is-own{text-align:right}

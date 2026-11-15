@@ -286,5 +286,121 @@ await check('whole-candidate timeout aborts stuck requests, fails once and relea
   } finally { cancelled.client.dispose(); }
 });
 
+for (const failure of [429, 502, 409, 'unavailable', 'timeout']) {
+  await check(`failed ${failure} message re-enters with the exact original and succeeds`, async () => {
+    let failing = true;
+    const f = fixture(async (url, options) => {
+      if (failing && failure === 'unavailable' && url.endsWith('/translation')) return Response.json({ revision: 1, available: false });
+      if (failing && url.endsWith('/translate')) {
+        if (failure === 'timeout') return await new Promise(() => {});
+        return Response.json({ error: 'fixture' }, { status: failure });
+      }
+      return standardResponse(url, options);
+    }, { timeoutMs: failure === 'timeout' ? 20 : 30000 });
+    try {
+      const original = message('retry');
+      f.client.setLanguage('zh', [original]);
+      await until(() => terminal(f.events).length === 1);
+      assert.equal(terminal(f.events)[0].state, 'failed');
+      const before = f.calls.length;
+      failing = false;
+      f.client.enqueue(original);
+      await until(() => terminal(f.events).length === 2);
+      assert.equal(f.calls.length, before + 2);
+      assert.deepEqual(f.events.map(({ state }) => state), ['pending', 'failed', 'pending', 'translated']);
+      assert.deepEqual(JSON.parse(f.calls.at(-1).options.body), { revision: 1, targetLanguage: 'zh', text: original.text });
+      assert.deepEqual(original, message('retry'));
+    } finally { f.client.dispose(); }
+  });
+}
+await check('repeated failures stay retryable and repeated admission creates one in-flight retry', async () => {
+  let posts = 0;
+  let release;
+  const f = fixture(async (url, options) => {
+    if (url.endsWith('/translation')) return standardResponse(url, options);
+    posts++;
+    if (posts > 1) await new Promise((resolve) => { release = resolve; });
+    return posts < 3 ? Response.json({}, { status: 502 }) : standardResponse(url, options);
+  });
+  try {
+    f.client.setLanguage('zh', [message('repeat')]);
+    await until(() => terminal(f.events).length === 1);
+    for (let attempt = 2; attempt <= 3; attempt++) {
+      f.client.enqueue(message('repeat'));
+      await until(() => posts === attempt);
+      for (let click = 0; click < 3; click++) f.client.enqueue(message('repeat'));
+      await tick();
+      assert.equal(posts, attempt);
+      assert.equal(f.calls.length, attempt * 2);
+      assert.equal(f.events.filter(({ state }) => state === 'pending').length, attempt);
+      release();
+      await until(() => terminal(f.events).length === attempt);
+    }
+    assert.deepEqual(terminal(f.events).map(({ state }) => state), ['failed', 'failed', 'translated']);
+  } finally { f.client.dispose(); release?.(); }
+});
+await check('a queue-full failure can re-enter when capacity returns without exceeding two active tasks', async () => {
+  const releases = [];
+  let active = 0, peak = 0;
+  const f = fixture(async (url, options) => {
+    if (url.endsWith('/translation')) {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => releases.push(resolve));
+      active--;
+    }
+    return standardResponse(url, options);
+  });
+  try {
+    f.client.setLanguage('zh', Array.from({ length: 102 }, (_, index) => message(index)));
+    f.client.enqueue(message('overflow'));
+    assert.deepEqual(terminal(f.events), [{ id: 'overflow', state: 'failed' }]);
+    releases.shift()();
+    await until(() => terminal(f.events).length === 2);
+    f.client.enqueue(message('overflow'));
+    f.client.enqueue(message('overflow'));
+    while (terminal(f.events).length < 104) { releases.splice(0).forEach((release) => release()); await tick(); }
+    assert.equal(peak, 2);
+    assert.deepEqual(f.events.filter(({ id }) => id === 'overflow').map(({ state }) => state), ['failed', 'pending', 'translated']);
+    assert.equal(f.calls.filter(({ url }) => url.endsWith('/translate')).length, 103);
+  } finally { f.client.dispose(); releases.splice(0).forEach((release) => release()); }
+});
+for (const lifecycle of ['language', 'reset', 'dispose']) {
+  await check(`a held manual retry cannot fill a stale ${lifecycle} lifecycle`, async () => {
+    let posts = 0, release;
+    const f = fixture(async (url, options) => {
+      if (url.endsWith('/translate')) {
+        posts++;
+        if (posts === 1) return Response.json({}, { status: 502 });
+        if (posts === 2) return await new Promise((resolve) => { release = resolve; });
+      }
+      return standardResponse(url, options);
+    });
+    try {
+      f.client.setLanguage('zh', [message('lifecycle')]);
+      await until(() => terminal(f.events).length === 1);
+      f.client.enqueue(message('lifecycle'));
+      await until(() => Boolean(release));
+      const heldSignal = f.calls.at(-1).options.signal;
+      const next = { id: 'lifecycle', text: '新的原文，new original' };
+      if (lifecycle === 'language') f.client.setLanguage('en', [next]);
+      else if (lifecycle === 'reset') { f.client.reset(); f.client.setLanguage('zh', [next]); }
+      else { f.client.dispose(); f.client.setLanguage('en', [next]); f.client.enqueue(next); }
+      assert.equal(heldSignal.aborted, true);
+      if (lifecycle !== 'dispose') {
+        await until(() => terminal(f.events).length === 2);
+        assert.deepEqual(JSON.parse(f.calls.at(-1).options.body), { revision: 1, targetLanguage: lifecycle === 'language' ? 'en' : 'zh', text: next.text });
+      }
+      const snapshot = structuredClone(f.events);
+      const calls = f.calls.length;
+      release(Response.json({ revision: 1, text: 'stale manual retry' }));
+      await tick(); await tick();
+      assert.deepEqual(f.events, snapshot);
+      assert.equal(f.calls.length, calls);
+      assert.equal(posts, lifecycle === 'dispose' ? 2 : 3);
+    } finally { f.client.dispose(); release?.(Response.json({ revision: 1, text: 'cleanup' })); }
+  });
+}
+
 await writeFile(`${out}/report.json`, `${JSON.stringify({ method: 'production-client-bundle-injected-fetch-fixtures', results }, null, 2)}\n`);
 console.log(`TRANSLATION_CLIENT_RESULT ${JSON.stringify({ outputRoot: out, checks: results.length, passed: results.filter(({ passed }) => passed).length })}`);
