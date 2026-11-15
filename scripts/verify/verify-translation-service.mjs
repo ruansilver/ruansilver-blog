@@ -335,6 +335,21 @@ try {
     assert.equal(persisted.includes('你好，世界！'), false);
     assert.equal(persisted.includes('Hello, world!'), false);
   });
+  await check('Markdown structure guidance and protected code/link spans survive the service round trip', async () => {
+    const text = '# 中文标题\n\n- **条目** 和 [普通链接](https://example.test/path_(value))\n\n~~~~js\nconst text = "中文不能改";\n~~~~';
+    const fixture = createFixture({ upstream: (url, init) => {
+      const body = JSON.parse(init.body);
+      assert.match(body.messages[0].content, /Preserve Markdown structure/);
+      const source = body.messages.at(-1).content;
+      assert.doesNotMatch(source, /中文不能改/);
+      assert.match(source, /\[普通链接\]\(\[RS_[a-f\d]{32}_\d+\]\)/);
+      return Response.json({ choices: [{ message: { content: source.replace('中文标题', 'Translated heading').replace('条目', 'item').replace('普通链接', 'link') }, finish_reason: 'stop' }] });
+    } });
+    assert.equal((await fixture.save()).status, 200);
+    const response = await fixture.translate({ text }); assert.equal(response.status, 200);
+    assert.equal((await response.json()).text, text.replace('中文标题', 'Translated heading').replace('条目', 'item').replace('普通链接', 'link'));
+    assert.equal((await fixture.getConfig()).usage.attempts, 1);
+  });
   await check('invalid language oversized text and client-supplied model are rejected before attempts', async () => {
     const fixture = createFixture();
     assert.equal((await fixture.save()).status, 200);

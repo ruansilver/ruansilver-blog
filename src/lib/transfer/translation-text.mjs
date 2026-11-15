@@ -1,10 +1,11 @@
+import { isMessageMarkdownNestingLimited, parseMessageMarkdown } from './message-markdown-parser.mjs';
+
 // Pure text rules shared by the receiving page and the server. Protected spans
 // never depend on model fidelity. The response must retain their exact markers.
 const protectedSpans = new RegExp([
   /\[RS_[a-f\d]{32}_\d+\]/.source,
-  /`{3,}[^\n]*\n[\s\S]*?`{3,}/.source,
-  /`[^`\n]+`/.source,
-  /https?:\/\/[^\s<>"'，。！？；（）【】]+/.source,
+  /(?<ticks>`+)(?!`)[\s\S]*?\k<ticks>(?!`)/.source,
+  /https?:\/\/[^\s<>"'`，。！？；、（）【】]+/.source,
   /\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/.source,
   /^\s*(?:\$ |(?:git|npm|npx|node|python3?|curl|ssh|docker|kubectl|pip|pnpm|yarn|sudo) )[^\n]+/.source,
   // Explicit protocol terms keep ordinary uppercase prose translatable.
@@ -16,10 +17,55 @@ const protectedSpans = new RegExp([
   /\b[A-Za-z]\w*(?:\.[A-Za-z]\w*)+\b/.source,
 ].join('|'), 'gm');
 
+function protectedRanges(text) {
+  const tokens = parseMessageMarkdown(text);
+  // At the parser's block limit code tokens can be omitted. Preserve the whole
+  // message instead of sending potentially unprotected code to the model.
+  if (isMessageMarkdownNestingLimited(tokens)) return [[0, text.length]];
+  const offsets = [0];
+  for (const match of text.matchAll(/\r\n?|\n/g)) offsets.push(match.index + match[0].length);
+  offsets.push(text.length);
+  // CommonMark supplies whole code-block source lines, including tilde fences,
+  // longer delimiters, nested lists/quotes and unclosed fences. Keep them exact.
+  const ranges = tokens.filter((token) => ['fence', 'code_block'].includes(token.type))
+    .map((token) => [offsets[token.map[0]], offsets[token.map[1]] ?? text.length]);
+  for (const match of text.matchAll(protectedSpans)) {
+    let value = match[0];
+    if (/^https?:\/\//.test(value)) {
+      // A Markdown link's closing ')' is syntax, while balanced URL parentheses
+      // belong to its destination. Leave only unmatched trailing closers exposed.
+      let depth = 0;
+      for (let index = 0; index < value.length; index++) {
+        if (value[index] === '(') depth++;
+        else if (value[index] === ')') {
+          if (depth === 0) { value = value.slice(0, index); break; }
+          depth--;
+        }
+      }
+    }
+    ranges.push([match.index, match.index + value.length]);
+  }
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const separate = [];
+  for (const range of ranges) {
+    if (!separate.length || range[0] >= separate.at(-1)[1]) separate.push(range);
+    else separate.at(-1)[1] = Math.max(separate.at(-1)[1], range[1]);
+  }
+  return separate;
+}
+
+function replaceProtectedSpans(text, replacement) {
+  let result = '', offset = 0;
+  for (const [start, end] of protectedRanges(text)) {
+    result += text.slice(offset, start) + replacement(text.slice(start, end)); offset = end;
+  }
+  return result + text.slice(offset);
+}
+
 export function protectTranslationText(text) {
   const nonce = crypto.randomUUID().replaceAll('-', '');
   const values = [];
-  const protectedText = text.replace(protectedSpans, (value) => {
+  const protectedText = replaceProtectedSpans(text, (value) => {
     const marker = `[RS_${nonce}_${values.length}]`;
     values.push({ marker, value });
     return marker;
@@ -41,7 +87,7 @@ export function restoreTranslationText(text, protectedText) {
 }
 
 export function needsTranslation(text, targetLanguage) {
-  const remaining = text.replace(protectedSpans, '');
+  const remaining = replaceProtectedSpans(text, () => '');
   if (!/\p{L}/u.test(remaining)) return false;
   if (targetLanguage === 'en' && !/[^\x00-\x7f]/.test(remaining)) return false;
   if (targetLanguage === 'zh' && /\p{Script=Han}/u.test(remaining)

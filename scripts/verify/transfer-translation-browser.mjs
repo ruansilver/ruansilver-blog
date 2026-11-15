@@ -7,8 +7,9 @@ import { chromium } from 'playwright';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { processIdentity } from './transfer-process-sampler-client.mjs';
+import { messageVisibleText } from './message-markdown-text.mjs';
 
-const translatedText = (language, text) => `${language === 'zh' ? '译文中' : 'English translation'} · ${text}`;
+const translatedText = (language, text) => `${language === 'zh' ? '译文中' : 'English translation'}\n\n${text}`;
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
 function deferred() {
@@ -39,7 +40,7 @@ function portClosed(port) {
 
 export async function verifyTranslationBrowser({ base, signed, out }) {
   const report = {
-    checks: [], messages: [], meshes: [], screenshots: [], resources: {},
+    checks: [], messages: [], meshes: [], screenshots: [], resources: {}, messageResourceRequests: [],
     boundary: 'Real RS256/JWKS -> Pages -> independent room DO -> six product BrowserContexts -> native RTC/DataChannel originals and ACKs. Only exact GET /api/transfer/translation and POST /api/transfer/translate use page.route fixtures. Synthetic translations verify display, cache and cancellation. No live-provider quality or capacity claim. Product file and saved-file acceptance belongs to the standard native scenarios.',
   };
   const endpoints = [], contexts = [], openContexts = new Set(), errors = [], heldResponses = new Set();
@@ -65,7 +66,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     context.setDefaultTimeout(20000);
     await context.addInitScript({ content: meshObserverScript });
     await context.addInitScript(() => {
-      window.__translationProbe = { requests: [], unhandled: [] };
+      window.__translationProbe = { requests: [], unhandled: [], textHashes: [] };
       window.addEventListener('unhandledrejection', () => window.__translationProbe.unhandled.push('unhandledrejection'));
       const originalFetch = window.fetch;
       window.fetch = (input, init = {}) => {
@@ -77,6 +78,28 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
         init.signal?.addEventListener('abort', () => { request.aborted = true; }, { once: true });
         return originalFetch(input, init);
       };
+      const observe = (channel) => {
+        if (channel.label !== 'transfer-text-v1') return;
+        const hash = async (data, direction) => {
+          const frame = JSON.parse(data); if (frame.type !== 'text') return;
+          const bytes = new TextEncoder().encode(frame.text);
+          const digest = await crypto.subtle.digest('SHA-256', bytes);
+          const textSha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+          const remoteMemberId = window.__mesh.pairs.find(({ channels }) => channels.includes(channel))?.remoteMemberId;
+          window.__translationProbe.textHashes.push({ direction, sequence: frame.sequence, remoteMemberId, textSha256, bytes: bytes.length });
+        };
+        const send = channel.send.bind(channel);
+        channel.send = (data) => { const result = send(data); void hash(data, 'sent'); return result; };
+        channel.addEventListener('message', ({ data }) => { void hash(data, 'received'); });
+      };
+      const NativePC = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends NativePC {
+        constructor(...args) { super(...args); this.addEventListener('datachannel', ({ channel }) => observe(channel)); }
+        createDataChannel(...args) { const channel = super.createDataChannel(...args); observe(channel); return channel; }
+      };
+    });
+    await context.route('https://message-resource.invalid/**', async (route) => {
+      report.messageResourceRequests.push({ index, url: route.request().url() }); await route.abort();
     });
     const page = await context.newPage();
     const endpoint = { page, index, language: 'original', requests: [], failures: new Map() };
@@ -155,11 +178,12 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     await page.waitForFunction(({ id, text, failed, pending, original }) => {
       const element = document.querySelector(`[data-message-id="${id}"]`);
       const status = element?.querySelector('[data-translation-status]')?.textContent || '';
-      return element?.querySelector(':scope > .transfer-message-text')?.textContent === text
+      const visible = (node) => node?.textContent.replace(/\s+/g, ' ').trim();
+      return visible(element?.querySelector(':scope > .transfer-message-text')) === text
         && (!failed || status === '翻译失败，已显示原文')
         && (!pending || status === '正在翻译，先显示原文')
-        && (original === undefined || element?.querySelector('[data-translation-original] p')?.textContent === original);
-    }, { id, text, failed, pending, original });
+        && (original === undefined || visible(element?.querySelector('[data-translation-original] .transfer-message-text')) === original);
+    }, { id, text: messageVisibleText(text), failed, pending, original: original === undefined ? undefined : messageVisibleText(original) });
   }
 
   async function broadcast(source, text, { pending = [], failed = [], translated = true } = {}) {
@@ -255,6 +279,33 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
         assert.equal(await endpoint.page.evaluate(() => window.__translationUnsafe), undefined);
       }
     });
+    await check('Markdown originals and translations retain headings, lists, code and links with no active remote content', async () => {
+      const text = '## 结构化消息 English\n\n段落 **重点** 和 *强调*、`roomCode`。\n\n- 第一项\n  - 子项\n\n[说明](https://example.test/guide)\n\n~~~js\nconst roomCode = "000000";\n~~~\n\n![远程图片](https://message-resource.invalid/image.png)\n\n<img src="https://message-resource.invalid/html.png" onerror="window.__translationUnsafe=true">';
+      const id = await broadcast(endpoints[0], text);
+      for (const endpoint of endpoints) {
+        const body = row(endpoint.page, id).locator(':scope > .transfer-message-text');
+        assert.equal(await body.getByRole('heading', { name: '结构化消息 English', exact: true }).count(), 1);
+        assert.equal(await body.locator('ul ul li').textContent(), '子项');
+        assert.equal(await body.locator('strong').textContent(), '重点');
+        assert.equal(await body.locator('em').textContent(), '强调');
+        assert.equal(await body.locator('p code').textContent(), 'roomCode');
+        assert.equal(await body.locator('pre code').textContent(), 'const roomCode = "000000";\n');
+        const link = body.getByRole('link', { name: '说明', exact: true });
+        assert.equal(await link.getAttribute('href'), 'https://example.test/guide');
+        assert.equal(await link.getAttribute('target'), '_blank');
+        assert.equal(await link.getAttribute('rel'), 'noopener noreferrer nofollow');
+        if (endpoint.language !== 'original') {
+          const original = row(endpoint.page, id).locator('[data-translation-original]');
+          await original.locator('summary').click();
+          assert.equal(await original.locator('h2').textContent(), '结构化消息 English');
+          assert.equal(await original.locator('pre code').textContent(), 'const roomCode = "000000";\n');
+        }
+        assert.equal(await row(endpoint.page, id).locator('img,script,iframe,object,embed').count(), 0);
+        assert.equal(await endpoint.page.evaluate(() => window.__translationUnsafe), undefined);
+      }
+      assert.deepEqual(report.messageResourceRequests, []);
+      report.markdownMessage = { id, textSha256: sha256(text), bytes: Buffer.byteLength(text), structuredOnAllSixEndpoints: true };
+    });
     await check('Switching original then back uses cached POST results without rebroadcasting text', async () => {
       const endpoint = endpoints[2], before = endpoint.requests.length, frames = await sentTextCounts();
       await language(endpoint, 'original');
@@ -274,7 +325,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       assert.deepEqual(endpoints.map((endpoint) => endpoint.requests.length), counts);
     });
     await check('429 and 502 manual retries update the original row once without new RTC text or ACKs', async () => {
-      const text = '服务失败 Chinese 中文！';
+      const text = '## 服务失败 Chinese 中文！\n\n- **保留这一行** 和 `roomCode`\n\n[说明](https://example.test/retry)\n\n```js\nconst value = 1;\n```';
       endpoints[4].failures.set(text, 429);
       endpoints[5].failures.set(text, 502);
       const id = await broadcast(endpoints[0], text, { failed: [4, 5] });
@@ -368,6 +419,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     });
     await check('Every received original and ACK crosses its authoritative native channel exactly once', async () => {
       const frames = await Promise.all(endpoints.map(({ page }) => page.evaluate(() => window.__mesh.frames)));
+      const hashes = await Promise.all(endpoints.map(({ page }) => page.evaluate(() => window.__translationProbe.textHashes)));
       for (const message of report.messages) {
         const sequence = Number(message.id.split(':').at(-1));
         for (const target of message.targets) {
@@ -381,10 +433,17 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
               && frame.sequence === sequence && frame.type === type && frame.direction === direction);
             assert.equal(matches.length, 1);
             if (direction === 'received') assert.equal(matches[0].trusted, true);
+            if (type === 'text') {
+              const originals = hashes[index].filter((frame) => frame.remoteMemberId === remoteMemberId && frame.sequence === sequence && frame.direction === direction);
+              assert.equal(originals.length, 1);
+              assert.equal(originals[0].textSha256, message.textSha256);
+              assert.equal(originals[0].bytes, message.bytes);
+            }
           }
         }
       }
       report.directedMessages = report.messages.reduce((count, message) => count + message.targets.length, 0);
+      report.rtcOriginalHashes = hashes;
     });
     await check('Wide and narrow translated product screenshots retain readable originals and page-local language controls', async () => {
       for (const width of [1440, 390]) {

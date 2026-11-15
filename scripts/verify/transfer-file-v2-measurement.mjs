@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { verifyFileV2MeasurementLayers } from './transfer-file-v2-measurement-layers.mjs';
+import { messageVisibleText } from './message-markdown-text.mjs';
 
 const exec = promisify(execFile);
 const V1_CHECKPOINT = '6c5069dd2bd019a7b64afe02adb41fbf2e321663';
@@ -262,10 +263,11 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
     assert.ok(result.text.includes('roomCode') && result.text.includes('API'));
     await target.waitForFunction(({ messageId, text, translated }) => {
       const row = document.querySelector(`[data-message-id="${messageId}"]`);
-      return row?.querySelector(':scope > .transfer-message-text')?.textContent === translated
-        && row.querySelector('[data-translation-original] p')?.textContent === text
+      const visible = (node) => node?.textContent.replace(/\s+/g, ' ').trim();
+      return visible(row?.querySelector(':scope > .transfer-message-text')) === translated
+        && visible(row?.querySelector('[data-translation-original] .transfer-message-text')) === text
         && !row.querySelector('[data-translation-status]');
-    }, { messageId, text, translated: result.text });
+    }, { messageId, text: messageVisibleText(text), translated: messageVisibleText(result.text) });
     await source.waitForFunction(id => document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)
       ?.textContent.endsWith('：已确认接收'), messageId);
     const after = await progress();

@@ -1,5 +1,6 @@
 import { connectionLabels, renderConnectionState, type ConnectionState } from './connection-view';
 import type { TranslationDisplay } from './translation-client';
+import { renderMessageMarkdown } from './message-markdown';
 
 // UI presentation inputs. The controller maps confirmed room membership here;
 // message/file transport remains separate from isolated presentation fixtures.
@@ -158,23 +159,23 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
 }
 
 function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView): void {
-  const focused = row.querySelector<HTMLElement>('[data-translation-feedback]:focus-within, [data-translation-original]:focus-within')
-    ? document.activeElement as HTMLElement : null;
+  const focused = row.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
   row.classList.toggle('is-own', message.senderId === chat.selfId);
   let sender = row.querySelector<HTMLElement>('.transfer-sender');
   if (!sender) { sender = document.createElement('span'); sender.className = 'transfer-sender'; row.prepend(sender); }
   const member = chat.members.find(({ id }) => id === message.senderId);
   setText(sender, message.senderId === chat.selfId ? '我' : member ? memberLabel(member, chat.members) : message.senderName);
-  for (const [value, selector, className, dataKey] of [
-    [message.translation?.state === 'translated' ? message.translation.text : message.text, '.transfer-message-text', 'transfer-message-text', ''],
-    [message.delivery, '[data-message-delivery]', 'transfer-meta', 'messageDelivery'],
-  ]) {
-    let node = row.querySelector<HTMLElement>(selector!);
-    if (value) {
-      if (!node) { node = document.createElement('p'); node.className = className!; if (dataKey) node.dataset[dataKey] = ''; row.insertBefore(node, row.querySelector('[data-file-content]')); }
-      setText(node, value);
-    } else node?.remove();
-  }
+  const body = message.translation?.state === 'translated' ? message.translation.text : message.text;
+  let content = row.querySelector<HTMLElement>(':scope > .transfer-message-text');
+  if (body) {
+    if (!content) { content = document.createElement('div'); content.className = 'transfer-message-text'; row.insertBefore(content, row.querySelector('[data-file-content]')); }
+    renderMessageMarkdown(content, body);
+  } else content?.remove();
+  let delivery = row.querySelector<HTMLElement>('[data-message-delivery]');
+  if (message.delivery) {
+    if (!delivery) { delivery = document.createElement('p'); delivery.className = 'transfer-meta'; delivery.dataset.messageDelivery = ''; row.insertBefore(delivery, row.querySelector('[data-file-content]')); }
+    setText(delivery, message.delivery);
+  } else delivery?.remove();
   let original = row.querySelector<HTMLDetailsElement>('[data-translation-original]');
   if (message.translation?.state === 'translated' && message.text) {
     if (!original) {
@@ -183,12 +184,12 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
       original.className = 'transfer-translation-original';
       const summary = document.createElement('summary');
       summary.textContent = '原文';
-      const text = document.createElement('p');
+      const text = document.createElement('div');
       text.className = 'transfer-message-text';
       original.append(summary, text);
       row.insertBefore(original, row.querySelector('[data-file-content]'));
     }
-    setText(original.querySelector('p')!, message.text);
+    renderMessageMarkdown(original.querySelector<HTMLElement>('.transfer-message-text')!, message.text);
   } else original?.remove();
   let translationFeedback = row.querySelector<HTMLElement>('[data-translation-feedback]');
   if (message.translation && message.translation.state !== 'translated') {

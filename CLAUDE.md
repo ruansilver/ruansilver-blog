@@ -88,7 +88,7 @@
 
 Astro 5（`output: 'static'`）· Markdoc 正文 · 自托管 Sveltia CMS 0.182.0 静态后台 · GitHub OAuth · Pagefind 中文搜索 · CSS 合成层动效 · 构建期 satori + sharp 生成 OG 图片和背景衍生图 · Cloudflare Pages。
 
-站点生产依赖共 8 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`hash-wasm`。后者固定4.12.0，用于文件增量SHA-256。`@noble/hashes`固定2.4.0作为开发依赖承担v1和算法对照。Transfer已具备六人Mesh、v2有界流水文件传输、原生保存、长时续接、管理员翻译和TURN预算保护。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
+站点生产依赖共 9 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`hash-wasm`、`markdown-it`。hash-wasm固定4.12.0，用于文件增量SHA-256；markdown-it固定15.0.3，用于聊天Markdown展示和翻译代码保护，不加载消息图片或执行HTML。`@noble/hashes`固定2.4.0作为开发依赖承担v1和算法对照。Transfer已具备六人Mesh、v2有界流水文件传输、原生保存、长时续接、管理员翻译和TURN预算保护。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
 
 ## 8. 仓库地图
 

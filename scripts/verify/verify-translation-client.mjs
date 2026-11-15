@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { needsTranslation, protectTranslationText, restoreTranslationText } from '../../src/lib/transfer/translation-text.mjs';
+import { parseMessageMarkdown } from '../../src/lib/transfer/message-markdown-parser.mjs';
 
 const bundle = await build({ entryPoints: ['src/lib/transfer/translation-client.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
 const { createTranslationClient } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
@@ -58,6 +59,53 @@ await check('protected spans restore literally and reject missing, duplicate or 
   assert.equal(restoreTranslationText(protectedText.text.replace(marker, ''), protectedText), null);
   assert.equal(restoreTranslationText(`${protectedText.text}${marker}`, protectedText), null);
   assert.equal(restoreTranslationText(`${protectedText.text}[RS_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_9]`, protectedText), null);
+});
+await check('CommonMark tilde, longer and nested code fences plus variable inline delimiters remain exact', () => {
+  for (const code of ['~~~js\nconst text = "中文";\n~~~', '````md\n```\n中文\n```\n````',
+    '> ~~~js\n> const text = "中文";\n> ~~~', '- ```js\n  const text = "中文";\n  ```',
+    '```js\nconst text = "中文";', '``使用 `中文` 和 $&``',
+    ['~~~js', 'const text = "中文";', '~~~'].map((line) => '> '.repeat(20) + line).join('\n')]) {
+    const protectedText = protectTranslationText(code);
+    assert.equal(restoreTranslationText(protectedText.text, protectedText), code);
+    assert.ok(protectedText.values.some(({ value }) => value.includes('中文')), code);
+    assert.doesNotMatch(protectedText.text, /中文/);
+    assert.equal(needsTranslation(code, 'zh'), false, code);
+  }
+});
+await check('ordinary and balanced-parenthesis Markdown links keep their closing syntax outside URL placeholders', () => {
+  for (const url of ['https://example.test/path', 'https://example.test/path_(value)']) {
+    const text = `# 中文标题\n\n- **条目** 和 [普通链接](${url})、\`value\`。`;
+    const protectedText = protectTranslationText(text);
+    assert.ok(protectedText.values.some(({ value }) => value === url));
+    const inline = parseMessageMarkdown(protectedText.text).filter(({ type }) => type === 'inline').flatMap(({ children }) => children);
+    assert.ok(inline.some(({ type }) => type === 'link_open'));
+    assert.ok(inline.some(({ type }) => type === 'strong_open'));
+    const translated = protectedText.text.replace('中文标题', 'Translated heading').replace('条目', 'item').replace('普通链接', 'link');
+    const restored = restoreTranslationText(translated, protectedText);
+    const tokens = parseMessageMarkdown(restored);
+    assert.equal(tokens[0].type, 'heading_open');
+    assert.ok(tokens.some(({ type }) => type === 'bullet_list_open'));
+    assert.ok(restored.includes(`[link](${url})`));
+    assert.equal(text, `# 中文标题\n\n- **条目** 和 [普通链接](${url})、\`value\`。`);
+  }
+});
+await check('an unmatched inline backtick before a fenced block cannot expose its code through overlapping protection ranges', () => {
+  const text = '前文 `unclosed\n\n```js\nconst msg = "中文";\n```';
+  const protectedText = protectTranslationText(text);
+  assert.doesNotMatch(protectedText.text, /中文/);
+  assert.ok(protectedText.values.some(({ value }) => value.includes('const msg = "中文";')));
+  assert.equal(restoreTranslationText(protectedText.text, protectedText), text);
+});
+await check('CRLF and CR-only source lines protect code without swallowing the following prose', () => {
+  for (const newline of ['\r\n', '\r']) {
+    const code = ['~~~js', 'const msg = "中文不能改";', '~~~'].join(newline);
+    const text = code + newline + newline + '待翻译正文';
+    const protectedText = protectTranslationText(text);
+    assert.doesNotMatch(protectedText.text, /中文不能改/);
+    assert.match(protectedText.text, /待翻译正文/);
+    assert.equal(needsTranslation(text, 'en'), true);
+    assert.equal(restoreTranslationText(protectedText.text, protectedText), text);
+  }
 });
 await check('translation sends metadata first, preserves original and uses protected request options', async () => {
   const original = message('one');

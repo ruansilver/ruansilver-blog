@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join, resolve, relative } from 'node:path';
-import { stripTypeScriptTypes } from 'node:module';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
+import { messageVisibleText } from './message-markdown-text.mjs';
 
 const DIST = resolve('dist');
 const OUTPUT = resolve('output/playwright/transfer');
@@ -27,9 +27,10 @@ function pass(name) { report.checks.push(name); console.log('PASS — ' + name);
 async function ready(page) { await page.waitForFunction(() => document.getElementById('transfer-app')?.dataset.controllerReady === 'true'); }
 async function fresh(page, url) { await page.goto(url, { waitUntil: 'domcontentloaded' }); await ready(page); }
 function moduleUrl(source) { return 'data:text/javascript;base64,' + Buffer.from(source).toString('base64'); }
-const connectionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/connection-view.ts', 'utf8')));
-const viewModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/transfer-view.ts', 'utf8')).replace("'./connection-view'", JSON.stringify(connectionModule)));
-const controllerBundle = await build({ entryPoints: ['src/lib/transfer/transfer-controller.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
+// One module graph, like production: mounting and direct view updates must share
+// the renderer's per-container source cache rather than two isolated copies.
+const controllerBundle = await build({ stdin: { contents: `export * from './src/lib/transfer/transfer-controller.ts';
+export * from './src/lib/transfer/transfer-view.ts';`, resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
 const controllerModule = moduleUrl(controllerBundle.outputFiles[0].text);
 const chatFixture = {
   screen: 'chat', roomCode: '000000', selfId: 'self-01', connection: 'connected',
@@ -45,15 +46,15 @@ const chatFixture = {
   ],
 };
 async function fixture(page, state) {
-  await page.evaluate(async ({ controllerModule, viewModule, state }) => {
+  await page.evaluate(async ({ controllerModule, state }) => {
     window.__fixtureCleanup?.();
     document.dispatchEvent(new Event('astro:before-swap'));
     window.__transferController = await import(controllerModule);
-    window.__transferView = await import(viewModule);
+    window.__transferView = window.__transferController;
     window.__fixtureState = state;
     window.__fixtureCleanup = window.__transferController.mountTransferPage(document.getElementById('transfer-app'), state);
     document.dispatchEvent(new Event('astro:page-load'));
-  }, { controllerModule, viewModule, state });
+  }, { controllerModule, state });
   await ready(page);
 }
 async function textContrast(page) {
@@ -497,7 +498,82 @@ try {
   }
   pass('同一会话390→1440→3440→320缩放保留输入焦点、文字和待发送附件DOM');
 
-  const retryOriginal = '失败后原地翻译 English，保留这一条原文。';
+  report.markdown = [];
+  const markdownOriginal = '## 阅读与传输\n\n这是一段 **重点** 和 *强调*，包含 `roomCode`。\n\n- 第一项\n  - 嵌套条目\n- 第二项\n\n[查看说明](https://example.test/guide)\n\n```js\nconst roomCode = "000001"; // ' + 'long_code_'.repeat(80) + '\n```';
+  const markdownTranslation = markdownOriginal.replace('阅读与传输', 'Read and transfer').replace('这是一段', 'This paragraph has');
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate((theme) => document.documentElement.dataset.theme = theme, theme);
+      const model = structuredClone(chatFixture);
+      model.messages = [
+        { id: 'markdown', senderId: 'peer-02', senderName: '访客-02', text: markdownOriginal, translation: { state: 'translated', text: markdownTranslation } },
+        { id: 'markdown-own', senderId: model.selfId, senderName: '我', text: '**收到。**\n\n- 文件继续传输' },
+        structuredClone(chatFixture.messages[1]),
+        ...Array.from({ length: 15 }, (_, index) => ({ id: `markdown-scroll-${index}`, senderId: 'peer-02', senderName: '访客-02', text: `后续消息 ${index}` })),
+      ];
+      await fixture(page, model);
+      const row = page.locator('[data-message-id="markdown"]');
+      const body = row.locator(':scope > .transfer-message-text');
+      assert.equal(await body.getByRole('heading', { name: 'Read and transfer', exact: true }).count(), 1);
+      assert.equal(await body.locator('ul ul li').textContent(), '嵌套条目');
+      assert.equal(await body.locator('p code').textContent(), 'roomCode');
+      const original = row.locator('[data-translation-original]');
+      await original.locator('summary').click();
+      assert.equal(await original.getByRole('heading', { name: '阅读与传输', exact: true }).count(), 1);
+      await page.getByLabel('输入消息', { exact: true }).fill('Markdown展示期间的草稿');
+      await page.evaluate(() => {
+        const data = new DataTransfer(); data.items.add(new File(['metadata'], 'markdown-draft.txt'));
+        document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        const row = document.querySelector('[data-message-id="markdown"]');
+        window.__markdownRefs = { row, body: row.querySelector('.transfer-message-text').firstChild,
+          details: row.querySelector('details'), original: row.querySelector('details .transfer-message-text').firstChild,
+          input: document.querySelector('textarea'), draft: document.querySelector('[data-pending-files] li') };
+        document.querySelector('[data-message-stream]').scrollTop = 0;
+      });
+      const link = body.getByRole('link', { name: '查看说明', exact: true });
+      await body.locator('pre').focus();
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await link.evaluate((link) => document.activeElement === link), true);
+      const beforeScroll = await page.locator('[data-message-stream]').evaluate((stream) => stream.scrollTop);
+      assert.notEqual(await link.evaluate((link) => getComputedStyle(link).outlineStyle), 'none');
+      await page.evaluate(() => {
+        window.__fixtureState.messages[2].file.progress = 71;
+        window.__transferView.updateFileMessage(document.getElementById('transfer-app'), window.__fixtureState.messages[2]);
+        window.__transferView.renderMessages(document.getElementById('transfer-app'), window.__fixtureState);
+      });
+      assert.equal(await page.evaluate(() => {
+        const refs = window.__markdownRefs;
+        return refs.row.isConnected && refs.row.querySelector('.transfer-message-text').firstChild === refs.body
+          && refs.details.open && refs.details.querySelector('.transfer-message-text').firstChild === refs.original
+          && document.activeElement === refs.row.querySelector('a') && document.querySelector('textarea') === refs.input
+          && refs.draft.isConnected && document.querySelector('[data-pending-files] li') === refs.draft;
+      }), true);
+      assert.equal(await page.locator('[data-message-stream]').evaluate((stream) => stream.scrollTop), beforeScroll);
+      assert.equal(await page.getByLabel('输入消息', { exact: true }).inputValue(), 'Markdown展示期间的草稿');
+      assert.equal(await body.evaluate((node) => node.textContent.replace(/\s+/g, ' ').trim()), messageVisibleText(markdownTranslation));
+      assert.equal(await page.locator('[data-message-id="markdown-own"] strong').textContent(), '收到。');
+      const pre = body.locator('pre');
+      const geometry = await pre.evaluate((pre) => {
+        const start = pre.scrollLeft; pre.scrollLeft = 200;
+        return { width: pre.clientWidth, scrollWidth: pre.scrollWidth, moved: pre.scrollLeft > start,
+          inside: pre.getBoundingClientRect().right <= document.querySelector('[data-message-stream]').getBoundingClientRect().right };
+      });
+      assert.ok(geometry.scrollWidth > geometry.width && geometry.moved && geometry.inside);
+      await pre.focus(); await page.keyboard.press('ArrowRight');
+      assert.equal(await pre.evaluate((pre) => document.activeElement === pre), true);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth
+        && [...document.querySelectorAll('.transfer-message,.transfer-message-text')].every((node) => node.scrollWidth <= node.clientWidth + 1)), true);
+      await page.locator('[data-message-stream]').evaluate((stream) => stream.scrollTop = 0);
+      const contrast = await textContrast(page); assert.deepEqual(contrast.filter(({ ratio }) => ratio < 4.5), []);
+      await screenshot(page, `markdown-${width}-${theme}`, 'isolated-markdown-body-original-own-code-focus-and-drafts');
+      report.markdown.push({ width, theme, geometry, structure: true, nodeIdentityFocusScrollAndDraft: true });
+    }
+  }
+  pass('1440/390/320明暗Markdown：正文/原文/本人语义结构，代码块局部横滚和键盘焦点、展开/焦点/滚动/非空附件草稿及文件进度保持');
+
+  const retryOriginal = '## 失败后原地翻译\n\n- **English**，保留原文和 `value`。\n\n[普通链接](https://example.test/retry)\n\n```js\nconst value = 1;\n```';
+  const retryTranslated = `## Translated\n\n- **English**, keep the original and \`value\`.\n\n[link](https://example.test/retry)\n\n\`\`\`js\nconst value = 1;\n\`\`\``;
   const retryPosts = [];
   let retryStatus = 502, nextRetryReply;
   const retryMetadata = (route) => route.fulfill({ json: { revision: 1, available: true } });
@@ -511,7 +587,7 @@ try {
       await held.promise;
     }
     const status = body.text === retryOriginal ? retryStatus : 200;
-    await route.fulfill({ status, json: status === 200 ? { revision: 1, text: `Translated · ${body.text}` } : { error: 'fixture' } });
+    await route.fulfill({ status, json: status === 200 ? { revision: 1, text: body.text === retryOriginal ? retryTranslated : `Translated · ${body.text}` } : { error: 'fixture' } });
   };
   const holdRetryReply = () => {
     let release, started;
@@ -580,7 +656,9 @@ try {
       await retryButton.evaluate((button) => { for (let i = 0; i < 3; i++) button.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
       assert.equal(retryPosts.filter(({ text }) => text === retryOriginal).length, beforeRetry + 1);
       assert.equal(await retryButton.textContent(), '重试中');
-      assert.equal(await retryRow.locator(':scope > .transfer-message-text').textContent(), retryOriginal);
+      assert.equal(await retryRow.locator(':scope > .transfer-message-text h2').textContent(), '失败后原地翻译');
+      assert.equal(await retryRow.locator(':scope > .transfer-message-text li strong').textContent(), 'English');
+      assert.equal(await retryRow.locator(':scope > .transfer-message-text pre code').textContent(), 'const value = 1;\n');
       assert.notEqual(await retryRow.evaluate((row) => getComputedStyle(row).outlineStyle), 'none');
       await screenshot(page, `translation-retry-${width}-${theme}-pending`, 'isolated-translation-retry-pending');
       failedReply.release();
@@ -593,8 +671,10 @@ try {
       await page.waitForFunction(() => window.__retryButton.disabled && document.activeElement === window.__retryRow);
       successReply.release();
       await page.waitForFunction(() => Boolean(document.querySelector('[data-message-id="translation-retry"] [data-translation-original]')));
-      assert.equal(await retryRow.locator(':scope > .transfer-message-text').textContent(), `Translated · ${retryOriginal}`);
-      assert.equal(await retryRow.locator('[data-translation-original] p').textContent(), retryOriginal);
+      assert.equal(await retryRow.locator(':scope > .transfer-message-text h2').textContent(), 'Translated');
+      assert.equal(await retryRow.locator('[data-translation-original] h2').textContent(), '失败后原地翻译');
+      assert.equal(await retryRow.locator('[data-translation-original] pre code').textContent(), 'const value = 1;\n');
+      assert.equal(await page.evaluate(() => window.__fixtureState.messages.find(({ id }) => id === 'translation-retry').text), retryOriginal);
       assert.equal(await retryButton.count(), 0);
       assert.equal(await page.locator('[data-message-id]').count(), rowCount);
       assert.equal(await page.evaluate(() => document.querySelector('[data-message-id="translation-retry"]') === window.__retryRow
@@ -616,7 +696,7 @@ try {
   }
   await page.unroute('**/api/transfer/translation', retryMetadata);
   await page.unroute('**/api/transfer/translate', retryTranslation);
-  pass('1440/390/320明暗翻译重试：原文/本人/文件准入，键盘pending焦点、连点单请求、再次失败再成功、原行/展开/滚动及文字附件草稿保持');
+  pass('1440/390/320明暗Markdown翻译重试：结构化原文/译文，原串/本人/文件准入，键盘pending焦点、连点单请求、再次失败再成功、原行/展开/滚动及文字附件草稿保持');
 
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
