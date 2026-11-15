@@ -12,3 +12,7 @@
 # 后台壳层与内容树必须和 Sveltia 同步更新，避免部署期间出现半套旧资源。
 /admin/*
   Cache-Control: no-store
+
+# Download worker code must be revalidated; its narrow scope has no site cache.
+/transfer/download/worker.js
+  Cache-Control: no-cache

@@ -1,0 +1,239 @@
+import { FILE_SAVE_WRITE_BYTES_MAX } from './file-save';
+
+export { FILE_SAVE_WRITE_BYTES_MAX as FILE_DOWNLOAD_WRITE_BYTES_MAX } from './file-save';
+export type FileDownload = {
+  readonly state: 'open' | 'delivered' | 'aborted' | 'failed';
+  readonly writtenBytes: number;
+  write(offsetBytes: number, bytes: Uint8Array): Promise<void>;
+  // Byte delivery to the browser, never a final file-system receipt.
+  close(): Promise<{ sizeBytes: number }>;
+  abort(): Promise<void>;
+};
+
+const DOWNLOAD_SCOPE = '/transfer/download/';
+const OPEN_TIMEOUT_MS = 15_000;
+const FRAME_COUNT_MAX = 6;
+type FrameSlot = { frame: HTMLIFrameElement; busy: boolean };
+// A download navigation must survive producer close. Reuse a bounded document
+// pool instead of removing a frame while Chrome is still finalizing its file.
+const frames: FrameSlot[] = [];
+let preparing: Promise<ServiceWorker> | null = null;
+const abortError = () => new DOMException('File download cancelled', 'AbortError');
+const stateError = () => new DOMException('File download is not open', 'InvalidStateError');
+
+function waitFor<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(new DOMException('Download worker did not respond', 'TimeoutError')), OPEN_TIMEOUT_MS);
+    const onAbort = () => finish(abortError());
+    const finish = (error?: unknown, value?: T) => {
+      clearTimeout(timer); signal.removeEventListener('abort', onAbort);
+      if (error) reject(error); else resolve(value!);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    promise.then(value => finish(undefined, value), finish);
+  });
+}
+
+// May be warmed while entering a room. It never starts a download or changes
+// the page's controller: the registration only controls virtual download URLs.
+export function prepareFileDownload(): Promise<void> {
+  return downloadWorker().then(() => undefined);
+}
+
+function checkCapability(): void {
+  if (!window.isSecureContext || !navigator.serviceWorker || typeof TransformStream !== 'function'
+    || typeof MessageChannel !== 'function' || typeof crypto.randomUUID !== 'function') {
+    throw new DOMException('Streaming downloads are unavailable', 'NotSupportedError');
+  }
+}
+
+function downloadWorker(): Promise<ServiceWorker> {
+  try { checkCapability(); } catch (error) { return Promise.reject(error); }
+  if (!preparing) {
+    preparing = navigator.serviceWorker.register(`${DOWNLOAD_SCOPE}worker.js`, { scope: DOWNLOAD_SCOPE, updateViaCache: 'none' })
+      .then(registration => new Promise<ServiceWorker>((resolve, reject) => {
+        const timer = setTimeout(() => finish(new DOMException('Download worker activation timed out', 'TimeoutError')), OPEN_TIMEOUT_MS);
+        const observed = new Set<ServiceWorker>();
+        const finish = (error?: unknown, worker?: ServiceWorker) => {
+          clearTimeout(timer); registration.removeEventListener('updatefound', check);
+          for (const item of observed) item.removeEventListener('statechange', check);
+          if (error) reject(error); else resolve(worker!);
+        };
+        const check = () => {
+          const worker = registration.active;
+          if (worker?.state === 'activated') { finish(undefined, worker); return; }
+          for (const item of [registration.installing, registration.waiting, worker]) {
+            if (item && !observed.has(item)) { observed.add(item); item.addEventListener('statechange', check); }
+          }
+        };
+        registration.addEventListener('updatefound', check); check();
+      }));
+    void preparing.catch(() => { preparing = null; });
+  }
+  return preparing.then(worker => {
+    if (worker.state === 'redundant') { preparing = null; return downloadWorker(); }
+    return worker;
+  });
+}
+
+function acquireFrame(): FrameSlot {
+  let slot = frames.find(item => !item.busy);
+  if (!slot) {
+    if (frames.length >= FRAME_COUNT_MAX) throw new DOMException('Too many active file downloads', 'QuotaExceededError');
+    const frame = document.createElement('iframe');
+    frame.hidden = true; frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
+    frame.dataset.transferDownload = '';
+    slot = { frame, busy: false }; frames.push(slot);
+  }
+  slot.busy = true;
+  return slot;
+}
+
+export async function openFileDownload(suggestedName: string, sizeBytes: number, signal: AbortSignal): Promise<FileDownload> {
+  if (signal.aborted) throw abortError();
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) throw new RangeError('Invalid file size');
+  if (typeof suggestedName !== 'string') throw new TypeError('Invalid file name');
+  checkCapability();
+  const normalized = suggestedName.toWellFormed().replace(/[/\\\u0000-\u001f\u007f]/g, '_').trim().slice(0, 255).toWellFormed();
+  const name = !normalized || /^\.+$/.test(normalized) ? 'download.bin' : normalized;
+  const slot = acquireFrame();
+  let transform!: TransformStreamDefaultController<Uint8Array<ArrayBuffer>>;
+  const stream = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+    start(controller) { transform = controller; },
+  });
+  const writer = stream.writable.getWriter();
+  let worker: ServiceWorker | null = null;
+  let port: MessagePort | null = null;
+  let state: FileDownload['state'] = 'open';
+  let writtenBytes = 0;
+  let busy = false;
+  let pending: Promise<unknown> | null = null;
+  let cleaning: Promise<void> | null = null;
+  let closing: Promise<{ sizeBytes: number }> | null = null;
+  let detached = false;
+  const token = crypto.randomUUID();
+  const active = () => {
+    if (state === 'aborted' || signal.aborted) throw abortError();
+    if (state !== 'open') throw stateError();
+  };
+  const detach = () => {
+    if (detached) return;
+    detached = true;
+    signal.removeEventListener('abort', onAbort); window.removeEventListener('pagehide', onAbort);
+    worker?.removeEventListener('statechange', onWorkerState);
+    try { worker?.postMessage({ version: 1, type: 'remove', token }); } catch { /* The writer still owns cancellation. */ }
+    port?.close(); port = null;
+  };
+  const release = () => { writer.releaseLock(); slot.busy = false; };
+  function cleanup(): Promise<void> {
+    if (!cleaning) {
+      detach();
+      const started = pending;
+      cleaning = (async () => {
+        try {
+          // Writable abort alone waits for an in-flight write. Error both sides
+          // first so cancellation also settles when the browser stops reading.
+          transform.error(abortError());
+          await writer.closed.catch(() => { /* Expected stream error also clears queued payload. */ });
+          await started?.catch(() => {});
+        } finally { release(); }
+      })();
+    }
+    return cleaning;
+  }
+  function abort(): Promise<void> {
+    if (state === 'delivered') return Promise.resolve();
+    if (state === 'open') state = 'aborted';
+    return cleanup();
+  }
+  function onAbort(): void { void abort().catch(() => { /* Explicit abort observes cleanup failure. */ }); }
+  function onWorkerState(): void {
+    if (worker?.state === 'redundant' && state === 'open') {
+      state = 'failed'; void cleanup().catch(() => {});
+    }
+  }
+  async function failed(error: unknown): Promise<never> {
+    error ??= new DOMException('Browser cancelled the file download', 'AbortError');
+    if (state === 'open') state = 'failed';
+    try { await cleanup(); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Download cleanup failed'); }
+    throw error;
+  }
+  async function track<T>(operation: Promise<T>): Promise<T> {
+    pending = operation;
+    try { return await operation; }
+    finally { if (pending === operation) pending = null; }
+  }
+  // Browser cancellation can precede the next application write.
+  void writer.closed.catch(() => {
+    if (state === 'open') { state = 'failed'; void cleanup().catch(() => {}); }
+  });
+  signal.addEventListener('abort', onAbort, { once: true });
+  window.addEventListener('pagehide', onAbort, { once: true });
+  try {
+    worker = await waitFor(downloadWorker(), signal); active();
+    worker.addEventListener('statechange', onWorkerState);
+    const channel = new MessageChannel(); port = channel.port1;
+    let registered!: () => void, consumed!: () => void;
+    let rejectRegistered!: (error: unknown) => void, rejectConsumed!: (error: unknown) => void;
+    const registration = new Promise<void>((resolve, reject) => { registered = resolve; rejectRegistered = reject; });
+    const consumption = new Promise<void>((resolve, reject) => { consumed = resolve; rejectConsumed = reject; });
+    void registration.catch(() => {}); void consumption.catch(() => {});
+    const reject = (error: unknown) => { rejectRegistered(error); rejectConsumed(error); };
+    port.onmessageerror = () => reject(new DOMException('Invalid download worker message', 'DataError'));
+    port.onmessage = event => {
+      const message = event.data;
+      if (message?.version !== 1 || message.token !== token) { reject(stateError()); return; }
+      if (message.type === 'registered') registered();
+      else if (message.type === 'consumed') consumed();
+      else reject(new DOMException('Download worker refused the stream', 'NotSupportedError'));
+    };
+    worker.postMessage({ version: 1, type: 'register', token, stream: stream.readable, sizeBytes, name }, [stream.readable, channel.port2]);
+    await waitFor(registration, signal); active();
+    slot.frame.src = `${DOWNLOAD_SCOPE}${token}`;
+    if (!slot.frame.isConnected) document.body.append(slot.frame);
+    await waitFor(consumption, signal); active();
+  } catch (error) { return failed(error); }
+  return {
+    get state() { return state; },
+    get writtenBytes() { return writtenBytes; },
+    write(offsetBytes, bytes) {
+      try {
+        active();
+        if (busy) throw stateError();
+        if (!Number.isSafeInteger(offsetBytes) || offsetBytes !== writtenBytes || !(bytes instanceof Uint8Array)
+          || bytes.byteLength === 0 || bytes.byteLength > FILE_SAVE_WRITE_BYTES_MAX || bytes.byteLength > sizeBytes - writtenBytes) {
+          throw new RangeError('Invalid download write');
+        }
+        busy = true;
+        const length = bytes.byteLength;
+        return (async () => {
+          try {
+            await track(writer.write(new Uint8Array(bytes)));
+            active(); writtenBytes += length;
+          } catch (error) { return failed(error); }
+          finally { busy = false; }
+        })();
+      } catch (error) { return Promise.reject(error); }
+    },
+    close() {
+      if (closing) return closing;
+      try {
+        active();
+        if (busy || writtenBytes !== sizeBytes) throw stateError();
+        busy = true;
+        closing = (async () => {
+          try {
+            await track(writer.close()); active(); state = 'delivered';
+            detach(); release();
+            return { sizeBytes: writtenBytes };
+          } catch (error) { return failed(error); }
+          finally { busy = false; }
+        })();
+        return closing;
+      } catch (error) { return Promise.reject(error); }
+    },
+    abort,
+  };
+}
