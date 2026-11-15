@@ -233,7 +233,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     sentMessages.clear();
     view = next;
     renderTransferView(root, view);
-    root.querySelector<HTMLElement>('#transfer-room-code, .transfer-primary')?.focus();
+    // Repeated Enter after submitting must not activate the new Cancel button.
+    const focusTarget = root.querySelector<HTMLElement>(next.screen === 'connecting'
+      ? '.transfer-state-message' : '#transfer-room-code, .transfer-primary');
+    if (next.screen === 'connecting' && focusTarget) focusTarget.tabIndex = -1;
+    focusTarget?.focus();
   }
   function showComposeNotice(text: string): void {
     const notice = root.querySelector<HTMLElement>('[data-compose-notice]');
@@ -739,6 +743,34 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     input.focus();
   }
 
+  function updateRoomCodeInput(input: HTMLInputElement): void {
+    input.removeAttribute('aria-invalid');
+    root.querySelector('#transfer-room-notice')!.textContent = '';
+    root.querySelector('.transfer-join')!.classList.toggle('is-ready', Boolean(normalizeRoomCode(input.value)));
+    root.querySelector('[data-room-code-status]')!.textContent = input.value
+      ? `房间码 ${input.value.split('').join(' ')}${normalizeRoomCode(input.value) ? '，可点击加入' : ''}` : '房间码已清空';
+  }
+  function editRoomCode(button: HTMLButtonElement): void {
+    const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
+    if (!input || view.screen !== 'lobby') return;
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start;
+    const digit = button.dataset.roomDigit;
+    if (digit !== undefined) {
+      // Only page keys stop at six. Native editing/paste retains invalid and
+      // legacy input verbatim so it can never become a different valid room.
+      if (input.value.length - (end - start) >= 6) {
+        root.querySelector('#transfer-room-notice')!.textContent = '请先删除或选中要替换的数字。';
+        return;
+      }
+      input.setRangeText(digit, start, end, 'end');
+    } else if (button.dataset.action === 'room-clear') {
+      input.value = '';
+    } else input.setRangeText('', start === end ? Math.max(0, start - 1) : start, end, 'end');
+    // Do not focus the input here: page keys work without opening a soft keyboard.
+    updateRoomCodeInput(input);
+  }
+
   root.addEventListener('submit', (event) => {
     const form = event.target;
     if (form instanceof HTMLFormElement && form.matches('[data-rename-form]')) {
@@ -762,9 +794,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   root.addEventListener('input', (event) => {
     const target = event.target;
     if (target instanceof HTMLInputElement && target.id === 'transfer-room-code') {
-      target.removeAttribute('aria-invalid');
-      root.querySelector('#transfer-room-notice')!.textContent = '';
-      root.querySelector('.transfer-join')!.classList.toggle('is-ready', Boolean(normalizeRoomCode(target.value)));
+      updateRoomCodeInput(target);
     }
     if (target instanceof HTMLTextAreaElement) {
       target.style.height = 'auto';
@@ -812,6 +842,17 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       return;
     }
     const action = target.dataset.action;
+    if (target.dataset.roomDigit !== undefined || action === 'room-delete' || action === 'room-clear') editRoomCode(target);
+    if (action === 'room-keyboard') {
+      const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
+      if (input) {
+        const useSystemKeyboard = input.inputMode === 'none';
+        input.inputMode = useSystemKeyboard ? 'numeric' : 'none';
+        target.textContent = useSystemKeyboard ? '使用页面键盘' : '使用系统键盘';
+        if (useSystemKeyboard) input.focus();
+        else input.blur();
+      }
+    }
     if (action === 'create') requestRoom();
     if (action === 'join-shared' && sharedRoomCode) requestRoom(sharedRoomCode);
     if (action === 'back') {

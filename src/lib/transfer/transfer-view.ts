@@ -29,8 +29,19 @@ export const lobbyMarkup = `<section class="transfer-lobby" aria-label="加入�
   <button class="transfer-button transfer-primary" type="button" data-action="create">创建房间</button>
   <div class="transfer-divider"><span>或</span></div>
   <form data-join-form novalidate>
-    <input id="transfer-room-code" aria-label="房间码" aria-describedby="transfer-room-notice" name="room" type="text" inputmode="numeric" placeholder="输入六位房间码" autocomplete="off" autocapitalize="off" spellcheck="false" />
-    <button class="transfer-button transfer-join" type="submit">加入</button>
+    <label for="transfer-room-code">房间码</label>
+    <div class="transfer-code-entry">
+      <input id="transfer-room-code" aria-label="房间码" aria-describedby="transfer-code-help transfer-room-notice" name="room" type="text" inputmode="none" placeholder="六位数字" autocomplete="off" autocapitalize="off" spellcheck="false" />
+      <button class="transfer-button transfer-join" type="submit">加入</button>
+    </div>
+    <div class="transfer-code-tools"><p id="transfer-code-help">点按数字，输完后加入</p><button class="transfer-text-button" type="button" data-action="room-keyboard">使用系统键盘</button></div>
+    <div class="transfer-code-keypad" role="group" aria-label="房间码数字键盘">
+      ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((digit) => `<button class="transfer-button" type="button" data-room-digit="${digit}" aria-label="数字 ${digit}">${digit}</button>`).join('')}
+      <button class="transfer-button transfer-code-edit" type="button" data-action="room-clear" aria-label="清空房间码">清空</button>
+      <button class="transfer-button" type="button" data-room-digit="0" aria-label="数字 0">0</button>
+      <button class="transfer-button transfer-code-edit" type="button" data-action="room-delete" aria-label="删除房间码数字">删除</button>
+    </div>
+    <span class="transfer-visually-hidden" data-room-code-status role="status" aria-live="polite" aria-atomic="true"></span>
   </form>
   <p id="transfer-room-notice" class="transfer-notice" role="status" aria-live="polite"></p>
 </section>`;
