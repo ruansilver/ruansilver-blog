@@ -60,6 +60,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const incomingCleanups = new Map<string, Promise<void>>();
   let peerStates = new Map<string, ConnectionState>();
   const fileCapabilities = new Map<string, boolean>();
+  let roomCodeSelection: { value: string; start: number; end: number } | null = null;
   const sentMessages = new Map<string, TextSend>();
   let operationGeneration = 0;
   let translationRenderGeneration: number | null = null;
@@ -231,6 +232,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     clearFeedback();
     fileDraft.clear();
     sentMessages.clear();
+    roomCodeSelection = null;
     view = next;
     renderTransferView(root, view);
     // Repeated Enter after submitting must not activate the new Cancel button.
@@ -750,11 +752,30 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.querySelector('[data-room-code-status]')!.textContent = input.value
       ? `房间码 ${input.value.split('').join(' ')}${normalizeRoomCode(input.value) ? '，可点击加入' : ''}` : '房间码已清空';
   }
+  function getRoomCodeSelection(input: HTMLInputElement): { start: number; end: number } {
+    if (document.activeElement === input) {
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      roomCodeSelection = { value: input.value, start, end };
+      return { start, end };
+    }
+    if (roomCodeSelection?.value === input.value) {
+      const start = Math.min(roomCodeSelection.start, input.value.length);
+      const end = Math.max(start, Math.min(roomCodeSelection.end, input.value.length));
+      return { start, end };
+    }
+    const end = input.value.length;
+    return { start: end, end };
+  }
+  function rememberRoomCodeSelection(input: HTMLInputElement): void {
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    if (start !== null && end !== null) roomCodeSelection = { value: input.value, start, end };
+  }
   function editRoomCode(button: HTMLButtonElement): void {
     const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
     if (!input || view.screen !== 'lobby') return;
-    const start = input.selectionStart ?? input.value.length;
-    const end = input.selectionEnd ?? start;
+    const { start, end } = getRoomCodeSelection(input);
     const digit = button.dataset.roomDigit;
     if (digit !== undefined) {
       // Only page keys stop at six. Native editing/paste retains invalid and
@@ -764,12 +785,33 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         return;
       }
       input.setRangeText(digit, start, end, 'end');
+      const caret = start + digit.length;
+      roomCodeSelection = { value: input.value, start: caret, end: caret };
     } else if (button.dataset.action === 'room-clear') {
       input.value = '';
-    } else input.setRangeText('', start === end ? Math.max(0, start - 1) : start, end, 'end');
+      roomCodeSelection = { value: '', start: 0, end: 0 };
+    } else {
+      const deleteStart = start === end ? Math.max(0, start - 1) : start;
+      input.setRangeText('', deleteStart, end, 'end');
+      roomCodeSelection = { value: input.value, start: deleteStart, end: deleteStart };
+    }
     // Do not focus the input here: page keys work without opening a soft keyboard.
     updateRoomCodeInput(input);
   }
+  root.addEventListener('pointerdown', (event) => {
+    const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
+    if (input && document.activeElement === input && event.target !== input) rememberRoomCodeSelection(input);
+  }, { signal, capture: true });
+  root.addEventListener('select', (event) => {
+    const input = event.target;
+    if (input instanceof HTMLInputElement && input.id === 'transfer-room-code' && document.activeElement === input) {
+      rememberRoomCodeSelection(input);
+    }
+  }, { signal });
+  document.addEventListener('selectionchange', () => {
+    const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
+    if (input && document.activeElement === input) rememberRoomCodeSelection(input);
+  }, { signal });
 
   root.addEventListener('submit', (event) => {
     const form = event.target;
@@ -794,6 +836,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   root.addEventListener('input', (event) => {
     const target = event.target;
     if (target instanceof HTMLInputElement && target.id === 'transfer-room-code') {
+      rememberRoomCodeSelection(target);
       updateRoomCodeInput(target);
     }
     if (target instanceof HTMLTextAreaElement) {
@@ -847,9 +890,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
       if (input) {
         const useSystemKeyboard = input.inputMode === 'none';
+        const selection = getRoomCodeSelection(input);
         input.inputMode = useSystemKeyboard ? 'numeric' : 'none';
         target.textContent = useSystemKeyboard ? '使用页面键盘' : '使用系统键盘';
-        if (useSystemKeyboard) input.focus();
+        if (useSystemKeyboard) {
+          input.focus();
+          input.setSelectionRange(selection.start, selection.end);
+        }
         else input.blur();
       }
     }

@@ -226,6 +226,21 @@ try {
       assert.equal(await remove.evaluate(el => el === document.activeElement), true);
       await page.keyboard.press('Space');
       assert.equal(await input.inputValue(), '');
+      for (const value of '994391') {
+        await digit(value).click();
+        await input.evaluate(el => {
+          el.blur();
+          el.setSelectionRange(0, 0);
+        });
+      }
+      assert.equal(await input.inputValue(), '994391', 'Page keys append when Android resets the blurred caret to zero');
+      await page.getByRole('button', { name: '使用系统键盘', exact: true }).click();
+      assert.deepEqual(await input.evaluate(el => [el.selectionStart, el.selectionEnd]), [6, 6], 'System keyboard restores the saved caret');
+      await page.getByRole('button', { name: '使用页面键盘', exact: true }).click();
+      assert.equal(await input.getAttribute('inputmode'), 'none');
+      assert.equal(await input.inputValue(), '994391');
+      await clear.click();
+      assert.equal(await input.inputValue(), '');
       await page.getByRole('button', { name: '使用系统键盘', exact: true }).click();
       assert.equal(await input.getAttribute('inputmode'), 'numeric');
       assert.equal(await input.evaluate(el => el === document.activeElement), true);
