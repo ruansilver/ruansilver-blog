@@ -396,6 +396,107 @@ try {
   assert.equal(await page.locator('html').evaluate((el) => el.classList.contains('rs-lock')), false);
   pass('长昵称/同名ID与本人标记、编辑取消、复制成功/拒绝、详情展开保持、关闭文件保留原文、空房与恢复反馈');
 
+  const layoutFixture = structuredClone(chatFixture);
+  layoutFixture.connection = 'failed';
+  const longName = '年度评审材料与原始数据-'.repeat(12) + 'final.pdf';
+  layoutFixture.messages = [
+    { id: 'layout-offer', senderId: 'peer-02', senderName: '访客-02', file: { name: longName, size: 20_000_000_000, progress: 0, phase: 'offered', direction: 'receive' } },
+    { id: 'layout-url', senderId: 'peer-02', senderName: '访客-02', text: 'https://example.test/' + 'unbroken-path'.repeat(60) },
+    { id: 'layout-code', senderId: 'self-01', senderName: '访客-01', text: 'const result = "' + 'unbrokenCode'.repeat(60) + '";\n  // 保留缩进与换行' },
+    { id: 'layout-progress', senderId: 'self-01', senderName: '访客-01', file: { name: longName, size: 20_000_000_000, progress: NaN, phase: 'transferring', direction: 'send',
+      receivers: [{ id: 'peer-02', name: '很长的接收者昵称'.repeat(20), progress: 45, complete: false, phase: 'waiting-saved', cleanup: 'pending' }] } },
+    { id: 'layout-failed', senderId: 'self-01', senderName: '访客-01', file: { name: longName, size: 1024, progress: 0, phase: 'failed', direction: 'send', retryable: true } },
+    { id: 'layout-saved', senderId: 'peer-02', senderName: '访客-02', file: { name: longName, size: 1024, progress: 100, phase: 'saved', direction: 'receive' } },
+  ];
+  report.layout = [];
+  for (const width of [320, 390, 600, 601, 768, 800, 801, 1024, 1440, 2560, 3440]) {
+    await page.setViewportSize({ width, height: width <= 800 ? 844 : 1000 });
+    for (const theme of ['dark', 'light']) {
+      await fixture(page, structuredClone(layoutFixture));
+      await page.evaluate(async (theme) => { document.documentElement.dataset.theme = theme; await document.fonts.ready; }, theme);
+      await page.locator('.transfer-receivers > summary').click();
+      await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: longName, mimeType: 'application/pdf', buffer: Buffer.from('layout only') });
+      const input = page.getByLabel('输入消息', { exact: true });
+      await input.fill('宽度变化后保留消息草稿 ' + 'long-input'.repeat(30));
+      await page.getByRole('button', { name: '发送', exact: true }).click();
+      const geometry = await page.evaluate(() => {
+        const chat = document.querySelector('.transfer-chat').getBoundingClientRect();
+        const stream = document.querySelector('[data-message-stream]');
+        const header = document.querySelector('.transfer-chat-bar');
+        const composer = document.querySelector('.transfer-composer');
+        const boxes = [...document.querySelectorAll('.transfer-chat-bar button, .transfer-chat-bar select, .transfer-composer button, .transfer-composer textarea, .transfer-file-actions button')]
+          .filter(el => el.checkVisibility()).map(el => {
+            const rect = el.getBoundingClientRect();
+            const container = el.closest('.transfer-file-content, .transfer-chat-bar, .transfer-composer').getBoundingClientRect();
+            return { label: el.getAttribute('aria-label') || el.textContent, left: rect.left, right: rect.right, width: rect.width,
+              containerLeft: container.left, containerRight: container.right };
+          });
+        const overflowing = [...document.querySelectorAll('.transfer-message, .transfer-message-text, .transfer-file-content, .transfer-file-line, .transfer-receiver, .transfer-pending, .transfer-chat-bar, .transfer-composer')]
+          .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => ({ className: el.className, scroll: el.scrollWidth, client: el.clientWidth }));
+        const headerControls = [...header.querySelectorAll('button, select')].filter(el => el.checkVisibility()).map(el => el.getBoundingClientRect());
+        const overlap = headerControls.some((a, i) => headerControls.slice(i + 1).some(b => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1));
+        return { width: innerWidth, chatWidth: chat.width, ratio: chat.width / innerWidth, left: chat.left, right: chat.right,
+          documentWidth: document.documentElement.scrollWidth, documentHeight: document.documentElement.scrollHeight, height: innerHeight,
+          streamWidth: stream.clientWidth, streamScrollWidth: stream.scrollWidth, headerBottom: header.getBoundingClientRect().bottom,
+          streamTop: stream.getBoundingClientRect().top, composerBottom: composer.getBoundingClientRect().bottom,
+          noticeLeft: composer.querySelector('[data-compose-notice]').getBoundingClientRect().left,
+          inputRowLeft: composer.querySelector('.transfer-input-row').getBoundingClientRect().left,
+          maxMessageWidth: Math.max(...[...stream.children].map(el => el.getBoundingClientRect().width)), boxes, overflowing, overlap };
+      });
+      assert.ok(geometry.ratio >= .8, JSON.stringify(geometry));
+      if (width <= 600) assert.ok(Math.abs(geometry.left - 12) < 1 && Math.abs(width - geometry.right - 12) < 1);
+      assert.ok(geometry.documentWidth <= width && geometry.documentHeight <= geometry.height, JSON.stringify(geometry));
+      assert.ok(geometry.streamScrollWidth <= geometry.streamWidth + 1, JSON.stringify(geometry));
+      assert.deepEqual(geometry.overflowing, [], JSON.stringify({ width, theme, overflowing: geometry.overflowing }));
+      assert.equal(geometry.overlap, false, 'toolbar controls must not overlap');
+      assert.ok(geometry.streamTop >= geometry.headerBottom && geometry.composerBottom <= geometry.height);
+      if (width >= 2560) assert.ok(geometry.maxMessageWidth <= 1281, 'ultrawide messages retain a reading limit');
+      assert.ok(Math.abs(geometry.noticeLeft - geometry.inputRowLeft) < 1, 'composer feedback follows the input reading area');
+      for (const box of geometry.boxes) {
+        assert.ok(box.left >= box.containerLeft && box.right <= box.containerRight + 1 && box.width >= 40, JSON.stringify({ width, theme, box }));
+      }
+      for (const action of ['accept-file', 'reject-file', 'cancel-file', 'retry-file', 'close-file']) {
+        await page.locator(`.transfer-file-actions [data-action="${action}"]:visible`).first().click({ trial: true });
+      }
+      await page.getByRole('button', { name: '成员，3/6', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: '成员' });
+      assert.ok(await dialog.evaluate(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight + 1; }));
+      await page.keyboard.press('Escape');
+      assert.equal(await page.getByRole('button', { name: '成员，3/6', exact: true }).evaluate(el => el === document.activeElement), true);
+      if (width <= 800) {
+        await page.getByRole('button', { name: '更多', exact: true }).click();
+        await page.getByRole('dialog', { name: '更多操作' }).getByLabel('翻译显示语言').selectOption('original');
+        await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '退出房间', exact: true }).click({ trial: true });
+        await page.keyboard.press('Escape');
+      } else {
+        await page.getByRole('button', { name: '分享', exact: true }).click({ trial: true });
+        await page.getByRole('button', { name: '退出房间', exact: true }).click({ trial: true });
+      }
+      await input.focus();
+      assert.match(await input.inputValue(), /宽度变化后保留消息草稿/);
+      assert.notEqual(await input.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+      if ([320, 390, 1440, 3440].includes(width)) {
+        await page.locator('[data-message-stream]').evaluate(el => el.scrollTop = 0);
+        await screenshot(page, `transfer-layout-${width}-${theme}`, 'isolated-wide-room-and-long-content');
+      }
+      report.layout.push({ ...geometry, theme });
+    }
+  }
+  pass('22组宽度/主题：320/390安全边距、600/800断点两侧、84%桌面外框、超宽阅读上限；长URL/代码/文件/接收者无裁切，工具与文件操作可达、弹层焦点和附件草稿保留');
+  const resizedDraft = await page.getByLabel('输入消息', { exact: true }).inputValue();
+  await page.evaluate(() => {
+    window.__resizedInput = document.querySelector('textarea');
+    window.__resizedPending = document.querySelector('[data-pending-files] li');
+  });
+  for (const width of [390, 1440, 3440, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.waitForFunction(() => document.getElementById('transfer-app').style.getPropertyValue('--transfer-viewport-height') === innerHeight + 'px');
+    assert.equal(await page.getByLabel('输入消息', { exact: true }).inputValue(), resizedDraft);
+    assert.equal(await page.evaluate(() => document.activeElement === window.__resizedInput
+      && document.querySelector('textarea') === window.__resizedInput && document.querySelector('[data-pending-files] li') === window.__resizedPending), true);
+  }
+  pass('同一会话390→1440→3440→320缩放保留输入焦点、文字和待发送附件DOM');
+
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
     for (const state of ['lobby', 'chat', 'error']) {
@@ -406,7 +507,7 @@ try {
       assert.ok(await page.locator('#transfer-app .transfer-primary').count() <= 1);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       if (state === 'chat') {
-        if (width === 1440) assert.equal(await page.locator('.transfer-chat').evaluate((el) => Math.round(el.getBoundingClientRect().width)), 800);
+        if (width === 1440) assert.ok(await page.locator('.transfer-chat').evaluate((el) => el.getBoundingClientRect().width / innerWidth >= .8));
         assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true, 'chat文档不应滚动');
         assert.ok(await page.getByLabel('输入消息').evaluate((el) => { const rect = el.getBoundingClientRect(); return rect.top >= 0 && rect.bottom <= innerHeight; }));
         if (width === 390) {
@@ -493,6 +594,8 @@ try {
   const keyboardPage = await keyboardContext.newPage();
   await fresh(keyboardPage, baseUrl + '/transfer/');
   await fixture(keyboardPage, chatFixture);
+  await keyboardPage.getByLabel('选择文件', { exact: true }).setInputFiles(Array.from({ length: 6 }, (_, index) => ({ name: `附件-${index}-${longName}`, mimeType: 'application/pdf', buffer: Buffer.from('keyboard layout only') })));
+  await keyboardPage.getByLabel('输入消息').fill('键盘出现后保留多行文字\n'.repeat(10));
   for (const offset of [0, 100]) {
     await keyboardPage.evaluate((offset) => {
       Object.assign(window.__testViewport, { height: 480, offsetTop: offset });
@@ -507,6 +610,12 @@ try {
     assert.ok(bounds.top >= offset && bounds.bottom <= offset + 480);
     await keyboardPage.getByLabel('输入消息').focus();
     assert.equal(await keyboardPage.getByLabel('输入消息').evaluate((el) => getComputedStyle(el).fontSize), '16px');
+    assert.ok(await keyboardPage.locator('.transfer-composer').evaluate((el, offset) => {
+      const rect = el.getBoundingClientRect();
+      const header = document.querySelector('.transfer-chat-bar').getBoundingClientRect();
+      const textarea = el.querySelector('textarea').getBoundingClientRect();
+      return rect.top >= header.bottom && rect.bottom <= offset + 480 && textarea.top >= offset && textarea.bottom <= offset + 480;
+    }, offset), 'pending files and a multiline draft must fit above the simulated keyboard');
     await keyboardPage.getByRole('button', { name: '成员，3/6', exact: true }).click();
     const dialogBounds = await keyboardPage.getByRole('dialog', { name: '成员' }).evaluate((el) => { const rect = el.getBoundingClientRect(); return { top: rect.top, bottom: rect.bottom }; });
     assert.ok(dialogBounds.top >= offset && dialogBounds.bottom <= offset + 481, JSON.stringify(dialogBounds));

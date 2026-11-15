@@ -36,11 +36,12 @@ body:has(#transfer-app){--soft:color-mix(in srgb,var(--ink) 72%,var(--bg))}
 body:has(#transfer-app[data-screen="chat"]){height:100dvh;min-height:0;overflow:hidden}
 body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-page[data-screen="chat"]{position:fixed;left:0;top:var(--transfer-viewport-top,0px);width:100%;height:var(--transfer-viewport-height,100dvh);min-height:0;padding:88px 24px 56px}
-.transfer-chat{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;align-self:stretch;width:min(800px,100%);min-height:0;border:1px solid var(--rule);border-radius:8px;background:var(--bg);overflow:hidden}
+.transfer-chat{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;align-self:stretch;width:min(100%,max(800px,84vw));min-height:0;border:1px solid var(--rule);border-radius:8px;background:var(--bg);overflow:hidden}
 .transfer-chat-bar{position:relative;display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--rule);min-width:0}
+.transfer-chat-bar>button,.transfer-chat-actions{flex-shrink:0}
 .transfer-room-code{font-family:var(--mono)!important;font-size:14px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;text-align:left}
 .transfer-presence{display:flex;align-items:center;gap:8px;white-space:nowrap;font-family:var(--mono)!important;font-size:13px!important}
-.transfer-connection-label{font-size:14px}
+.transfer-connection-label{min-width:0;font-size:14px;overflow-wrap:anywhere}
 .transfer-connection-label:empty{display:none}
 .transfer-chat-actions{margin-left:auto;display:flex;gap:8px;align-items:center}
 .transfer-language-control{display:flex;align-items:center;gap:8px;font-size:14px}
@@ -49,7 +50,8 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-mobile{display:none}
 .transfer-timeline{position:relative;min-height:0;overflow:hidden}
 .transfer-message-stream{height:100%;overflow-y:auto;overscroll-behavior:contain;padding:24px;scrollbar-gutter:stable}
-.transfer-message{padding:16px 0;overflow-wrap:anywhere;font-size:16px;line-height:1.75}
+/* Keep the wider room useful without stretching reading lines across ultrawide screens. */
+.transfer-message{max-width:80rem;margin-inline:auto;padding:16px 0;overflow-wrap:anywhere;font-size:16px;line-height:1.75}
 .transfer-message-text{white-space:pre-wrap}
 .transfer-translation-original{margin-top:8px;font-size:14px;color:var(--transfer-muted)}
 .transfer-translation-original summary{cursor:pointer;width:fit-content}
@@ -74,20 +76,22 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-receivers{font-size:14px;margin-top:8px}
 .transfer-receivers summary{cursor:pointer;display:list-item}
 .transfer-receiver{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;margin-top:12px;overflow-wrap:anywhere}
+.transfer-receiver>.transfer-meta{white-space:normal;text-align:right}
 .transfer-receiver progress{grid-column:1 / -1}
 .transfer-file-hint{font-size:14px;margin-top:8px}
 [data-file-phase="failed"] .transfer-file-content{border-color:var(--yellow)}
 .transfer-composer{padding:16px;padding-bottom:max(16px,env(safe-area-inset-bottom));border-top:1px solid var(--rule);background:var(--bg)}
+.transfer-composer>*{max-width:80rem;margin-inline:auto}
 .transfer-input-row{display:flex;align-items:flex-end;gap:8px}
 .transfer-input-row textarea{flex:1;border:0;resize:none;min-height:44px;max-height:112px;padding:10px 4px;line-height:24px}
 .transfer-input-row [data-send-slot]:empty{display:none}
-.transfer-input-row .transfer-icon-button{align-self:flex-end}
+.transfer-input-row .transfer-icon-button{align-self:flex-end;flex-shrink:0}
 .transfer-file-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 .transfer-pending{list-style:none;max-height:144px;overflow:auto}
 .transfer-pending li{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:14px}
 .transfer-pending li>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.transfer-pending li>button{margin-left:auto}
-.transfer-composer .transfer-notice:not(:empty){margin:0 0 12px}
+.transfer-pending li>button{margin-left:auto;flex-shrink:0}
+.transfer-composer .transfer-notice:not(:empty){margin:0 auto 12px}
 .transfer-latest{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);white-space:nowrap;background:var(--bg);font-size:14px!important}
 .transfer-dialog{position:fixed;inset:auto;top:calc(var(--transfer-viewport-top,0px) + var(--transfer-viewport-height,100dvh) / 2);left:50%;transform:translate(-50%,-50%);width:min(420px,calc(100% - 32px));margin:0;padding:20px;border:1px solid var(--rule);border-radius:8px;background:var(--bg);color:var(--ink);max-height:calc(var(--transfer-viewport-height,100dvh) - 24px);overflow:auto}
 .transfer-dialog::backdrop{background:color-mix(in srgb,var(--bg) 78%,transparent)}
@@ -104,17 +108,20 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-menu>button,.transfer-menu>label{display:flex;justify-content:space-between;align-items:center;width:100%;margin-top:8px}
 .transfer-share-fallback>input{width:100%;padding:8px;margin-top:8px}
 .transfer-drop-overlay{position:absolute;inset:8px;z-index:2;display:grid;place-items:center;border:1px dashed var(--teal);border-radius:8px;background:color-mix(in srgb,var(--bg) 94%,var(--teal));pointer-events:none;font-size:18px;transition:opacity .15s}
-@media(max-width:600px){
-  .transfer-page{padding:88px 24px 64px}
-  .transfer-page[data-screen="chat"]{padding:76px 12px 44px}
+@media(max-width:800px){
   .transfer-chat-bar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;padding:8px;gap:4px}
   .transfer-chat-bar>.transfer-desktop{display:none}
   .transfer-chat-bar>.transfer-mobile{display:block;grid-column:3;grid-row:1;margin-left:auto}
   .transfer-connection-label{grid-column:1 / -1;grid-row:2;padding:0 8px 4px;font-size:14px}
+}
+@media(max-width:600px){
+  .transfer-page{padding:88px 24px 64px}
+  .transfer-page[data-screen="chat"]{padding:76px 12px 44px}
   .transfer-message-stream{padding:16px}
   .transfer-composer{padding:12px;padding-bottom:max(12px,env(safe-area-inset-bottom))}
   .transfer-member-dialog{left:0;top:calc(var(--transfer-viewport-top,0px) + var(--transfer-viewport-height,100dvh));transform:translateY(-100%);width:100%;margin:0;border-radius:8px 8px 0 0;padding-bottom:max(20px,env(safe-area-inset-bottom))}
   .transfer-page input,.transfer-page textarea{font-size:16px}
   .transfer-file-content{padding:12px}
+  .transfer-file-line{grid-template-areas:"identity identity" "meter actions"}
 }
 @media(prefers-reduced-motion:reduce){.transfer-page *{transition:none;scroll-behavior:auto}}
