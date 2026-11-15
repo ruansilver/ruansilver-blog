@@ -857,9 +857,71 @@ try {
   await fixture(page, chatFixture);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.ok(await page.getByLabel('输入消息').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight));
+  await page.setViewportSize({ width: 780, height: 276 });
+  await fixture(page, chatFixture);
+  const shortLandscape = await page.evaluate(() => ({
+    width: innerWidth, height: innerHeight,
+    chat: document.querySelector('.transfer-chat').getBoundingClientRect().toJSON(),
+    input: document.querySelector('textarea').getBoundingClientRect().toJSON(),
+    stream: document.querySelector('[data-message-stream]').getBoundingClientRect().toJSON(),
+    nav: document.querySelector('.nav').getBoundingClientRect().toJSON(),
+    controls: [...document.querySelectorAll('.transfer-chat-bar button')].filter((el) => el.checkVisibility()).map((el) => {
+      const rect = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return { action: el.dataset.action, reachable: el === hit || el.contains(hit) };
+    }),
+    documentWidth: document.documentElement.scrollWidth,
+  }));
+  assert.equal(shortLandscape.documentWidth <= shortLandscape.width, true);
+  assert.ok(shortLandscape.chat.top >= 0 && shortLandscape.chat.bottom <= shortLandscape.height, JSON.stringify(shortLandscape));
+  assert.ok(shortLandscape.input.top >= 0 && shortLandscape.input.bottom <= shortLandscape.height, JSON.stringify(shortLandscape));
+  assert.ok(shortLandscape.stream.height >= 48, JSON.stringify(shortLandscape));
+  assert.equal(await page.locator('.nav').isVisible(), false);
+  assert.ok(shortLandscape.controls.length >= 3 && shortLandscape.controls.every(({ reachable }) => reachable), JSON.stringify(shortLandscape));
+  await page.locator('[data-action=members]').click();
+  await page.getByRole('dialog').waitFor({ state: 'visible' });
+  await page.getByRole('dialog').locator('[data-action=close-dialog]').click();
+  await page.locator('[data-action=more]').click();
+  await page.getByRole('dialog').waitFor({ state: 'visible' });
+  await page.getByRole('dialog').locator('[data-action=close-dialog]').click();
+  report.shortLandscape = shortLandscape;
+  report.shortLandscapeDraft = [];
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
+    await fixture(page, chatFixture);
+    await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'landscape-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('layout fixture') });
+    await page.getByLabel('输入消息').fill('横屏草稿\n保留第二行');
+    await page.evaluate(() => {
+      const turn = document.querySelector('[data-turn-protection]');
+      turn.hidden = false;
+      turn.textContent = '中继暂时不可用。中继连接已暂停，经中继传输的文件可能中断，直连传输可继续。';
+      document.querySelector('[data-compose-notice]').textContent = '逐端接收结果见消息下方';
+    });
+    const geometry = await page.evaluate(() => {
+      const rect = (selector) => document.querySelector(selector).getBoundingClientRect().toJSON();
+      const context = document.querySelector('.transfer-compose-context');
+      return { height: innerHeight, input: rect('textarea'), composer: rect('.transfer-composer'), timeline: rect('.transfer-timeline'),
+        contextHeight: context.clientHeight, contextScrollHeight: context.scrollHeight };
+    });
+    assert.ok(geometry.input.bottom <= geometry.height && geometry.input.top >= 0, JSON.stringify(geometry));
+    assert.ok(geometry.timeline.height >= 48 && geometry.timeline.bottom <= geometry.composer.top, JSON.stringify(geometry));
+    assert.ok(geometry.contextHeight > 0 && geometry.contextScrollHeight > geometry.contextHeight, JSON.stringify(geometry));
+    await page.getByRole('button', { name: '发送', exact: true }).click({ trial: true });
+    await page.locator('.transfer-compose-context').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await page.locator('[data-compose-notice]').click({ trial: true });
+    await screenshot(page, `transfer-short-landscape-draft-${theme}`, 'short-landscape-notice-draft-fixture');
+    await page.getByRole('button', { name: '移除 landscape-draft.txt', exact: true }).click();
+    assert.equal(await page.locator('[data-pending-files] li').count(), 0);
+    assert.equal(await page.getByLabel('输入消息').inputValue(), '横屏草稿\n保留第二行');
+    report.shortLandscapeDraft.push({ theme, ...geometry, sendReachable: true, noticeReachable: true, removalPreservesText: true });
+  }
+  await screenshot(page, 'transfer-short-landscape-chat', 'short-landscape-chat-fixture');
+  await fixture(page, { screen: 'lobby' });
+  assert.equal(await page.locator('.nav').isVisible(), true);
+  await fixture(page, chatFixture);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await page.locator('.transfer-chat').evaluate((el) => getComputedStyle(el).transitionDuration), '0s');
-  pass('1440×900/390×844三态六图、12组明暗AA文本、320px零横溢、移动菜单/底部输入和reduced-motion');
+  pass('1440×900/390×844三态六图、780×276低矮横屏、12组明暗AA文本、320px零横溢、移动菜单/底部输入和reduced-motion');
 
   await page.setViewportSize({ width: 390, height: 844 });
   for (const connection of ['partial', 'failed', 'joined', 'disconnected']) {
