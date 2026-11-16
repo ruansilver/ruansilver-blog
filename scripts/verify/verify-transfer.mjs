@@ -9,6 +9,7 @@ import { verifyTransferKeyboard } from './transfer-keyboard-ui.mjs';
 import { verifyTransferEntry } from './transfer-entry-ui.mjs';
 import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
+import { verifyTransferShare } from './transfer-share-ui.mjs';
 import { messageVisibleText } from './message-markdown-text.mjs';
 
 const DIST = resolve('dist');
@@ -112,6 +113,7 @@ try {
   report.browser = browser.version();
   await verifyTransferComposer({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferReading({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  await verifyTransferShare({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   context.setDefaultTimeout(20_000);
   await context.addInitScript(() => {
@@ -232,7 +234,7 @@ try {
   assert.equal(await page.locator('dialog').count(), 0);
   assert.equal(await page.getByRole('button', { name: '成员，3/6', exact: true }).evaluate((el) => el === document.activeElement), true);
   await page.getByRole('button', { name: '分享', exact: true }).click();
-  await page.getByRole('button', { name: '已复制', exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-action-feedback]')?.textContent === '房间链接已复制');
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), baseUrl + '/transfer/?room=000000');
   await page.getByRole('button', { name: '000000', exact: true }).click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '000000');
@@ -357,7 +359,10 @@ try {
   assert.equal(await page.locator('[data-connection-label]').textContent(), '正在恢复连接');
   await screenshot(page, 'transfer-390-reconnecting', 'isolated-reconnecting-fixture');
   await page.getByRole('button', { name: '更多', exact: true }).click();
-  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } } }));
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } } });
+  });
   await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '分享', exact: true }).click();
   await page.getByRole('dialog', { name: '更多操作' }).getByLabel('分享链接').waitFor();
   assert.equal(await page.getByLabel('分享链接', { exact: true }).inputValue(), baseUrl + '/transfer/?room=000000');

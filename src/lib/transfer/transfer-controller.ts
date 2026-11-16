@@ -52,6 +52,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let dialog: HTMLDialogElement | null = null;
   let dialogLifetime: AbortController | null = null;
   let dialogTrigger: HTMLElement | null = null;
+  let shareGeneration = 0;
   let dragDepth = 0;
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let viewportFrame: number | null = null;
@@ -304,12 +305,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   function clearFeedback(): void {
     if (feedbackTimer !== null) clearTimeout(feedbackTimer);
     feedbackTimer = null;
-    const feedback = root.querySelector<HTMLElement>('[data-action-feedback]');
-    if (feedback) { feedback.textContent = ''; feedback.hidden = true; }
+    for (const feedback of root.querySelectorAll<HTMLElement>('[data-action-feedback]')) {
+      feedback.textContent = '';
+      feedback.hidden = true;
+    }
   }
   function showActionFeedback(text: string): void {
     clearFeedback();
-    const feedback = root.querySelector<HTMLElement>('[data-action-feedback]');
+    const feedback = dialog?.querySelector<HTMLElement>('[data-action-feedback]')
+      ?? root.querySelector<HTMLElement>('[data-action-feedback]');
     if (!feedback) return;
     feedback.textContent = text;
     feedback.hidden = false;
@@ -317,6 +321,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
 
   function closeDialog(): void {
+    shareGeneration++;
     if (!dialog) return;
     dialogLifetime?.abort();
     dialogLifetime = null;
@@ -830,48 +835,89 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       observeFileWork('receive-cancel', () => rtc.files.cancel(file.memberId!, file.transferId!), failed);
     }
   }
-  async function copyText(text: string, button: HTMLButtonElement, share: boolean): Promise<void> {
+  async function copyRoomCode(text: string, button: HTMLButtonElement): Promise<void> {
     clearFeedback();
-    dialog?.querySelector('[data-share-fallback]')?.remove();
-    if (share) button.textContent = '分享';
-    else button.title = '复制房间号';
+    button.title = '复制房间号';
     try {
       await navigator.clipboard.writeText(text);
       if (signal.aborted || !button.isConnected) return;
-      if (share) button.textContent = '已复制';
-      else {
-        button.title = '已复制房间号';
-        showActionFeedback('房间号已复制');
-      }
+      button.title = '已复制房间号';
+      showActionFeedback('房间号已复制');
     } catch {
       if (!signal.aborted && button.isConnected) {
-        if (share && dialog?.classList.contains('transfer-menu')) {
-          const fallback = document.createElement('div');
-          fallback.dataset.shareFallback = '';
-          fallback.className = 'transfer-share-fallback';
-          const note = document.createElement('p');
-          note.className = 'transfer-notice';
-          note.setAttribute('role', 'status');
-          note.textContent = '复制失败，请选择下方链接后使用系统复制';
-          const link = document.createElement('input');
-          link.type = 'text';
-          link.readOnly = true;
-          link.setAttribute('aria-label', '分享链接');
-          link.value = text;
-          fallback.append(note, link);
-          dialog.append(fallback);
-          link.focus();
-          link.select();
-          return;
-        }
-        if (!share && button.isConnected) {
-          const range = document.createRange();
-          range.selectNodeContents(button);
-          const selection = window.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-        }
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
         showActionFeedback('复制失败，请使用系统复制');
+      }
+    }
+  }
+
+  function showShareFallback(url: string, button: HTMLButtonElement): void {
+    if (!dialog) {
+      const menu = document.createElement('dialog');
+      menu.className = 'transfer-dialog transfer-menu';
+      menu.setAttribute('aria-labelledby', 'transfer-share-title');
+      menu.innerHTML = '<header><h2 id="transfer-share-title">分享房间</h2><button type="button" class="transfer-icon-button" aria-label="关闭分享面板" data-action="close-dialog">×</button></header>';
+      openDialog(menu, button);
+    }
+    const fallback = document.createElement('div');
+    fallback.dataset.shareFallback = '';
+    fallback.className = 'transfer-share-fallback';
+    const note = document.createElement('p');
+    note.id = 'transfer-share-notice';
+    note.className = 'transfer-notice';
+    note.setAttribute('role', 'status');
+    note.textContent = '复制失败，请选择下方链接后使用系统复制';
+    const link = document.createElement('input');
+    link.type = 'text';
+    link.readOnly = true;
+    link.setAttribute('aria-label', '分享链接');
+    link.setAttribute('aria-describedby', note.id);
+    link.value = url;
+    fallback.append(note, link);
+    dialog!.append(fallback);
+    link.focus({ preventScroll: true });
+    link.select();
+  }
+
+  async function shareRoom(button: HTMLButtonElement): Promise<void> {
+    if (view.screen !== 'chat') return;
+    const roomCode = view.roomCode;
+    const generation = operationGeneration;
+    const sourceDialog = dialog;
+    const attempt = ++shareGeneration;
+    const current = () => !signal.aborted && operationGeneration === generation && shareGeneration === attempt
+      && view.screen === 'chat' && view.roomCode === roomCode && button.isConnected && root.contains(button)
+      && dialog === sourceDialog && (!sourceDialog || sourceDialog.open);
+    const link = new URL('/transfer/', location.origin);
+    link.searchParams.set('room', roomCode);
+    clearFeedback();
+    sourceDialog?.querySelector('[data-share-fallback]')?.remove();
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    try {
+      if (mobileLayout.matches && typeof navigator.share === 'function') {
+        try {
+          // Keep the platform call in the trusted click, before the first await.
+          await navigator.share({ title: `Transfer 房间 ${roomCode}`, url: link.href });
+          return;
+        } catch (error) {
+          if (!current() || (error instanceof Error && error.name === 'AbortError')) return;
+        }
+      }
+      try {
+        await navigator.clipboard.writeText(link.href);
+        if (current()) showActionFeedback('房间链接已复制');
+      } catch {
+        if (current()) showShareFallback(link.href, button);
+      }
+    } finally {
+      if (!signal.aborted && operationGeneration === generation && button.isConnected) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
       }
     }
   }
@@ -1163,12 +1209,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (action === 'toggle-notices') notices.toggle();
     if (action === 'close-dialog') closeDialog();
     if (action === 'members' && view.screen === 'chat') openDialog(createMemberDialog(view), target);
-    if (action === 'copy-code' && view.screen === 'chat') void copyText(view.roomCode, target, false);
-    if (action === 'share' && view.screen === 'chat') {
-      const link = new URL('/transfer/', location.origin);
-      link.searchParams.set('room', view.roomCode);
-      void copyText(link.href, target, true);
-    }
+    if (action === 'copy-code' && view.screen === 'chat') void copyRoomCode(view.roomCode, target);
+    if (action === 'share' && view.screen === 'chat') void shareRoom(target);
     if (action === 'edit-name' && view.screen === 'chat') {
       const form = document.createElement('form');
       form.dataset.renameForm = '';
@@ -1204,7 +1246,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       const menu = document.createElement('dialog');
       menu.className = 'transfer-dialog transfer-menu';
       menu.setAttribute('aria-label', '更多操作');
-      menu.innerHTML = '<header><h2>更多</h2><button type="button" class="transfer-icon-button" aria-label="关闭菜单" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="share">分享</button><label>翻译<select aria-label="翻译显示语言" data-language title="仅当前页面有效"><option value="original">原文</option><option value="en">EN</option><option value="zh">中</option></select></label><button class="transfer-text-button" type="button" data-action="exit">退出房间</button>';
+      menu.innerHTML = '<header><h2>更多</h2><button type="button" class="transfer-icon-button" aria-label="关闭菜单" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="share">分享</button><p class="transfer-notice" data-action-feedback role="status" aria-live="polite" hidden></p><label>翻译<select aria-label="翻译显示语言" data-language title="仅当前页面有效"><option value="original">原文</option><option value="en">EN</option><option value="zh">中</option></select></label><button class="transfer-text-button" type="button" data-action="exit">退出房间</button>';
       menu.querySelector('select')!.value = root.querySelector<HTMLSelectElement>('[data-language]')?.value ?? 'original';
       openDialog(menu, target);
     }
