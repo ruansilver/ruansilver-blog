@@ -1,5 +1,6 @@
 import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
+import { hasMessageContent } from './message-markdown-parser.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
 import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
@@ -265,7 +266,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   function updateSendButton(): void {
     const slot = root.querySelector<HTMLElement>('[data-send-slot]');
     if (!slot) return;
-    const canSend = fileDraft.size || root.querySelector<HTMLTextAreaElement>('textarea')?.value.trim();
+    const canSend = fileDraft.size || hasMessageContent(root.querySelector<HTMLTextAreaElement>('textarea')?.value);
     if (canSend && !slot.firstChild) {
       slot.innerHTML = '<button class="transfer-button transfer-primary" type="button" data-action="send">发送</button>';
     } else if (!canSend) {
@@ -361,7 +362,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const id = sourceMessageId(snapshot.sourceId);
     let message = view.messages.find((message) => message.id === id);
     const isNew = !message;
-    message ??= { id, senderId: view.selfId, senderName: '我' };
+    message ??= { id, senderId: view.selfId, senderName: '我', displayedAtMs: Date.now() };
     message.file = { name: source.name, size: source.size, direction: 'send', phase,
       progress: targets.reduce((sum, t) => sum + fileProgress(t.writtenBytes, source.size, t.state === 'delivered'), 0) / targets.length,
       retryable: snapshot.hasSource && targets.some((t) => terminalFile(t.state) && t.state !== 'delivered'
@@ -386,7 +387,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (message && !message.file) return; // A mixed row may retain text after its file is closed.
     if (!message) {
       if (event.state !== 'offered' || !view.members.some(({ id }) => id === event.memberId)) return;
-      message = { id, senderId: event.memberId, senderName: fileMemberLabel(event.memberId) };
+      message = { id, senderId: event.memberId, senderName: fileMemberLabel(event.memberId), displayedAtMs: Date.now() };
       view.messages.push(message);
     }
     message.file = { ...message.file, name: event.name, size: event.sizeBytes, memberId: event.memberId,
@@ -491,8 +492,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           text: (message) => {
             if (!current() || view.screen !== 'chat') return;
             const member = view.members.find(({ id }) => id === message.senderId);
-            if (!member) return;
-            view.messages.push({ ...message, senderName: memberLabel(member, view.members) });
+            if (!member || !hasMessageContent(message.text)) return;
+            view.messages.push({ ...message, senderName: memberLabel(member, view.members), displayedAtMs: Date.now() });
             renderMessages(root, view);
             translationClient.enqueue(message);
           },
@@ -530,10 +531,19 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       members: (members) => {
         if (!current() || view.screen !== 'chat') return;
         const selfId = view.selfId;
-        const departed = view.members.filter(({ id }) => id !== selfId && !members.some(({ memberId }) => memberId === id));
+        const previousMembers = view.members;
+        const departed = previousMembers.filter(({ id }) => id !== selfId && !members.some(({ memberId }) => memberId === id));
         for (const { id } of departed) fileCapabilities.delete(id);
         view.members = memberViews(members);
+        const arrived = view.members.filter(({ id }) => id !== selfId && !previousMembers.some((member) => member.id === id));
+        for (const [action, changed, snapshot] of [
+          ['left', departed, previousMembers], ['joined', arrived, view.members],
+        ] as const) {
+          for (const member of changed) view.messages.push({ id: `system-${crypto.randomUUID()}`,
+            senderId: member.id, senderName: memberLabel(member, snapshot), system: action, displayedAtMs: Date.now() });
+        }
         for (const message of view.messages) {
+          if (message.system) continue;
           const member = view.members.find(({ id }) => id === message.senderId);
           if (member) message.senderName = memberLabel(member, view.members);
         }
@@ -546,6 +556,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           updateMessageDelivery(root, message.id, message.delivery);
         }
         updateRoomMembers(root, view);
+        if (departed.length || arrived.length) renderMessages(root, view);
       },
       failed: (reason) => {
         if (!current()) return;
@@ -578,11 +589,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const input = root.querySelector<HTMLTextAreaElement>('textarea');
     if (!input) return;
     let notice = '';
-    if (input.value.trim()) {
+    if (hasMessageContent(input.value)) {
       const result = rtcSession?.sendText(input.value);
       if (result?.message) {
         sentMessages.set(result.message.id, result.message);
-        view.messages.push({ id: result.message.id, senderId: view.selfId, senderName: '我', text: input.value,
+        view.messages.push({ id: result.message.id, senderId: view.selfId, senderName: '我', text: input.value, displayedAtMs: Date.now(),
           delivery: deliveryText(result.message, view) });
         renderMessages(root, view);
         input.value = ''; input.style.height = 'auto';
@@ -629,7 +640,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (action === 'close-file') {
       const hadFocus = Boolean(target.closest('[data-message-id]')?.contains(document.activeElement));
       // Revoke the model before cleanup callbacks. No historical tombstone Set.
-      if (message.text) delete message.file;
+      if (hasMessageContent(message.text)) delete message.file;
       else view.messages = view.messages.filter((item) => item !== message);
       if (sourceId) {
         fileSources.delete(sourceId);
@@ -867,7 +878,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       renderMessages(root, view);
       const selfId = view.selfId;
       translationClient.setLanguage(target.value as 'original' | 'zh' | 'en', view.messages
-        .filter((message) => message.senderId !== selfId && Boolean(message.text))
+        .filter((message) => message.senderId !== selfId && hasMessageContent(message.text))
         .map((message) => ({ id: message.id, text: message.text! })));
     }
   }, { signal });

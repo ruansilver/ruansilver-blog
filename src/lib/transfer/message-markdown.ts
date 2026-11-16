@@ -1,7 +1,7 @@
-import { isMessageMarkdownNestingLimited, parseMessageMarkdown } from './message-markdown-parser.mjs';
-import type MarkdownIt from 'markdown-it';
-
-type Token = ReturnType<MarkdownIt['parse']>[number];
+import { isMessageMarkdownNestingLimited, parseMessageMarkdown, MESSAGE_MARKDOWN_MAX_BYTES, MESSAGE_MARKDOWN_MAX_NODES } from './message-markdown-parser.mjs';
+import type { Token } from 'markdown-it';
+import { tokenizeWith } from '@speed-highlight/core/tokenize';
+import { js, ts, json, bash, py, jsdoc, todo, regex } from '@speed-highlight/core/languages';
 const sources = new WeakMap<HTMLElement, string>();
 const openTags: Record<string, string> = {
   paragraph_open: 'p', bullet_list_open: 'ul', ordered_list_open: 'ol', list_item_open: 'li',
@@ -18,6 +18,54 @@ function linkUrl(value: string | null): URL | null {
   } catch { return null; }
 }
 
+const codeLanguages = new Map([
+  ['js', { label: 'JavaScript', grammar: js }], ['javascript', { label: 'JavaScript', grammar: js }],
+  ['ts', { label: 'TypeScript', grammar: ts }], ['typescript', { label: 'TypeScript', grammar: ts }],
+  ['json', { label: 'JSON', grammar: json }],
+  ['sh', { label: 'Bash', grammar: bash }], ['bash', { label: 'Bash', grammar: bash }], ['shell', { label: 'Bash', grammar: bash }],
+  ['py', { label: 'Python', grammar: py }], ['python', { label: 'Python', grammar: py }],
+]);
+const tokenClasses = new Map([
+  ['kwd', 'transfer-syntax-keyword'], ['oper', 'transfer-syntax-keyword'],
+  ['str', 'transfer-syntax-string'], ['num', 'transfer-syntax-number'],
+  ['bool', 'transfer-syntax-number'], ['null', 'transfer-syntax-number'],
+  ['cmnt', 'transfer-syntax-comment'], ['func', 'transfer-syntax-function'],
+]);
+
+function appendCode(token: Token, parent: Node, budget: { remaining: number }): void {
+  // Fixed wrappers and the plain-text fallback are included in the node budget.
+  if ((budget.remaining -= 6) < 0) throw new Error('Message Markdown node budget exceeded');
+  const block = document.createElement('div'); block.className = 'transfer-code';
+  const head = document.createElement('div'); head.className = 'transfer-code-head';
+  const language = token.info.trim().split(/\s+/, 1)[0];
+  const known = codeLanguages.get(language.toLowerCase());
+  head.textContent = known?.label ?? (language || '代码');
+  head.dataset.codeLanguage = language;
+  const pre = document.createElement('pre'); pre.tabIndex = 0; pre.setAttribute('aria-label', '代码块');
+  const code = document.createElement('code');
+  // Bound synchronous grammar work. Long code remains fully readable as text.
+  const canHighlight = token.content.length <= 8192 && token.content.split('\n').every((line) => line.length <= 2048);
+  if (known && canHighlight) {
+    const fragment = document.createDocumentFragment();
+    let remaining = budget.remaining;
+    let exceeded = false;
+    try {
+      tokenizeWith(token.content, known.grammar, (text, type) => {
+        if (!text) return;
+        const className = type ? tokenClasses.get(type) : undefined;
+        remaining -= className ? 2 : 1;
+        if (remaining < 0) { exceeded = true; throw new Error('Code token node budget exceeded'); }
+        if (className) {
+          const span = document.createElement('span'); span.className = className; span.textContent = text; fragment.append(span);
+        } else fragment.append(document.createTextNode(text));
+      }, { languages: { js, py, jsdoc, todo, regex } });
+      if (exceeded || fragment.textContent !== token.content) throw new Error('Code token text mismatch');
+      code.append(fragment); budget.remaining = remaining;
+    } catch { code.textContent = token.content; }
+  } else code.textContent = token.content;
+  pre.append(code); block.append(head, pre); parent.appendChild(block);
+}
+
 function appendTokens(tokens: Token[], parent: Node, budget: { remaining: number }): void {
   const stack: Node[] = [parent];
   for (const token of tokens) {
@@ -32,13 +80,11 @@ function appendTokens(tokens: Token[], parent: Node, budget: { remaining: number
       current.appendChild(document.createTextNode('\n')); continue;
     }
     if (token.type === 'code_inline') {
+      if (--budget.remaining < 0) throw new Error('Message Markdown node budget exceeded');
       const code = document.createElement('code'); code.textContent = token.content; current.appendChild(code); continue;
     }
     if (token.type === 'fence' || token.type === 'code_block') {
-      const pre = document.createElement('pre');
-      pre.tabIndex = 0; pre.setAttribute('aria-label', '代码块');
-      const code = document.createElement('code'); code.textContent = token.content;
-      pre.append(code); current.appendChild(pre); continue;
+      appendCode(token, current, budget); continue;
     }
     if (token.type === 'hr') { current.appendChild(document.createElement('hr')); continue; }
     if (token.nesting === -1 && (openTags[token.type.replace(/_close$/, '_open')] || token.type === 'heading_close')) {
@@ -47,7 +93,8 @@ function appendTokens(tokens: Token[], parent: Node, budget: { remaining: number
     }
     const tag = token.type === 'heading_open' && /^h[1-6]$/.test(token.tag) ? token.tag : openTags[token.type];
     if (!tag) throw new Error('Unsupported Message Markdown token');
-    const url = tag === 'a' ? linkUrl(token.attrGet('href')) : null;
+    const href = token.attrGet('href');
+    const url = tag === 'a' && typeof href === 'string' ? linkUrl(href) : null;
     const element = document.createElement(tag === 'a' && !url ? 'span' : tag);
     if (url) {
       const link = element as HTMLAnchorElement;
@@ -70,7 +117,7 @@ export function renderMessageMarkdown(container: HTMLElement, source: string): v
   try {
     // The live contracts are 8KiB originals and 32KiB translations. Larger
     // isolated inputs remain readable without asking the parser to process them.
-    if (new TextEncoder().encode(source).byteLength > 32768) throw new Error('Message Markdown byte limit exceeded');
+    if (new TextEncoder().encode(source).byteLength > MESSAGE_MARKDOWN_MAX_BYTES) throw new Error('Message Markdown byte limit exceeded');
     const tokens = parseMessageMarkdown(source) as Token[];
     // The parser skips remaining block lines at maxNesting instead of throwing.
     // Fall back before that boundary so deeply nested messages never lose text.
@@ -81,7 +128,7 @@ export function renderMessageMarkdown(container: HTMLElement, source: string): v
     if (inline?.children?.every((child) => ['text', 'softbreak'].includes(child.type))
       && inline.children.map((child) => child.type === 'softbreak' ? '\n' : child.content).join('') === source.trim()) {
       const paragraph = document.createElement('p'); paragraph.textContent = source; fragment.append(paragraph);
-    } else appendTokens(tokens, fragment, { remaining: 8192 });
+    } else appendTokens(tokens, fragment, { remaining: MESSAGE_MARKDOWN_MAX_NODES });
   } catch {
     const paragraph = document.createElement('p'); paragraph.textContent = source;
     fragment.replaceChildren(paragraph);

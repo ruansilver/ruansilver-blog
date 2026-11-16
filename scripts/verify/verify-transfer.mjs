@@ -675,7 +675,7 @@ try {
       }), true);
       assert.equal(await page.locator('[data-message-stream]').evaluate((stream) => stream.scrollTop), beforeScroll);
       assert.equal(await page.getByLabel('输入消息', { exact: true }).inputValue(), 'Markdown展示期间的草稿');
-      assert.equal(await body.evaluate((node) => node.textContent.replace(/\s+/g, ' ').trim()), messageVisibleText(markdownTranslation));
+      assert.equal(await body.evaluate((node) => { const content = node.cloneNode(true); content.querySelectorAll('.transfer-code-head').forEach(head => head.remove()); return content.textContent.replace(/\s+/g, ' ').trim(); }), messageVisibleText(markdownTranslation));
       assert.equal(await page.locator('[data-message-id="markdown-own"] strong').textContent(), '收到。');
       const pre = body.locator('pre');
       const geometry = await pre.evaluate((pre) => {

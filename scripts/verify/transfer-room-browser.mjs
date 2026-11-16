@@ -23,6 +23,19 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: token === null ? {} : { 'Cf-Access-Jwt-Assertion': token ?? await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context);
+    await context.addInitScript(() => {
+      window.__membershipReplay = { listeners: [], lastSnapshot: null };
+      const add = WebSocket.prototype.addEventListener;
+      WebSocket.prototype.addEventListener = function(type, listener, options) {
+        if (type === 'message') {
+          window.__membershipReplay.listeners.push({ socket: this, listener });
+          add.call(this, 'message', event => {
+            try { if (JSON.parse(event.data).type === 'peer-list') window.__membershipReplay.lastSnapshot = event.data; } catch {}
+          });
+        }
+        return add.call(this, type, listener, options);
+      };
+    });
     context.setDefaultTimeout(20000);
     const page = await context.newPage();
     page.roomSockets = [];
@@ -125,6 +138,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.equal(frames.length, 1);
       assert.equal(frames[0].type, 'join');
       assert.ok(typeof frames[0].nextResumeToken === 'string' && /^[a-f0-9]{64}$/.test(frames[0].nextResumeToken));
+      assert.equal(await first.locator('.transfer-system-message').count(), 0);
       assert.equal(await first.locator('#transfer-app').getAttribute('data-connection'), 'joined');
       assert.equal(await first.locator('[data-connection-label]').textContent(), '等待成员加入');
       const state = await first.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
@@ -201,6 +215,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       keypadEntry.afterAcknowledgement = { screen: 'chat', serverMembers: 2, canonicalRoomCode: roomCode };
       await exit(gated); await count(first, 1);
     });
+    assert.equal(await first.locator('.transfer-system-message').count(), 2);
     await check('independent browser joins canonical code; membership keeps draft, attachments and focus', async () => {
       await first.getByLabel('输入消息').fill('local draft');
       await first.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'metadata-only.txt', mimeType: 'text/plain', buffer: Buffer.from('not transferred') });
@@ -218,6 +233,9 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await first.waitForSelector('#transfer-app[data-connection="connected"]');
       await second.waitForSelector('#transfer-app[data-connection="connected"]');
       keypadEntry.afterRtc = { first: 'connected', second: 'connected' };
+      assert.equal(await first.locator('.transfer-system-message').count(), 3);
+      assert.equal(await second.locator('.transfer-system-message').count(), 0);
+      assert.match(await first.locator('.transfer-system-message').last().textContent(), /加入了房间/);
       await first.getByRole('button', { name: '成员，2/6', exact: true }).click();
       await second.getByRole('button', { name: '成员，2/6', exact: true }).click();
       const identities = (page) => page.locator('.transfer-member-id').evaluateAll((items) => items.map((item) => item.title).sort());
@@ -250,8 +268,58 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.equal(await first.locator('[data-direction=send]').count(), 1);
       await second.locator('[data-direction=receive][data-file-phase=offered]').waitFor();
     });
+    await check('duplicate service snapshots, nicknames and connection updates preserve system rows and first-display time', async () => {
+      const before = await first.locator('.transfer-system-message').allTextContents();
+      assert.equal(before.length, 4); assert.equal(await third.locator('.transfer-system-message').count(), 0);
+      const body = first.locator('.transfer-message-text').first();
+      await body.evaluate(node => { window.__stableMessageBody = node.firstChild;
+        const row = node.closest('[data-message-id]'); window.__stableMessageTime = row.querySelector('time').dateTime; });
+      await first.evaluate(() => {
+        const replay = window.__membershipReplay;
+        for (let index = 0; index < 3; index++) for (const entry of replay.listeners) {
+          entry.listener.call(entry.socket, new MessageEvent('message', { data: replay.lastSnapshot }));
+        }
+      });
+      await second.getByRole('button', { name: '成员，3/6', exact: true }).click();
+      await second.getByRole('button', { name: '修改我的昵称', exact: true }).click();
+      await second.getByLabel('我的昵称', { exact: true }).fill('更新昵称');
+      await second.getByRole('button', { name: '保存', exact: true }).click();
+      await second.locator('[data-rename-form]').waitFor({ state: 'detached' });
+      await second.getByRole('button', { name: '关闭成员', exact: true }).click();
+      await first.getByRole('button', { name: '成员，3/6', exact: true }).click();
+      await first.getByRole('dialog', { name: '成员', exact: true }).getByText('更新昵称', { exact: true }).waitFor();
+      await first.getByRole('button', { name: '关闭成员', exact: true }).click();
+      assert.deepEqual(await first.locator('.transfer-system-message').allTextContents(), before);
+      assert.equal(await body.evaluate(node => node.firstChild === window.__stableMessageBody
+        && node.closest('[data-message-id]').querySelector('time').dateTime === window.__stableMessageTime), true);
+      const empty = '```js\n\n```';
+      await first.getByLabel('输入消息', { exact: true }).fill(empty);
+      assert.equal(await first.getByRole('button', { name: '发送', exact: true }).count(), 0);
+      const countBefore = await second.locator('.transfer-message-text').count();
+      await first.getByLabel('输入消息', { exact: true }).press('Enter');
+      assert.equal(await second.locator('.transfer-message-text').count(), countBefore);
+      // Resolve the preceding offer before exercising the next per-peer dispatch slot.
+      await Promise.all([second, third].map(page => page.getByRole('button', { name: '拒绝文件', exact: true }).click()));
+      await first.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'empty-code-attachment.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment') });
+      await first.getByRole('button', { name: '发送', exact: true }).click();
+      await second.getByText('empty-code-attachment.txt', { exact: true }).waitFor();
+      assert.equal(await second.locator('.transfer-message-text').count(), countBefore);
+      await first.getByLabel('输入消息', { exact: true }).fill('');
+      report.messageMembership = { initialBaseline: true, realJoins: 3, duplicateServiceSnapshots: 3,
+        nicknameAndConnectionStable: true, timestampAndBodyStable: true, emptyTextFiltered: true, attachmentIndependent: true };
+    });
     await check('explicit exit updates peers; last exit expires old code and re-create sends POST', async () => {
       await exit(third); await screen(third, 'lobby'); await count(first, 2);
+      assert.equal(await first.locator('.transfer-system-message').count(), 5);
+      assert.match((await first.locator('.transfer-system-message').allTextContents()).at(-1), /离开了房间/);
+      await third.evaluate(() => {
+        const replay = window.__membershipReplay;
+        for (const entry of replay.listeners) entry.listener.call(entry.socket, new MessageEvent('message', { data: replay.lastSnapshot }));
+      });
+      assert.equal(await third.locator('[data-message-id]').count(), 0);
+      assert.equal(await third.locator('[data-system-id]').count(), 0);
+      assert.equal(await third.locator('#transfer-app').getAttribute('data-screen'), 'lobby');
+      report.messageMembership.realLeave = true; report.messageMembership.lateSnapshotAfterExitIgnored = true;
       await second.getByRole('button', { name: '成员，2/6', exact: true }).click();
       await second.getByRole('button', { name: '修改我的昵称', exact: true }).focus();
       await exit(first); await screen(first, 'lobby'); await count(second, 1);

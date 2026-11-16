@@ -33,6 +33,7 @@ const fixture = {
     { id: 's004-08', senderId: 'peer-0003', senderName: '访客', file: { name: '交付说明.txt', size: 2048, progress: 100, phase: 'delivered', direction: 'receive' } },
   ],
 };
+fixture.messages.forEach((message, index) => { message.displayedAtMs = Date.parse('2026-11-16T10:30:00+08:00') + index * 1000; });
 const report = {
   startedAt: new Date().toISOString(), codeHead: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   fixtureId: 's004-production-initial-view-v1', fixtureSha256: hash(JSON.stringify(fixture)),
@@ -57,6 +58,7 @@ const server = createServer(async (request, response) => {
 });
 let browser;
 
+const innerWidthFor = page => page.viewportSize().width;
 async function loadView(page, baseUrl, screen) {
   await page.goto(baseUrl + '/transfer/', { waitUntil: 'load' });
   await page.waitForFunction(() => document.getElementById('transfer-app')?.dataset.controllerReady === 'true');
@@ -72,6 +74,26 @@ async function loadView(page, baseUrl, screen) {
     assert.equal(await page.locator('[data-translation-original]').count(), 1);
     assert.equal(await page.locator('pre code').count(), 1);
     assert.equal(await page.locator('[data-file-content]').count(), 3);
+    const groups = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('[data-message-id]')];
+      const box = element => element.getBoundingClientRect();
+      const first = rows[0], second = rows[1], own = rows[2];
+      return { first: first.dataset.groupStart, second: second.dataset.groupStart,
+        withinGap: box(second).top - box(first).bottom, groupGap: box(own).top - box(second).bottom,
+        avatar: box(first.querySelector('.transfer-message-avatar')).width,
+        hiddenOwnName: own.querySelector('.transfer-sender').hidden, hiddenOwnAvatar: own.querySelector('.transfer-message-avatar').hidden,
+        codeHead: box(document.querySelector('.transfer-code-head')).height,
+        contentWidths: rows.map(row => { const style = getComputedStyle(row), inner = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+          const body = row.querySelector(':scope > .transfer-message-text') ?? row.querySelector('[data-file-content]');
+          return { inner, width: box(body).width }; }) };
+    });
+    assert.equal(groups.first, 'true'); assert.equal(groups.second, 'false');
+    assert.equal(groups.withinGap, 4); assert.equal(groups.groupGap, innerWidthFor(page) <= 640 ? 20 : 24);
+    assert.equal(groups.avatar, innerWidthFor(page) <= 640 ? 24 : 28);
+    assert.equal(groups.hiddenOwnName, true); assert.equal(groups.hiddenOwnAvatar, true); assert.equal(groups.codeHead, 36);
+    const maxFraction = innerWidthFor(page) <= 640 ? .85 : .78;
+    assert.ok(groups.contentWidths.every(item => item.width <= item.inner * maxFraction + 1));
+    (report.messageGroups ??= []).push({ viewport: page.viewportSize(), ...groups });
   }
   // Base applies its preloaded font stylesheet after window.load.
   await page.waitForFunction(() => [...document.querySelectorAll('link')].some((link) => link.href.startsWith('https://fonts.googleapis.com/') && link.rel === 'stylesheet' && link.sheet));
@@ -238,6 +260,41 @@ try {
       await context.close();
     }
   }
+  const syntaxContext = await browser.newContext({ viewport: { width: 320, height: 844 }, hasTouch: true });
+  await syntaxContext.route('**/api/transfer/**', route => route.fulfill({ contentType: 'application/json', body: '{"revision":0,"available":false}' }));
+  const syntaxPage = await syntaxContext.newPage();
+  syntaxPage.on('pageerror', error => report.pageErrors.push(error.message));
+  await loadView(syntaxPage, baseUrl, 'chat');
+  report.syntaxThemes = [];
+  for (const theme of ['dark', 'light']) {
+    await syntaxPage.evaluate(({ theme, fixture }) => {
+      document.documentElement.dataset.theme = theme;
+      const chat = structuredClone(fixture);
+      chat.messages = [{ id: 'syntax', senderId: 'peer-0002', senderName: '访客', text: '```js\n// TODO 注释\nfunction read() { return "文字" + 42; }\n```' },
+        { id: 'unknown-language', senderId: 'self-0001', senderName: '阮银', text: '```' + 'unknown-language-'.repeat(20) + '\n纯文本\n```' },
+        { id: 'system-line', senderId: 'peer-0002', senderName: '访客', system: 'joined', displayedAtMs: 1700000000000 }];
+      window.__designModule.renderMessages(document.getElementById('transfer-app'), chat);
+      document.querySelector('[data-message-stream]').scrollTop = 0;
+    }, { theme, fixture });
+    const observation = await observe(syntaxPage);
+    assert.equal(observation.contrastFailures.length, 0, JSON.stringify(observation.contrastFailures));
+    const syntax = await syntaxPage.locator('[data-message-stream]').evaluate(stream => ({
+      classes: [...new Set([...stream.querySelectorAll('code span')].map(node => node.className))].sort(),
+      headers: [...stream.querySelectorAll('.transfer-code-head')].map(node => ({ height: node.getBoundingClientRect().height,
+        width: node.getBoundingClientRect().width, clipped: node.scrollWidth > node.clientWidth, overflow: getComputedStyle(node).overflow,
+        labelLength: node.textContent.length })),
+      overflow: stream.scrollWidth > stream.clientWidth,
+      paragraphsHaveNoBorder: [...stream.querySelectorAll('.transfer-message-text p')].every(node => getComputedStyle(node).borderTopWidth === '0px'),
+      systemFontSize: getComputedStyle(stream.querySelector('.transfer-system-message')).fontSize,
+    }));
+    assert.deepEqual(syntax.classes, ['transfer-syntax-comment', 'transfer-syntax-function', 'transfer-syntax-keyword', 'transfer-syntax-number', 'transfer-syntax-string']);
+    assert.ok(syntax.headers.every(head => head.height === 36)); assert.equal(syntax.headers[1].clipped, true);
+    assert.equal(syntax.headers[1].overflow, 'hidden'); assert.equal(syntax.overflow, false); assert.equal(syntax.paragraphsHaveNoBorder, true);
+    assert.equal(syntax.systemFontSize, '12px');
+    report.syntaxThemes.push({ theme, ...syntax, textContrastMinimum: observation.textContrastMinimum });
+    await syntaxPage.screenshot({ path: join(output, `320-syntax-${theme}.png`), animations: 'disabled' });
+  }
+  await syntaxContext.close();
   const context = await browser.newContext({ hasTouch: true });
   await context.route('**/api/transfer/**', (route) => route.fulfill({ contentType: 'application/json', body: '{"revision":0,"available":false}' }));
   const page = await context.newPage();

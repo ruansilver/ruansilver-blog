@@ -7,13 +7,23 @@ import { chromium } from 'playwright';
 const out = `output/transfer-markdown/run-${process.pid}`;
 await mkdir(out, { recursive: true });
 const bundle = await build({ stdin: { contents: `export { renderMessageMarkdown } from './src/lib/transfer/message-markdown.ts';
-export { renderMessages, renderTransferView } from './src/lib/transfer/transfer-view.ts';`, resolveDir: process.cwd() },
+export { hasMessageContent } from './src/lib/transfer/message-markdown-parser.mjs';
+export { renderMessages, renderTransferView, updateFileMessage, updateRoomMembers } from './src/lib/transfer/transfer-view.ts';`, resolveDir: process.cwd() },
   bundle: true, write: false, format: 'esm', platform: 'browser', minify: true });
-const broken = await build({ entryPoints: ['src/lib/transfer/message-markdown.ts'], bundle: true, write: false, format: 'esm', platform: 'browser',
+const broken = await build({ stdin: { contents: `export { renderMessageMarkdown } from './src/lib/transfer/message-markdown.ts';
+export { hasMessageContent } from './src/lib/transfer/message-markdown-parser.mjs';`, resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser',
   plugins: [{ name: 'controlled-parser-failure', setup(build) {
     build.onResolve({ filter: /^markdown-it$/ }, () => ({ path: 'parser-failure', namespace: 'fixture' }));
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export default class {
-      parse() { window.__parseFailures = (window.__parseFailures || 0) + 1; throw new Error('controlled parse failure'); }
+      parse(source) { if (source === 'controlled-unknown') return [{ type: 'future_token', nesting: 0, content: '' }]; window.__parseFailures = (window.__parseFailures || 0) + 1; throw new Error('controlled parse failure'); }
+    }` }));
+  } }] });
+const brokenHighlight = await build({ entryPoints: ['src/lib/transfer/message-markdown.ts'], bundle: true, write: false, format: 'esm', platform: 'browser',
+  plugins: [{ name: 'controlled-tokenizer-failure', setup(builder) {
+    builder.onResolve({ filter: /^@speed-highlight\/core\/tokenize$/ }, () => ({ path: 'tokenizer-failure', namespace: 'fixture' }));
+    builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export function tokenizeWith(source, grammar, onToken) {
+      onToken(source.slice(0, 1), 'kwd');
+      if (!source.startsWith('mismatch')) throw new Error('controlled tokenizer failure');
     }` }));
   } }] });
 const moduleUrl = (result) => 'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64');
@@ -26,10 +36,10 @@ const requests = [], pageErrors = [];
 await context.route(/^https?:/, async (route) => { requests.push(route.request().url()); await route.abort(); });
 page.on('pageerror', (error) => pageErrors.push(error.message));
 await page.setContent('<main id="root"></main>');
-await page.evaluate(async ({ normal, broken }) => {
-  window.api = await import(normal); window.brokenApi = await import(broken);
+await page.evaluate(async ({ normal, broken, brokenHighlight }) => {
+  window.api = await import(normal); window.brokenApi = await import(broken); window.brokenHighlightApi = await import(brokenHighlight);
   window.render = (text) => { const root = document.getElementById('root'); api.renderMessageMarkdown(root, text); return root; };
-}, { normal: moduleUrl(bundle), broken: moduleUrl(broken) });
+}, { normal: moduleUrl(bundle), broken: moduleUrl(broken), brokenHighlight: moduleUrl(brokenHighlight) });
 const check = async (name, work) => { await work(); report.checks.push(name); console.log(`PASS ${name}`); };
 
 try {
@@ -130,6 +140,104 @@ try {
     });
     assert.equal(result.headings, 200); assert.equal(result.last, '消息 199'); assert.equal(result.remaining, 0);
     report.continuousMessages = result;
+  });
+  await check('visible-content filtering shares CommonMark leaves and preserves fallback inputs', async () => {
+    const result = await page.evaluate(() => ({
+      empty: ['', ' \n\t', '\u3000', '```js\n\n```', '~~~py\n  \n~~~', '```js', '[](/x)', '![](/x)', '[x]: https://example.test'].map(api.hasMessageContent),
+      visible: ['```js\n0\n```', '```py\n未闭合 🌏', '**正文**', '---', '[文字](/x)', '> '.repeat(3000) + '深层', 'x'.repeat(32769)].map(api.hasMessageContent),
+    }));
+    assert.ok(result.empty.every(value => value === false)); assert.ok(result.visible.every(Boolean));
+    assert.equal(await page.evaluate(() => brokenApi.hasMessageContent('parser failed')), true);
+    assert.equal(await page.evaluate(() => brokenApi.hasMessageContent('controlled-unknown')), true);
+    report.contentFiltering = result;
+  });
+  await check('five languages, aliases and safe headers preserve code text with fixed spans', async () => {
+    const samples = [
+      ['js', '// TODO 注释\nconst value = `<img src=x> ${1 + 2}`;\nconst regex = /<unsafe>/g;\n'],
+      ['typescript', 'interface Item { name: string; active: boolean }\nconst item: Item = { name: "<script>", active: true };\n'],
+      ['json', '{"tag":"<img>","ok":true,"count":2,"nil":null}\n'],
+      ['shell', '# TODO 注释\nexport VALUE="<svg>"\necho "$VALUE"\n'],
+      ['python', '# TODO 注释\nvalue = {"ready": True}\nprint(f"{1 + len(value)}")\n'],
+    ];
+    for (const [language, code] of samples) {
+      const observation = await page.evaluate(({ language, code }) => {
+        const root = render('```' + language + ' ignored-info\n' + code + '```');
+        return { code: root.querySelector('pre code').textContent, language: root.querySelector('[data-code-language]').dataset.codeLanguage,
+          label: root.querySelector('.transfer-code-head').textContent, classes: [...root.querySelectorAll('code span')].map(node => node.className),
+          tags: [...root.querySelector('code').querySelectorAll('*')].map(node => node.tagName), active: root.querySelectorAll('img,script,svg,[onclick]').length };
+      }, { language, code });
+      assert.equal(observation.code, code); assert.equal(observation.language, language); assert.equal(observation.active, 0);
+      assert.ok(observation.classes.length > 0 && observation.classes.every(name => /^transfer-syntax-(keyword|string|number|comment|function)$/.test(name)));
+      assert.ok(observation.tags.every(tag => tag === 'SPAN')); (report.highlightSamples ??= []).push(observation);
+    }
+    for (const language of ['javascript', 'JS', 'ts', 'sh', 'bash', 'py']) {
+      assert.ok(await page.evaluate(language => render('```' + language + '\nconst n = 1;\n```').querySelectorAll('code span').length, language));
+    }
+    for (const language of ['', 'unknown', '<img']) {
+      const observation = await page.evaluate(language => { const root = render('```' + language + '\n<svg>\n```');
+        return { text: root.querySelector('code').textContent, spans: root.querySelectorAll('code span').length, active: root.querySelectorAll('img,svg').length }; }, language);
+      assert.deepEqual(observation, { text: '<svg>\n', spans: 0, active: 0 });
+    }
+    // CommonMark normalizes CRLF/NUL before tokenization. Token text is preserved exactly.
+    assert.equal(await page.evaluate(() => render('```js\r\nconst 名 = "🌏\u0000";\r\n```').querySelector('code').textContent), 'const 名 = "🌏\ufffd";\n');
+  });
+  await check('token exceptions, mismatches, node limits and long lines fall back to complete code', async () => {
+    for (const code of ['const value = 1;\n', 'mismatch value\n']) {
+      const result = await page.evaluate(code => { const root = document.createElement('div');
+        brokenHighlightApi.renderMessageMarkdown(root, '```js\n' + code + '```');
+        return { text: root.querySelector('code').textContent, spans: root.querySelectorAll('code span').length }; }, code);
+      assert.deepEqual(result, { text: code, spans: 0 });
+    }
+    for (const code of [('1+'.repeat(500) + '\n').repeat(6), 'x'.repeat(32750) + '\n', 'x'.repeat(2049) + '\n', '// a\n'.repeat(1700)]) {
+      const result = await page.evaluate(code => { const started = performance.now(), root = render('```js\n' + code + '```');
+        return { text: root.querySelector('code').textContent, spans: root.querySelectorAll('code span').length,
+          nodes: root.querySelectorAll('*').length, ms: performance.now() - started }; }, code);
+      assert.equal(result.text, code); assert.equal(result.spans, 0); assert.ok(result.nodes <= 8192); assert.ok(result.ms < 2000);
+      (report.highlightFallbacks ??= []).push({ chars: code.length, nodes: result.nodes, ms: result.ms });
+    }
+  });
+  await check('grouping uses stable IDs, adjacent local times and visible rows across deletion and updates', async () => {
+    const result = await page.evaluate(() => {
+      const root = document.getElementById('root'), base = 1700000000000;
+      const message = (id, senderId, offset, text = id) => ({ id, senderId, senderName: '同名', displayedAtMs: base + offset, text });
+      const chat = { screen: 'chat', roomCode: '001234', selfId: 'self', connection: 'connected',
+        members: ['self', 'one', 'two'].map(id => ({ id, name: '同名', connection: 'connected' })), messages: [
+          message('a', 'one', 0), message('empty', 'one', 1, '```js\n\n```'), message('b', 'one', 299999), message('c', 'one', 599998),
+          message('boundary', 'one', 899998), message('over', 'one', 1199999), message('same-name', 'two', 1200000),
+          { ...message('system', 'two', 1200001), text: undefined, system: 'joined' }, message('after-system', 'two', 1200002),
+          message('own', 'self', 1200003), message('own-again', 'self', 1200004), message('backward', 'self', 1200000),
+          { id: 'legacy', senderId: 'one', senderName: '同名', text: 'legacy' },
+          { ...message('file', 'one', 1200005, '```js\n```'), file: { name: 'only.txt', size: 10, phase: 'transferring', progress: 1 } },
+          { ...message('status', 'one', 1200006, ''), delivery: '等待确认' },
+        ] };
+      api.renderTransferView(root, chat);
+      const rows = [...root.querySelectorAll('[data-message-id]')];
+      const groups = Object.fromEntries(rows.filter(row => !row.classList.contains('transfer-system-message')).map(row => [row.dataset.messageId, row.dataset.groupStart]));
+      const legacyAt = chat.messages.find(message => message.id === 'legacy').displayedAtMs;
+      const own = root.querySelector('[data-message-id="own"]');
+      const ownHidden = own.querySelector('.transfer-sender').hidden && own.querySelector('.transfer-message-avatar').hidden;
+      const text = root.querySelector('[data-message-id="b"] .transfer-message-text').firstChild;
+      const range = document.createRange(); range.selectNodeContents(text); getSelection().removeAllRanges(); getSelection().addRange(range);
+      chat.members[1].name = '改名';
+      for (let i = 0; i < 100; i++) {
+        chat.messages.find(message => message.id === 'file').file.progress = i;
+        api.updateFileMessage(root, chat.messages.find(message => message.id === 'file'));
+        api.updateRoomMembers(root, chat); api.renderMessages(root, chat);
+      }
+      const stable = root.querySelector('[data-message-id="b"] .transfer-message-text').firstChild === text && getSelection().toString() === 'b'
+        && chat.messages.find(message => message.id === 'legacy').displayedAtMs === legacyAt;
+      chat.messages = chat.messages.filter(message => !['a', 'empty'].includes(message.id)); api.renderMessages(root, chat);
+      return { groups, ownHidden, stable, afterDelete: root.querySelector('[data-message-id="b"]').dataset.groupStart,
+        sameBody: root.querySelector('[data-message-id="b"] .transfer-message-text').firstChild === text,
+        fileBody: root.querySelector('[data-message-id="file"] > .transfer-message-text') === null,
+        status: root.querySelector('[data-message-id="status"] [data-message-delivery]').textContent,
+        time: root.querySelector('time').textContent, system: root.querySelector('[data-system-id="system"]').textContent };
+    });
+    assert.deepEqual(result.groups, { a: 'true', b: 'false', c: 'false', boundary: 'true', over: 'true', 'same-name': 'true',
+      'after-system': 'true', own: 'true', 'own-again': 'false', backward: 'true', legacy: 'true', file: 'true', status: 'false' });
+    assert.equal(result.ownHidden, true); assert.equal(result.stable, true); assert.equal(result.afterDelete, 'true'); assert.equal(result.sameBody, true);
+    assert.equal(result.fileBody, true); assert.equal(result.status, '等待确认'); assert.match(result.time, /^\d{2}:\d{2}$/);
+    assert.equal(result.system, '同名 加入了房间'); report.grouping = result;
   });
   assert.deepEqual(pageErrors, []); report.pageErrors = pageErrors; report.remoteRequests = requests;
 } catch (error) { report.failure = { name: error.name, message: error.message, stack: error.stack }; process.exitCode = 1; console.error(error); }

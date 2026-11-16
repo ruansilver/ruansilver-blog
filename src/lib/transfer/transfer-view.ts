@@ -1,6 +1,7 @@
 import { connectionLabels, renderConnectionState, type ConnectionState } from './connection-view';
 import type { TranslationDisplay } from './translation-client';
 import { renderMessageMarkdown } from './message-markdown';
+import { hasMessageContent } from './message-markdown-parser.mjs';
 
 // UI presentation inputs. The controller maps confirmed room membership here;
 // message/file transport remains separate from isolated presentation fixtures.
@@ -15,7 +16,7 @@ export interface FileView {
     phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed' }[];
   saveWarning?: string;
 }
-export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; translation?: TranslationDisplay; }
+export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; translation?: TranslationDisplay; displayedAtMs?: number; system?: 'joined' | 'left'; }
 export interface ChatView {
   screen: 'chat'; roomCode: string; selfId: string; connection: ConnectionState;
   members: MemberView[]; messages: MessageView[];
@@ -169,16 +170,47 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   }
 }
 
-function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView): void {
-  const focused = row.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
-  row.classList.toggle('is-own', message.senderId === chat.selfId);
-  let sender = row.querySelector<HTMLElement>('.transfer-sender');
-  if (!sender) { sender = document.createElement('span'); sender.className = 'transfer-sender'; row.prepend(sender); }
+function updateMessageHeader(row: HTMLElement, message: MessageView, chat: ChatView, groupStart: boolean): void {
+  const own = message.senderId === chat.selfId;
+  row.classList.toggle('is-own', own);
+  row.dataset.groupStart = String(groupStart);
+  let header = row.querySelector<HTMLElement>('.transfer-message-header');
+  if (!header) {
+    header = document.createElement('div'); header.className = 'transfer-message-header';
+    const sender = document.createElement('span'); sender.className = 'transfer-sender';
+    const time = document.createElement('time'); time.className = 'transfer-message-time';
+    header.append(sender, time); row.prepend(header);
+    const avatar = document.createElement('span'); avatar.className = 'transfer-message-avatar';
+    avatar.setAttribute('aria-hidden', 'true'); row.prepend(avatar);
+  }
+  header.hidden = !groupStart;
   const member = chat.members.find(({ id }) => id === message.senderId);
-  setText(sender, message.senderId === chat.selfId ? '我' : member ? memberLabel(member, chat.members) : message.senderName);
+  const name = member?.name ?? message.senderName;
+  const sender = header.querySelector<HTMLElement>('.transfer-sender')!;
+  setText(sender, member ? memberLabel(member, chat.members) : name); sender.hidden = own;
+  const time = header.querySelector('time')!;
+  const date = new Date(message.displayedAtMs!);
+  time.dateTime = date.toISOString();
+  setText(time, `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`);
+  const avatar = row.querySelector<HTMLElement>('.transfer-message-avatar')!;
+  avatar.hidden = own || !groupStart;
+  setText(avatar, Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '?');
+  let hash = 0;
+  for (const character of name) hash = (Math.imul(hash, 31) + character.codePointAt(0)!) >>> 0;
+  avatar.style.backgroundColor = `oklch(0.72 0.09 ${hash % 360})`;
+}
+
+function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView, groupStart: boolean): void {
+  if (message.system) {
+    row.className = 'transfer-message transfer-system-message';
+    setText(row, `${message.senderName} ${message.system === 'joined' ? '加入了房间' : '离开了房间'}`);
+    return;
+  }
+  const focused = row.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+  updateMessageHeader(row, message, chat, groupStart);
   const body = message.translation?.state === 'translated' ? message.translation.text : message.text;
   let content = row.querySelector<HTMLElement>(':scope > .transfer-message-text');
-  if (body) {
+  if (typeof body === 'string' && hasMessageContent(body)) {
     if (!content) { content = document.createElement('div'); content.className = 'transfer-message-text'; row.insertBefore(content, row.querySelector('[data-file-content]')); }
     renderMessageMarkdown(content, body);
   } else content?.remove();
@@ -188,7 +220,7 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
     setText(delivery, message.delivery);
   } else delivery?.remove();
   let original = row.querySelector<HTMLDetailsElement>('[data-translation-original]');
-  if (message.translation?.state === 'translated' && message.text) {
+  if (message.translation?.state === 'translated' && typeof message.text === 'string' && hasMessageContent(message.text)) {
     if (!original) {
       original = document.createElement('details');
       original.dataset.translationOriginal = '';
@@ -259,17 +291,31 @@ export function renderMessages(root: HTMLElement, chat: ChatView): void {
   const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
   const previousScrollTop = stream.scrollTop;
   const focused = stream.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
-  const existing = new Map(Array.from(stream.querySelectorAll<HTMLElement>('[data-message-id]'), (row) => [row.dataset.messageId, row]));
-  const wanted = new Set(chat.messages.map(({ id }) => id));
+  const existing = new Map(Array.from(stream.querySelectorAll<HTMLElement>('[data-message-id],[data-system-id]'), (row) => [row.dataset.messageId ?? row.dataset.systemId, row]));
+  const messages = chat.messages.filter((message) => message.system || message.file || message.delivery
+    || message.translation && message.translation.state !== 'translated'
+    || hasMessageContent(message.translation?.state === 'translated' ? message.translation.text : message.text)
+    || message.translation?.state === 'translated' && typeof message.text === 'string' && hasMessageContent(message.text));
+  for (const message of messages) {
+    if (!Number.isFinite(message.displayedAtMs) || !Number.isFinite(new Date(message.displayedAtMs!).getTime())) message.displayedAtMs = Date.now();
+  }
+  const wanted = new Set(messages.map(({ id }) => id));
   for (const [id, row] of existing) if (!wanted.has(id!)) { row.remove(); existing.delete(id); }
-  if (chat.messages.length) stream.querySelector('[data-empty-messages]')?.remove();
-  for (const [index, message] of chat.messages.entries()) {
+  if (messages.length) stream.querySelector('[data-empty-messages]')?.remove();
+  for (const [index, message] of messages.entries()) {
     let row = existing.get(message.id);
-    if (!row) { row = document.createElement('article'); row.className = 'transfer-message'; row.dataset.messageId = message.id; }
-    updateMessageRow(row, message, chat);
+    if (!row) {
+      row = document.createElement('article'); row.className = 'transfer-message';
+      if (message.system) row.dataset.systemId = message.id; else row.dataset.messageId = message.id;
+    }
+    const previous = messages[index - 1];
+    const differenceMs = previous ? message.displayedAtMs! - previous.displayedAtMs! : 0;
+    const groupStart = !previous || Boolean(previous.system) || Boolean(message.system)
+      || previous.senderId !== message.senderId || differenceMs < 0 || differenceMs >= 300000;
+    updateMessageRow(row, message, chat, groupStart);
     if (stream.children[index] !== row) stream.insertBefore(row, stream.children[index] ?? null);
   }
-  if (!chat.messages.length) {
+  if (!messages.length) {
     let empty = stream.querySelector<HTMLElement>('[data-empty-messages]');
     if (!empty) { empty = document.createElement('p'); empty.dataset.emptyMessages = ''; empty.className = 'transfer-empty'; stream.append(empty); }
     const alone = !chat.members.some(({ id }) => id !== chat.selfId);
@@ -382,15 +428,12 @@ export function updateRoomMembers(root: HTMLElement, chat: ChatView): void {
   renderConnectionState(root, chat.connection);
   const dialog = root.querySelector<HTMLElement>('.transfer-member-dialog');
   if (dialog) renderMemberList(dialog, chat);
-  // Update names in place: renaming must not rebuild messages or disturb scroll.
+  // Membership and connection changes update only the existing group headers.
   for (const row of root.querySelectorAll<HTMLElement>('[data-message-id]')) {
     const message = chat.messages.find(({ id }) => id === row.dataset.messageId);
-    if (!message) continue;
-    const member = chat.members.find(({ id }) => id === message.senderId);
-    row.querySelector('.transfer-sender')!.textContent = message.senderId === chat.selfId ? '我'
-      : member ? memberLabel(member, chat.members) : message.senderName;
+    if (message && !message.system) updateMessageHeader(row, message, chat, row.dataset.groupStart === 'true');
   }
-  if (!chat.messages.length) renderMessages(root, chat);
+  if (!root.querySelector('[data-message-id]')) renderMessages(root, chat);
 }
 
 export function updateMessageDelivery(root: HTMLElement, id: string, text: string): void {
