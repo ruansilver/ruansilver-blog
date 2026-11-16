@@ -11,9 +11,9 @@ import { createTranslationClient } from './translation-client';
 import { fetchTurnCredentials, turnLeaseRequiresStop } from './turn-credentials';
 export { normalizeRoomCode } from './room-code.mjs';
 
-const FILE_SAVE_FAILURE_HINTS = new Map([
-  ['NotSupportedError', '当前浏览器不支持直接保存文件'],
-  ['NotAllowedError', '未获得文件保存权限，请检查权限后让发送方重试'],
+const FILE_DOWNLOAD_FAILURE_HINTS = new Map([
+  ['NotSupportedError', '当前浏览器不支持流式下载文件'],
+  ['NotAllowedError', '浏览器未允许下载，请检查下载设置后让发送方重试'],
   ['QuotaExceededError', '可用空间或存储配额不足，请检查保存位置后让发送方重试'],
   ['FileBudgetError', '文件处理容量暂时占用，请等待当前文件清理完成后重试'],
 ]);
@@ -21,15 +21,14 @@ const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入
 const INVALID_ROOM_HINT = '请输入六位数字房间码，不带 Room- 前缀。';
 const FILE_PROTOCOL_UNAVAILABLE_HINT = '文件协议不兼容或不可用，请双方刷新后重试';
 
-export function detectFileSaveCapabilities() {
+export function detectFileDownloadCapabilities() {
   const secure = window.isSecureContext;
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   return {
     secure,
     platform: ios ? 'ios' : /Android/.test(navigator.userAgent) ? 'android' : 'other',
-    picker: secure && typeof (window as any).showSaveFilePicker === 'function',
-    writable: secure && typeof (window as any).FileSystemFileHandle?.prototype?.createWritable === 'function',
-    opfs: secure && typeof navigator.storage?.getDirectory === 'function',
+    streaming: secure && Boolean(navigator.serviceWorker) && typeof TransformStream === 'function'
+      && typeof MessageChannel === 'function' && typeof crypto.randomUUID === 'function',
   };
 }
 
@@ -96,7 +95,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       else window.removeEventListener('beforeunload', beforeUnload);
     }
     const desired = Array.from(fileActivity.values()).some(({ state }) =>
-      ['opening', 'transferring', 'waiting-saved', 'saving'].includes(state));
+      ['opening', 'transferring', 'waiting-delivered', 'delivering'].includes(state));
     if (desired === wakeDesired) return;
     wakeDesired = desired;
     if (hasTrustedGesture || !desired) wakeLock.setDesired(desired);
@@ -292,14 +291,14 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const input = root.querySelector<HTMLInputElement>('input[type="file"]');
     if (input) input.value = '';
   }
-  const terminalFile = (state: string) => ['saved', 'rejected', 'cancelled', 'failed', 'unavailable'].includes(state);
-  const fileProgress = (written: number, size: number, saved: boolean) => saved ? 100 : size ? written / size * 100 : 0;
+  const terminalFile = (state: string) => ['delivered', 'rejected', 'cancelled', 'failed', 'unavailable'].includes(state);
+  const fileProgress = (written: number, size: number, delivered: boolean) => delivered ? 100 : size ? written / size * 100 : 0;
   const sourceMessageId = (sourceId: string) => `file-source:${sourceId}`;
   const incomingMessageId = (event: Pick<FileTransfer, 'memberId' | 'transferId'>) => `file-receive:${event.memberId}:${event.transferId}`;
   function reportFileFailure(stage: string, errorName: string): void {
     // Both fields are closed categories, never messages, filenames or payloads.
-    stage = ['source-read', 'source-transfer', 'receive-write', 'receive-verify', 'receive-close', 'receive-get-file',
-      'receive-size-check', 'receive-transfer', 'file-cleanup', 'receive-cleanup', 'dispatch-dispose', 'rtc-dispose',
+    stage = ['source-read', 'source-transfer', 'receive-write', 'receive-verify', 'receive-close',
+      'receive-transfer', 'file-cleanup', 'receive-cleanup', 'dispatch-dispose', 'rtc-dispose',
       'member-remove', 'source-close', 'source-cancel', 'receive-accept', 'receive-reject', 'receive-cancel', 'draft-remove'].includes(stage) ? stage : 'file-transfer';
     const name = ['AbortError', 'NotSupportedError', 'InvalidStateError', 'DataError', 'NotAllowedError',
       'QuotaExceededError', 'NotFoundError', 'SecurityError', 'AggregateError', 'TypeError', 'Error'].includes(errorName) ? errorName : 'Error';
@@ -333,36 +332,34 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     const targets = snapshot.targets;
     const active = targets.filter(({ state }) => !terminalFile(state));
-    const saved = targets.filter(({ state }) => state === 'saved').length;
+    const delivered = targets.filter(({ state }) => state === 'delivered').length;
     const phase = active.length ? active.some(({ state }) => state === 'transferring') ? 'transferring'
-      : active.some(({ state }) => state === 'waiting-saved') ? 'waiting-saved' : 'offered'
-      : saved === targets.length ? 'saved' : targets.every(({ state }) => state === 'rejected') ? 'rejected'
+      : active.some(({ state }) => state === 'waiting-delivered') ? 'waiting-delivered' : 'offered'
+      : delivered === targets.length ? 'delivered' : targets.every(({ state }) => state === 'rejected') ? 'rejected'
         : targets.every(({ state }) => state === 'cancelled') ? 'cancelled' : 'failed';
     const saveWarnings = [
-      saved && saved !== targets.length ? `${saved}/${targets.length} 个接收方已保存；其余结果见接收详情` : '',
-      targets.some(({ memberId, state }) => state !== 'saved' && peerStates.get(memberId) === 'failed')
+      targets.some(({ memberId, state }) => state !== 'delivered' && peerStates.get(memberId) === 'failed')
         ? '有接收方连接失败，请对方退出房间后重新加入，再重新发送文件' : '',
-      targets.some(({ memberId, state }) => state !== 'saved' && fileCapabilities.get(memberId) === false)
+      targets.some(({ memberId, state }) => state !== 'delivered' && fileCapabilities.get(memberId) === false)
         ? FILE_PROTOCOL_UNAVAILABLE_HINT : '',
       targets.some(({ errorName }) => errorName === 'FileBudgetError')
-        ? FILE_SAVE_FAILURE_HINTS.get('FileBudgetError')! : '',
+        ? FILE_DOWNLOAD_FAILURE_HINTS.get('FileBudgetError')! : '',
     ].filter(Boolean);
     const id = sourceMessageId(snapshot.sourceId);
     let message = view.messages.find((message) => message.id === id);
     const isNew = !message;
     message ??= { id, senderId: view.selfId, senderName: '我' };
     message.file = { name: source.name, size: source.size, direction: 'send', phase,
-      progress: targets.reduce((sum, t) => sum + fileProgress(t.writtenBytes, source.size, t.state === 'saved'), 0) / targets.length,
-      retryable: snapshot.hasSource && targets.some((t) => terminalFile(t.state) && t.state !== 'saved'
+      progress: targets.reduce((sum, t) => sum + fileProgress(t.writtenBytes, source.size, t.state === 'delivered'), 0) / targets.length,
+      retryable: snapshot.hasSource && targets.some((t) => terminalFile(t.state) && t.state !== 'delivered'
         && t.cleanup === 'complete' && rtcSession?.files.ready(t.memberId)
         && view.screen === 'chat' && view.members.some(({ id }) => id === t.memberId)),
-      committed: targets.some(({ committed }) => committed),
       ...(!active.length && targets.some(({ cleanup }) => cleanup === 'failed') ? { cleanup: 'failed' as const }
         : !active.length && targets.some(({ cleanup }) => cleanup === 'pending') ? { cleanup: 'pending' as const } : {}),
       saveWarning: saveWarnings.join('；') || undefined,
       receivers: targets.map((target) => ({ id: target.memberId, transferId: target.transferId,
         name: fileMemberLabel(target.memberId), phase: target.state, cleanup: target.cleanup,
-        progress: fileProgress(target.writtenBytes, source.size, target.state === 'saved'), complete: target.state === 'saved' })) };
+        progress: fileProgress(target.writtenBytes, source.size, target.state === 'delivered'), complete: target.state === 'delivered' })) };
     if (isNew) { view.messages.push(message); renderMessages(root, view); }
     else updateFileMessage(root, message);
   }
@@ -380,9 +377,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       view.messages.push(message);
     }
     message.file = { ...message.file, name: event.name, size: event.sizeBytes, memberId: event.memberId,
-      transferId: event.transferId, direction: 'receive', phase: event.state, committed: event.committed,
-      progress: fileProgress(event.writtenBytes, event.sizeBytes, event.state === 'saved'),
-      saveWarning: FILE_SAVE_FAILURE_HINTS.get(event.errorName ?? '') ?? message.file?.saveWarning };
+      transferId: event.transferId, direction: 'receive', phase: event.state,
+      progress: fileProgress(event.writtenBytes, event.sizeBytes, event.state === 'delivered'),
+      saveWarning: FILE_DOWNLOAD_FAILURE_HINTS.get(event.errorName ?? '') ?? message.file?.saveWarning };
     if (terminalFile(event.state) && !incomingCleanups.has(id)) {
       const generation = operationGeneration;
       const currentMessage = message;
@@ -642,8 +639,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           observeFileWork('source-cancel', () => fileDispatch!.cancel(sourceId, member.memberId));
         }
         if (action === 'retry-file' && rtcSession?.files.ready(member.memberId)
-          && terminalFile(member.state) && member.state !== 'saved' && member.cleanup === 'complete') {
-          // Explicit new IDs; never re-send saved targets. Another source may
+          && terminalFile(member.state) && member.state !== 'delivered' && member.cleanup === 'complete') {
+          // Explicit new IDs; never re-send delivered targets. Another source may
           // have acquired this peer's slot since this row became retryable.
           if (!fileDispatch.retry(sourceId, member.memberId)) retryBlocked = true;
         }
@@ -655,12 +652,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const rtc = rtcSession, generation = operationGeneration;
     const failed = (error: unknown) => {
       if (operationGeneration !== generation || signal.aborted || view.screen !== 'chat' || !view.messages.includes(message)) return;
-      message.file!.saveWarning = FILE_SAVE_FAILURE_HINTS.get(error instanceof Error ? error.name : '')
+      message.file!.saveWarning = FILE_DOWNLOAD_FAILURE_HINTS.get(error instanceof Error ? error.name : '')
         ?? '此次文件操作未完成，请查看传输状态';
       updateFileMessage(root, message);
     };
     // The final click calls accept directly, retaining native user activation.
-    // Its default factory is the production openFileSave; the warning is already visible.
+    // Its default factory starts the production browser download sink.
     if (action === 'accept-file' && file.phase === 'offered') {
       observeFileWork('receive-accept', () => rtc.files.accept(file.memberId!, file.transferId!), failed);
     }

@@ -173,8 +173,8 @@ async function accepted(source, id) {
   }, id);
   assert.equal(calls, 1, 'Picker factory must run in accept call stack');
 }
-async function saved(source, id, sizeBytes) {
-  await Promise.all(pages.map((page) => event(page, id, ['saved'])));
+async function delivered(source, id, sizeBytes) {
+  await Promise.all(pages.map((page) => event(page, id, ['delivered'])));
   const h = createHash('sha256'); for await (const chunk of createReadStream(sinks.get(id).file)) h.update(chunk);
   const digest = h.digest('hex'); assert.equal(digest, oracle(sizeBytes));
   assert.equal((await stat(sinks.get(id).file)).size, sizeBytes);
@@ -188,16 +188,16 @@ async function saved(source, id, sizeBytes) {
 async function legacyBundle() {
   // Read exact historical Git blobs into ignored output. The production tree
   // keeps one protocol implementation and this reference remains test-only.
-  const revision = '6c5069dd2bd019a7b64afe02adb41fbf2e321663';
+  const revision = '19a17d87f667a1aa4c7a27ede02ff0063c14ddd2';
   const directory = `${out}/legacy/src/lib/transfer`;
   await mkdir(directory, { recursive: true });
   const inputs = [];
-  for (const name of ['rtc-session.ts', 'file-session.ts', 'file-protocol.ts', 'file-save.ts']) {
+  for (const name of ['rtc-session.ts', 'file-session.ts', 'file-protocol.ts', 'file-save.ts', 'file-resources.ts', 'turn-credentials.ts']) {
     const { stdout } = await promisify(execFile)('git', ['show', `${revision}:src/lib/transfer/${name}`], { encoding: 'utf8' });
     await writeFile(`${directory}/${name}`, stdout);
     inputs.push({ name, sha256: createHash('sha256').update(stdout).digest('hex') });
   }
-  report.legacyReference = { revision, inputs, scope: 'read-only-historical-v1-Git-blobs-in-ignored-test-output' };
+  report.legacyReference = { revision, inputs, scope: 'read-only-historical-v2-Git-blobs-in-ignored-test-output' };
   const compiled = await build({ stdin: { contents: `export {createRtcSession} from './${directory}/rtc-session.ts';
     export {openFileSave} from './${directory}/file-save.ts';`, resolveDir: process.cwd() },
   bundle: true, write: false, format: 'esm', platform: 'browser' });
@@ -233,12 +233,12 @@ try {
     await pair(); report.negotiated = await Promise.all(pages.map((p) => p.evaluate(() => ({ maxMessageSize: window.fixture.pcs[0].sctp.maxMessageSize, channels: window.fixture.channels.map((dc) => ({ label: dc.label, protocol: dc.protocol, ordered: dc.ordered })) }))));
   });
   for (const source of [0, 1]) for (const sizeBytes of [0, 1, 16355, 16356, 16357, 16 * 1024 * 1024]) {
-    await check(`native-direction-${source}-size-${sizeBytes}`, async () => { const id = await begin(source, sizeBytes); await accepted(source, id); await saved(source, id, sizeBytes); });
+    await check(`native-direction-${source}-size-${sizeBytes}`, async () => { const id = await begin(source, sizeBytes); await accepted(source, id); await delivered(source, id, sizeBytes); });
   }
   await check('simultaneous-bidirectional-slots', async () => {
     const a = await begin(0, 32713), b = await begin(1, 32715);
     await accepted(0, a); await accepted(1, b);
-    await Promise.all([saved(0, a, 32713), saved(1, b, 32715)]);
+    await Promise.all([delivered(0, a, 32713), delivered(1, b, 32715)]);
   });
   await check('write-credit-allows-multiple-frames-and-text-remains-confirmable', async () => {
     await pages[1].evaluate(() => { window.fixture.fault.writeGate = true; });
@@ -252,7 +252,7 @@ try {
     assert.ok(text.message);
     await pages[0].waitForFunction((id) => window.fixture.sent.some((e) => e.id === id && e.recipients[0].status === 'confirmed'), text.message.id);
     assert.equal(await pages[1].evaluate(() => window.fixture.text.length > 0), true);
-    await pages[1].evaluate(() => window.fixture.releases.write()); await saved(0, id, 65536);
+    await pages[1].evaluate(() => window.fixture.releases.write()); await delivered(0, id, 65536);
   });
   await check('decline-does-not-read-source-or-open-sink', async () => {
     const previous = await pages[1].evaluate(() => window.fixture.factoryCalls);
@@ -269,7 +269,7 @@ try {
       if (fault === 'factoryFailure') await pages[1].evaluate((id) => window.fixture.accept(id).catch(() => {}), id);
       else await accepted(0, id);
       await Promise.all(pages.map((p) => event(p, id, ['failed'])));
-      assert.equal(await pages[1].evaluate((id) => window.fixture.events.some((e) => e.transferId === id && e.state === 'saved'), id), false);
+      assert.equal(await pages[1].evaluate((id) => window.fixture.events.some((e) => e.transferId === id && e.state === 'delivered'), id), false);
       await pages[sourceFault ? 0 : 1].evaluate((fault) => { delete window.fixture.fault[fault]; }, fault);
       // A native text ACK barrier also permits transfer cleanup microtasks to settle.
       const text = await pages[0].evaluate(() => window.fixture.rtc.sendText('failure barrier'));
@@ -299,7 +299,7 @@ try {
       if (cancel) await pages[0].evaluate((id) => window.fixture.rtc.files.cancel(window.fixture.remoteId, id), id);
       await pages[0].evaluate(() => { const dc = window.fixture.channels.find((dc) => dc.label === 'transfer-file-v1'); delete dc.bufferedAmount; dc.dispatchEvent(new Event('bufferedamountlow')); });
       if (cancel) await pages[1].evaluate((id) => window.fixture.rtc.files.cancel(window.fixture.remoteId, id), id);
-      else await saved(0, id, 32713);
+      else await delivered(0, id, 32713);
       if (cancel) assert.equal(await pages[0].evaluate(() => window.fixture.stats.sentChunks), 0);
     }
   }, 'native-RTC-with-injected-buffer-getter-and-low-event');
@@ -311,7 +311,7 @@ try {
     assert.equal(await pages[1].evaluate(() => window.fixture.cancelSettled), false);
     await pages[1].evaluate(() => window.fixture.releases.close()); await pages[1].evaluate(() => window.fixture.cancelling);
     const final = await pages[1].evaluate((id) => window.fixture.events.filter((e) => e.transferId === id).at(-1), id);
-    assert.equal(final.state, 'cancelled'); assert.equal(final.committed, true);
+    assert.equal(final.state, 'cancelled');
     await event(pages[0], id, ['cancelled']);
   }, 'native-RTC-with-injected-writable-close-gate');
   await check('dispose-pending-source-read-awaits-settle-and-suppresses-late-send', async () => {
@@ -343,7 +343,7 @@ try {
     assert.ok(text.message); await pages[0].waitForFunction((id) => window.fixture.sent.some((e) => e.id === id && e.recipients[0].status === 'confirmed'), text.message.id);
     assert.equal(await pages[0].evaluate(() => window.fixture.pcs[0].connectionState), 'connected');
   }, 'native-RTC-with-injected-invalid-ACK');
-  for (const legacyIndex of [0, 1]) await check(`mixed-v1-v2-legacy-UUID-role-${legacyIndex}-keeps-text`, async () => {
+  for (const legacyIndex of [0, 1]) await check(`mixed-v2-v3-legacy-UUID-role-${legacyIndex}-keeps-text`, async () => {
     await pair(legacyIndex);
     await Promise.all(pages.map((page) => page.waitForFunction(() => window.fixture.channels
       .find((channel) => channel.label === 'transfer-file-v1')?.readyState === 'closed')));
@@ -358,16 +358,16 @@ try {
       assert.deepEqual(state, { rejected: true, reads: 0, events: 0, factoryCalls: 0, pcState: 'connected', textState: 'open' });
     }
     await textBothDirections();
-  }, 'native-RTC-new-v2-versus-read-only-exact-v1-historical-reference-both-UUID-offerer-roles');
-  await check('malformed-hello-closes-file-channel-and-keeps-bidirectional-text', async () => {
+  }, 'native-RTC-v3-versus-read-only-exact-v2-historical-reference-both-UUID-offerer-roles');
+  await check('old-v2-hello-closes-file-channel-and-keeps-bidirectional-text', async () => {
     await pair();
     await pages[0].evaluate(() => window.fixture.channels.find((channel) => channel.label === 'transfer-file-v1')
-      .send(JSON.stringify({ version: 2, type: 'file-hello', extra: true })));
+      .send(JSON.stringify({ version: 2, type: 'file-hello' })));
     await Promise.all(pages.map((page) => page.waitForFunction(() => window.fixture.channels
       .find((channel) => channel.label === 'transfer-file-v1')?.readyState === 'closed')));
     await textBothDirections();
     for (const page of pages) assert.equal(await page.evaluate(() => window.fixture.pcs[0].connectionState), 'connected');
-  }, 'native-RTC-with-injected-invalid-v2-hello');
+  }, 'native-RTC-with-v2-hello-against-v3-peer');
   report.passed = true;
 } catch (error) { report.passed = false; report.failure = { stage, name: error.name, message: error.message }; console.error(`File session verification failed: ${stage} (${error.name}) ${error.message}`); process.exitCode = 1; }
 finally {

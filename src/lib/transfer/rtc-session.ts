@@ -1,6 +1,6 @@
 import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError, RtcSignal } from './room-session';
 import type { ConnectionState } from './connection-view';
-import { createFileSession, type FileSaveFactory, type FileTransfer } from './file-session';
+import { createFileSession, type FileSinkFactory, type FileTransfer } from './file-session';
 import { createTurnCredentialLease, turnLeaseRequiresStop, type TurnCredentialSource, type TurnState } from './turn-credentials';
 
 const TEXT_MAX_BYTES = 8 * 1024;
@@ -247,13 +247,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
         capability: (ready) => {
           if (alive(peer)) callbacks.fileCapability?.({ memberId: peer.id, ready });
         },
-        transfer: (event) => {
-          // Retired peers may only correct an existing terminal receive's
-          // irreversible commit. Root disposal still revokes every file event.
-          const retiredCommit = event.direction === 'receive' && event.committed
-            && (event.state === 'failed' || event.state === 'cancelled');
-          if (!disposed && (alive(peer) || retiredCommit)) callbacks.file?.(event);
-        },
+        transfer: (event) => { if (!disposed && alive(peer)) callbacks.file?.(event); },
         cleanupError: (event) => {
           fileCleanupFailed = true; // Close admission before external callbacks can reenter.
           callbacks.fileCleanupError?.(event);
@@ -448,7 +442,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
         && peer.fileChannel?.readyState === 'open');
     },
     offer: (memberId: string, file: File) => filePeer(memberId, true).offer(file),
-    accept: (memberId: string, transferId: string, factory?: FileSaveFactory) => filePeer(memberId, true).accept(transferId, factory),
+    accept: (memberId: string, transferId: string, factory?: FileSinkFactory) => filePeer(memberId, true).accept(transferId, factory),
     reject: (memberId: string, transferId: string) => filePeer(memberId).reject(transferId),
     cancel: (memberId: string, transferId: string) => peers.get(memberId)?.files?.cancel(transferId) ?? Promise.resolve(),
   };

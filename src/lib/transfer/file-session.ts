@@ -1,7 +1,8 @@
-import { createFileIntegrity, decodeFileChunk, decodeFileControl, decodeLegacyFileOffer, encodeFileChunk, encodeFileControl,
+import { createFileIntegrity, decodeFileChunk, decodeFileControl, encodeFileChunk, encodeFileControl,
   FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX,
   FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX, FILE_INTEGRITY_STATE_BYTES, type FileControl, type FileOffer } from './file-protocol';
-import { openFileSave, FILE_SAVE_WRITE_BYTES_MAX, type FileSave } from './file-save';
+import { openFileDownload } from './file-download';
+import { FILE_SINK_WRITE_BYTES_MAX, type FileSink } from './file-sink';
 import { fileResources } from './file-resources';
 
 export const FILE_BUFFER_BYTES_MAX = 16 * 1024;
@@ -11,19 +12,19 @@ const FILE_BUFFER_BYTES_LOW = 0;
 const CONTROL_RESERVE_BYTES = 16 * 1024;
 const READ_BYTES_MAX = 1024 * 1024;
 const HELLO_TIMEOUT_MS = 10_000;
-export type FileTransferState = 'offered' | 'opening' | 'transferring' | 'waiting-saved' | 'saving'
-  | 'saved' | 'rejected' | 'cancelled' | 'failed';
+export type FileTransferState = 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering'
+  | 'delivered' | 'rejected' | 'cancelled' | 'failed';
 type FileErrorStage = 'source-read' | 'source-transfer' | 'receive-write' | 'receive-verify'
-  | 'receive-close' | 'receive-get-file' | 'receive-size-check' | 'receive-transfer';
+  | 'receive-close' | 'receive-transfer';
 export type FileTransfer = {
   memberId: string; transferId: string; direction: 'send' | 'receive'; state: FileTransferState;
-  name: string; sizeBytes: number; writtenBytes: number; committed: boolean; errorName?: string; errorStage?: FileErrorStage;
+  name: string; sizeBytes: number; writtenBytes: number; errorName?: string; errorStage?: FileErrorStage;
 };
-export type FileSaveFactory = (offer: Readonly<FileOffer>, signal: AbortSignal) => Promise<FileSave>;
+export type FileSinkFactory = (offer: Readonly<FileOffer>, signal: AbortSignal) => Promise<FileSink>;
 type TaskKind = 'integrity' | 'pump' | 'read' | 'writer' | 'opening' | 'closing';
 type Transfer = {
   offer: Readonly<FileOffer>; direction: FileTransfer['direction']; state: FileTransferState; live: boolean;
-  lifetime: AbortController; hash: ReturnType<typeof createFileIntegrity>; source: File | null; sink: FileSave | null;
+  lifetime: AbortController; hash: ReturnType<typeof createFileIntegrity>; source: File | null; sink: FileSink | null;
   writtenBytes: number; sentBytes: number; receivedBytes: number; limitBytes: number; windowBytes: number; digest: string | null;
   reservation: ReturnType<typeof fileResources.reserve>;
   tasks: Record<TaskKind, Promise<unknown> | null>; cleanup: Promise<void> | null;
@@ -81,10 +82,10 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (limit < FILE_CONTROL_BYTES_MAX) throw unavailable();
     return Math.floor(limit);
   };
-  function publish(t: Transfer, errorName?: string, errorStage?: FileErrorStage, retiredCommit = false): void {
-    if (!disposed || retiredCommit) callbacks.transfer({ memberId, transferId: t.offer.transferId, direction: t.direction,
+  function publish(t: Transfer, errorName?: string, errorStage?: FileErrorStage): void {
+    if (!disposed) callbacks.transfer({ memberId, transferId: t.offer.transferId, direction: t.direction,
       state: t.state, name: t.offer.name, sizeBytes: t.offer.sizeBytes, writtenBytes: t.writtenBytes,
-      committed: t.sink?.committed ?? false, ...(errorName ? { errorName } : {}), ...(errorStage ? { errorStage } : {}) });
+      ...(errorName ? { errorName } : {}), ...(errorStage ? { errorStage } : {}) });
     t.lastPublishedAtMs = performance.now();
   }
   function progress(t: Transfer): void {
@@ -131,7 +132,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   function control(frame: FileControl, owner?: Transfer, sent?: () => void): void {
     const id = frame.type === 'file-hello' ? 'hello' : frame.transferId;
     const key = `${id}:${frame.type}`;
-    const terminal = frame.type === 'file-cancel' || frame.type === 'file-reject' || frame.type === 'file-saved';
+    const terminal = frame.type === 'file-cancel' || frame.type === 'file-reject' || frame.type === 'file-delivered';
     if (controls.size >= 12 && !controls.has(key)) throw invalid();
     const pending = { wire: encodeFileControl(frame), owner, sent, terminal };
     if (frame.type === 'file-cancel') {
@@ -154,14 +155,12 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (retiredIds.length > 2) retiredIds.shift();
     const started = Object.values(t.tasks);
     const integrityIndex = started.indexOf(t.tasks.integrity);
-    const committedAtRetirement = t.sink?.committed ?? false;
     t.cleanup = Promise.resolve().then(async () => {
       const results = await Promise.allSettled(started);
       const cleanupTaskFailure = results.find((result, index) => index !== integrityIndex
         && result.status === 'rejected' && result.reason instanceof AggregateError);
       try {
         await t.sink?.abort();
-        if (!committedAtRetirement && t.sink?.committed) publish(t, errorName, errorStage, true);
         if (cleanupTaskFailure?.status === 'rejected') throw cleanupTaskFailure.reason;
         t.reservation?.release(); t.reservation = null;
       } catch (error) { cleanupFailure ??= t.cleanup; throw error; }
@@ -182,7 +181,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     t.queue.length = 0; t.queueBytes = 0; t.nextRead = null;
     t.hash.dispose();
     if (notify && !stopped) {
-      try { control({ version: 2, type: 'file-cancel', transferId: t.offer.transferId,
+      try { control({ version: 3, type: 'file-cancel', transferId: t.offer.transferId,
         reason: state === 'cancelled' ? 'cancelled' : 'failed' }, t); }
       catch (error) { stop(error); }
     }
@@ -288,7 +287,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       t.creditSamples = credit >= elapsed / 4 && buffer < elapsed / 4 ? t.creditSamples + 1 : 0;
       t.creditWaitMs = t.bufferWaitMs = 0; t.sampleAtMs = now; t.waitAtMs = now;
       if (t.creditSamples >= 2 && t.windowBytes < FILE_WINDOW_BYTES_MAX) {
-        try { control({ version: 2, type: 'file-window', transferId: t.offer.transferId, windowBytes: t.windowBytes * 2 }, t); }
+        try { control({ version: 3, type: 'file-window', transferId: t.offer.transferId, windowBytes: t.windowBytes * 2 }, t); }
         catch (error) { stop(error); return; }
         t.creditSamples = 0;
       }
@@ -304,9 +303,9 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         flushControls();
         if (t.sentBytes === t.offer.sizeBytes) {
           if (t.writtenBytes !== t.offer.sizeBytes) { await wait(t, 'credit'); continue; }
-          t.digest = t.hash.finish(); t.state = 'waiting-saved'; clearTimer(t, 'adaptTimer');
+          t.digest = t.hash.finish(); t.state = 'waiting-delivered'; clearTimer(t, 'adaptTimer');
           t.finalizationDeadlineAtMs = performance.now() + fileFinalizationTimeoutMs(t.offer.sizeBytes, 'send');
-          control({ version: 2, type: 'file-end', transferId: t.offer.transferId, sizeBytes: t.offer.sizeBytes, sha256: t.digest }, t);
+          control({ version: 3, type: 'file-end', transferId: t.offer.transferId, sizeBytes: t.offer.sizeBytes, sha256: t.digest }, t);
           watch(t); publish(t); return;
         }
         const length = Math.min(t.offer.chunkBytes, t.offer.sizeBytes - t.sentBytes);
@@ -334,7 +333,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   function offer(file: File): string {
     if (!ready() || cleanupFailure || outgoing) throw unavailable();
-    const frame: FileOffer = { version: 2, type: 'file-offer', transferId: crypto.randomUUID(), name: file.name,
+    const frame: FileOffer = { version: 3, type: 'file-offer', transferId: crypto.randomUUID(), name: file.name,
       sizeBytes: file.size, mediaType: file.type, chunkBytes: frameLimit() - FILE_CHUNK_HEADER_BYTES };
     encodeFileControl(frame);
     const reservation = fileResources.reserve(FILE_INTEGRITY_STATE_BYTES + 2 * READ_BYTES_MAX + FILE_BUFFER_BYTES_MAX + FILE_FRAME_BYTES_MAX + 32 * 1024);
@@ -350,14 +349,16 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   function receiveReservation(t: Transfer, windowBytes: number, issuedLimit = t.limitBytes): number {
     const capacity = receiveCapacity(t, windowBytes, issuedLimit);
-    return FILE_INTEGRITY_STATE_BYTES + 2 * capacity + 2 * FILE_SAVE_WRITE_BYTES_MAX + (Math.ceil(capacity / t.offer.chunkBytes) + 2) * 64 + 32 * 1024;
+    // 2x capacity covers queued frame payload/backings. Three write bounds cover
+    // the session batch, sink copy and one transferable-stream block under backpressure.
+    return FILE_INTEGRITY_STATE_BYTES + 2 * capacity + 3 * FILE_SINK_WRITE_BYTES_MAX + (Math.ceil(capacity / t.offer.chunkBytes) + 2) * 64 + 32 * 1024;
   }
-  function accept(transferId: string, factory: FileSaveFactory = (offered, signal) => openFileSave(offered.name, offered.sizeBytes, signal)): Promise<void> {
+  function accept(transferId: string, factory: FileSinkFactory = (offered, signal) => openFileDownload(offered.name, offered.sizeBytes, signal)): Promise<void> {
     const t = incoming;
     if (!ready() || !t || t.offer.transferId !== transferId || !active(t) || t.state !== 'offered') return Promise.reject(unavailable());
     if (!t.reservation?.resize(receiveReservation(t, t.windowBytes))) return Promise.reject(new DOMException('File memory budget is in use', 'FileBudgetError'));
     t.state = 'opening';
-    // Reserve synchronously, then invoke the picker in the same user action.
+    // Reserve synchronously, then start the download sink in the same user action.
     const opened = track(t, 'opening', () => factory(t.offer, t.lifetime.signal), (sink) => { t.sink = sink; });
     const operation = (async () => {
       try {
@@ -365,7 +366,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         await t.hash.ready;
         if (!active(t)) return;
         t.state = 'transferring'; t.limitBytes = Math.min(t.offer.sizeBytes, t.windowBytes);
-        control({ version: 2, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: t.limitBytes }, t);
+        control({ version: 3, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: t.limitBytes }, t);
         watch(t); publish(t); adapt(t);
       } catch (error) { failed(t, error); throw error; }
     })();
@@ -374,7 +375,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   function reject(transferId: string, reason: 'declined' | 'unsupported' = 'declined'): Promise<void> {
     const t = incoming;
     if (!t || t.offer.transferId !== transferId || !active(t) || t.state !== 'offered') return Promise.reject(unavailable());
-    try { control({ version: 2, type: 'file-reject', transferId, reason }, t); }
+    try { control({ version: 3, type: 'file-reject', transferId, reason }, t); }
     catch (error) { failed(t, error); return t.cleanup!; }
     return retire(t, 'rejected');
   }
@@ -390,15 +391,15 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       : Math.max(t.limitBytes, Math.min(t.offer.sizeBytes, t.writtenBytes + t.windowBytes));
     if (!t.reservation?.resize(receiveReservation(t, t.windowBytes, limitBytes))) throw invalid();
     t.limitBytes = limitBytes;
-    control({ version: 2, type: 'file-ack', transferId: t.offer.transferId,
+    control({ version: 3, type: 'file-ack', transferId: t.offer.transferId,
       writtenBytes: t.writtenBytes, sendLimitBytes: t.limitBytes }, t);
   }
   async function write(t: Transfer): Promise<void> {
     let stage: FileErrorStage = 'receive-write';
     try {
-      while (active(t) && t.queueBytes && (t.flush || t.queueBytes >= FILE_SAVE_WRITE_BYTES_MAX)) {
+      while (active(t) && t.queueBytes && (t.flush || t.queueBytes >= FILE_SINK_WRITE_BYTES_MAX)) {
         clearTimer(t, 'tailTimer');
-        const length = Math.min(FILE_SAVE_WRITE_BYTES_MAX, t.queueBytes);
+        const length = Math.min(FILE_SINK_WRITE_BYTES_MAX, t.queueBytes);
         const bytes = new Uint8Array(length);
         let position = 0;
         while (position < length) {
@@ -422,7 +423,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (!active(t) || !t.queueBytes) return;
     if (t.receivedBytes === t.offer.sizeBytes) t.flush = true;
     if (t.tasks.writer) return;
-    if (t.flush || t.queueBytes >= FILE_SAVE_WRITE_BYTES_MAX) {
+    if (t.flush || t.queueBytes >= FILE_SINK_WRITE_BYTES_MAX) {
       const operation = track(t, 'writer', () => write(t));
       void operation.then(() => {
         if (!active(t)) return;
@@ -432,24 +433,22 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       t.tailTimer = null; t.flush = true; scheduleWrite(t);
     }, 10);
   }
-  async function finish(t: Transfer, frame: Extract<FileControl, { type: 'file-end' | 'file-saved' }>): Promise<void> {
+  async function finish(t: Transfer, frame: Extract<FileControl, { type: 'file-end' | 'file-delivered' }>): Promise<void> {
     let stage: FileErrorStage = 'receive-verify';
     try {
-      t.digest = t.hash.finish(frame.sha256); t.state = 'saving';
+      t.digest = t.hash.finish(frame.sha256); t.state = 'delivering';
       t.finalizationDeadlineAtMs = performance.now() + fileFinalizationTimeoutMs(t.offer.sizeBytes, 'receive');
       t.reservation?.cancelGrowth(); publish(t);
       if (!active(t)) return;
       stage = 'receive-close';
-      const saved = await t.sink!.close();
+      const delivered = await t.sink!.close();
       if (!active(t)) return;
-      stage = 'receive-size-check';
-      if (saved.sizeBytes !== t.offer.sizeBytes) throw invalid();
+      if (delivered.sizeBytes !== t.offer.sizeBytes) throw invalid();
       stage = 'receive-transfer';
-      control({ version: 2, type: 'file-saved', transferId: t.offer.transferId, sizeBytes: saved.sizeBytes, sha256: t.digest }, t,
-        () => observe(retire(t, 'saved')));
+      control({ version: 3, type: 'file-delivered', transferId: t.offer.transferId, sizeBytes: delivered.sizeBytes, sha256: t.digest }, t,
+        () => observe(retire(t, 'delivered')));
     } catch (error) {
-      const saveStage = stage === 'receive-close' ? t.sink?.failureStage : undefined;
-      failed(t, error, saveStage ? `receive-${saveStage}` : stage);
+      failed(t, error, stage);
     }
   }
   function handshake(): void {
@@ -478,14 +477,6 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         t.queue.push({ bytes: chunk.bytes, position: 0 }); t.queueBytes += chunk.bytes.byteLength;
         t.receivedBytes += chunk.bytes.byteLength; watch(t); scheduleWrite(t); return;
       }
-      if (!ready()) {
-        let legacy;
-        try { legacy = decodeLegacyFileOffer(data); } catch { /* Strict v2 decoding below. */ }
-        if (legacy) {
-          const wire = JSON.stringify({ version: 1, type: 'file-reject', transferId: legacy.transferId, reason: 'unsupported' });
-          send(wire, true); stop(); return;
-        }
-      }
       const frame = decodeFileControl(data);
       if (frame.type === 'file-hello') {
         if (transferring) throw invalid();
@@ -496,9 +487,9 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       if (frame.type === 'file-offer') {
         frameLimit();
         if (outgoing?.offer.transferId === frame.transferId || incoming?.offer.transferId === frame.transferId) throw invalid();
-        if (incoming) { control({ version: 2, type: 'file-reject', transferId: frame.transferId, reason: 'busy' }); return; }
+        if (incoming) { control({ version: 3, type: 'file-reject', transferId: frame.transferId, reason: 'busy' }); return; }
         const reservation = fileResources.reserve(FILE_INTEGRITY_STATE_BYTES);
-        if (!reservation) { control({ version: 2, type: 'file-reject', transferId: frame.transferId, reason: 'busy' }); return; }
+        if (!reservation) { control({ version: 3, type: 'file-reject', transferId: frame.transferId, reason: 'busy' }); return; }
         transferring = true; incoming = make(frame, 'receive', null, reservation); publish(incoming); return;
       }
       const t = [incoming, outgoing].find((value) => value?.offer.transferId === frame.transferId);
@@ -513,7 +504,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
           t.limitBytes = frame.sendLimitBytes; t.state = 'transferring'; watch(t); publish(t); adapt(t);
           observe(track(t, 'pump', () => pump(t)));
         } else if (frame.type === 'file-reject' && t.state === 'offered') observe(retire(t, 'rejected'));
-        else if (frame.type === 'file-ack' && (t.state === 'transferring' || t.state === 'waiting-saved')) {
+        else if (frame.type === 'file-ack' && (t.state === 'transferring' || t.state === 'waiting-delivered')) {
           if (frame.writtenBytes < t.writtenBytes || frame.writtenBytes > t.sentBytes || frame.sendLimitBytes < t.limitBytes
             || frame.sendLimitBytes < t.sentBytes || frame.sendLimitBytes > t.offer.sizeBytes) throw invalid();
           if (frame.writtenBytes === t.writtenBytes && frame.sendLimitBytes === t.limitBytes) return;
@@ -523,8 +514,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
           while (t.windowBytes > FILE_WINDOW_BYTES_MIN && windowBytes < t.windowBytes) t.windowBytes /= 2;
           if (windowBytes >= t.windowBytes * 2) t.windowBytes = Math.min(FILE_WINDOW_BYTES_MAX, t.windowBytes * 2);
           progress(t); t.wake?.();
-        } else if (frame.type === 'file-saved' && t.state === 'waiting-saved'
-          && frame.sizeBytes === t.offer.sizeBytes && frame.sha256 === t.digest) observe(retire(t, 'saved'));
+        } else if (frame.type === 'file-delivered' && t.state === 'waiting-delivered'
+          && frame.sizeBytes === t.offer.sizeBytes && frame.sha256 === t.digest) observe(retire(t, 'delivered'));
         else throw invalid();
       } else if (frame.type === 'file-window' && t.state === 'transferring') {
         const now = performance.now();
@@ -574,7 +565,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (disposed || stopped || helloSent || helloTimer !== null) return;
     if (!controlReservation) { stop(unavailable()); return; }
     helloTimer = setTimeout(() => stop(new DOMException('File handshake timed out', 'TimeoutError')), HELLO_TIMEOUT_MS);
-    try { control({ version: 2, type: 'file-hello' }, undefined, () => { helloSent = true; handshake(); }); }
+    try { control({ version: 3, type: 'file-hello' }, undefined, () => { helloSent = true; handshake(); }); }
     catch (error) { stop(error); }
   }
   channel.binaryType = 'arraybuffer'; channel.bufferedAmountLowThreshold = FILE_BUFFER_BYTES_LOW;

@@ -1,0 +1,327 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { spawn, execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { promisify } from 'node:util';
+import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
+import path from 'node:path';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+
+const exec = promisify(execFile);
+const run = path.resolve('output/transfer-rooms', 'run-' + process.pid);
+const out = path.join(run, 'file-product-download');
+const nativeRoot = path.join(run, 'file-product-native');
+const report = { checks: [], downloads: [], pageErrors: [], scope: 'Actual local Pages/DO product room, native RTC, external system Chrome with isolated profile and no download interception.' };
+
+async function bounded(promise, timeoutMs = 10000) {
+  let timer;
+  try { return await Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Owned process operation timed out')), timeoutMs);
+  })]); } finally { clearTimeout(timer); }
+}
+function stage(name) { report.stage = name; console.log('DOWNLOAD_STAGE ' + name); }
+function check(name, detail = {}) { report.checks.push({ name, passed: true, ...detail }); console.log('PASS ' + name); }
+async function until(predicate, timeoutMs = 30000) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) { const result = await predicate(); if (result) return result; await sleep(50); }
+  throw new Error('Timeout waiting for ' + report.stage);
+}
+async function hashFile(file) {
+  const hash = createHash('sha256'); let sizeBytes = 0;
+  for await (const chunk of createReadStream(file)) { hash.update(chunk); sizeBytes += chunk.length; }
+  return { sizeBytes, sha256: hash.digest('hex') };
+}
+async function writeFixture(file, sizeBytes) {
+  const handle = await open(file, 'wx');
+  try {
+    for (let offset = 0; offset < sizeBytes;) {
+      const bytes = Buffer.alloc(Math.min(256 * 1024, sizeBytes - offset));
+      for (let index = 0; index < bytes.length; index++) bytes[index] = ((offset + index) * 71 + 3) % 256;
+      await handle.write(bytes); offset += bytes.length;
+    }
+  } finally { await handle.close(); }
+}
+function fileOracle(sizeBytes) {
+  const hash = createHash('sha256');
+  for (let offset = 0; offset < sizeBytes;) {
+    const bytes = Buffer.alloc(Math.min(256 * 1024, sizeBytes - offset));
+    for (let index = 0; index < bytes.length; index++) bytes[index] = ((offset + index) * 71 + 3) % 256;
+    hash.update(bytes); offset += bytes.length;
+  }
+  return hash.digest('hex');
+}
+
+function observeProduct() {
+  const probe = window.__downloadProbe = { frames: [], channels: [], clicks: [], binaryBytes: 0, pickerCalls: 0 };
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function(type, listener, options) {
+    if (type === 'click' && this instanceof Element && this.id === 'transfer-app' && typeof listener === 'function') {
+      return add.call(this, type, function(event) {
+        if (event.target.closest?.('[data-action=accept-file]')) probe.clicks.push({ trusted: event.isTrusted,
+          active: navigator.userActivation.isActive, atMs: Date.now() });
+        return listener.call(this, event);
+      }, options);
+    }
+    return add.call(this, type, listener, options);
+  };
+  const picker = window.showSaveFilePicker;
+  if (picker) window.showSaveFilePicker = function(...args) { probe.pickerCalls++; return Reflect.apply(picker, this, args); };
+  const watch = channel => {
+    probe.channels.push(channel);
+    if (channel.label !== 'transfer-file-v1') return;
+    const record = (data, direction, trusted) => {
+      if (typeof data === 'string') probe.frames.push({ ...JSON.parse(data), direction, trusted, atMs: Date.now() });
+      else if (direction === 'received') probe.binaryBytes += data.byteLength - 28;
+    };
+    const send = channel.send;
+    channel.send = function(data) { const result = Reflect.apply(send, this, [data]); record(data, 'sent', true); return result; };
+    channel.addEventListener('message', event => record(event.data, 'received', event.isTrusted));
+  };
+  const PC = window.RTCPeerConnection;
+  window.RTCPeerConnection = class extends PC {
+    constructor(...args) { super(...args); this.addEventListener('datachannel', event => watch(event.channel)); }
+    createDataChannel(...args) { const channel = super.createDataChannel(...args); watch(channel); return channel; }
+  };
+}
+
+async function runPolicy({ base, signed, display, prompt, action = 'save', name, sizeBytes }) {
+  const mode = prompt ? 'prompt-' + action : 'default';
+  const profile = '/tmp/ruansilver-product-download-' + process.pid + '-' + mode;
+  const downloads = path.join(nativeRoot, mode + '-downloads');
+  const sourceDirectory = path.join(out, mode + '-sources');
+  const sourcePath = path.join(sourceDirectory, name);
+  const targetPath = path.join(downloads, name);
+  await mkdir(sourceDirectory, { recursive: true });
+  await mkdir(downloads, { recursive: true });
+  await mkdir(path.join(profile, 'Default'), { recursive: true });
+  const preferences = { download: { default_directory: downloads, prompt_for_download: prompt, directory_upgrade: true },
+    profile: { default_content_setting_values: { notifications: 2 } } };
+  await writeFile(path.join(profile, 'Default', 'Preferences'), JSON.stringify(preferences));
+  await writeFixture(sourcePath, sizeBytes);
+  const sourceHash = await hashFile(sourcePath);
+  assert.deepEqual(sourceHash, { sizeBytes, sha256: fileOracle(sizeBytes) });
+
+  const chrome = spawn('/usr/bin/google-chrome', ['--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run',
+    '--no-default-browser-check', '--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--password-store=basic',
+    '--disable-background-networking', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows', '--window-size=1280,900', 'about:blank'],
+  { env: { ...process.env, DISPLAY: display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/ruansilver-download-no-bus', GTK_USE_PORTAL: '0' },
+    stdio: ['ignore', 'ignore', 'pipe'] });
+  const chromeExit = once(chrome, 'close').then(([code, signal]) => ({ code, signal }));
+  let chromeLog = ''; chrome.stderr.on('data', bytes => { chromeLog = (chromeLog + bytes).slice(-16000); });
+  let browser; const contexts = [], productPages = []; stage(mode + ':browser-start');
+  try {
+    const activePort = await until(() => readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => null));
+    const debuggingPort = Number(activePort.split('\n')[0]);
+    browser = await chromium.connectOverCDP('http://127.0.0.1:' + debuggingPort, { noDefaults: true, isLocal: true });
+    report.browserVersion = browser.version();
+    const context = browser.contexts()[0]; contexts.push(context);
+    await context.addInitScript(observeProduct);
+    const requests = [];
+    context.on('request', request => { if (new URL(request.url()).pathname.startsWith('/transfer/download/')) requests.push(request.url()); });
+    const pages = await Promise.all([context.newPage(), context.newPage()]);
+    productPages.push(...pages);
+    for (const page of pages) {
+      page.setDefaultTimeout(30000); page.on('pageerror', error => report.pageErrors.push(error.name));
+      await page.setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': await signed({ sub: 'file-download-' + (prompt ? 'prompt' : 'default') }) });
+      await page.goto(base + '/transfer/', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#transfer-app[data-controller-ready=true]');
+    }
+    const source = pages[0], receiver = pages[1];
+    stage(mode + ':create-room');
+    await source.bringToFront();
+    report.createVisibility = await source.evaluate(async () => ({ visibility: document.visibilityState,
+      animationFrameObserved: await Promise.race([new Promise(resolve => requestAnimationFrame(() => resolve(true))),
+        new Promise(resolve => setTimeout(() => resolve(false), 1000))]) }));
+    await source.getByRole('button', { name: '创建房间', exact: true }).click();
+    await source.waitForSelector('#transfer-app[data-screen=chat]');
+    const roomCode = await source.locator('[data-action=copy-code]').textContent();
+    await receiver.bringToFront();
+    await receiver.getByLabel('房间码', { exact: true }).fill(roomCode);
+    await receiver.getByRole('button', { name: '加入', exact: true }).click();
+    await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+    stage(mode + ':source-file-offer');
+    await source.bringToFront();
+    await source.getByLabel('选择文件', { exact: true }).setInputFiles(sourcePath);
+    await source.waitForSelector('[data-pending-files] li');
+    await source.getByRole('button', { name: '发送', exact: true }).click();
+    const offered = receiver.locator('[data-direction=receive][data-file-phase=offered]').last();
+    await offered.waitFor();
+    const receiverId = await offered.getAttribute('data-message-id');
+    const sourceId = await source.locator('[data-direction=send]').last().getAttribute('data-message-id');
+    assert.equal(requests.length, 0, 'Receiving an offer must not start a download');
+    assert.equal(await receiver.evaluate(() => window.__downloadProbe.pickerCalls), 0);
+    const downloadsPage = await context.newPage(); await downloadsPage.goto('chrome://downloads/');
+    const items = () => downloadsPage.evaluate(() => Array.from(document.querySelector('downloads-manager')?.items_ || [])
+      .map(item => ({ fileName: item.fileName, state: item.state, receivedBytes: item.receivedBytes, filePath: item.filePath })));
+    stage(mode + ':receive');
+    await receiver.bringToFront();
+    await offered.getByRole('button', { name: '接收文件', exact: true }).click();
+    const delivered = () => Promise.all([
+      source.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'delivered', sourceId, { polling: 100 }),
+      receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'delivered', receiverId, { polling: 100 }),
+    ]);
+    let deliveredBeforeCancelAtMs;
+    if (prompt && action === 'cancel') { await delivered(); deliveredBeforeCancelAtMs = Date.now(); }
+    if (prompt) {
+      await exec('python3', ['scripts/verify/x11-file-dialog.py', '--run-pid', String(process.pid), '--display', display,
+        '--action', action, ...(action === 'save' ? ['--path', targetPath] : []),
+        '--screenshot', path.join(nativeRoot, mode + '.png')], { timeout: 30000 });
+    }
+    await delivered(); stage(mode + ':delivered');
+    const acceptance = await receiver.evaluate(() => window.__downloadProbe.clicks);
+    assert.equal(acceptance.length, 1); assert.equal(acceptance[0].trusted, true); assert.equal(acceptance[0].active, true);
+    assert.equal(requests.filter(url => !url.endsWith('/worker.js')).length, 1);
+    const observations = await Promise.all(pages.map(page => page.evaluate(() => ({ frames: window.__downloadProbe.frames,
+      binaryBytes: window.__downloadProbe.binaryBytes, pickerCalls: window.__downloadProbe.pickerCalls }))));
+    for (const observation of observations) {
+      assert.equal(observation.pickerCalls, 0);
+      assert.ok(observation.frames.every(frame => frame.version === 3));
+      assert.equal(observation.frames.filter(frame => frame.type === 'file-delivered').length, 1);
+    }
+    assert.equal(observations[1].binaryBytes, sizeBytes);
+    (report.observations ??= []).push({ mode, requests, acceptance, endpoints: observations });
+    const rows = await Promise.all([[source, sourceId], [receiver, receiverId]].map(([page, id]) =>
+      page.locator('[data-message-id="' + id + '"]').evaluate(row => ({ phase: row.dataset.filePhase,
+        status: row.querySelector('[data-file-status]')?.textContent, statusHidden: row.querySelector('[data-file-status]')?.hidden,
+        text: row.textContent }))));
+    for (const row of rows) {
+      assert.equal(row.phase, 'delivered'); assert.equal(row.status, ''); assert.equal(row.statusHidden, true);
+      assert.doesNotMatch(row.text, /已保存|对端已保存/);
+    }
+    if (prompt && action === 'cancel') {
+      assert.equal((await readdir(downloads)).includes(name), false);
+      const browserItems = await items();
+      assert.equal(browserItems.some(item => item.fileName === name && item.state === 2), false);
+      report.downloads.push({ mode: 'prompt-cancel', sizeBytes, sha256: sourceHash.sha256,
+        deliveredBeforeCancelAtMs, cancelFinishedAtMs: Date.now(), finalFileAbsent: true, browserItems });
+      check('product-default-download-prompt-cancel', { acceptance, browserItems });
+    } else {
+      await until(async () => (await items()).some(item => item.fileName === name && item.state === 2), 60000);
+      const targetHash = await hashFile(targetPath); assert.deepEqual(targetHash, sourceHash);
+      report.downloads.push({ mode, sizeBytes, source: sourceHash, target: targetHash,
+        browserItem: (await items()).find(item => item.fileName === name && item.state === 2), receiveAction: acceptance, productRows: rows });
+      await receiver.screenshot({ path: path.join(out, 'product-default-download.png') });
+      check('product-' + mode + '-exact-size-and-sha256', { sizeBytes, sha256: sourceHash.sha256, acceptance });
+    }
+    assert.deepEqual(report.pageErrors, []);
+    stage(mode + ':text-after-download');
+    for (const [index, page] of pages.entries()) {
+      await page.bringToFront(); const message = mode + '-text-' + index;
+      await page.getByLabel('输入消息', { exact: true }).fill(message);
+      await page.getByRole('button', { name: '发送', exact: true }).click();
+      await pages[1 - index].getByText(message, { exact: true }).waitFor();
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
+    }
+    check(mode + '-bidirectional-text-after-download');
+    await source.bringToFront();
+    await source.getByRole('button', { name: '退出房间', exact: true }).click();
+    await receiver.bringToFront();
+    await receiver.getByRole('button', { name: '退出房间', exact: true }).click();
+  } catch (error) {
+    report.failureSnapshots = await Promise.all(productPages.map(page => bounded(page.evaluate(() => ({
+      visibility: document.visibilityState, text: document.body.innerText,
+      phases: [...document.querySelectorAll('[data-file-phase]')].map(row => ({ id: row.dataset.messageId, phase: row.dataset.filePhase })),
+      frames: window.__downloadProbe?.frames, binaryBytes: window.__downloadProbe?.binaryBytes,
+    })), 3000).catch(failure => ({ error: failure.message }))));
+    throw error;
+  } finally {
+    for (const context of contexts) await bounded(context.close(), 5000).catch(() => {});
+    await bounded(browser?.close(), 5000).catch(() => {});
+    if (chrome.exitCode === null) {
+      chrome.kill('SIGTERM');
+      await bounded(chromeExit, 5000).catch(async () => { chrome.kill('SIGKILL'); await bounded(chromeExit); });
+    }
+    const cleanup = { mode, chromePid: chrome.pid, chromeExit: await chromeExit, chromeLog,
+      remainingDownloads: await readdir(downloads), profileRemoved: false };
+    await rm(profile, { recursive: true, force: true });
+    cleanup.profileRemoved = true;
+    await rm(sourceDirectory, { recursive: true }); await rm(downloads, { recursive: true });
+    (report.cleanup ??= []).push(cleanup);
+  }
+}
+
+async function verifyMixedProduct({ base, signed }) {
+  stage('mixed-v2-v3-product');
+  const revision = '19a17d87f667a1aa4c7a27ede02ff0063c14ddd2', directory = path.join(out, 'historical-v2');
+  const { stdout: paths } = await exec('git', ['ls-tree', '-r', '--name-only', revision, 'src/lib/transfer']);
+  const inputs = [];
+  for (const file of [...paths.trim().split('\n'), 'src/lib/immersive-pages/screen-wake-lock.ts', 'src/pages/transfer.astro']) {
+    const { stdout } = await exec('git', ['show', revision + ':' + file]);
+    const target = path.join(directory, file); await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, stdout); inputs.push({ path: file, sha256: createHash('sha256').update(stdout).digest('hex') });
+  }
+  const pageSource = await readFile(path.join(directory, 'src/pages/transfer.astro'), 'utf8');
+  const entry = path.join(directory, 'src/pages/transfer-entry.ts');
+  await writeFile(entry, pageSource.match(/<script>([\s\S]*?)<\/script>/)[1]);
+  const bundle = await build({ entryPoints: [entry], bundle: true, write: false, format: 'esm', platform: 'browser' });
+  let browser;
+  const contexts = [], pages = [], requests = [];
+  try {
+    browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
+    for (const version of [3, 2]) {
+      const context = await browser.newContext({ extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: 'mixed-product-' + version }) } });
+      contexts.push(context); await context.addInitScript(observeProduct);
+      context.on('request', request => { if (request.url().includes('/transfer/download/')) requests.push(request.url()); });
+      if (version === 2) await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route =>
+        route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text }));
+      const page = await context.newPage(); pages.push(page); page.setDefaultTimeout(20000);
+      await page.goto(base + '/transfer/'); await page.waitForSelector('#transfer-app[data-controller-ready=true]');
+    }
+    await pages[0].getByRole('button', { name: '创建房间', exact: true }).click();
+    await pages[0].waitForSelector('#transfer-app[data-screen=chat]');
+    const code = await pages[0].locator('[data-action=copy-code]').textContent();
+    await pages[1].getByLabel('房间码', { exact: true }).fill(code);
+    await pages[1].getByRole('button', { name: '加入', exact: true }).click();
+    await Promise.all(pages.map(page => page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
+      && window.__downloadProbe.channels.find(channel => channel.label === 'transfer-file-v1')?.readyState === 'closed', null, { polling: 100 })));
+    const hint = '文件协议不兼容或不可用，请双方刷新后重试';
+    for (const [index, page] of pages.entries()) {
+      await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'blocked.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([1]) });
+      await page.getByRole('button', { name: '发送', exact: true }).click();
+      assert.match(await page.locator('[data-compose-notice]').textContent(), new RegExp(hint));
+      assert.equal(await page.locator('[data-file-phase]').count(), 0);
+      const text = 'mixed-product-text-' + index; await page.getByLabel('输入消息', { exact: true }).fill(text);
+      await page.getByRole('button', { name: '发送', exact: true }).click();
+      await pages[1 - index].getByText(text, { exact: true }).waitFor();
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
+      assert.equal(await page.evaluate(() => window.__downloadProbe.pickerCalls), 0);
+    }
+    assert.deepEqual(requests, []);
+    report.mixedProduct = { revision, inputs, fileUnavailableHint: hint, textAcknowledgedBothDirections: true,
+      downloadsStarted: 0, scope: 'Exact historical v2 product module graph on one page; current v3 on the other. Real local Pages/DO and native RTC.' };
+    check('mixed-v2-v3-product-refresh-hint-and-bidirectional-text');
+    for (const page of pages) await page.getByRole('button', { name: '退出房间', exact: true }).click();
+  } finally {
+    for (const context of contexts) await context.close().catch(() => {});
+    await browser?.close();
+  }
+}
+
+export async function verifyFileProductDownloadBrowser({ base, signed }) {
+  Object.assign(report, { startedAt: new Date().toISOString(), base });
+  await mkdir(out, { recursive: true });
+  const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)],
+    { stdio: ['pipe', 'pipe', 'pipe'] });
+  const displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
+  const lines = createInterface({ input: displayOwner.stdout });
+  try {
+    const [line] = await once(lines, 'line'); const isolation = JSON.parse(line); report.isolation = isolation;
+    await runPolicy({ base, signed, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
+    await runPolicy({ base, signed, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
+    await runPolicy({ base, signed, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
+    await verifyMixedProduct({ base, signed });
+    report.passed = true;
+  } catch (error) {
+    report.failure = { stage: report.stage, name: error.name, message: error.message }; throw error;
+  } finally {
+    lines.close(); displayOwner.stdin.end(); report.displayExit = await bounded(displayExit);
+    report.finishedAt = new Date().toISOString();
+    await writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+  }
+  return report;
+}

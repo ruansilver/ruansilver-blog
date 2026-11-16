@@ -456,7 +456,8 @@ try {
   aggregate.messages[1].file.receivers = Array.from({ length: 5 }, (_, i) => ({ name: '接收者-' + i, complete: i < 3, progress: i < 3 ? 100 : 62 }));
   aggregate.messages.push({ id: 'warning', senderId: 'peer-02', senderName: '访客-02', file: { name: 'large.bin', size: 25e9, progress: 0, phase: 'failed', direction: 'send', retryable: true, saveWarning: '此浏览器尚不具备此文件的保存能力' } });
   await fixture(page, aggregate);
-  assert.match(await page.locator('[data-message-stream]').textContent(), /3\/5 完成/);
+  assert.equal(await page.locator('.transfer-receivers > summary').textContent(), '接收详情');
+  assert.doesNotMatch(await page.locator('.transfer-receivers').textContent(), /已完成|已保存/);
   await page.locator('.transfer-receivers > summary').click();
   assert.equal(await page.locator('.transfer-receiver').count(), 5);
   assert.equal(await page.locator('.transfer-receiver').last().locator('.transfer-meta').textContent(), '62%');
@@ -528,9 +529,9 @@ try {
     { id: 'layout-url', senderId: 'peer-02', senderName: '访客-02', text: 'https://example.test/' + 'unbroken-path'.repeat(60) },
     { id: 'layout-code', senderId: 'self-01', senderName: '访客-01', text: 'const result = "' + 'unbrokenCode'.repeat(60) + '";\n  // 保留缩进与换行' },
     { id: 'layout-progress', senderId: 'self-01', senderName: '访客-01', file: { name: longName, size: 20_000_000_000, progress: NaN, phase: 'transferring', direction: 'send',
-      receivers: [{ id: 'peer-02', name: '很长的接收者昵称'.repeat(20), progress: 45, complete: false, phase: 'waiting-saved', cleanup: 'pending' }] } },
+      receivers: [{ id: 'peer-02', name: '很长的接收者昵称'.repeat(20), progress: 45, complete: false, phase: 'waiting-delivered', cleanup: 'pending' }] } },
     { id: 'layout-failed', senderId: 'self-01', senderName: '访客-01', file: { name: longName, size: 1024, progress: 0, phase: 'failed', direction: 'send', retryable: true } },
-    { id: 'layout-saved', senderId: 'peer-02', senderName: '访客-02', file: { name: longName, size: 1024, progress: 100, phase: 'saved', direction: 'receive' } },
+    { id: 'layout-saved', senderId: 'peer-02', senderName: '访客-02', file: { name: longName, size: 1024, progress: 100, phase: 'delivered', direction: 'receive' } },
   ];
   report.layout = [];
   for (const width of [320, 390, 600, 601, 768, 800, 801, 1024, 1440, 2560, 3440]) {
@@ -946,28 +947,27 @@ try {
   }
   await screenshot(page, 'transfer-390-disconnected', 'isolated-disconnected-fixture');
   const matrix = [
-    { platform: 'ios', ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)', secure: true, picker: false, writable: true, opfs: true },
-    { platform: 'android', ua: 'Mozilla/5.0 (Linux; Android 16) Chrome/155', secure: true, picker: true, writable: true, opfs: true },
-    { platform: 'other', ua: 'fixture', secure: false, picker: true, writable: true, opfs: true },
-    { platform: 'other', ua: 'fixture', secure: true, picker: false, writable: false, opfs: false },
+    { platform: 'ios', ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)', secure: true, worker: true, stream: true },
+    { platform: 'android', ua: 'Mozilla/5.0 (Linux; Android 16) Chrome/155', secure: true, worker: true, stream: true },
+    { platform: 'other', ua: 'fixture', secure: false, worker: true, stream: true },
+    { platform: 'other', ua: 'fixture', secure: true, worker: false, stream: true },
+    { platform: 'other', ua: 'fixture', secure: true, worker: true, stream: false },
   ];
   for (const sample of matrix) {
     const capabilityContext = await browser.newContext({ userAgent: sample.ua });
     capabilityContext.setDefaultTimeout(20_000);
     await capabilityContext.addInitScript((value) => {
       Object.defineProperty(window, 'isSecureContext', { value: value.secure });
-      if (value.picker) window.showSaveFilePicker = () => { throw new Error('unexpected picker'); };
-      else delete window.showSaveFilePicker;
-      Object.defineProperty(window, 'FileSystemFileHandle', { value: value.writable ? class { createWritable() { throw new Error('unexpected write'); } } : undefined });
-      Object.defineProperty(navigator, 'storage', { value: value.opfs ? { getDirectory() { throw new Error('unexpected private storage'); } } : {} });
+      Object.defineProperty(navigator, 'serviceWorker', { value: value.worker ? {} : undefined });
+      if (!value.stream) Object.defineProperty(window, 'TransformStream', { value: undefined });
     }, sample);
     const capabilityPage = await capabilityContext.newPage();
     await fresh(capabilityPage, baseUrl + '/transfer/');
-    const actual = await capabilityPage.evaluate(async (url) => (await import(url)).detectFileSaveCapabilities(), controllerModule);
-    assert.deepEqual(actual, { secure: sample.secure, platform: sample.platform, picker: sample.secure && sample.picker, writable: sample.secure && sample.writable, opfs: sample.secure && sample.opfs });
+    const actual = await capabilityPage.evaluate(async (url) => (await import(url)).detectFileDownloadCapabilities(), controllerModule);
+    assert.deepEqual(actual, { secure: sample.secure, platform: sample.platform, streaming: sample.secure && sample.worker && sample.stream });
     await capabilityContext.close();
   }
-  pass('移动断线状态不盖消息，保留iOS/Android/安全上下文及picker/写流/OPFS独立能力矩阵');
+  pass('移动断线状态不盖消息，保留iOS/Android/安全上下文及流式下载能力矩阵');
 
   const keyboardContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
   keyboardContext.setDefaultTimeout(20_000);

@@ -1,6 +1,6 @@
-import { FILE_SAVE_WRITE_BYTES_MAX } from './file-save';
+import { FILE_SINK_WRITE_BYTES_MAX } from './file-sink';
 
-export { FILE_SAVE_WRITE_BYTES_MAX as FILE_DOWNLOAD_WRITE_BYTES_MAX } from './file-save';
+export { FILE_SINK_WRITE_BYTES_MAX as FILE_DOWNLOAD_WRITE_BYTES_MAX } from './file-sink';
 export type FileDownload = {
   readonly state: 'open' | 'delivered' | 'aborted' | 'failed';
   readonly writtenBytes: number;
@@ -203,7 +203,7 @@ export async function openFileDownload(suggestedName: string, sizeBytes: number,
         active();
         if (busy) throw stateError();
         if (!Number.isSafeInteger(offsetBytes) || offsetBytes !== writtenBytes || !(bytes instanceof Uint8Array)
-          || bytes.byteLength === 0 || bytes.byteLength > FILE_SAVE_WRITE_BYTES_MAX || bytes.byteLength > sizeBytes - writtenBytes) {
+          || bytes.byteLength === 0 || bytes.byteLength > FILE_SINK_WRITE_BYTES_MAX || bytes.byteLength > sizeBytes - writtenBytes) {
           throw new RangeError('Invalid download write');
         }
         busy = true;

@@ -77,36 +77,50 @@ try {
     }), true);
   });
   await check('close-removes-model-and-stays-closed', async () => {
-    await page.evaluate(() => reset([fileMessage('file-1', { phase: 'saved' })]));
+    await page.evaluate(() => reset([fileMessage('file-1', { phase: 'delivered' })]));
     await page.locator('[data-action="close-file"]').click();
     assert.equal(await page.evaluate(() => { api.renderMessages(root, chat); return chat.messages.length === 0 && !root.querySelector('[data-message-id]'); }), true);
-    await page.evaluate(() => { const message = fileMessage('combined', { phase: 'saved' }); message.text = 'fixture'; reset([message]); });
+    await page.evaluate(() => { const message = fileMessage('combined', { phase: 'delivered' }); message.text = 'fixture'; reset([message]); });
     await page.locator('[data-action="close-file"]').click();
     assert.equal(await page.evaluate(() => { api.renderMessages(root, chat); return chat.messages.length === 1 && !chat.messages[0].file && Boolean(root.querySelector('.transfer-message-text')) && !root.querySelector('[data-file-content]'); }), true);
   });
   if (!baseline) {
     await check('all-states-zero-byte-and-confirmation', async () => {
       assert.equal(await page.evaluate(() => {
-        const phases = ['offered', 'opening', 'transferring', 'waiting-saved', 'saving', 'saved', 'rejected', 'cancelled', 'failed'];
+        const phases = ['offered', 'opening', 'transferring', 'waiting-delivered', 'delivering', 'delivered', 'rejected', 'cancelled', 'failed'];
         reset([fileMessage()]);
         const row = root.querySelector('[data-message-id]');
         for (const phase of phases) {
           Object.assign(chat.messages[0].file, { phase, size: 0, progress: NaN, direction: 'receive', transferId: 'transfer-1', memberId: 'peer' });
           api.updateFileMessage(root, chat.messages[0]);
           const text = row.querySelector('[data-file-status]').textContent;
-          if (!text || /NaN|Infinity/.test(row.textContent) || row.dataset.filePhase !== phase) return false;
-          if ((phase === 'waiting-saved' || phase === 'saving' || phase === 'transferring') && /已完成|已保存$/.test(text)) return false;
-          if (phase === 'saved' && text !== '已保存') return false;
+          if ((phase === 'delivered' ? text !== '' || !row.querySelector('[data-file-status]').hidden : !text)
+            || /NaN|Infinity/.test(row.textContent) || row.dataset.filePhase !== phase) return false;
+          if ((phase === 'waiting-delivered' || phase === 'delivering' || phase === 'transferring') && /已完成|已保存$/.test(text)) return false;
         }
         return row.dataset.transferId === 'transfer-1' && row.dataset.memberId === 'peer' && row.dataset.direction === 'receive';
       }), true);
     });
-    await check('offer-warning-and-action-permissions', async () => {
+    await check('partial-delivered-retains-target-identity-with-empty-success-text', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage('mixed', { phase: 'failed', direction: 'send', retryable: true, receivers: [
+          { id: 'delivered', name: '同名', phase: 'delivered', progress: 100, complete: true },
+          { id: 'failed', name: '同名', phase: 'failed', progress: 30, complete: false },
+        ] })]);
+        const row = root.querySelector('[data-message-id]'), delivered = row.querySelector('[data-receiver-id=delivered]');
+        return row.querySelector('summary').textContent === '接收详情' && delivered.querySelector('.transfer-meta').textContent === ''
+          && delivered.querySelector('progress').value === 100
+          && row.querySelector('[data-receiver-id=failed] .transfer-meta').textContent === '传输失败'
+          && !/已保存|已完成/.test(row.textContent);
+      }), true);
+    });
+    await check('offer-has-no-picker-warning-or-active-transfer-hint', async () => {
       assert.equal(await page.evaluate(() => {
         reset([fileMessage('file-1', { phase: 'offered', direction: 'receive' })]);
         const row = root.querySelector('[data-message-id]');
         const visible = (action) => !row.querySelector(`[data-action="${action}"]`).hidden;
-        if (!visible('accept-file') || !visible('reject-file') || !row.textContent.includes('选择已有文件会立即清空它，取消传输不能恢复原文件')) return false;
+        if (!visible('accept-file') || !visible('reject-file') || row.textContent.includes('选择已有文件会立即清空它')
+          || row.textContent.includes('传输中请保持此页面')) return false;
         Object.assign(chat.messages[0].file, { phase: 'failed', retryable: true }); api.updateFileMessage(root, chat.messages[0]);
         if (visible('retry-file') || visible('accept-file')) return false;
         chat.messages[0].file.direction = 'send'; api.updateFileMessage(root, chat.messages[0]);
@@ -117,13 +131,13 @@ try {
         return row.textContent.includes('清理失败') && row.querySelector('[data-action="retry-file"]').disabled;
       }), true);
     });
-    await check('late-committed-does-not-become-saved', async () => {
+    await check('native-commit-warning-is-not-part-of-download-view', async () => {
       assert.equal(await page.evaluate(() => {
         reset([fileMessage('file-1', { phase: 'cancelled', direction: 'receive', committed: false })]);
         const row = root.querySelector('[data-message-id]');
         chat.messages[0].file.committed = true; api.updateFileMessage(root, chat.messages[0]);
         return row.dataset.filePhase === 'cancelled' && row.querySelector('[data-file-status]').textContent === '已取消'
-          && row.querySelector('[data-file-hint]').textContent.includes('已提交到所选文件') && !row.textContent.includes('可以恢复');
+          && !row.querySelector('[data-file-hint]').textContent.includes('已提交到所选文件');
       }), true);
     });
     await check('terminal-cleanup-still-allows-model-close', async () => {
@@ -150,7 +164,7 @@ try {
       assert.equal(await page.evaluate(() => {
         reset([fileMessage()]);
         root.querySelector('[data-action="cancel-file"]').focus();
-        chat.messages[0].file.phase = 'saved'; api.updateFileMessage(root, chat.messages[0]);
+        chat.messages[0].file.phase = 'delivered'; api.updateFileMessage(root, chat.messages[0]);
         return document.activeElement === root.querySelector('[data-action="close-file"]');
       }), true);
     });

@@ -5,7 +5,7 @@ export const FILE_DISPATCH_SOURCES_MAX = 32;
 export const FILE_DISPATCH_PEERS_MAX = 5;
 export type FileDispatchTarget = {
   memberId: string; transferId?: string; state: FileTransferState | 'queued' | 'unavailable';
-  writtenBytes: number; committed: boolean; cleanup: 'none' | 'pending' | 'complete' | 'failed'; errorName?: string;
+  writtenBytes: number; cleanup: 'none' | 'pending' | 'complete' | 'failed'; errorName?: string;
 };
 export type FileDispatchSnapshot = {
   sourceId: string; submitted: boolean; hasSource: boolean; targets: FileDispatchTarget[];
@@ -14,7 +14,7 @@ type Files = { offer(memberId: string, file: File): string; cancel(memberId: str
 type Cleanup = { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void; captured: boolean };
 type Source = { sourceId: string; file: File | null; submitted: boolean; attempts: Attempt[] };
 type Attempt = { source: Source; target: FileDispatchTarget; starting: boolean; cleanup: Cleanup | null };
-const terminal = (state: FileDispatchTarget['state']) => ['saved', 'rejected', 'cancelled', 'failed', 'unavailable'].includes(state);
+const terminal = (state: FileDispatchTarget['state']) => ['delivered', 'rejected', 'cancelled', 'failed', 'unavailable'].includes(state);
 const errorName = (error: unknown) => error instanceof Error ? error.name : 'Error';
 async function waitForCleanups(promises: (Promise<void> | null)[]): Promise<void> {
   const results = await Promise.allSettled(promises);
@@ -90,11 +90,9 @@ export function createFileDispatch(files: Files, callbacks: {
       target.transferId = event.transferId;
     }
     if (target.transferId !== event.transferId) return false;
-    // Cancellation is already terminal locally; only accurate late committed
-    // metadata may advance while cleanup is pending, never restart the task.
+    // Cancellation is already terminal locally; late work cannot restart it.
     if (!attempt.cleanup) target.state = event.state;
     target.writtenBytes = event.writtenBytes;
-    target.committed ||= event.committed;
     if (event.errorName) target.errorName = event.errorName;
     if (event.state === 'offered') attempt.source.submitted = true;
     if (terminal(event.state)) capture(attempt);
@@ -148,7 +146,7 @@ export function createFileDispatch(files: Files, callbacks: {
       }
       const source: Source = { sourceId, file, submitted: false, attempts: [] };
       source.attempts = ids.map((memberId) => ({ source, starting: false, cleanup: null,
-        target: { memberId, state: 'queued', writtenBytes: 0, committed: false, cleanup: 'none' } }));
+        target: { memberId, state: 'queued', writtenBytes: 0, cleanup: 'none' } }));
       sources.set(sourceId, source); admitted.push(sourceId);
     }
     pump();
@@ -176,8 +174,8 @@ export function createFileDispatch(files: Files, callbacks: {
     const source = sources.get(sourceId);
     const attempt = source?.attempts.find((a) => a.target.memberId === memberId);
     if (disposed || cleanupFailure || !source?.file || !attempt || active.has(memberId)
-      || !terminal(attempt.target.state) || attempt.target.state === 'saved' || attempt.target.cleanup === 'failed') return false;
-    attempt.target = { memberId, state: 'queued', writtenBytes: 0, committed: false, cleanup: 'none' };
+      || !terminal(attempt.target.state) || attempt.target.state === 'delivered' || attempt.target.cleanup === 'failed') return false;
+    attempt.target = { memberId, state: 'queued', writtenBytes: 0, cleanup: 'none' };
     attempt.cleanup = null;
     pump();
     return true;

@@ -88,7 +88,7 @@
 
 Astro 5（`output: 'static'`）· Markdoc 正文 · 自托管 Sveltia CMS 0.182.0 静态后台 · GitHub OAuth · Pagefind 中文搜索 · CSS 合成层动效 · 构建期 satori + sharp 生成 OG 图片和背景衍生图 · Cloudflare Pages。
 
-站点生产依赖共 9 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`hash-wasm`、`markdown-it`。hash-wasm固定4.12.0，用于文件增量SHA-256；markdown-it固定15.0.3，用于聊天Markdown展示和翻译代码保护，不加载消息图片或执行HTML。`@noble/hashes`固定2.4.0作为开发依赖承担v1和算法对照。Transfer已具备六人Mesh、v2有界流水文件传输、原生保存、长时续接、管理员翻译和TURN预算保护。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
+站点生产依赖共 9 个：`astro`、`@astrojs/markdoc`、`@astrojs/rss`、`@astrojs/sitemap`、`pagefind`、`satori`、`sharp`、`hash-wasm`、`markdown-it`。hash-wasm固定4.12.0，用于文件增量SHA-256；markdown-it固定15.0.3，用于聊天Markdown展示和翻译代码保护，不加载消息图片或执行HTML。`@noble/hashes`固定2.4.0作为开发依赖承担v1和算法对照。Transfer已具备六人Mesh、v3有界流水文件传输、同源Service Worker流式下载、长时续接、管理员翻译和TURN预算保护。文件交付使用file-delivered，仅代表摘要核验后交给浏览器，不代表最终落盘；应用不显示下载成功文字。原生保存模块只作历史对照。Playwright 与 ws 用于开发验证；Wrangler 和 jose 是 Functions/独立 DO 的构建、验证依赖，jose 随服务端 bundle 打包，不进入浏览器。
 
 ## 8. 仓库地图
 
@@ -165,6 +165,7 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 
 - **本地 Sveltia**：Astro dev 下使用 `http://localhost:4321/admin/index.html`，Chrome / Edge 点击 `Work with Local Repository` 后选择仓库根目录。`/admin/` 在 Astro dev 下会进入站点 404；生产和 Pages / workerd 才使用 `/admin/`。
 - **专项验证**：`package.json` 的 `verify:*` 覆盖 Clock、Focus、沉浸偏好、背景 manifest / 图库、性能、Zoom 与移动导航。浏览器脚本需要已有 `dist/` 时，不得用旧产物冒充本轮结果。
+- **Transfer文件验收**：`verify:transfer-file-product`（别名`verify:transfer-file-product-download`）验证当前默认下载及v2/v3产品混版；`verify:transfer-file-save`只验证保留的原生保存模块。旧`verify:transfer-file-product-native*`和直接`--file-product`夹具仍针对v2/picker，只供对应历史checkpoint复现，不是当前产品验收入口。
 - **本机代理**：验证 loopback 的 curl 统一加 `--noproxy '*'`；浏览器夹具保留仓库脚本中的 proxy bypass 参数。
 - **Transfer 网关**：运行契约见 `docs/Transfer网关.md`，发布和故障操作见 `docs/运维发布.md`。Functions→独立TransferRoom DO，页面与API分别执行Access/GitHub权限校验。M08已完成本机双端20GB、一发五收各20GB、完整60分钟soak及实际服务回归。preview云资源已接通，正式生产状态以资源清单的最新日期为准。
 - **发版**：按当前版本协议先形成本地代码checkpoint、fetch远端并核CMS内容，以普通merge保留提交历史，可快进则快进。冲突结合远端后台内容处理，按实际diff重跑守卫、构建及回归。精确发布包、生产配置和main push范围取得对应批准后执行生产发布，记录实际commit、Pages deployment和Worker version。

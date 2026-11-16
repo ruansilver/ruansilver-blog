@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
-import { stripTypeScriptTypes } from 'node:module';
+import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
 
 const source = await readFile(new URL('../../src/lib/transfer/file-save.ts', import.meta.url), 'utf8');
-const { openFileSave, FILE_SAVE_WRITE_BYTES_MAX: maxBytes } = await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString('base64')}`);
+const compiled = await build({ entryPoints: ['src/lib/transfer/file-save.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
+const { openFileSave, FILE_SAVE_WRITE_BYTES_MAX: maxBytes } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 const results = [];
 let stage = 'start';
 const deferred = () => {

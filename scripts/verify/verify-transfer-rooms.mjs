@@ -24,6 +24,7 @@ import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
 import { verifyFileProtectionBrowser } from './transfer-file-protection-browser.mjs';
 import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
 import { verifyFileProductNativeBrowser } from './transfer-file-product-native-browser.mjs';
+import { verifyFileProductDownloadBrowser } from './transfer-file-product-download-browser.mjs';
 import { verifyTransferProductBootstrapBrowser } from './transfer-product-bootstrap-browser.mjs';
 import { verifyTransferProductMeasurementBrowser, TRANSFER_DELAY_CASES, TRANSFER_PROGRESSIVE_CASES } from './transfer-product-measurement-browser.mjs';
 import { processIdentity } from './transfer-process-sampler-client.mjs';
@@ -48,6 +49,7 @@ const withRtcLifecycle = process.argv.includes('--rtc-lifecycle');
 const withRtcUi = process.argv.includes('--rtc-ui');
 const withFileProtection = process.argv.includes('--file-protection');
 const withFileProduct = process.argv.includes('--file-product');
+const withFileProductDownload = process.argv.includes('--file-product-download');
 const withFileProductNative = process.argv.includes('--file-product-native');
 const withFileProductNativeV2Measurement = process.argv.includes('--file-product-native-v2-measurement');
 const translationProviderFile = process.env.TRANSFER_TRANSLATION_PROVIDER_FILE;
@@ -352,7 +354,7 @@ export class TransferRoom extends ProductionTransferRoom {
     assert.equal(attempts.filter(({ status }) => status === 201).length, 6);
     assert.equal(attempts.filter(({ status }) => status === 429).length, 1);
   });
-  if ([...measurementModes, ...fileMeshModes, withProductBootstrap, withFileProductNative, withFileProductNativeV2Measurement, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320, withFileProductNativeNarrowUiDark390, withFileProductNativeNarrowUiLight320, withFileProductNativeNarrowUiLight390].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
+  if ([...measurementModes, ...fileMeshModes, withProductBootstrap, withFileProductDownload, withFileProductNative, withFileProductNativeV2Measurement, withFileProductNativeCancel, withFileProductNativeFaults, withFileProductNativeActiveCancel, withFileProductNativePeerLifecycle, withFileProductNativeOwnerCrossRoom, withFileProductNativeOwnerSoftNavigation, withFileProductNativeOwnerReload, withFileProductNativeOwnerPageClose, withFileProductNativeRootBidirectional, withFileProductNativeRootRetiredIncoming, withFileProductNativeMultiAttachment, withFileProductNativeMultiTarget, withFileProductNativeNarrowUiDark320, withFileProductNativeNarrowUiDark390, withFileProductNativeNarrowUiLight320, withFileProductNativeNarrowUiLight390].filter(Boolean).length > 1) throw new Error('Choose one native product scenario per owned display');
   if (withFileProductNativeV2Measurement) {
     stage = 'fileProductNativeV2Measurement';
     const runtimeRoots = await Promise.all(processes.map(item => item.identity));
@@ -386,6 +388,7 @@ export class TransferRoom extends ProductionTransferRoom {
   if (withFileProductNativeCancel) { stage = 'fileProductNativeCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'cancel' }); }
   if (withFileProtection) { stage = 'fileProtection'; report.fileProtection = await verifyFileProtectionBrowser({ base, signed, out }); }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
+  if (withFileProductDownload) { stage = 'fileProductDownload'; report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed }); }
   if (withFileProductNative) { stage = 'fileProductNative'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out }); }
   if (withProductBootstrap) { stage = 'productBootstrap'; report.productBootstrap = await verifyTransferProductBootstrapBrowser({ base, signed, out }); }
   if (measurementModes.length) {

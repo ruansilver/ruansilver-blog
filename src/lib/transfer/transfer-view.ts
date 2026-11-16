@@ -7,10 +7,10 @@ import { renderMessageMarkdown } from './message-markdown';
 export interface MemberView { id: string; name: string; connection: ConnectionState; }
 export interface FileView {
   name: string; size: number; progress: number;
-  // complete is retained for older isolated display fixtures; transport uses saved.
-  phase: 'offered' | 'opening' | 'transferring' | 'waiting-saved' | 'saving' | 'saved' | 'rejected' | 'failed' | 'complete' | 'cancelled';
+  // complete is retained for older isolated display fixtures; transport uses delivered.
+  phase: 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering' | 'delivered' | 'rejected' | 'failed' | 'complete' | 'cancelled';
   memberId?: string; transferId?: string; direction?: 'send' | 'receive';
-  retryable?: boolean; committed?: boolean; cleanup?: 'pending' | 'failed';
+  retryable?: boolean; cleanup?: 'pending' | 'failed';
   receivers?: { id?: string; transferId?: string; name: string; progress: number; complete: boolean;
     phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed' }[];
   saveWarning?: string;
@@ -106,11 +106,11 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   setText(content.querySelector('[data-file-percent]')!, Number.isFinite(file.progress) ? `${Math.round(progress.value)}%` : '等待进度');
   content.querySelector<HTMLElement>('.transfer-file-meter')!.hidden = file.phase !== 'transferring';
   const status = content.querySelector<HTMLElement>('[data-file-status]')!;
-  status.hidden = file.phase === 'transferring';
-  setText(status, { offered: file.direction === 'send' ? '等待对方接收' : '等待接收', opening: '等待保存授权',
-    transferring: '传输中', 'waiting-saved': '等待对端保存确认', saving: '校验通过，正在保存',
-    saved: file.direction === 'send' ? '对端已保存' : '已保存', complete: '已完成', rejected: '已拒绝', failed: '传输失败', cancelled: '已取消' }[file.phase]);
-  const active = ['offered', 'opening', 'transferring', 'waiting-saved', 'saving'].includes(file.phase);
+  status.hidden = file.phase === 'transferring' || file.phase === 'delivered';
+  setText(status, { offered: file.direction === 'send' ? '等待对方接收' : '等待接收', opening: '正在准备下载',
+    transferring: '传输中', 'waiting-delivered': '等待对端接收确认', delivering: '正在交给浏览器',
+    delivered: '', complete: '已完成', rejected: '已拒绝', failed: '传输失败', cancelled: '已取消' }[file.phase]);
+  const active = ['offered', 'opening', 'transferring', 'waiting-delivered', 'delivering'].includes(file.phase);
   const receiveOffer = file.phase === 'offered' && file.direction === 'receive';
   for (const button of content.querySelectorAll<HTMLButtonElement>('[data-action]')) {
     const action = button.dataset.action;
@@ -121,8 +121,7 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
     button.disabled = Boolean(file.cleanup) && action !== 'close-file';
   }
   const hint = content.querySelector<HTMLElement>('[data-file-hint]')!;
-  const notes = [receiveOffer ? '请选择新文件名；选择已有文件会立即清空它，取消传输不能恢复原文件。' : active ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '',
-    file.committed && file.phase !== 'saved' && file.phase !== 'complete' ? '写入已提交到所选文件；本次传输仍未完成，取消不能恢复原文件。' : '',
+  const notes = [receiveOffer ? '' : active ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '',
     file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? ''].filter(Boolean);
   hint.hidden = !notes.length;
   setText(hint, notes.join('；'));
@@ -134,7 +133,7 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   if (details) {
     details.hidden = !file.receivers?.length;
     const receivers = file.receivers ?? [];
-    setText(details.querySelector('summary')!, `接收详情 · ${receivers.filter(({ complete }) => complete).length}/${receivers.length} 完成`);
+    setText(details.querySelector('summary')!, '接收详情');
     const existing = new Map(Array.from(details.querySelectorAll<HTMLElement>('[data-receiver-id]'), (item) => [item.dataset.receiverId, item]));
     for (const [index, receiver] of receivers.entries()) {
       // Legacy fixtures lack IDs; their stable position is unrelated to names.
@@ -146,10 +145,10 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
       }
       setText(item.firstElementChild!, receiver.name);
       if (receiver.transferId) item.dataset.transferId = receiver.transferId; else delete item.dataset.transferId;
-      const state = receiver.phase && ({ queued: '等待发送', unavailable: '未发送', offered: '等待接收', opening: '等待保存授权',
-        transferring: `${Math.round(receiver.progress)}%`, 'waiting-saved': '等待保存确认', saving: '正在保存',
-        saved: '已保存', rejected: '已拒绝', cancelled: '已取消', failed: '传输失败' } as Record<string, string>)[receiver.phase];
-      setText(item.querySelector('.transfer-meta')!, (state ?? (receiver.complete ? '已完成' : Number.isFinite(receiver.progress)
+      const state = receiver.phase && ({ queued: '等待发送', unavailable: '未发送', offered: '等待接收', opening: '正在准备下载',
+        transferring: `${Math.round(receiver.progress)}%`, 'waiting-delivered': '等待接收确认', delivering: '正在交给浏览器',
+        delivered: '', rejected: '已拒绝', cancelled: '已取消', failed: '传输失败' } as Record<string, string>)[receiver.phase];
+      setText(item.querySelector('.transfer-meta')!, (state ?? (receiver.complete ? '' : Number.isFinite(receiver.progress)
         ? `${Math.round(Math.max(0, Math.min(100, receiver.progress)))}%` : '等待进度'))
         + (receiver.cleanup === 'pending' ? ' · 正在清理' : receiver.cleanup === 'failed' ? ' · 清理失败' : ''));
       const meter = item.querySelector('progress')!;

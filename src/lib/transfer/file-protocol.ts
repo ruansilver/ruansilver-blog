@@ -17,16 +17,16 @@ const transferIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{
 const digestPattern = /^[0-9a-f]{64}$/;
 const unicodePattern = /^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/;
 
-type FileEnvelope = { version: 2; transferId: string };
+type FileEnvelope = { version: 3; transferId: string };
 type FileOfferFields = { type: 'file-offer'; name: string; sizeBytes: number; mediaType: string; chunkBytes: number };
 export type FileOffer = FileEnvelope & FileOfferFields;
 export type LegacyFileOffer = { version: 1; transferId: string } & FileOfferFields;
-export type FileHello = { version: 2; type: 'file-hello' };
+export type FileHello = { version: 3; type: 'file-hello' };
 export type FileControl = FileHello | FileOffer
   | (FileEnvelope & { type: 'file-accept'; writtenBytes: 0; sendLimitBytes: number })
   | (FileEnvelope & { type: 'file-ack'; writtenBytes: number; sendLimitBytes: number })
   | (FileEnvelope & { type: 'file-window'; windowBytes: number })
-  | (FileEnvelope & { type: 'file-end' | 'file-saved'; sizeBytes: number; sha256: string })
+  | (FileEnvelope & { type: 'file-end' | 'file-delivered'; sizeBytes: number; sha256: string })
   | (FileEnvelope & { type: 'file-reject'; reason: 'declined' | 'busy' | 'unsupported' })
   | (FileEnvelope & { type: 'file-cancel'; reason: 'cancelled' | 'failed' });
 
@@ -47,7 +47,7 @@ function validOfferFields(frame: Record<string, unknown>, chunkBytesMin: number)
 function validateControl(value: unknown): asserts value is FileControl {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw dataError();
   const frame = value as Record<string, unknown>;
-  if (frame.version !== 2) throw dataError();
+  if (frame.version !== 3) throw dataError();
   if (frame.type === 'file-hello') {
     if (Object.keys(frame).sort().join(',') !== 'type,version') throw dataError();
     return;
@@ -74,7 +74,7 @@ function validateControl(value: unknown): asserts value is FileControl {
       valid = [FILE_WINDOW_BYTES_MIN, 2 * FILE_WINDOW_BYTES_MIN, 4 * FILE_WINDOW_BYTES_MIN,
         FILE_WINDOW_BYTES_MAX].includes(frame.windowBytes as number);
       break;
-    case 'file-end': case 'file-saved':
+    case 'file-end': case 'file-delivered':
       fields = ['sha256', 'sizeBytes'];
       valid = safeSize(frame.sizeBytes) && typeof frame.sha256 === 'string' && digestPattern.test(frame.sha256);
       break;
@@ -110,7 +110,7 @@ export function decodeFileControl(text: string): Readonly<FileControl> {
 }
 
 // Only identify an old offer so the session can send an unsupported refusal.
-// Old controls and data never enter the v2 transfer state machine.
+// Old controls and data never enter the v3 transfer state machine.
 export function decodeLegacyFileOffer(text: string): Readonly<LegacyFileOffer> {
   const frame = parseFileControl(text);
   if (frame.version !== 1 || frame.type !== 'file-offer' || !validId(frame.transferId)

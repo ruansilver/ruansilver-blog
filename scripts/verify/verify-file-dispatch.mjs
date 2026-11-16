@@ -18,7 +18,7 @@ function setup({ offer, cancel, changed, cleanupError } = {}) {
   const changes = [], errors = [], offers = [], cancellations = [];
   let dispatch;
   const emit = (memberId, transferId, state, extra = {}) => dispatch.transfer({ memberId, transferId, direction: 'send', state,
-    name: 'fixture.bin', sizeBytes: 3, writtenBytes: 0, committed: false, ...extra });
+    name: 'fixture.bin', sizeBytes: 3, writtenBytes: 0, ...extra });
   dispatch = createFileDispatch({
     offer(memberId, file) {
       const transferId = crypto.randomUUID(); offers.push({ memberId, file, transferId });
@@ -44,7 +44,7 @@ try {
     assert.deepEqual(result.admitted, [a.sourceId, b.sourceId]);
     assert.equal(s.offers.length, 1); assert.equal(s.offers[0].file, a.file);
     assert.equal(s.dispatch.get(b.sourceId).submitted, false);
-    s.emit('peer', s.offers[0].transferId, 'saved'); await flush();
+    s.emit('peer', s.offers[0].transferId, 'delivered'); await flush();
     assert.equal(s.offers[1].file, b.file);
     await s.dispatch.dispose();
   });
@@ -84,12 +84,26 @@ try {
     assert.equal(s.dispatch.submit([a], ['new-member']).admitted.length, 0);
     assert.equal(s.offers.length, 2); await s.dispatch.dispose();
   });
+  await check('partial-delivered-only-failed-target-retries-after-cleanup', async () => {
+    const gate = deferred(), a = source(), s = setup({ cancel({ memberId }) { return memberId === 'failed' ? gate.promise : Promise.resolve(); } });
+    s.dispatch.submit([a], ['delivered', 'failed']);
+    const first = s.offers.find(offer => offer.memberId === 'delivered'), second = s.offers.find(offer => offer.memberId === 'failed');
+    s.emit('delivered', first.transferId, 'delivered', { writtenBytes: 3 }); s.emit('failed', second.transferId, 'failed');
+    await flush(); assert.equal(s.dispatch.retry(a.sourceId, 'delivered'), false);
+    assert.equal(s.dispatch.retry(a.sourceId, 'failed'), false); gate.resolve(); await flush();
+    const completed = s.dispatch.get(a.sourceId).targets.find(target => target.memberId === 'delivered');
+    assert.equal(s.dispatch.retry(a.sourceId, 'failed'), true); assert.equal(s.offers.length, 3);
+    assert.equal(s.offers.at(-1).memberId, 'failed'); assert.equal(s.offers.at(-1).file, a.file);
+    assert.notEqual(s.offers.at(-1).transferId, second.transferId);
+    assert.deepEqual(s.dispatch.get(a.sourceId).targets.find(target => target.memberId === 'delivered'), completed);
+    assert.equal(completed.state, 'delivered'); assert.equal(completed.writtenBytes, 3); await s.dispatch.dispose();
+  });
   await check('terminal-captures-cleanup-before-consumer-peer-removal', async () => {
     const gate = deferred(); let exists = true, terminalCaptured = false;
     const s = setup({ cancel() { terminalCaptured ||= exists; return exists ? gate.promise : Promise.resolve(); },
-      changed(e) { if (e.targets[0].state === 'saved') exists = false; } });
+      changed(e) { if (e.targets[0].state === 'delivered') exists = false; } });
     const a = source(), b = source(); s.dispatch.submit([a, b], ['peer']);
-    s.emit('peer', s.offers[0].transferId, 'saved'); await flush();
+    s.emit('peer', s.offers[0].transferId, 'delivered'); await flush();
     assert.equal(terminalCaptured, true); assert.equal(s.offers.length, 1);
     assert.equal(s.dispatch.get(a.sourceId).targets[0].cleanup, 'pending');
     gate.resolve(); await flush(); assert.equal(s.offers.length, 2); await s.dispatch.dispose();
@@ -97,8 +111,8 @@ try {
   await check('one-peer-held-cleanup-does-not-block-healthy-peer', async () => {
     const gate = deferred(), s = setup({ cancel({ memberId }) { return memberId === 'slow' ? gate.promise : Promise.resolve(); } });
     const a = source(), b = source(); s.dispatch.submit([a, b], ['slow', 'healthy']);
-    s.emit('slow', s.offers.find((e) => e.memberId === 'slow').transferId, 'saved');
-    s.emit('healthy', s.offers.find((e) => e.memberId === 'healthy').transferId, 'saved'); await flush();
+    s.emit('slow', s.offers.find((e) => e.memberId === 'slow').transferId, 'delivered');
+    s.emit('healthy', s.offers.find((e) => e.memberId === 'healthy').transferId, 'delivered'); await flush();
     assert.equal(s.offers.filter((e) => e.memberId === 'slow').length, 1);
     assert.equal(s.offers.filter((e) => e.memberId === 'healthy').length, 2);
     gate.resolve(); await flush(); await s.dispatch.dispose();
@@ -109,15 +123,15 @@ try {
     s.emit('peer', old, 'failed'); assert.equal(s.dispatch.retry(a.sourceId, 'peer'), false);
     gate.resolve(); await flush(); assert.equal(s.dispatch.retry(a.sourceId, 'peer'), true);
     const id = s.offers[1].transferId; assert.notEqual(id, old); assert.equal(s.offers[1].file, a.file);
-    assert.equal(s.emit('peer', old, 'saved'), false); assert.equal(s.dispatch.get(a.sourceId).targets[0].transferId, id);
-    s.emit('peer', id, 'saved'); await flush(); assert.equal(s.dispatch.retry(a.sourceId, 'peer'), false);
+    assert.equal(s.emit('peer', old, 'delivered'), false); assert.equal(s.dispatch.get(a.sourceId).targets[0].transferId, id);
+    s.emit('peer', id, 'delivered'); await flush(); assert.equal(s.dispatch.retry(a.sourceId, 'peer'), false);
     await s.dispatch.dispose();
   });
   await check('close-revokes-source-and-late-committed-never-recreates', async () => {
     const gate = deferred(), a = source(), s = setup({ cancel() { return gate.promise; } });
     s.dispatch.submit([a], ['peer']); const id = s.offers[0].transferId, before = s.changes.length;
     const closing = s.dispatch.close(a.sourceId); let settled = false; void closing.then(() => { settled = true; });
-    s.emit('peer', id, 'cancelled', { committed: true }); await flush();
+    s.emit('peer', id, 'cancelled', {}); await flush();
     assert.equal(s.dispatch.get(a.sourceId), undefined); assert.equal(s.dispatch.size, 0);
     assert.equal(s.changes.length, before); assert.equal(settled, false);
     gate.resolve(); await closing; await flush(); assert.equal(s.changes.length, before);
@@ -142,7 +156,7 @@ try {
   await check('source-cap-includes-retained-completed-retry-owners', async () => {
     const s = setup(), entries = Array.from({ length: FILE_DISPATCH_SOURCES_MAX + 1 }, source);
     const result = s.dispatch.submit(entries, ['peer']); assert.equal(result.admitted.length, 32); assert.deepEqual(result.retained, [entries[32].sourceId]);
-    for (let i = 0; i < 32; i++) { s.emit('peer', s.offers[i].transferId, 'saved'); await flush(); }
+    for (let i = 0; i < 32; i++) { s.emit('peer', s.offers[i].transferId, 'delivered'); await flush(); }
     assert.equal(s.dispatch.size, 32); assert.equal(s.dispatch.submit([entries[32]], ['peer']).admitted.length, 0);
     await s.dispatch.close(entries[0].sourceId); assert.equal(s.dispatch.submit([entries[32]], ['peer']).admitted.length, 1);
     await s.dispatch.dispose();
@@ -172,8 +186,8 @@ try {
   await check('direction-peer-ID-target-bounds-and-snapshot-mutation-isolation', async () => {
     const s = setup(), a = source(); assert.throws(() => s.dispatch.submit([a], ['1', '2', '3', '4', '5', '6']), RangeError);
     s.dispatch.submit([a], ['peer', 'peer']); assert.equal(s.offers.length, 1); const id = s.offers[0].transferId;
-    assert.equal(s.emit('other', id, 'saved'), false); assert.equal(s.emit('peer', id, 'offered', { direction: 'receive' }), false);
-    const snapshot = s.dispatch.get(a.sourceId); snapshot.targets[0].state = 'saved'; snapshot.targets.pop();
+    assert.equal(s.emit('other', id, 'delivered'), false); assert.equal(s.emit('peer', id, 'offered', { direction: 'receive' }), false);
+    const snapshot = s.dispatch.get(a.sourceId); snapshot.targets[0].state = 'delivered'; snapshot.targets.pop();
     assert.equal(s.dispatch.get(a.sourceId).targets[0].state, 'offered'); await s.dispatch.dispose();
   });
   for (const method of ['close', 'dispose']) await check(`${method}-reject-waits-for-every-started-cleanup`, async () => {
@@ -234,9 +248,9 @@ try {
     const receiver = createFileSession('sender', b, () => 65536, { transfer(e) { received.push(e); }, cleanupError() {} });
     dispatch = createFileDispatch({ offer: (_, file) => sender.offer(file), cancel: (_, id) => sender.cancel(id) }, { changed() {}, cleanupError() {} });
     disposals.push(async () => { await dispatch.dispose(); await Promise.all([sender.dispose(), receiver.dispose()]); });
-    const accept = async (id) => receiver.accept(id, async (offer) => ({ committed: false,
+    const accept = async (id) => receiver.accept(id, async (offer) => ({
       async write(offset, bytes) { written.push({ offset, bytes: Uint8Array.from(bytes) }); },
-      async close() { this.committed = true; return { sizeBytes: offer.sizeBytes }; }, async abort() {} }));
+      async close() { return { sizeBytes: offer.sizeBytes }; }, async abort() {} }));
     return { dispatch, sender, receiver, a, b, received, written, accept };
   }
   await check('actual-file-session-simultaneous-two-way-dispatch', async () => {
@@ -251,12 +265,12 @@ try {
     const first = source(), second = source(), writtenLeft = [], writtenRight = [];
     await flush(); assert.ok(sa.ready && sb.ready, 'Dispatch starts after mutual v2 hello');
     left.submit([first], ['right']); right.submit([second], ['left']); await flush();
-    const sink = (written) => async (offer) => ({ committed: false,
-      async write(_, bytes) { written.push(...bytes); }, async close() { this.committed = true; return { sizeBytes: offer.sizeBytes }; }, async abort() {} });
+    const sink = (written) => async (offer) => ({
+      async write(_, bytes) { written.push(...bytes); }, async close() { return { sizeBytes: offer.sizeBytes }; }, async abort() {} });
     await Promise.all([sa.accept(right.get(second.sourceId).targets[0].transferId, sink(writtenLeft)),
       sb.accept(left.get(first.sourceId).targets[0].transferId, sink(writtenRight))]);
-    for (let n = 0; n < 100 && [left.get(first.sourceId), right.get(second.sourceId)].some((s) => s.targets[0].state !== 'saved'); n++) await new Promise((r) => setImmediate(r));
-    assert.equal(left.get(first.sourceId).targets[0].state, 'saved'); assert.equal(right.get(second.sourceId).targets[0].state, 'saved');
+    for (let n = 0; n < 100 && [left.get(first.sourceId), right.get(second.sourceId)].some((s) => s.targets[0].state !== 'delivered'); n++) await new Promise((r) => setImmediate(r));
+    assert.equal(left.get(first.sourceId).targets[0].state, 'delivered'); assert.equal(right.get(second.sourceId).targets[0].state, 'delivered');
     assert.deepEqual(writtenLeft, [97, 98, 99]); assert.deepEqual(writtenRight, [97, 98, 99]); await cleanup();
   }, 'two-production-dispatch-and-file-session-owners-injected-channel-sink');
   await check('actual-file-session-zero-and-multichunk-queue-integration', async () => {
@@ -265,10 +279,10 @@ try {
     p.dispatch.submit(entries, ['peer']);
     for (const entry of entries) {
       await flush(); const target = p.dispatch.get(entry.sourceId).targets[0]; await p.accept(target.transferId);
-      for (let n = 0; n < 100 && p.dispatch.get(entry.sourceId).targets[0].state !== 'saved'; n++) await new Promise((r) => setImmediate(r));
-      assert.equal(p.dispatch.get(entry.sourceId).targets[0].state, 'saved'); await flush();
+      for (let n = 0; n < 100 && p.dispatch.get(entry.sourceId).targets[0].state !== 'delivered'; n++) await new Promise((r) => setImmediate(r));
+      assert.equal(p.dispatch.get(entry.sourceId).targets[0].state, 'delivered'); await flush();
     }
-    assert.equal(p.received.filter((e) => e.state === 'saved').length, 3);
+    assert.equal(p.received.filter((e) => e.state === 'delivered').length, 3);
     assert.deepEqual(p.written.map((e) => e.bytes.length), [1, 16357]);
     assert.deepEqual(p.written.map((e) => e.offset), [0, 0]);
     assert.ok(p.written.every((e) => e.bytes.every((b) => b === 7)));

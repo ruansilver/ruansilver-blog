@@ -1,20 +1,16 @@
-// This bounds a save call, not the total file size or the RTC chunk size.
-export const FILE_SAVE_WRITE_BYTES_MAX = 256 * 1024;
+import { FILE_SINK_WRITE_BYTES_MAX as FILE_SAVE_WRITE_BYTES_MAX, type FileSink } from './file-sink';
+export { FILE_SINK_WRITE_BYTES_MAX as FILE_SAVE_WRITE_BYTES_MAX } from './file-sink';
 
 type SaveHandle = {
   createWritable(options: { keepExistingData: boolean }): Promise<FileSystemWritableFileStream>;
   getFile(): Promise<File>;
 };
 type SaveState = 'open' | 'aborted' | 'failed' | 'saved';
-export type FileSave = {
+export type FileSave = FileSink & {
   readonly state: SaveState;
-  readonly writtenBytes: number;
-  // A successful native close cannot be undone, even if later verification fails.
-  readonly committed: boolean;
   readonly failureStage?: 'write' | 'close' | 'get-file' | 'size-check';
-  write(offsetBytes: number, bytes: Uint8Array): Promise<void>;
-  close(): Promise<{ sizeBytes: number }>;
-  abort(): Promise<void>;
+  // Native close is irreversible, even when later verification fails.
+  readonly committed: boolean;
 };
 
 const abortError = () => new DOMException('File save cancelled', 'AbortError');
