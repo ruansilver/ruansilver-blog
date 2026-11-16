@@ -8,6 +8,7 @@ import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
+import { verifyRoomPanelHistory } from './transfer-history-ui.mjs';
 
 function observeUiGenerations() {
   window.__uiGenerations = {};
@@ -151,6 +152,9 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     const code = await readTransferRoomCode(watcher);
     await check('six actual members establish thirty current native endpoints', async () => {
       await Promise.all(group.slice(1).map((page) => join(page, code))); await mesh(group);
+    });
+    await check('panel Back and Forward retain actual room, native RTC, sockets and draft', async () => {
+      report.panelHistory = await verifyRoomPanelHistory(watcher);
     });
     const historical = await broadcast(sender, group, '  UI original 🌏\n多行 https://example.org  ');
     const ownHistorical = await broadcast(watcher, group, 'old five-target result');

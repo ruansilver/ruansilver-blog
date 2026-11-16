@@ -1,4 +1,5 @@
 import { createComposerNotices } from './composer-notices';
+import { createPanelHistory } from './panel-history';
 import { captureMessageScroll, restoreMessageScroll, recordMessageScroll, scrollToLatestMessage, markMessageScrollGesture } from './message-scroll';
 import { createMemberDialog, formatFileSize, memberLabel, renderLanguageSegments, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
@@ -53,6 +54,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let dialogLifetime: AbortController | null = null;
   let dialogTrigger: HTMLElement | null = null;
   let shareGeneration = 0;
+  const panelHistory = createPanelHistory(signal, () => closeDialog(false));
   let dragDepth = 0;
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let viewportFrame: number | null = null;
@@ -163,7 +165,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const { navigationType, destination, hashChange } = event as Event & {
       navigationType?: string; destination?: { url: string; sameDocument: boolean }; hashChange?: boolean;
     };
-    if (!protectingLeave || !event.cancelable || navigationType !== 'traverse' || !destination?.sameDocument
+    if (panelHistory.isTraversal(event) || !protectingLeave || !event.cancelable || navigationType !== 'traverse' || !destination?.sameDocument
       || hashChange) return;
     if (!confirmLeave()) event.preventDefault();
   }, { signal });
@@ -322,8 +324,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     feedbackTimer = setTimeout(clearFeedback, 2800);
   }
 
-  function closeDialog(): void {
+  function closeDialog(releaseHistory = true): void {
     shareGeneration++;
+    if (releaseHistory) panelHistory.close();
     if (!dialog) return;
     dialogLifetime?.abort();
     dialogLifetime = null;
@@ -338,7 +341,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function openDialog(next: HTMLDialogElement, trigger: HTMLElement): void {
     const returnFocus = dialog?.contains(trigger) ? dialogTrigger ?? trigger : trigger;
-    closeDialog();
+    closeDialog(false);
     dialog = next;
     dialogLifetime = new AbortController();
     dialogTrigger = returnFocus;
@@ -398,7 +401,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     grip.addEventListener('pointercancel', resetDrag, { signal: dialogSignal });
     grip.addEventListener('lostpointercapture', resetDrag, { signal: dialogSignal });
     mobileLayout.addEventListener('change', resetDrag, { signal: dialogSignal });
-    next.addEventListener('close', closeDialog, { signal: dialogSignal });
+    next.addEventListener('close', () => closeDialog(), { signal: dialogSignal });
     next.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(); }, { signal: dialogSignal });
     dialog.addEventListener('keydown', (event) => {
       if (event.key !== 'Tab') return;
@@ -415,6 +418,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }, { signal: dialogSignal });
     document.documentElement.classList.add('rs-lock');
     dialog.showModal();
+    panelHistory.show();
   }
   function syncLanguageControls(): void {
     for (const button of root.querySelectorAll<HTMLButtonElement>('button[data-language]')) {

@@ -147,6 +147,20 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
   <noscript><link href={GOOGLE_FONTS_HREF} rel="stylesheet" /></noscript>
   <slot name="head" />
   <script is:inline>
+    (() => {
+      const key = Symbol.for('ruansilver.before-popstate');
+      if (window[key]) return;
+      window[key] = true;
+      // Window is the popstate target. Register before ClientRouter so an
+      // active page can consume its own UI entries before Astro transitions.
+      window.addEventListener('popstate', event => {
+        if (!document.dispatchEvent(new CustomEvent('rs:before-popstate', { detail: event, cancelable: true }))) {
+          event.stopImmediatePropagation();
+        }
+      });
+    })();
+  </script>
+  <script is:inline>
     (function () {
       // Astro 5.18 observes DOM update/completion, but leaves native ready unobserved.
       // Install during parsing: bundled modules can execute after the router starts.

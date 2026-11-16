@@ -13,6 +13,7 @@ import { verifyTransferComposer } from './transfer-composer-ui.mjs';
 import { verifyTransferShare } from './transfer-share-ui.mjs';
 import { verifyTransferHeader } from './transfer-header-ui.mjs';
 import { verifyTransferPanels } from './transfer-panels-ui.mjs';
+import { verifyTransferHistory } from './transfer-history-ui.mjs';
 import { messageVisibleText } from './message-markdown-text.mjs';
 
 const DIST = resolve('dist');
@@ -114,6 +115,7 @@ try {
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
+  await verifyTransferHistory({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferPanels({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferComposer({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferReading({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });

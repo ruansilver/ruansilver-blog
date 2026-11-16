@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { verifyProtectedPanelHistory } from './transfer-history-ui.mjs';
 
 // The built page, controller, local room and RTC use their normal entry points.
 // Only the download sink and Wake Lock are controlled failure boundaries.
@@ -90,23 +91,26 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
         await receiver.getByRole('button', { name: '接收文件', exact: true }).click();
         if (mode === 'held') {
           await receiver.waitForFunction(() => typeof window.fileActivityFixture.releaseWrite === 'function');
+          const activePanelHistory = await verifyProtectedPanelHistory(receiver);
           await receiver.getByRole('button', { name: '取消传输', exact: true }).click();
           assert.equal(await blocked(receiver), true);
           await receiver.waitForFunction(() => window.fileActivityFixture.wakeReleases > 0);
+          const pendingPanelHistory = await verifyProtectedPanelHistory(receiver);
           const held = await receiver.evaluate(() => ({ ...window.fileActivityFixture, releaseWrite: undefined }));
           await receiver.evaluate(() => window.fileActivityFixture.releaseWrite());
           await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
-          report.scenarios.push({ mode, held, releasedProtection: true });
+          report.scenarios.push({ mode, held, releasedProtection: true, activePanelHistory, pendingPanelHistory });
           report.checks.push('terminal-pending-I/O-protects-exit-and-releases-wake-lock');
           report.checks.push('successful-cleanup-releases-exit-protection');
         } else {
           await receiver.waitForFunction(() => window.fileActivityFixture.failures.some(error => error.name === 'SecurityError'));
           await receiver.waitForFunction(() => window.fileActivityFixture.wakeReleases > 0);
           assert.equal(await blocked(receiver), true);
+          const failedPanelHistory = await verifyProtectedPanelHistory(receiver);
           const failed = await receiver.evaluate(() => ({ ...window.fileActivityFixture }));
           assert.ok(failed.failures.some(error => error.name === 'QuotaExceededError'));
           assert.ok(failed.failures.some(error => error.name === 'SecurityError'));
-          report.scenarios.push({ mode, failed, retainedProtection: true });
+          report.scenarios.push({ mode, failed, retainedProtection: true, failedPanelHistory });
           report.checks.push('failed-cleanup-retains-exit-protection-original-and-cleanup-errors');
         }
       } finally {
