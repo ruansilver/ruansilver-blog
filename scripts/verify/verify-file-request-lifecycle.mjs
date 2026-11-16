@@ -694,6 +694,25 @@ try {
     await Promise.all([removed, disposal]);
     assert.equal(opening.sink.stats.abortCalls, 1);
   });
+  await check('remove-member-waits-closing-record-after-request-cleanup-rejects', async () => {
+    const f = fixture(production, 'member-combined-barrier');
+    const first = f.introduce();
+    const closing = deferred();
+    f.faults.cancelGate = { transferId: first.transferId, promise: closing.promise };
+    const recordCleanup = f.owner.closeReceivedSource('member', first.sourceId);
+    f.introduce('member', 'other-source');
+    const failedSink = makeSink(domError('AbortCleanupError'));
+    f.owner.request('member', 'other-source', () => Promise.resolve(failedSink.value));
+    let settled = false;
+    const removed = f.owner.removeMember('member');
+    void removed.then(() => { settled = true; }, () => { settled = true; });
+    await drain();
+    const held = { settled, abortCalls: failedSink.stats.abortCalls };
+    closing.resolve();
+    await recordCleanup;
+    await assert.rejects(removed, { name: 'AbortCleanupError' });
+    assert.deepEqual(held, { settled: false, abortCalls: 1 });
+  });
   await check('manual-request-and-explicit-accept-factory-remain-compatible', async () => {
     const f = fixture(production, 'manual-request-accept');
     const sink = makeSink();
@@ -744,7 +763,7 @@ try {
     const currentCleanups = Array.from(peers, ([memberId, owner]) => owner.request
       ? cancelRequest(memberId, owner.request.snapshot.requestId) : Promise.resolve());
     peers.clear(); received.clear();
-    disposal = Promise.allSettled([...currentCleanups, ...cleanups, dispatch.dispose(), cleanupFailure]).then((results) => {
+    disposal = Promise.allSettled([...currentCleanups, ...cleanups.keys(), dispatch.dispose(), cleanupFailure]).then((results) => {
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     });
     void disposal.catch(() => {});

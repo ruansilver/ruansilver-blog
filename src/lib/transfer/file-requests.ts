@@ -37,7 +37,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
 }) {
   const peers = new Map<string, Peer>();
   const received = new Map<string, Map<string, ReceivedSource>>();
-  const cleanups = new Set<Promise<void>>();
+  const cleanups = new Map<Promise<void>, string>();
   let disposed = false;
   let cleanupFailure: Promise<void> | null = null;
   let disposal: Promise<void> | null = null;
@@ -64,7 +64,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     let resolve!: () => void, reject!: (error: unknown) => void;
     const operation = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
     request.cleanup = operation;
-    cleanups.add(operation);
+    cleanups.set(operation, request.snapshot.memberId);
     const { memberId, transferId } = request.snapshot;
     // Capture the current session's cancellation before removal or replacement.
     let cancellation: Promise<void>;
@@ -291,7 +291,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     let resolve!: () => void, reject!: (error: unknown) => void;
     const operation = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
     record.cleanup = operation;
-    cleanups.add(operation);
+    cleanups.set(operation, memberId);
     const currentRequest = peers.get(memberId)?.request;
     const request = currentRequest?.snapshot.sourceId === sourceId ? currentRequest : null;
     if (request) {
@@ -322,9 +322,19 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
   }
   function removeMember(memberId: string): Promise<void> {
     const request = peers.get(memberId)?.request;
-    const cleanup = request ? cancelRequest(memberId, request.snapshot.requestId) : Promise.resolve();
+    const previous = Array.from(cleanups).filter(([, id]) => id === memberId).map(([cleanup]) => cleanup);
+    let resolve!: () => void, reject!: (error: unknown) => void;
+    const operation = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    // Revoke matching before cancellation callbacks can replace this owner.
     peers.delete(memberId); received.delete(memberId);
-    return Promise.all([cleanup, dispatch.removeMember(memberId)]).then(() => {});
+    if (request) { clearTimer(request); request.snapshot.state = 'cancelled'; }
+    const cleanup = request ? cleanupRequest(request) : Promise.resolve();
+    void Promise.allSettled([...previous, cleanup, dispatch.removeMember(memberId)]).then((results) => {
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    }).then(resolve, reject);
+    void operation.catch(() => { cleanupFailure ??= operation; });
+    if (request) publish(request);
+    return operation;
   }
   function dispose(): Promise<void> {
     if (disposal) return disposal;
@@ -335,7 +345,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     const currentCleanups = Array.from(peers, ([memberId, owner]) => owner.request
       ? cancelRequest(memberId, owner.request.snapshot.requestId) : Promise.resolve());
     peers.clear(); received.clear();
-    void Promise.allSettled([...currentCleanups, ...cleanups, dispatch.dispose(), cleanupFailure]).then((results) => {
+    void Promise.allSettled([...currentCleanups, ...cleanups.keys(), dispatch.dispose(), cleanupFailure]).then((results) => {
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     }).then(resolve, reject);
     return disposal;

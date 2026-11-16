@@ -21,6 +21,7 @@ type Peer = {
   tail: Promise<void>; queued: number; candidates: (RTCIceCandidateInit | null)[];
   lastSequence: number; windowAtMs: number; frames: number; bytes: number;
   fileChannel: RTCDataChannel | null; files: ReturnType<typeof createFileSession> | null;
+  fileCleanup: Promise<void> | null; closing: boolean;
   awaitingRestart: boolean; restartAfterAnswer: boolean;
   previousIceUsernameFragment: string | null; restartTimer: ReturnType<typeof setTimeout> | null;
   restartOffer: { type: 'offer'; sdp: string } | null;
@@ -39,6 +40,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   file?: (event: FileTransfer) => void;
   fileCapability?: (event: { memberId: string; ready: boolean }) => void;
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
+  fileStopped?: (memberId: string) => Promise<void>;
   sourceRequests?: {
     control: (memberId: string, frame: Readonly<FileSourceRequest>) => void;
     offered: (memberId: string, offer: Readonly<FileSourceOffer>) => boolean;
@@ -50,9 +52,10 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   let disposed = false;
   let sequence = 0;
   let memberIds = new Set<string>();
+  let membersRevision = 0;
   const peers = new Map<string, Peer>();
   const pending = new Map<number, TextSend & { timer: ReturnType<typeof setTimeout> }>();
-  const fileCleanups = new Set<Promise<void>>();
+  const fileCleanups = new Map<Peer, Promise<void>>();
   let fileCleanupFailure: Promise<void> | null = null;
   let fileCleanupFailed = false;
   let disposal: Promise<void> | null = null;
@@ -60,13 +63,26 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   let turnState: TurnState | null = null;
   let turnStateRevision = 0;
   function releaseFiles(peer: Peer): void {
-    if (!peer.files) return;
-    const cleanup = peer.files.dispose();
-    fileCleanups.add(cleanup);
-    void cleanup.then(() => fileCleanups.delete(cleanup), () => {
-      fileCleanups.delete(cleanup);
+    if (peer.fileCleanup) return;
+    let resolve!: () => void, reject!: (error: unknown) => void;
+    const cleanup = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    peer.fileCleanup = cleanup;
+    fileCleanups.set(peer, cleanup);
+    void cleanup.then(() => { fileCleanups.delete(peer); }, () => {
+      fileCleanups.delete(peer);
       fileCleanupFailure ??= cleanup;
+      fileCleanupFailed = true;
     });
+    // Capture the coordinator while files.cancel still resolves this old Map owner.
+    // Install the root barrier before any synchronous callback can reenter.
+    let ownerCleanup: Promise<void>;
+    try { ownerCleanup = callbacks.fileStopped?.(peer.id) ?? Promise.resolve(); }
+    catch (error) { ownerCleanup = Promise.reject(error); }
+    peer.files?.disconnect();
+    const nativeCleanup = peer.files?.dispose() ?? Promise.resolve();
+    void Promise.allSettled([ownerCleanup, nativeCleanup]).then((results) => {
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    }).then(resolve, reject);
   }
   const alive = (peer: Peer) => !disposed && !peer.lifetime.signal.aborted && peers.get(peer.id) === peer;
   const needsTurnCredentials = () => Array.from(peers.values()).some((peer) => alive(peer) && (peer.isOnline || peer.state === 'connected'));
@@ -190,14 +206,15 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     }
   }
   function closePeer(peer: Peer): void {
-    peer.files?.disconnect();
+    if (peer.closing) return;
+    peer.closing = true;
+    releaseFiles(peer);
     peer.lifetime.abort();
     peer.iceTransport?.removeEventListener('selectedcandidatepairchange', peer.routeChanged);
     peer.iceTransport = null;
     clearTimeout(peer.routeTimer ?? undefined);
     peer.routeTimer = null;
     peer.routeCheck?.cancel();
-    releaseFiles(peer);
     if (peer.timer !== null) clearTimeout(peer.timer);
     if (peer.restartTimer !== null) clearTimeout(peer.restartTimer);
     peer.timer = null;
@@ -250,6 +267,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       peer.fileChannel = channel;
       peer.files = createFileSession(peer.id, channel, () => peer.pc.sctp?.maxMessageSize, {
         capability: (ready) => {
+          if (!ready) releaseFiles(peer);
           if (alive(peer)) callbacks.fileCapability?.({ memberId: peer.id, ready });
         },
         transfer: (event) => { if (!disposed && alive(peer)) callbacks.file?.(event); },
@@ -305,7 +323,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     }
     const peer: Peer = { id, rtcGeneration, isOnline: member.isOnline !== false, pc, channel: null, lifetime: new AbortController(), state: 'joined',
       timer: null, tail: turnLease?.start() ?? Promise.resolve(), queued: 0, candidates: [], lastSequence: 0,
-      windowAtMs: Date.now(), frames: 0, bytes: 0, fileChannel: null, files: null,
+      windowAtMs: Date.now(), frames: 0, bytes: 0, fileChannel: null, files: null, fileCleanup: null, closing: false,
       awaitingRestart: false, restartAfterAnswer: false, previousIceUsernameFragment: null, restartTimer: null,
       restartOffer: null, completedRestartAnswer: null, answeredRestart: null,
       iceTransport: null, routeChanged: () => enforceTurnLease(peer), routeTimer: null, routeCheck: null };
@@ -328,13 +346,16 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   }
   function members(members: RoomMember[]): void {
     if (disposed) return;
+    const revision = ++membersRevision;
     const ids = new Set(members.filter(({ memberId }) => memberId !== selfId).map(({ memberId }) => memberId));
     memberIds = ids;
-    for (const [id, peer] of peers) {
+    for (const [id, peer] of Array.from(peers)) {
       const member = members.find(member => member.memberId === id);
       if (!member || (member.rtcGeneration !== undefined && member.rtcGeneration !== peer.rtcGeneration)
         || (member.isOnline !== false && !peer.isOnline && peer.state !== 'connected')) {
-        closePeer(peer); peers.delete(id);
+        closePeer(peer);
+        if (disposed || revision !== membersRevision) return;
+        if (peers.get(id) === peer) peers.delete(id);
       } else peer.isOnline = member.isOnline !== false;
     }
     for (const member of members) if (ids.has(member.memberId) && member.isOnline !== false && !peers.has(member.memberId)) addPeer(member);
@@ -437,7 +458,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       throw new DOMException('File cleanup capacity is in use', 'InvalidStateError');
     }
     const peer = peers.get(memberId);
-    if (!peer || !alive(peer) || peer.state !== 'connected' || !peer.files || peer.fileChannel?.readyState !== 'open'
+    if (!peer || !alive(peer) || (starting && peer.fileCleanup) || peer.state !== 'connected' || !peer.files || peer.fileChannel?.readyState !== 'open'
       || (starting && !peer.files.ready)) {
       throw new DOMException('File peer is unavailable', 'InvalidStateError');
     }
@@ -446,7 +467,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   const files = {
     ready: (memberId: string): boolean => {
       const peer = peers.get(memberId);
-      return Boolean(peer && alive(peer) && peer.state === 'connected' && peer.files?.ready
+      return Boolean(peer && alive(peer) && !peer.fileCleanup && peer.state === 'connected' && peer.files?.ready
         && peer.fileChannel?.readyState === 'open');
     },
     offer: (memberId: string, file: File, identity?: FileSourceIdentity) => filePeer(memberId, true).offer(file, identity),
@@ -457,7 +478,14 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     },
     accept: (memberId: string, transferId: string, factory?: FileSinkFactory) => filePeer(memberId, true).accept(transferId, factory),
     reject: (memberId: string, transferId: string) => filePeer(memberId).reject(transferId),
-    cancel: (memberId: string, transferId: string) => peers.get(memberId)?.files?.cancel(transferId) ?? Promise.resolve(),
+    cancel: (memberId: string, transferId: string): Promise<void> => {
+      // Terminal callbacks can synchronously replace the Map entry midway
+      // through coordinator cancellation. The transfer UUID still owns its
+      // original native session until that retired owner's barrier settles.
+      const owners = new Set([...fileCleanups.keys(), peers.get(memberId)]);
+      const owner = Array.from(owners).find((peer) => peer?.id === memberId && peer.files?.hasTransfer(transferId));
+      return owner?.files?.cancel(transferId) ?? Promise.resolve();
+    },
   };
   function dispose(): Promise<void> {
     if (disposal) return disposal;
@@ -474,7 +502,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     memberIds.clear();
     // Keep current and retired owners until every cleanup settles, including
     // when an earlier owner's cleanup has already failed.
-    void Promise.allSettled([...fileCleanups, fileCleanupFailure]).then((results) => {
+    void Promise.allSettled([...fileCleanups.values(), fileCleanupFailure]).then((results) => {
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     }).then(resolve, reject);
     return disposal;

@@ -624,6 +624,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     return () => { if (pending && controls.get(key) === pending) controls.delete(key); };
   }
   return { offer, accept, reject, cancel, sendSourceControl, disconnect: stop, dispose,
+    hasTransfer: (transferId: string): boolean => [incoming, outgoing].some((t) => t?.offer.transferId === transferId),
     get ready() { return ready(); },
     get generations() { return ready() && generation && remoteGeneration ? { local: generation, remote: remoteGeneration } : null; } };
 }

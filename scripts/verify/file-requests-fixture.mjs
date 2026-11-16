@@ -1,19 +1,22 @@
 export function setupFileRequests({ selfId, members, legacy }) {
   const s = window.fixture = { selfId, members, legacy, events: [], requests: [], controls: [], text: [], sent: [], errors: [],
     pcs: [], channels: [], heldOffers: [], states: {}, capabilities: [], fault: {}, factoryCalls: 0,
+    stopped: [], gates: {},
     stats: { reads: 0, maxReadBytes: 0, writes: 0, maxWriteBytes: 0, closes: 0, aborts: 0,
       receivedChunks: 0, trustedChunks: 0, maxFrameBytes: 0, maxBufferedBytes: 0 } };
   const peerIds = members.filter((id) => id !== selfId);
+  s.nextPeerIds = [...peerIds];
   const NativePC = window.RTCPeerConnection;
   window.RTCPeerConnection = class extends NativePC {
     constructor(...args) {
       super(...args);
+      this.fixtureMemberId = s.nextPeerIds.shift();
       s.pcs.push(this);
-      this.addEventListener('datachannel', (event) => observe(event.channel, peerIds[s.pcs.indexOf(this)]));
+      this.addEventListener('datachannel', (event) => observe(event.channel, this.fixtureMemberId));
     }
     createDataChannel(...args) {
       const channel = super.createDataChannel(...args);
-      observe(channel, peerIds[s.pcs.indexOf(this)]);
+      observe(channel, this.fixtureMemberId);
       return channel;
     }
   };
@@ -49,7 +52,8 @@ export function setupFileRequests({ selfId, members, legacy }) {
     });
   }
   s.rawSend = (memberId, frame) => {
-    const entry = s.channels.find((entry) => entry.memberId === memberId && entry.channel.label === 'transfer-file-v1');
+    const entry = s.channels.findLast((entry) => entry.memberId === memberId && entry.channel.label === 'transfer-file-v1'
+      && entry.channel.readyState === 'open');
     if (!entry) throw new Error('File channel missing');
     entry.channel.fixtureSend(JSON.stringify(frame));
   };
@@ -58,6 +62,14 @@ export function setupFileRequests({ selfId, members, legacy }) {
     text: (event) => s.text.push(event), sent: (event) => s.sent.push(event),
     file: (event) => { s.events.push(event); s.owner?.transfer(event); s.transferChanged?.(event); },
     fileCapability: (event) => s.capabilities.push(event), fileCleanupError: (error) => s.errors.push(error),
+    fileStopped: (memberId) => {
+      const entry = { memberId, state: 'pending' };
+      s.stopped.push(entry);
+      const cleanup = s.owner?.removeMember(memberId) ?? Promise.resolve();
+      s.stopChanged?.(memberId);
+      void cleanup.then(() => { entry.state = 'fulfilled'; }, (error) => { entry.state = 'rejected'; entry.errorName = error.name; });
+      return cleanup;
+    },
   };
   if (!legacy) callbacks.sourceRequests = {
     control: (memberId, frame) => s.owner.control(memberId, frame),
@@ -81,6 +93,15 @@ export function setupFileRequests({ selfId, members, legacy }) {
     },
     cleanupError: (error) => s.errors.push(error),
   });
+  s.holdGate = (kind) => {
+    const gate = { entered: false, released: false };
+    gate.promise = new Promise(resolve => { gate.release = () => { gate.released = true; resolve(); }; });
+    s.gates[kind] = gate;
+  };
+  s.waitGate = async (kind) => {
+    const gate = s.gates[kind];
+    if (gate && !gate.entered) { gate.entered = true; await gate.promise; }
+  };
   s.makeFile = ({ sizeBytes, seed = 0, name = 'same-name.bin', mediaType = 'application/octet-stream' }) => {
     const parts = [];
     for (let offset = 0; offset < sizeBytes; offset += 65536) {
@@ -93,6 +114,7 @@ export function setupFileRequests({ selfId, members, legacy }) {
       return { async arrayBuffer() {
         s.stats.reads++;
         s.stats.maxReadBytes = Math.max(s.stats.maxReadBytes, end - start);
+        await s.waitGate('read');
         return blob.arrayBuffer();
       } };
     };
@@ -101,6 +123,8 @@ export function setupFileRequests({ selfId, members, legacy }) {
   s.submit = ({ sourceId, targets, ...specification }) => s.owner.submit([{ sourceId, file: s.makeFile(specification) }], targets);
   s.sinkFactory = (id) => async () => {
     s.factoryCalls++;
+    const abortFailure = s.fault.abortFailure;
+    await s.waitGate('opening');
     await window.hostOpen(id);
     let writtenBytes = 0;
     return {
@@ -109,13 +133,15 @@ export function setupFileRequests({ selfId, members, legacy }) {
         if (offsetBytes !== writtenBytes) throw new Error('Non-contiguous write');
         s.stats.writes++;
         s.stats.maxWriteBytes = Math.max(s.stats.maxWriteBytes, bytes.byteLength);
+        await s.waitGate('write');
         let binary = '';
         for (const byte of bytes) binary += String.fromCharCode(byte);
         await window.hostWrite(id, btoa(binary));
         writtenBytes += bytes.byteLength;
       },
-      async close() { s.stats.closes++; await window.hostClose(id); return { sizeBytes: writtenBytes }; },
-      async abort() { s.stats.aborts++; await window.hostClose(id); },
+      async close() { s.stats.closes++; await s.waitGate('close'); await window.hostClose(id); return { sizeBytes: writtenBytes }; },
+      async abort() { s.stats.aborts++; await window.hostClose(id);
+        if (abortFailure) throw new DOMException('Injected abort failure', 'AbortCleanupError'); },
     };
   };
   s.acceptFirst = (memberId, transferId) => s.rtc.files.accept(memberId, transferId, s.sinkFactory(transferId));

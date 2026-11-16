@@ -116,7 +116,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         fileActivity.delete(key);
         updateFileActivity();
       };
-      void activity.cleanup.then(settled, settled);
+      void activity.cleanup.then(settled, () => {
+        // Failed cleanup retains leave protection. The terminal state releases
+        // Wake Lock, while fileCleanupError keeps the failure observable.
+      });
     } else {
       if (!activity) { activity = { state: event.state }; fileActivity.set(key, activity); }
       if (!activity.cleanup) activity.state = event.state;
@@ -492,6 +495,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             updateMessageDelivery(root, message.id, item.delivery);
           },
           file: (event) => { if (current()) { trackFileActivity(event); receiveFile(event); } },
+          fileStopped: (memberId) => fileDispatch?.removeMember(memberId) ?? Promise.resolve(),
           fileCapability: ({ memberId, ready }) => {
             if (!current() || view.screen !== 'chat') return;
             fileCapabilities.set(memberId, ready);
@@ -523,8 +527,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           const member = view.members.find(({ id }) => id === message.senderId);
           if (member) message.senderName = memberLabel(member, view.members);
         }
-        for (const { id } of departed) if (fileDispatch) observeFileWork('member-remove', () => fileDispatch!.removeMember(id));
-        rtcSession?.members(members); // Do not await old cleanup before deleting peers.
+        rtcSession?.members(members);
         for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
         for (const message of view.messages) {
           const sent = sentMessages.get(message.id);

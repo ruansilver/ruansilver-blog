@@ -9,12 +9,13 @@ import { connect } from 'node:net';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { setupFileRequests as setup } from './file-requests-fixture.mjs';
+import { verifyRtcFileLifecycle } from './file-requests-rtc-lifecycle.mjs';
 
 const out = `output/s027-file-requests/run-${process.pid}`;
 await mkdir(out, { recursive: true });
 const results = [], samples = [], groups = [], sinks = new Map();
 const ids = ['12345678-1234-4234-8234-123456789abc', '22345678-1234-4234-8234-123456789abc', '32345678-1234-4234-8234-123456789abc'];
-const report = { results, samples, groups, scope: 'Real RTC, production request/session/dispatch/integrity/reservation and host files. Original S027 identity matrix plus prepared-sink and queued-control failure regressions. Actual production SW downloads use verify-file-request-download.mjs.' };
+const report = { results, samples, groups, scope: 'Real RTC, production request/session/dispatch/integrity/reservation and host files. Identity, record turnover, prepared sinks, member replacement, cleanup barriers and synchronous reentry. Actual production SW downloads use verify-file-request-download.mjs.' };
 let browser, server, port, pages = [], contexts = [], stage = 'start', groupNumber = 0;
 const execute = promisify(execFile);
 const pattern = (size, offset, seed) => Buffer.from(Uint8Array.from({ length: size }, (_, i) => ((offset + i) * 31 + Math.floor((offset + i) / 251) + seed) & 255));
@@ -37,6 +38,7 @@ async function disposeGroup() {
   for (const page of pages) {
     observations.push(await page.evaluate(async () => {
       const s = window.fixture;
+      for (const gate of Object.values(s.gates)) gate.release();
       const cleanup = await Promise.allSettled([s.owner?.dispose(), s.rtc.dispose()]);
       return { selfId: s.selfId, legacy: s.legacy, states: s.states, capabilities: s.capabilities,
         events: s.events, requests: s.requests, controls: s.controls, errors: s.errors, stats: s.stats,
@@ -199,7 +201,7 @@ async function legacyBundle() {
 try {
   report.inputHead = (await execute('git', ['rev-parse', 'HEAD'])).stdout.trim();
   report.inputs = [];
-  for (const path of ['src/lib/transfer/file-protocol.ts', 'src/lib/transfer/file-session.ts', 'src/lib/transfer/file-dispatch.ts', 'src/lib/transfer/file-requests.ts', 'src/lib/transfer/rtc-session.ts', 'scripts/verify/verify-file-requests.mjs', 'scripts/verify/file-requests-fixture.mjs']) {
+  for (const path of ['src/lib/transfer/file-protocol.ts', 'src/lib/transfer/file-session.ts', 'src/lib/transfer/file-dispatch.ts', 'src/lib/transfer/file-requests.ts', 'src/lib/transfer/rtc-session.ts', 'scripts/verify/verify-file-requests.mjs', 'scripts/verify/file-requests-fixture.mjs', 'scripts/verify/file-requests-rtc-lifecycle.mjs']) {
     report.inputs.push({ path, sha256: createHash('sha256').update(await readFile(path)).digest('hex') });
   }
   const compiled = await build({ stdin: { contents: "export {createRtcSession} from './src/lib/transfer/rtc-session.ts'; export {createFileRequests} from './src/lib/transfer/file-requests.ts'; export {fileResources} from './src/lib/transfer/file-resources.ts'; export {encodeFileControl, decodeFileControl, FILE_CHUNK_BYTES_MAX} from './src/lib/transfer/file-protocol.ts';", resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
@@ -651,13 +653,13 @@ try {
           };
         });
       }, { memberId: ids[0], sourceId, failureStage });
-      await pages[1].waitForFunction(memberId => window.fixture.owner.getRequest(memberId)?.state === 'failed'
+      await pages[1].waitForFunction(memberId => window.fixture.requests.some(request => request.memberId === memberId && request.state === 'failed')
         && window.fixture.errors.some(error => error.name === 'AbortCleanupError'), ids[0]);
       const observation = await pages[1].evaluate(({ memberId, sourceId }) => {
         const s = window.fixture;
         let admission;
         try { s.owner.request(memberId, sourceId); admission = 'accepted'; } catch (error) { admission = error.name; }
-        return { request: s.owner.getRequest(memberId), admission, usedBytes: window.module.fileResources.usedBytes,
+        return { request: s.requests.findLast(request => request.memberId === memberId && request.state === 'failed'), admission, usedBytes: window.module.fileResources.usedBytes,
           ready: s.rtc.files.ready(memberId), events: s.events, errors: s.errors };
       }, { memberId: ids[0], sourceId });
       assert.equal(observation.request.errorName, 'QuotaExceededError');
@@ -671,6 +673,7 @@ try {
       await disposeGroup();
     });
   }
+  await verifyRtcFileLifecycle({ check, group, getPages: () => pages, ids, first, again, report });
   for (const legacyIndex of [0, 1]) {
     await check(`v3-v4-mixed-legacy-index-${legacyIndex}-text-isolation-and-file-capability`, async () => {
       await group({ legacyIndex });
