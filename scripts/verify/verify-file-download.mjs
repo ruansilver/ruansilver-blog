@@ -16,11 +16,13 @@ const exec = promisify(execFile);
 const prompt = process.argv.includes('--prompt');
 const multipleAllowed = process.argv.includes('--multiple-allowed');
 const activation = process.argv.includes('--activation');
+const waits = process.argv.includes('--waits');
+assert.ok(!waits || (activation && !prompt), '--waits requires --activation with default saving');
 const run = path.resolve('output/transfer-rooms', `run-${process.pid}`);
 const out = path.join(run, 'file-product-native');
 const profile = `/tmp/ruansilver-download-${process.pid}`;
 const downloads = path.join(out, 'downloads');
-const report = { startedAt: new Date().toISOString(), prompt, multipleAllowed, activation, checks: [], requests: [], pageErrors: [],
+const report = { startedAt: new Date().toISOString(), prompt, multipleAllowed, activation, waits, checks: [], requests: [], pageErrors: [], lifecycle: [],
   scope: 'Direct production download module and real Chrome SW/default download. No RTC, Android or 20GB claim.',
   downloadControl: 'External Chrome, persistent default context, CDP noDefaults; no setDownloadBehavior/saveAs.' };
 let browser, chrome, owner, ownerExit, chromeExit, server;
@@ -56,7 +58,9 @@ const html = `<!doctype html><title>Download module verification</title>
 <script type="module">
 import * as api from '/module.js'; window.api=api; window.jobs=[];
 window.configure=config=>{window.config=config;window.result=null;};
-document.querySelector('#cancel').onclick=()=>window.controller?.abort();
+document.querySelector('#cancel').onclick=event=>{
+ if (window.cancelWaiting) window.cancelWaiting(event); else window.controller?.abort();
+};
 const mark = (record, phase, detail = {}) => record.samples.push({
  phase, atMs: performance.now(), isActive: navigator.userActivation.isActive,
  hasBeenActive: navigator.userActivation.hasBeenActive, ...detail,
@@ -124,7 +128,92 @@ window.run=async (config,event)=>{
  } catch(error){record.error={name:error?.name,message:error?.message};record.phase='error';record.state=sink?.state;await sink?.abort();}
  window.result=record;return record;
 };
-document.querySelector('#receive').onclick=event=>{window.run(window.config,event);};
+if (${waits}) {
+ let current;
+ window.cancelWaiting = event => {
+  if (current) mark(current, 'cancel', { isTrusted: event.isTrusted });
+  window.controller?.abort();
+ };
+ window.runWaiting = async (config, event) => {
+  if (current) { current.duplicates++; mark(current, 'duplicate', { isTrusted: event.isTrusted }); return; }
+  const record = { config, phase: 'opening', samples: [], duplicates: 0, writeCalls: 0, closeCalls: 0 };
+  current = record; window.jobs.push(record);
+  const controller = new AbortController(); window.controller = controller;
+  const { signal } = controller;
+  let sink, opened, timer;
+  mark(record, 'click', { isTrusted: event.isTrusted });
+  const pagehide = event => {
+   mark(record, 'pagehide', { isTrusted: event.isTrusted });
+   controller.abort();
+   navigator.sendBeacon('/lifecycle', JSON.stringify({ name: config.name, samples: record.samples,
+    state: sink?.state, writtenBytes: sink?.writtenBytes, token: record.token }));
+  };
+  window.addEventListener('pagehide', pagehide, { once: true });
+  let onStopped;
+  const stopped = new Promise((_, reject) => {
+   onStopped = () => reject(signal.reason);
+   signal.addEventListener('abort', onStopped, { once: true });
+  });
+  void stopped.catch(() => {});
+  try {
+   mark(record, 'open-call');
+   opened = api.openFileDownload(config.name, config.invalidOpen ? -1 : config.sizeBytes, signal).then(value => {
+    sink = value; mark(record, 'open-ready'); return value;
+   }).catch(error => {
+    controller.abort(error); throw error;
+   });
+   void opened.catch(() => {});
+   mark(record, 'request');
+   // Deliberately uncancellable readiness tests a late remote callback. Only
+   // this operation's guarded continuation can write or hand off its sink.
+   const source = fetch('/source?delayMs=' + config.sourceDelayMs + '&mode=' + (config.sourceMode ?? 'ready')
+    + '&name=' + encodeURIComponent(config.name)).then(response => {
+     mark(record, signal.aborted ? 'late-source-ignored' : 'source-ready', { status: response.status });
+     if (!response.ok) throw new DOMException('Source closed at HTTP fixture', 'NotFoundError');
+     return response;
+    });
+   void source.catch(() => {});
+   timer = setTimeout(() => {
+    mark(record, 'source-timeout');
+    controller.abort(new DOMException('Source readiness deadline exceeded', 'TimeoutError'));
+   }, config.sourceTimeoutMs ?? 8000);
+   await Promise.race([source, stopped]); clearTimeout(timer);
+   sink = await Promise.race([opened, stopped]); signal.throwIfAborted();
+   record.phase = 'open';
+   if (config.sourceMode === 'read-error') {
+    mark(record, 'source-read');
+    const reader = new ReadableStream({ start(controller) {
+     controller.error(new DOMException('Injected source reader rejection', 'NotReadableError'));
+    } }).getReader();
+    try { await reader.read(); } finally { reader.releaseLock(); }
+   }
+   for (let offset = 0; offset < config.sizeBytes;) {
+    signal.throwIfAborted();
+    const count = Math.min(256 * 1024, config.sizeBytes - offset), bytes = new Uint8Array(count);
+    for (let i = 0; i < count; i++) bytes[i] = ((offset + i) * 31 + 17) % 256;
+    record.maxWriteBytes = Math.max(record.maxWriteBytes ?? 0, count);
+    record.writeCalls++; mark(record, 'write', { offsetBytes: offset, sizeBytes: count });
+    await sink.write(config.invalidWrite ? offset + 1 : offset, bytes); offset += count;
+   }
+   signal.throwIfAborted(); record.closeCalls++;
+   await sink.close(); record.phase = 'done'; mark(record, 'delivered');
+  } catch (error) {
+   record.error = { name: error?.name, message: error?.message };
+   record.phase = 'error';
+   controller.abort(error);
+   await opened?.catch(() => {});
+   try { await sink?.abort(); }
+   catch (cleanupError) { record.cleanupError = { name: cleanupError.name, message: cleanupError.message }; }
+  } finally {
+   clearTimeout(timer); window.removeEventListener('pagehide', pagehide);
+   signal.removeEventListener('abort', onStopped);
+   record.state = sink?.state; record.writtenBytes = sink?.writtenBytes;
+   record.frameCount = document.querySelectorAll('iframe[data-transfer-download]').length;
+   mark(record, 'terminal'); current = null; window.result = record;
+  }
+ };
+}
+document.querySelector('#receive').onclick=event=>{${waits ? 'window.runWaiting' : 'window.run'}(window.config,event);};
 await api.prepareFileDownload();window.ready=true;
 </script>`;
 try {
@@ -150,11 +239,18 @@ try {
   server = createServer((request, response) => {
     report.requests.push(request.url);
     if (activation && request.url.startsWith('/source?')) {
-      const delayMs = Number(new URL(request.url, 'http://localhost').searchParams.get('delayMs'));
+      const query = new URL(request.url, 'http://localhost').searchParams;
+      const delayMs = Number(query.get('delayMs'));
       const timer = setTimeout(() => {
-        response.writeHead(200, { 'Cache-Control': 'no-store' }); response.end('source-ready');
+        if (waits && query.get('mode') === 'disconnect') { response.destroy(); return; }
+        response.writeHead(waits && query.get('mode') === 'closed' ? 410 : 200, { 'Cache-Control': 'no-store' }); response.end('source-ready');
       }, [0, 500, 6000].includes(delayMs) ? delayMs : 0);
       response.on('close', () => clearTimeout(timer));
+      return;
+    }
+    if (waits && request.url === '/lifecycle' && request.method === 'POST') {
+      let body = ''; request.setEncoding('utf8'); request.on('data', chunk => body += chunk);
+      request.on('end', () => { report.lifecycle.push(JSON.parse(body)); response.writeHead(204); response.end(); });
       return;
     }
     const body = request.url === '/transfer/' ? html : request.url.startsWith('/module.js') ? compiled.outputFiles[0].text
@@ -184,7 +280,8 @@ try {
   await page.goto(`http://127.0.0.1:${report.port}/transfer/`); await page.waitForFunction(() => window.ready);
   const downloadsPage = await context.newPage(); await downloadsPage.goto('chrome://downloads/');
   const items = () => downloadsPage.evaluate(() => Array.from(document.querySelector('downloads-manager')?.items_ || [])
-    .map(item => ({ fileName: item.fileName, state: item.state, receivedBytes: item.receivedBytes, filePath: item.filePath })));
+    .map(item => ({ id: item.id, fileName: item.fileName, state: item.state, receivedBytes: item.receivedBytes,
+      lastReasonText: item.lastReasonText, filePath: item.filePath })));
   async function receive(config, action = 'save') {
     await page.evaluate(config => window.configure(config), config); await page.bringToFront();
     await page.locator('#receive').click();
@@ -259,6 +356,152 @@ try {
       return observation;
     }
     try {
+      if (waits) {
+        report.waitControl = {
+          sourceTimeoutMs: 1500, lateSourceDelayMs: 6000,
+          productionOpenSegmentTimeoutMs: 15000, workerUnconsumedTimeoutMs: 30000,
+          browserStateMap: { cancelled: 1, complete: 2, interrupted: 5,
+            source: 'https://github.com/chromium/chromium/blob/main/chrome/browser/ui/webui/downloads/downloads.mojom' },
+          scope: 'Prototype owns source deadline, single-flight gate and stale-result guard. Production module/SW owns sink cleanup. HTTP readiness and explicit reader/API failures are injected boundaries.',
+        };
+        report.waitCases = [];
+        async function startWaiting(config) {
+          stage = config.name;
+          await page.bringToFront();
+          await until(() => read('!navigator.userActivation.isActive'));
+          const observation = { config: { sizeBytes: 262145, order: 'sink-first', sourceDelayMs: 0, ...config, activation: true },
+            beforeItems: await items(), jobIndex: await read('window.jobs.length'), getStart: report.downloadRequests.length,
+            sourceStart: report.requests.filter(url => url.startsWith('/source?')).length };
+          report.waitCases.push(observation);
+          await read(`window.configure(${JSON.stringify(observation.config)})`);
+          await page.locator('#receive').click();
+          return observation;
+        }
+        async function finishWaiting(observation, errorName) {
+          const expression = `window.jobs[${observation.jobIndex}]`;
+          const result = await until(async () => {
+            const job = await read(expression);
+            return job?.samples.some(sample => sample.phase === 'terminal') ? job : null;
+          });
+          observation.result = result;
+          const click = result.samples.find(sample => sample.phase === 'click');
+          assert.equal(click.isTrusted, true); assert.equal(click.isActive, true);
+          assert.equal(result.cleanupError, undefined, JSON.stringify(result));
+          assert.ok(result.frameCount <= 6);
+          if (errorName) {
+            assert.equal(result.phase, 'error', JSON.stringify(result)); assert.equal(result.error.name, errorName);
+            assert.equal(result.state, observation.config.invalidOpen ? undefined : 'aborted');
+            assert.equal(result.closeCalls, 0); assert.equal(result.writtenBytes ?? 0, 0);
+          } else {
+            assert.equal(result.phase, 'done', JSON.stringify(result)); assert.equal(result.state, 'delivered');
+            assert.equal(result.writtenBytes, observation.config.sizeBytes); assert.equal(result.closeCalls, 1);
+            assert.ok(result.maxWriteBytes <= 256 * 1024);
+          }
+          const expectedGets = observation.config.invalidOpen ? 0 : 1;
+          assert.equal(result.samples.filter(sample => sample.phase === 'register').length, expectedGets);
+          assert.equal(result.samples.filter(sample => sample.phase === 'consumed').length, expectedGets);
+          if (expectedGets) {
+            assert.match(result.token, /^[0-9a-f-]{36}$/);
+            assert.equal(report.downloadRequests.filter(request => request.url.endsWith(result.token)).length, 1);
+          } else assert.equal(result.token, undefined);
+          assert.equal(report.downloadRequests.length - observation.getStart, expectedGets);
+          await until(() => report.requests.filter(url => url.startsWith('/source?')).length > observation.sourceStart);
+          observation.sourceHttpRequestCount = report.requests.filter(url => url.startsWith('/source?')).length - observation.sourceStart;
+          assert.equal(result.samples.filter(sample => sample.phase === 'request').length, 1);
+          if (observation.config.sourceMode === 'disconnect') assert.ok(observation.sourceHttpRequestCount >= 1);
+          else assert.equal(observation.sourceHttpRequestCount, 1);
+          const added = () => items().then(all => all.filter(item => !observation.beforeItems.some(old => old.id === item.id)));
+          observation.browserItems = expectedGets ? await until(async () => {
+            const found = await added();
+            return found.length === 1 && (errorName ? [1, 5].includes(found[0].state) : found[0].state === 2) ? found : null;
+          }) : await added();
+          assert.equal(observation.browserItems.length, expectedGets);
+          if (errorName) {
+            await until(async () => !(await readdir(downloads)).some(name => name.endsWith('.crdownload')));
+            assert.ok(!(await readdir(downloads)).includes(observation.config.name));
+          } else {
+            observation.target = await diskHash(observation.browserItems[0].filePath);
+            assert.deepEqual(observation.target, { sizeBytes: observation.config.sizeBytes, sha256: expected(observation.config.sizeBytes) });
+          }
+          observation.requestCount = 1; observation.getCount = expectedGets;
+          pass(observation.config.name, { token: result.token, errorName, target: observation.target });
+          return result;
+        }
+        for (const sourceDelayMs of [500, 6000]) {
+          const cancelled = await startWaiting({ name: `wait-cancel-${sourceDelayMs}.bin`, sourceDelayMs });
+          await until(() => read(`window.jobs[${cancelled.jobIndex}]?.samples.some(sample => sample.phase === 'open-ready')`));
+          await page.locator('#receive').click({ clickCount: 2 });
+          await page.locator('#cancel').click();
+          await finishWaiting(cancelled, 'AbortError');
+          assert.equal(cancelled.result.duplicates, 2);
+          assert.equal(cancelled.result.samples.find(sample => sample.phase === 'cancel').isTrusted, true);
+          assert.equal(cancelled.result.writeCalls, 0);
+          const recovery = await startWaiting({ name: `wait-recovery-${sourceDelayMs}.bin` });
+          await finishWaiting(recovery);
+          assert.notEqual(cancelled.result.token, recovery.result.token);
+          await until(() => read(`window.jobs[${cancelled.jobIndex}].samples.some(sample => sample.phase === 'late-source-ignored')`));
+          cancelled.afterLateSource = await read(`window.jobs[${cancelled.jobIndex}]`);
+          assert.equal(cancelled.afterLateSource.writeCalls, 0); assert.equal(cancelled.afterLateSource.closeCalls, 0);
+          assert.equal(cancelled.afterLateSource.samples.filter(sample => sample.phase === 'open-call').length, 1);
+        }
+        const timedOut = await startWaiting({ name: 'wait-timeout.bin', sourceDelayMs: 6000, sourceTimeoutMs: 1500 });
+        await finishWaiting(timedOut, 'TimeoutError');
+        const timeoutSample = timedOut.result.samples.find(sample => sample.phase === 'source-timeout');
+        const requestSample = timedOut.result.samples.find(sample => sample.phase === 'request');
+        assert.ok(timeoutSample.atMs - requestSample.atMs >= 1490);
+        assert.ok(timedOut.result.samples.some(sample => sample.phase === 'consumed' && sample.atMs < timeoutSample.atMs));
+        await finishWaiting(await startWaiting({ name: 'wait-timeout-recovery.bin' }));
+        await until(() => read(`window.jobs[${timedOut.jobIndex}].samples.some(sample => sample.phase === 'late-source-ignored')`));
+        timedOut.afterLateSource = await read(`window.jobs[${timedOut.jobIndex}]`);
+        assert.equal(timedOut.afterLateSource.writeCalls, 0); assert.equal(timedOut.afterLateSource.closeCalls, 0);
+        for (const [sourceMode, errorName] of [['read-error', 'NotReadableError'], ['closed', 'NotFoundError'], ['disconnect', 'TypeError']]) {
+          const failure = await startWaiting({ name: `wait-${sourceMode}.bin`, sourceMode, sourceDelayMs: 500 });
+          await finishWaiting(failure, errorName);
+          assert.equal(failure.result.writeCalls, 0);
+          await finishWaiting(await startWaiting({ name: `wait-${sourceMode}-recovery.bin` }));
+        }
+        for (const field of ['invalidOpen', 'invalidWrite']) {
+          const failure = await startWaiting({ name: `wait-${field}.bin`, [field]: true,
+            sourceDelayMs: field === 'invalidOpen' ? 6000 : 500, sourceTimeoutMs: 1500 });
+          await finishWaiting(failure, 'RangeError');
+          await finishWaiting(await startWaiting({ name: `wait-${field}-recovery.bin` }));
+          if (field === 'invalidOpen') {
+            await until(() => read(`window.jobs[${failure.jobIndex}].samples.some(sample => sample.phase === 'late-source-ignored')`));
+            failure.afterLateSource = await read(`window.jobs[${failure.jobIndex}]`);
+            assert.equal(failure.afterLateSource.writeCalls, 0); assert.equal(failure.afterLateSource.closeCalls, 0);
+          }
+        }
+        const exited = await startWaiting({ name: 'wait-pagehide.bin', sourceDelayMs: 6000 });
+        await until(() => read(`window.jobs[${exited.jobIndex}]?.samples.some(sample => sample.phase === 'open-ready')`));
+        await page.goto('about:blank');
+        const lifecycle = await until(() => report.lifecycle.find(item => item.name === exited.config.name));
+        assert.equal(lifecycle.state, 'aborted'); assert.equal(lifecycle.writtenBytes, 0);
+        assert.equal(lifecycle.samples.find(sample => sample.phase === 'click').isTrusted, true);
+        assert.equal(lifecycle.samples.filter(sample => sample.phase === 'register').length, 1);
+        assert.equal(lifecycle.samples.filter(sample => sample.phase === 'consumed').length, 1);
+        assert.equal(report.downloadRequests.filter(request => request.url.endsWith(lifecycle.token)).length, 1);
+        const pagehideAtMs = lifecycle.samples.find(sample => sample.phase === 'pagehide').atMs;
+        assert.ok(lifecycle.samples.find(sample => sample.phase === 'open-ready').atMs < pagehideAtMs);
+        assert.ok(lifecycle.samples.find(sample => sample.phase === 'consumed').atMs < pagehideAtMs);
+        assert.equal(lifecycle.samples.find(sample => sample.phase === 'pagehide').isTrusted, true);
+        exited.lifecycle = lifecycle;
+        exited.browserItems = await until(async () => {
+          const found = (await items()).filter(item => !exited.beforeItems.some(old => old.id === item.id));
+          return found.length === 1 && [1, 5].includes(found[0].state) ? found : null;
+        });
+        await until(async () => !(await readdir(downloads)).some(name => name.endsWith('.crdownload')));
+        assert.ok(!(await readdir(downloads)).includes(exited.config.name)); pass('wait-pagehide.bin');
+        await page.goto(`http://127.0.0.1:${report.port}/transfer/`);
+        await until(() => read('window.ready'));
+        await finishWaiting(await startWaiting({ name: 'wait-pagehide-recovery.bin' }));
+        report.waitGetCount = report.downloadRequests.length;
+        assert.equal(report.waitGetCount, report.waitCases.length - 1);
+        exited.sourceHttpRequestCount = report.requests.filter(url => url.startsWith('/source?')
+          && new URL(url, 'http://localhost').searchParams.get('name') === exited.config.name).length;
+        assert.equal(exited.sourceHttpRequestCount, 1);
+        assert.equal(report.requests.filter(url => url.startsWith('/source?')).length,
+          report.waitCases.reduce((sum, observation) => sum + observation.sourceHttpRequestCount, 0));
+      } else {
       for (const order of ['request-first', 'sink-first']) {
         for (const sourceDelayMs of [0, 500, 6000]) {
           await observe({ name: `${order}-${sourceDelayMs}.bin`, order, sourceDelayMs, sizeBytes: 16 * 1024 * 1024 });
@@ -276,6 +519,7 @@ try {
       report.activationGetCount = report.downloadRequests.length;
       assert.equal(report.activationGetCount, report.activationCases.length);
       assert.equal(report.requests.filter(url => url.startsWith('/source?')).length, report.activationCases.length);
+      }
     } catch (error) {
       report.activationFailure = { stage, job: await read('window.jobs.at(-1)').catch(() => null),
         browserItems: await items().catch(() => null) };
