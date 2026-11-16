@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { observeRtc } from './transfer-rtc-observer.mjs';
@@ -60,13 +61,64 @@ for (const [kind, observe] of [['rtc', observeRtc], ['mesh', observeMesh]]) {
       const allowed = ['channelKind', 'channelLabel', 'channelProtocol', 'type', 'sequence', 'bytes', 'atMs', 'direction', 'remoteMemberId', 'trusted', 'outcome'];
       assert.ok(state.frames.every((frame) => Object.keys(frame).every((key) => allowed.includes(key))));
     }],
+    ['native text forwarding stays synchronous and original digests settle without retaining source', async ({ text, state }) => {
+      const original = `  ${marker} 🌏\nconst value = \`<literal>\`;  `;
+      const data = JSON.stringify({ type: 'text', sequence: 54, text: original });
+      text.send(data);
+      assert.deepEqual(text.sent, [data]);
+      text.dispatchEvent(new MessageEvent('message', { data }));
+      const frames = state.frames.filter((frame) => frame.type === 'text');
+      const deadlineAtMs = Date.now() + 2000;
+      while (frames.some((frame) => !frame.textSha256 && !frame.textHashError)) {
+        assert.ok(Date.now() < deadlineAtMs, 'Original digests must settle');
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.equal(frames.length, 2);
+      for (const frame of frames) {
+        assert.equal(frame.textBytes, Buffer.byteLength(original));
+        assert.equal(frame.textSha256, createHash('sha256').update(JSON.stringify(original)).digest('hex'));
+        assert.equal(frame.textHashError, undefined);
+      }
+      assert.equal(JSON.stringify({ frames: state.frames, attempts: state.attempts }).includes(marker), false);
+    }],
+    ['JSON text digests distinguish lone surrogates from replacement characters at equal UTF-8 byte budgets', async ({ text, state }) => {
+      const originals = ['\ud800', '\ufffd'];
+      for (const [index, original] of originals.entries()) text.send(JSON.stringify({ type: 'text', sequence: 54 + index, text: original }));
+      assert.equal(text.sent.length, 2);
+      const frames = state.frames.filter((frame) => frame.type === 'text');
+      const deadlineAtMs = Date.now() + 2000;
+      while (frames.some((frame) => !frame.textSha256 && !frame.textHashError)) {
+        assert.ok(Date.now() < deadlineAtMs, 'Surrogate digests must settle');
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.deepEqual(frames.map((frame) => frame.textBytes), [3, 3]);
+      assert.deepEqual(frames.map((frame) => frame.textSha256), originals.map((original) => createHash('sha256').update(JSON.stringify(original)).digest('hex')));
+      assert.notEqual(frames[0].textSha256, frames[1].textSha256);
+    }],
+    ['digest rejection remains observable while native send succeeds synchronously', async ({ text, state }) => {
+      const digest = crypto.subtle.digest;
+      crypto.subtle.digest = () => Promise.reject(new DOMException('Fixture digest failure', 'OperationError'));
+      try {
+        const data = JSON.stringify({ type: 'text', sequence: 54, text: marker });
+        text.send(data);
+        assert.deepEqual(text.sent, [data]);
+        const deadlineAtMs = Date.now() + 2000;
+        while (!state.frames[0].textHashError) {
+          assert.ok(Date.now() < deadlineAtMs, 'Digest rejection must settle');
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        assert.equal(state.frames[0].textHashError, 'OperationError');
+        assert.equal(state.frames[0].textSha256, undefined);
+        assert.equal(JSON.stringify(state.frames).includes(marker), false);
+      } finally { crypto.subtle.digest = digest; }
+    }],
     ['invalid text and file strings observed without parse exceptions or payload retention', ({ text, file, state }) => {
       text.send('{'); file.send('{');
       assert.equal(state.frames[0].type, 'non-json'); assert.equal(state.frames[1].type, 'unknown-file');
       assert.equal(text.sent.length, 1); assert.equal(file.sent.length, 1);
     }],
   ]) {
-    try { work(setup(observe, kind)); report.checks.push({ observer: kind, name, passed: true }); }
+    try { await work(setup(observe, kind)); report.checks.push({ observer: kind, name, passed: true }); }
     catch (error) { report.passed = false; report.checks.push({ observer: kind, name, passed: false, errorName: error.name }); }
   }
 }

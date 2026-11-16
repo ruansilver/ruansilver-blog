@@ -1,3 +1,5 @@
+import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
+import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -93,7 +95,8 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     for (const page of group) expected.get(page).set(id, text);
     await Promise.all(group.map(async (page) => {
       const row = page.locator(`[data-message-id="${id}"]`); await row.waitFor();
-      assert.equal(await row.count(), 1); assert.equal(await row.locator('.transfer-message-text').textContent(), text);
+      assert.equal(await row.count(), 1); assert.equal(normalizeMessageText(await row.locator('.transfer-message-text').textContent()), messageVisibleText(text));
+      if (page !== source) await verifyRtcOriginal(page, { sequence: Number(id.split(':').at(-1)), remoteMemberId: await selfId(source), text });
     }));
     if (wait) await confirmed(source, id);
     report.broadcasts.push({ messageId: id, sourceId, targetIds: await Promise.all(group.filter((p) => p !== source).map(selfId)),
@@ -229,14 +232,14 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     });
     await check('new messages retain old reading position and composer; latest and near-bottom follow work', async () => {
       await watcher.getByLabel('输入消息').focus(); await retain(watcher);
-      assert.equal(await watcher.locator('[data-message-stream]').evaluate((s) => s.scrollHeight - s.clientHeight > 48), true);
+      assert.equal(await watcher.locator('[data-message-stream]').evaluate((s) => s.scrollHeight - s.clientHeight >= 80), true);
       await broadcast(sender, group, 'new while reading old'); await retained(watcher, false);
-      await watcher.getByRole('button', { name: /^回到最新/ }).waitFor();
-      await watcher.getByRole('button', { name: /^回到最新/ }).click();
+      await watcher.locator('[data-action="latest"]').waitFor();
+      await watcher.locator('[data-action="latest"]').click();
       await watcher.waitForFunction(() => { const s = document.querySelector('[data-message-stream]'); return s.scrollHeight - s.scrollTop - s.clientHeight < 2; });
       await broadcast(sender, group, 'near bottom follows new original');
       await watcher.waitForFunction(() => { const s = document.querySelector('[data-message-stream]'); return s.scrollHeight - s.scrollTop - s.clientHeight < 2; });
-      assert.equal(await watcher.getByRole('button', { name: /^回到最新/ }).isVisible(), false);
+      assert.equal(await watcher.locator('[data-action="latest"]').isVisible(), false);
     });
     await check('held actual native ACK updates only delivery and preserves rows, focus, attachment and scroll', async () => {
       const watcherId = await selfId(watcher);
@@ -311,7 +314,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
       }
       const newcomerRows = await newcomer.locator('[data-message-id]:has(.transfer-message-text)').evaluateAll((rows) => rows.map((row) => ({ id: row.dataset.messageId, text: row.querySelector('.transfer-message-text').textContent })));
       assert.deepEqual(newcomerRows.map((r) => r.id), [...expected.get(newcomer).keys()]);
-      for (const row of newcomerRows) assert.equal(row.text, expected.get(newcomer).get(row.id));
+      for (const row of newcomerRows) assert.equal(normalizeMessageText(row.text), messageVisibleText(expected.get(newcomer).get(row.id)));
       for (const { page } of pages) {
         const id = await selfId(page);
         const received = await page.evaluate(() => window.__mesh.frames.filter((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'received')
@@ -338,7 +341,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     report.errors = errors;
     report.traffic = await Promise.all(pages.map(async ({ page, alias }) => {
       try { return { alias, ...await page.evaluate(() => {
-        const s = window.__mesh; return { selfId: s.selfId, memberIds: s.members.map((m) => m.memberId), errors: s.errors,
+        const s = window.__mesh; return { selfId: s.selfId, fileAdmissionBlockedOffers: window.__fileOfferFixture?.blockedOffers ?? 0, memberIds: s.members.map((m) => m.memberId), errors: s.errors,
           pairs: s.pairs.map(({ index, remoteMemberId, pc, channels }) => ({ index, remoteMemberId, connection: pc.connectionState, channels: channels.map((dc) => dc.readyState) })),
           frames: s.frames, attempts: s.attempts, apiCalls: s.apiCalls, signals: s.signals, states: s.states };
       }) }; } catch { return { alias, observationUnavailable: true }; }

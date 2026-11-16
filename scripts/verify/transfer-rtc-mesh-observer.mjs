@@ -36,7 +36,7 @@ export function observeMesh() {
     const send = dc.send.bind(dc);
     dc.send = (data) => {
       const frame = rtcFrameMetadata(dc, data), fault = state.faults[pair.remoteMemberId];
-      const attempt = { ...frame, remoteMemberId: pair.remoteMemberId };
+      const attempt = Object.assign(frame, { remoteMemberId: pair.remoteMemberId });
       state.attempts.push(attempt);
       if (frame.channelKind === 'text' && fault?.dropAcks && frame.type === 'text-ack') { attempt.outcome = 'injected-drop'; return; }
       if (frame.channelKind === 'text' && fault?.throwText && frame.type === 'text') {
@@ -44,10 +44,10 @@ export function observeMesh() {
       }
       try { send(data); } catch (error) { attempt.outcome = 'native-error'; throw error; }
       attempt.outcome = 'native-send';
-      state.frames.push({ ...frame, direction: 'sent', remoteMemberId: pair.remoteMemberId });
+      state.frames.push(Object.assign(frame, { direction: 'sent' }));
     };
     dc.addEventListener('message', ({ data, isTrusted }) => {
-      state.frames.push({ ...rtcFrameMetadata(dc, data), direction: 'received', remoteMemberId: pair.remoteMemberId, trusted: isTrusted });
+      state.frames.push(Object.assign(rtcFrameMetadata(dc, data), { direction: 'received', remoteMemberId: pair.remoteMemberId, trusted: isTrusted }));
     });
   }
   const NativePC = window.RTCPeerConnection;

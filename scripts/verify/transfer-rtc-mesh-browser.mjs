@@ -1,3 +1,5 @@
+import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
+import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -52,6 +54,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
   async function snapshot(page) {
     return page.evaluate(() => ({ selfId: window.__mesh.selfId,
       memberIds: window.__mesh.members.map(({ memberId }) => memberId).sort(), errors: window.__mesh.errors,
+      fileAdmissionBlockedOffers: window.__fileOfferFixture?.blockedOffers ?? 0,
       pairs: window.__mesh.pairs.map(({ index, remoteMemberId, pc, channels, createdChannels }) => ({ index, remoteMemberId,
         connection: pc.connectionState, signaling: pc.signalingState, createdChannels,
         channels: channels.map((dc) => ({ ready: dc.readyState, ordered: dc.ordered, retries: dc.maxRetransmits,
@@ -100,12 +103,13 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
     } else await input.fill(text);
     await input.press('Enter');
     assert.equal(await input.inputValue(), '');
-    const id = await source.locator('[data-message-id].is-own').last().getAttribute('data-message-id');
+    const id = await source.locator('[data-message-id].is-own:has(.transfer-message-text)').last().getAttribute('data-message-id');
     assert.ok(id.startsWith(`${await selfId(source)}:`));
     for (const page of group) expected.get(page).set(id, text);
     await Promise.all(group.map(async (page) => {
       await page.locator(`[data-message-id="${id}"]`).waitFor();
-      assert.equal(await page.locator(`[data-message-id="${id}"] .transfer-message-text`).textContent(), text);
+      assert.equal(normalizeMessageText(await page.locator(`[data-message-id="${id}"] .transfer-message-text`).textContent()), messageVisibleText(text));
+      if (page !== source) await verifyRtcOriginal(page, { sequence: Number(id.split(':').at(-1)), remoteMemberId: await selfId(source), text });
     }));
     await source.waitForFunction(({ id, targets }) => {
       const note = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent ?? '';
@@ -116,10 +120,10 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
   }
   async function verifyMessages(group) {
     for (const page of group) {
-      const rows = await page.locator('[data-message-id]').evaluateAll((rows) => rows.map((row) => ({
+      const rows = await page.locator('[data-message-id]:has(.transfer-message-text)').evaluateAll((rows) => rows.map((row) => ({
         id: row.dataset.messageId, text: row.querySelector('.transfer-message-text')?.textContent })));
       assert.equal(rows.length, expected.get(page).size); assert.equal(new Set(rows.map(({ id }) => id)).size, rows.length);
-      for (const row of rows) assert.equal(row.text, expected.get(page).get(row.id));
+      for (const row of rows) assert.equal(normalizeMessageText(row.text), messageVisibleText(expected.get(page).get(row.id)));
       const sourceIds = new Set(rows.map(({ id }) => id.split(':')[0]));
       for (const sourceId of sourceIds) {
         const numbers = rows.filter(({ id }) => id.startsWith(`${sourceId}:`)).map(({ id }) => Number(id.split(':').at(-1)));
@@ -213,6 +217,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
             for (const pair of survivors) assert.deepEqual(after[i].pairs.find(({ index }) => index === pair.index), pair);
           }
           await broadcast(group[0], group, 'new member receives future only');
+          assert.ok((await snapshot(group[0])).fileAdmissionBlockedOffers > 0);
           assert.equal(await replacement.locator('[data-message-id]').count(), 1);
           assert.ok(Number((await replacement.locator('[data-message-id]').getAttribute('data-message-id')).split(':').at(-1)) > 1);
           await verifyMessages(group);
@@ -254,7 +259,8 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
     return report;
   } catch (error) {
     // Assertion diffs may contain originals. Keep the diagnosis metadata-only.
-    report.passed = false; report.failure = { stage, name: error.name };
+    report.passed = false; report.failure = { stage, name: error.name,
+      location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() };
     throw new Error(`Mesh verification failed at ${stage} (${error.name}); metadata report retained`);
   } finally {
     report.traffic = await Promise.all(pages.map(async ({ page, alias }) => {

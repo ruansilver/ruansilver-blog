@@ -166,6 +166,7 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 - **本地 Sveltia**：Astro dev 下使用 `http://localhost:4321/admin/index.html`，Chrome / Edge 点击 `Work with Local Repository` 后选择仓库根目录。`/admin/` 在 Astro dev 下会进入站点 404；生产和 Pages / workerd 才使用 `/admin/`。
 - **专项验证**：`package.json` 的 `verify:*` 覆盖 Clock、Focus、沉浸偏好、背景 manifest / 图库、性能、Zoom 与移动导航。浏览器脚本需要已有 `dist/` 时，不得用旧产物冒充本轮结果。
 - **Transfer文件验收**：`verify:transfer-file-product`（别名`verify:transfer-file-product-download`）验证当前默认下载及v2/v3产品混版；`verify:transfer-file-save`只验证保留的原生保存模块。旧`verify:transfer-file-product-native*`和直接`--file-product`夹具仍针对v2/picker，只供对应历史checkpoint复现，不是当前产品验收入口。
+- `--file-protection`沿原生 picker 与 `saved`状态验证，历史代码checkpoint为`6c5069dd2bd019a7b64afe02adb41fbf2e321663`。`--product-bootstrap`及复用其构建器的measurement入口沿v2原生保存，六源码SHA与57接点匹配`faeca6ddc0dcdf88efa6afa650938d92ff3e7e4c`。在对应历史checkout构建后，运行`node scripts/verify/verify-transfer-rooms.mjs --file-protection`或`--product-bootstrap`复现。当前SW产品的退出保护由默认产品入口内的fileActivity三项检查覆盖，包含在途清理和清理失败保留保护。
 - **本机代理**：验证 loopback 的 curl 统一加 `--noproxy '*'`；浏览器夹具保留仓库脚本中的 proxy bypass 参数。
 - **Transfer 网关**：运行契约见 `docs/Transfer网关.md`，发布和故障操作见 `docs/运维发布.md`。Functions→独立TransferRoom DO，页面与API分别执行Access/GitHub权限校验。M08已完成本机双端20GB、一发五收各20GB、完整60分钟soak及实际服务回归。preview云资源已接通，正式生产状态以资源清单的最新日期为准。
 - **发版**：按当前版本协议先形成本地代码checkpoint、fetch远端并核CMS内容，以普通merge保留提交历史，可快进则快进。冲突结合远端后台内容处理，按实际diff重跑守卫、构建及回归。精确发布包、生产配置和main push范围取得对应批准后执行生产发布，记录实际commit、Pages deployment和Worker version。

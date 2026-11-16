@@ -1,3 +1,5 @@
+import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
+import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -50,7 +52,7 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
   async function snapshot(page) {
     return page.evaluate(() => {
       const state = window.__mesh;
-      return { selfId: state.selfId, memberIds: state.members.map(({ memberId }) => memberId), errors: state.errors,
+      return { selfId: state.selfId, fileAdmissionBlockedOffers: window.__fileOfferFixture?.blockedOffers ?? 0, memberIds: state.members.map(({ memberId }) => memberId), errors: state.errors,
         pairs: state.pairs.map(({ index, remoteMemberId, pc, channels, createdChannels }) => ({ index, remoteMemberId,
           connection: pc.connectionState, signaling: pc.signalingState, createdChannels,
           channels: channels.map((dc) => ({ ready: dc.readyState, ordered: dc.ordered, retries: dc.maxRetransmits,
@@ -130,7 +132,8 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
     assert.ok(id.startsWith(`${sourceId}:`));
     for (const page of recipients) {
       const row = page.locator(`[data-message-id="${id}"]`); await row.waitFor();
-      assert.equal(await row.locator('.transfer-message-text').textContent(), text);
+      assert.equal(normalizeMessageText(await row.locator('.transfer-message-text').textContent()), messageVisibleText(text));
+      await verifyRtcOriginal(page, { sequence: Number(id.split(':').at(-1)), remoteMemberId: await selfId(source), text });
       assert.equal(await row.count(), 1);
       report.directions.push({ sourceId, targetId: await selfId(page), messageId: id });
     }

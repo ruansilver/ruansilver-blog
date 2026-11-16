@@ -177,7 +177,11 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     await page.waitForFunction(({ id, text, failed, pending, original }) => {
       const element = document.querySelector(`[data-message-id="${id}"]`);
       const status = element?.querySelector('[data-translation-status]')?.textContent || '';
-      const visible = (node) => node?.textContent.replace(/\s+/g, ' ').trim();
+      const visible = (node) => {
+        const content = node?.cloneNode(true);
+        content?.querySelectorAll('.transfer-code-head').forEach((head) => head.remove());
+        return content?.textContent.replace(/\s+/g, ' ').trim();
+      };
       return visible(element?.querySelector(':scope > .transfer-message-text')) === text
         && (!failed || status === '翻译失败，已显示原文')
         && (!pending || status === '正在翻译，先显示原文')

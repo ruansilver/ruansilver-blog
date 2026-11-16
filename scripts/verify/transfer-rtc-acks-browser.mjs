@@ -1,3 +1,5 @@
+import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
+import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -138,7 +140,8 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     const id = await source.locator('[data-message-id].is-own').last().getAttribute('data-message-id');
     await Promise.all(recipients.map(async (page) => {
       const row = page.locator(`[data-message-id="${id}"]`); await row.waitFor();
-      assert.equal(await row.locator('.transfer-message-text').textContent(), text); assert.equal(await row.count(), 1);
+      assert.equal(normalizeMessageText(await row.locator('.transfer-message-text').textContent()), messageVisibleText(text)); assert.equal(await row.count(), 1);
+      await verifyRtcOriginal(page, { sequence: Number(id.split(':').at(-1)), remoteMemberId: await selfId(source), text });
     }));
     await delivery(source, id, statuses);
     scenario.sends ??= []; scenario.sends.push({ messageId: id, sourceId: await selfId(source), targetIds: await Promise.all(recipients.map(selfId)),
@@ -157,7 +160,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     scenario.traffic = await Promise.all(scenario.pages.map(async ({ page, alias }) => {
       try { return { alias, ...await page.evaluate(() => {
         const s = window.__mesh;
-        return { selfId: s.selfId, memberIds: s.members.map((m) => m.memberId), errors: s.errors,
+        return { selfId: s.selfId, fileAdmissionBlockedOffers: window.__fileOfferFixture?.blockedOffers ?? 0, memberIds: s.members.map((m) => m.memberId), errors: s.errors,
           pairs: s.pairs.map(({ index, remoteMemberId, pc, channels }) => ({ index, remoteMemberId, connection: pc.connectionState,
             channels: channels.map((dc) => dc.readyState) })), frames: s.frames, attempts: s.attempts, apiCalls: s.apiCalls,
           injectedOldEvents: s.injectedOldEvents ?? [], burst: s.burst };
@@ -183,6 +186,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     {
       let { group, code } = await fresh('names-replacement');
       const [source, other, , , , victim] = group, sourceId = await selfId(source), victimId = await selfId(victim), otherId = await selfId(other);
+      await source.setViewportSize({ width: 1440, height: 480 });
       const confirmed = await send(source, group.slice(1), 'confirmed original 🌏', { '已确认接收': 5 });
       const reverse = await send(victim, group.slice(0, 5), 'sender original 🌏', { '已确认接收': 5 });
       await drop(victim, sourceId);
@@ -194,7 +198,9 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         const s = window.__mesh; s.retainedRows = [...document.querySelectorAll('[data-message-id]')];
         s.retainedInput = document.querySelector('textarea'); s.retainedFile = document.querySelector('[data-pending-files] li');
         s.retainedStream = document.querySelector('[data-message-stream]'); s.retainedStream.scrollTop = 0; s.retainedScroll = s.retainedStream.scrollTop;
+        s.retainedDistance = s.retainedStream.scrollHeight - s.retainedStream.scrollTop - s.retainedStream.clientHeight;
       });
+      assert.ok(await source.evaluate(() => window.__mesh.retainedDistance >= 80), 'Reading fixture must start at least 80px above the latest messages');
       await check('confirmed and waiting delivery labels refresh on rename and duplicate names', async () => {
         await rename(victim, group, 'same-name');
         await target(source, confirmed, victimId, '已确认接收'); await target(source, pending, victimId, '等待确认');
@@ -221,6 +227,12 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         scenario.exitSettlement = { messageId: pending, victimId, sentAtMs, exitAtMs, settledAtMs };
         await target(source, confirmed, victimId, '已确认接收'); await target(source, pending, victimId, '未确认接收');
         assert.equal(await source.getByLabel('输入消息').inputValue(), '  retained draft\n🌏  ');
+        scenario.exitRetention = await source.evaluate(() => {
+          const s = window.__mesh;
+          return { rowsConnected: s.retainedRows.every(row => row.isConnected), focusRetained: document.activeElement === s.retainedInput,
+            originalScrollTop: s.retainedScroll, currentScrollTop: s.retainedStream.scrollTop, initialDistance: s.retainedDistance,
+            currentDistance: s.retainedStream.scrollHeight - s.retainedStream.scrollTop - s.retainedStream.clientHeight };
+        });
         assert.equal(await source.evaluate(() => window.__mesh.retainedRows.every((r) => r.isConnected)
           && document.activeElement === window.__mesh.retainedInput
           && window.__mesh.retainedStream.scrollTop === window.__mesh.retainedScroll), true);
@@ -316,7 +328,9 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         scenario.capacity.busyAtMs = Date.now();
         assert.ok(scenario.capacity.busyAtMs - scenario.capacity.firstSubmitAtMs < 10000);
         assert.equal(await source.getByLabel('输入消息').inputValue(), draft);
-        assert.equal(await source.locator('[data-compose-notice]').textContent(), '等待中的消息较多，请稍后重试；附件尚未提交，已保留，可稍后重试或移除');
+        assert.equal(await source.locator('[data-notice-source="text-submit"]').textContent(), '等待中的消息较多，请稍后重试');
+        assert.equal(await source.locator('[data-notice-source="file-submit"]').textContent(), '附件尚未提交，已保留，可稍后重试或移除');
+        assert.ok(await source.evaluate(() => window.__fileOfferFixture.blockedOffers > 0));
         assert.equal(await source.locator('[data-message-id].is-own').count(), 32);
         assert.equal(await source.locator('[data-pending-files] li').count(), 1);
         assert.equal(await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text').length), before);
@@ -346,7 +360,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     }
     assert.deepEqual(errors, []); report.passed = true; return report;
   } catch (error) {
-    report.passed = false; report.failure = { stage, name: error.name };
+    report.passed = false; report.failure = { stage, name: error.name, location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() };
     throw new Error(`ACK verification failed at ${stage} (${error.name}); metadata report retained`);
   } finally {
     if (scenario?.pages) { await collect(); delete scenario.pages; }

@@ -1,3 +1,5 @@
+import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
+import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -164,7 +166,8 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
     const sourceId = await selfId(source); assert.ok(id.startsWith(`${sourceId}:`));
     await Promise.all(group.map(async (page) => {
       const row = page.locator(`[data-message-id="${id}"]`); await row.waitFor();
-      assert.equal(await row.locator('.transfer-message-text').textContent(), text); assert.equal(await row.count(), 1);
+      assert.equal(normalizeMessageText(await row.locator('.transfer-message-text').textContent()), messageVisibleText(text)); assert.equal(await row.count(), 1);
+      if (page !== source) await verifyRtcOriginal(page, { sequence: Number(id.split(':').at(-1)), remoteMemberId: await selfId(source), text });
     }));
     await source.waitForFunction(({ id, n, offline }) => {
       const parts = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.split('；');
@@ -222,6 +225,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         return { selfId: s.selfId, members: s.members.map(({ memberId }) => memberId), errors: s.errors, signals: s.signals,
           nativeFrames: s.frames.filter((_, index) => !life.syntheticFrameIndexes.includes(index)), attempts: s.attempts,
           apiCalls: s.apiCalls, states: s.states, methodCalls: life.calls, wsSent: life.wsSent, wsClosed: life.wsClosed,
+          authorizationExpiredAtMs: life.authorizationExpiredAtMs ?? null, socketStates: s.sockets.map(socket => socket.readyState),
           syntheticEvents: life.syntheticEvents, pageEvents: life.pageEvents, syntheticReceiveCount: life.syntheticFrameIndexes.length,
           pairs: s.pairs.map(({ index, remoteMemberId, pc, channels }) => ({ index, remoteMemberId,
             connection: pc.connectionState, channels: channels.map((dc) => ({ ready: dc.readyState, label: dc.label })) })) };
@@ -315,13 +319,31 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       let reservationExpiresAtMs = null;
       await check('actual six-member JWT expiry releases five pairs and authority; survivors retain native objects and broadcast', async () => {
         await remember(group); const id = await selfId(expiring);
+        await expiring.evaluate(() => {
+          const root = document.querySelector('#transfer-app');
+          const observer = new MutationObserver(() => {
+            if (root.dataset.screen === 'error' && /授权已过期.*刷新/.test(root.querySelector('[data-connection-label]')?.textContent ?? '')) {
+              window.__life.authorizationExpiredAtMs = Date.now();
+              observer.disconnect();
+            }
+          });
+          observer.observe(root, { attributes: true, attributeFilter: ['data-screen'] });
+        });
         await broadcast(group[0], [...group, expiring], 'before real permission expiry');
         await expiring.waitForSelector('#transfer-app[data-screen="error"]', { timeout: 65000 });
         assert.match(await expiring.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
         await closed(expiring); await unavailableMember(group, id, true);
+        await expiring.waitForFunction(() => window.__mesh.sockets.every(socket => socket.readyState === WebSocket.CLOSED));
         const expiresAtMs = scenario.pages.find(({ page }) => page === expiring).expiresAtMs;
-        const expiry = await expiring.evaluate(expiresAtMs => window.__life.wsClosed.find(item => item.atMs >= expiresAtMs), expiresAtMs);
-        assert.ok([1000, 1008].includes(expiry.code)); assert.ok(expiry.atMs >= expiresAtMs);
+        const expiry = await expiring.evaluate(() => ({ authorizationExpiredAtMs: window.__life.authorizationExpiredAtMs,
+          wsClosed: window.__life.wsClosed, socketStates: window.__mesh.sockets.map(socket => socket.readyState) }));
+        // Signaling may rotate before the JWT deadline. The independent product
+        // authorization timer must still expire at that original deadline.
+        assert.ok(expiry.authorizationExpiredAtMs >= expiresAtMs);
+        assert.ok(expiry.wsClosed.length > 0);
+        assert.ok(expiry.socketStates.every(state => state === 3));
+        const deadlineCloses = expiry.wsClosed.filter(item => item.atMs >= expiresAtMs);
+        for (const close of deadlineCloses) assert.ok([1000, 1008].includes(close.code));
         const denied = await fetch(`${base}/api/transfer/rooms/${code}/ws`, { headers: {
           'Cf-Access-Jwt-Assertion': await signed({ sub: 'life-authorization-expiry-expiring', exp: Math.floor(Date.now() / 1000) - 1 }),
         } });
@@ -331,7 +353,8 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         const before = await quietSnapshot(expiring); await lateEvents(expiring);
         await broadcast(group[1], group, 'healthy after actual authorization expiry', retained ? id : null);
         assert.deepEqual(await quietSnapshot(expiring), before);
-        scenario.expiry = { memberId: id, expiresAtMs, closedAtMs: expiry.atMs, closeCode: expiry.code, retained, deniedStatus: denied.status };
+        scenario.expiry = { memberId: id, expiresAtMs, ...expiry,
+          preExpiryCloses: expiry.wsClosed.filter(item => item.atMs < expiresAtMs), deadlineCloses, retained, deniedStatus: denied.status };
       });
       await finish(group, code, reservationExpiresAtMs);
     }

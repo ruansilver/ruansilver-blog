@@ -8,7 +8,7 @@ export function observeRtc() {
     const send = channel.send.bind(channel);
     channel.__nativeSend = send;
     channel.send = (data) => {
-      const frame = { ...rtcFrameMetadata(channel, data), direction: 'sent' };
+      const frame = Object.assign(rtcFrameMetadata(channel, data), { direction: 'sent' });
       observed.frames.push(frame);
       if (frame.channelKind === 'text' && observed.dropAcks && frame.type === 'text-ack') { frame.outcome = 'injected-drop'; return; }
       if (frame.channelKind === 'text' && observed.throwText && frame.type === 'text') {
@@ -18,7 +18,7 @@ export function observeRtc() {
       catch (error) { frame.outcome = 'native-error'; throw error; }
     };
     channel.addEventListener('message', ({ data, isTrusted }) => {
-      observed.frames.push({ ...rtcFrameMetadata(channel, data), direction: 'received', trusted: isTrusted });
+      observed.frames.push(Object.assign(rtcFrameMetadata(channel, data), { direction: 'received', trusted: isTrusted }));
     });
   }
   const NativePC = window.RTCPeerConnection;

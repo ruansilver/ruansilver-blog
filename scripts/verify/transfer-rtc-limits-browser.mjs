@@ -1,3 +1,5 @@
+import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
+import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
 import { build } from 'esbuild';
 import { verifyRtcQueueLimits } from './transfer-rtc-queue-limits.mjs';
@@ -94,15 +96,16 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     (scenario.deliverySnapshots ??= []).push({ messageId: id, atMs: Date.now(), recipients: snapshot });
   }
   async function send(source, recipients, text, statuses) {
-    const ownBefore = await source.locator('[data-message-id].is-own').count();
+    const ownBefore = await source.locator('[data-message-id].is-own:has(.transfer-message-text)').count();
     const startedAtMs = Date.now();
     await source.getByLabel('输入消息').fill(text); await source.getByLabel('输入消息').press('Enter');
     assert.equal(await source.getByLabel('输入消息').inputValue(), '');
-    assert.equal(await source.locator('[data-message-id].is-own').count(), ownBefore + 1);
-    const id = await source.locator('[data-message-id].is-own').last().getAttribute('data-message-id');
+    assert.equal(await source.locator('[data-message-id].is-own:has(.transfer-message-text)').count(), ownBefore + 1);
+    const id = await source.locator('[data-message-id].is-own:has(.transfer-message-text)').last().getAttribute('data-message-id');
     await Promise.all(recipients.map(async (page) => {
       const row = page.locator(`[data-message-id="${id}"]`); await row.waitFor();
-      assert.equal(await row.locator('.transfer-message-text').textContent(), text); assert.equal(await row.count(), 1);
+      assert.equal(normalizeMessageText(await row.locator('.transfer-message-text').textContent()), messageVisibleText(text)); assert.equal(await row.count(), 1);
+      await verifyRtcOriginal(page, { sequence: Number(id.split(':').at(-1)), remoteMemberId: await selfId(source), text });
     }));
     await delivery(source, id, statuses);
     scenario.sends ??= []; scenario.sends.push({ messageId: id, sourceId: await selfId(source), targetIds: await Promise.all(recipients.map(selfId)),
@@ -113,7 +116,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     scenario.traffic = await Promise.all(scenario.pages.map(async ({ page, alias }) => {
       try { return { alias, ...await page.evaluate(() => {
         const s = window.__mesh;
-        return { selfId: s.selfId, memberIds: s.members.map((m) => m.memberId), errors: s.errors,
+        return { selfId: s.selfId, fileAdmissionBlockedOffers: window.__fileOfferFixture?.blockedOffers ?? 0, memberIds: s.members.map((m) => m.memberId), errors: s.errors,
           pairs: s.pairs.map(({ index, remoteMemberId, pc, channels }) => ({ index, remoteMemberId, connection: pc.connectionState,
             channels: channels.map((dc) => dc.readyState) })), frames: s.frames, attempts: s.attempts, apiCalls: s.apiCalls,
           receiveProbe: s.receiveProbe, injectedGetters: s.injectedGetters };
@@ -137,13 +140,15 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
   }
   async function reject(source, text, notice) {
     const before = await source.evaluate(() => ({ sends: window.__mesh.frames.filter((f) => f.channelKind === 'text').length, attempts: window.__mesh.attempts.filter((f) => f.channelKind === 'text').length,
-      rows: document.querySelectorAll('[data-message-id].is-own').length }));
+      rows: document.querySelectorAll('[data-message-id].is-own:has(.transfer-message-text)').length }));
     await source.getByLabel('输入消息').fill(text); await source.getByLabel('输入消息').press('Enter');
     assert.equal(await source.getByLabel('输入消息').inputValue(), text);
-    assert.equal(await source.locator('[data-compose-notice]').textContent(), notice + '；附件尚未提交，已保留，可稍后重试或移除');
+    assert.equal(await source.locator('[data-notice-source="text-submit"]').textContent(), notice);
+    assert.equal(await source.locator('[data-notice-source="file-submit"]').textContent(), '附件尚未提交，已保留，可稍后重试或移除');
     assert.equal(await source.locator('[data-pending-files] li').count(), 1);
+    assert.ok(await source.evaluate(() => window.__fileOfferFixture.blockedOffers > 0));
     assert.deepEqual(await source.evaluate(() => ({ sends: window.__mesh.frames.filter((f) => f.channelKind === 'text').length, attempts: window.__mesh.attempts.filter((f) => f.channelKind === 'text').length,
-      rows: document.querySelectorAll('[data-message-id].is-own').length })), before);
+      rows: document.querySelectorAll('[data-message-id].is-own:has(.transfer-message-text)').length })), before);
     (scenario.rejections ??= []).push({ textBytes: Buffer.byteLength(text), atMs: Date.now(),
       nativeSendDelta: 0, attemptDelta: 0, draftAndAttachmentRetained: true });
   }
@@ -281,7 +286,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     });
     assert.deepEqual(errors, []); report.passed = true; return report;
   } catch (error) {
-    report.passed = false; report.failure = { stage, name: error.name };
+    report.passed = false; report.failure = { stage, name: error.name, location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() };
     throw new Error('Limits verification failed at ' + stage + ' (' + error.name + '); metadata report retained');
   } finally {
     if (scenario?.pages) { await collect(); delete scenario.pages; }
