@@ -66,6 +66,7 @@
     "verify:transfer-launcher-evidence": "node scripts/verify/verify-transfer-launcher-evidence.mjs",
     "verify:transfer-rtc-observers": "node scripts/verify/verify-rtc-observers.mjs",
     "verify:transfer-file-dispatch": "node scripts/verify/verify-file-dispatch.mjs",
+    "verify:transfer-file-requests": "node scripts/verify/verify-file-requests.mjs",
     "verify:turn": "npm run verify:turn-service && npm run verify:turn-client && npm run verify:turn-client-native && npm run verify:turn-admin",
     "verify:turn-service": "node scripts/verify/verify-turn-service.mjs",
     "verify:turn-client": "node scripts/verify/verify-turn-client.mjs",

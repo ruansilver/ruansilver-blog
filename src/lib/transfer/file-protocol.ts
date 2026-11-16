@@ -17,12 +17,18 @@ const transferIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{
 const digestPattern = /^[0-9a-f]{64}$/;
 const unicodePattern = /^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/;
 
-type FileEnvelope = { version: 3; transferId: string };
+type FileEnvelope = { version: 3 | 4; transferId: string };
+export type FileSourceIdentity = {
+  sourceId: string; requestId: string | null; requestSequence: number | null; requestGeneration: string | null;
+};
 type FileOfferFields = { type: 'file-offer'; name: string; sizeBytes: number; mediaType: string; chunkBytes: number };
-export type FileOffer = FileEnvelope & FileOfferFields;
+export type FileSourceOffer = { version: 4; transferId: string } & FileOfferFields & FileSourceIdentity;
+export type FileOffer = ({ version: 3; transferId: string } & FileOfferFields) | FileSourceOffer;
+export type FileSourceRequest = { version: 4; sourceId: string; requestId: string; requestSequence: number; requestGeneration: string }
+  & ({ type: 'file-source-request' } | { type: 'file-source-reject'; reason: 'unavailable' | 'busy' | 'metadata' });
 export type LegacyFileOffer = { version: 1; transferId: string } & FileOfferFields;
-export type FileHello = { version: 3; type: 'file-hello' };
-export type FileControl = FileHello | FileOffer
+export type FileHello = { version: 3; type: 'file-hello' } | { version: 4; type: 'file-hello'; generation: string };
+export type FileControl = FileHello | FileOffer | FileSourceRequest
   | (FileEnvelope & { type: 'file-accept'; writtenBytes: 0; sendLimitBytes: number })
   | (FileEnvelope & { type: 'file-ack'; writtenBytes: number; sendLimitBytes: number })
   | (FileEnvelope & { type: 'file-window'; windowBytes: number })
@@ -44,12 +50,26 @@ function validOfferFields(frame: Record<string, unknown>, chunkBytesMin: number)
     && frame.chunkBytes >= chunkBytesMin && frame.chunkBytes <= FILE_CHUNK_BYTES_MAX;
 }
 
-function validateControl(value: unknown): asserts value is FileControl {
+function validRequest(frame: Record<string, unknown>): boolean {
+  return validId(frame.requestId) && validId(frame.requestGeneration)
+    && safeSize(frame.requestSequence) && frame.requestSequence > 0;
+}
+
+function validateControl(value: unknown, version: 3 | 4): asserts value is FileControl {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw dataError();
   const frame = value as Record<string, unknown>;
-  if (frame.version !== 3) throw dataError();
+  if (frame.version !== version) throw dataError();
   if (frame.type === 'file-hello') {
-    if (Object.keys(frame).sort().join(',') !== 'type,version') throw dataError();
+    const fields = version === 4 ? 'generation,type,version' : 'type,version';
+    if (Object.keys(frame).sort().join(',') !== fields || (version === 4 && !validId(frame.generation))) throw dataError();
+    return;
+  }
+  if (version === 4 && (frame.type === 'file-source-request' || frame.type === 'file-source-reject')) {
+    const fields = ['version', 'type', 'sourceId', 'requestId', 'requestSequence', 'requestGeneration'];
+    if (frame.type === 'file-source-reject') fields.push('reason');
+    if (!validId(frame.sourceId) || !validRequest(frame)
+      || (frame.type === 'file-source-reject' && !['unavailable', 'busy', 'metadata'].includes(frame.reason as string))
+      || Object.keys(frame).sort().join(',') !== fields.sort().join(',')) throw dataError();
     return;
   }
   if (!validId(frame.transferId)) throw dataError();
@@ -59,6 +79,11 @@ function validateControl(value: unknown): asserts value is FileControl {
     case 'file-offer':
       fields = ['chunkBytes', 'mediaType', 'name', 'sizeBytes'];
       valid = validOfferFields(frame, FILE_CHUNK_BYTES_MIN);
+      if (version === 4) {
+        fields.push('sourceId', 'requestId', 'requestSequence', 'requestGeneration');
+        valid = valid && validId(frame.sourceId) && (validRequest(frame)
+          || (frame.requestId === null && frame.requestSequence === null && frame.requestGeneration === null));
+      }
       break;
     case 'file-accept':
       fields = ['sendLimitBytes', 'writtenBytes'];
@@ -88,7 +113,8 @@ function validateControl(value: unknown): asserts value is FileControl {
 }
 
 export function encodeFileControl(frame: FileControl): string {
-  validateControl(frame);
+  if (!frame || (frame.version !== 3 && frame.version !== 4)) throw dataError();
+  validateControl(frame, frame.version);
   const text = JSON.stringify(frame);
   if (encoder.encode(text).byteLength > FILE_CONTROL_BYTES_MAX) throw dataError();
   return text;
@@ -103,9 +129,9 @@ function parseFileControl(text: string): Record<string, unknown> {
   return frame as Record<string, unknown>;
 }
 
-export function decodeFileControl(text: string): Readonly<FileControl> {
+export function decodeFileControl(text: string, version: 3 | 4 = 3): Readonly<FileControl> {
   const frame = parseFileControl(text);
-  validateControl(frame);
+  validateControl(frame, version);
   return Object.freeze(frame);
 }
 

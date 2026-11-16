@@ -1,5 +1,6 @@
 import type { FileSource } from './file-draft';
 import type { FileTransfer, FileTransferState } from './file-session';
+import type { FileSourceIdentity } from './file-protocol';
 
 export const FILE_DISPATCH_SOURCES_MAX = 32;
 export const FILE_DISPATCH_PEERS_MAX = 5;
@@ -10,10 +11,10 @@ export type FileDispatchTarget = {
 export type FileDispatchSnapshot = {
   sourceId: string; submitted: boolean; hasSource: boolean; targets: FileDispatchTarget[];
 };
-type Files = { offer(memberId: string, file: File): string; cancel(memberId: string, transferId: string): Promise<void> };
+type Files = { offer(memberId: string, file: File, identity?: FileSourceIdentity): string; cancel(memberId: string, transferId: string): Promise<void> };
 type Cleanup = { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void; captured: boolean };
 type Source = { sourceId: string; file: File | null; submitted: boolean; attempts: Attempt[] };
-type Attempt = { source: Source; target: FileDispatchTarget; starting: boolean; cleanup: Cleanup | null };
+type Attempt = { source: Source; target: FileDispatchTarget; starting: boolean; cleanup: Cleanup | null; identity?: FileSourceIdentity };
 const terminal = (state: FileDispatchTarget['state']) => ['delivered', 'rejected', 'cancelled', 'failed', 'unavailable'].includes(state);
 const errorName = (error: unknown) => error instanceof Error ? error.name : 'Error';
 async function waitForCleanups(promises: (Promise<void> | null)[]): Promise<void> {
@@ -106,7 +107,9 @@ export function createFileDispatch(files: Files, callbacks: {
     attempt.starting = true;
     active.set(attempt.target.memberId, attempt); // Before offer's synchronous callbacks.
     try {
-      const id = files.offer(attempt.target.memberId, file);
+      const id = files.offer(attempt.target.memberId, file, attempt.identity ?? {
+        sourceId: source.sourceId, requestId: null, requestSequence: null, requestGeneration: null,
+      });
       attempt.target.transferId ??= id;
       source.submitted = true;
       if (attempt.target.state === 'queued') attempt.target.state = 'offered';
@@ -177,8 +180,21 @@ export function createFileDispatch(files: Files, callbacks: {
       || !terminal(attempt.target.state) || attempt.target.state === 'delivered' || attempt.target.cleanup === 'failed') return false;
     attempt.target = { memberId, state: 'queued', writtenBytes: 0, cleanup: 'none' };
     attempt.cleanup = null;
+    attempt.identity = undefined;
     pump();
     return true;
+  }
+  function request(sourceId: string, memberId: string, identity: FileSourceIdentity): 'offered' | 'unavailable' | 'busy' {
+    const source = sources.get(sourceId);
+    const attempt = source?.attempts.find((value) => value.target.memberId === memberId);
+    if (disposed || !source?.file || !source.submitted || !attempt) return 'unavailable';
+    if (pumping || cleanupFailure || active.has(memberId) || attempt.target.cleanup === 'failed'
+      || !terminal(attempt.target.state)) return 'busy';
+    attempt.target = { memberId, state: 'queued', writtenBytes: 0, cleanup: 'none' };
+    attempt.cleanup = null;
+    attempt.identity = identity;
+    pump();
+    return attempt.target.transferId ? 'offered' : 'busy';
   }
   function close(sourceId: string): Promise<void> {
     const source = sources.get(sourceId);
@@ -215,7 +231,7 @@ export function createFileDispatch(files: Files, callbacks: {
     void waitForCleanups([...cleanups, cleanupFailure]).then(resolve, reject);
     return disposal;
   }
-  return { submit, transfer, cancel, retry, close, removeMember, dispose,
+  return { submit, transfer, cancel, retry, request, close, removeMember, dispose,
     get(sourceId: string): FileDispatchSnapshot | undefined { const source = sources.get(sourceId); return source && snapshot(source); },
     get size(): number { return sources.size; } };
 }

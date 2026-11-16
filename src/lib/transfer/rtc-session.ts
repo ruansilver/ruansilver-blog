@@ -1,6 +1,7 @@
 import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError, RtcSignal } from './room-session';
 import type { ConnectionState } from './connection-view';
 import { createFileSession, type FileSinkFactory, type FileTransfer } from './file-session';
+import type { FileSourceIdentity, FileSourceOffer, FileSourceRequest } from './file-protocol';
 import { createTurnCredentialLease, turnLeaseRequiresStop, type TurnCredentialSource, type TurnState } from './turn-credentials';
 
 const TEXT_MAX_BYTES = 8 * 1024;
@@ -38,6 +39,10 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   file?: (event: FileTransfer) => void;
   fileCapability?: (event: { memberId: string; ready: boolean }) => void;
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
+  sourceRequests?: {
+    control: (memberId: string, frame: Readonly<FileSourceRequest>) => void;
+    offered: (memberId: string, offer: Readonly<FileSourceOffer>) => boolean;
+  };
   turn?: (state: TurnState) => void;
   turnSource?: TurnCredentialSource;
 }, selfRtcGeneration?: string) {
@@ -252,7 +257,10 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
           fileCleanupFailed = true; // Close admission before external callbacks can reenter.
           callbacks.fileCleanupError?.(event);
         },
-      });
+      }, callbacks.sourceRequests ? { version: 4,
+        control: (frame) => { if (alive(peer)) callbacks.sourceRequests!.control(peer.id, frame); },
+        offered: (offer) => alive(peer) && callbacks.sourceRequests!.offered(peer.id, offer),
+      } : undefined);
       return;
     }
     peer.channel = channel;
@@ -441,7 +449,12 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       return Boolean(peer && alive(peer) && peer.state === 'connected' && peer.files?.ready
         && peer.fileChannel?.readyState === 'open');
     },
-    offer: (memberId: string, file: File) => filePeer(memberId, true).offer(file),
+    offer: (memberId: string, file: File, identity?: FileSourceIdentity) => filePeer(memberId, true).offer(file, identity),
+    sendSourceControl: (memberId: string, frame: FileSourceRequest) => filePeer(memberId, true).sendSourceControl(frame),
+    generations: (memberId: string) => {
+      const peer = peers.get(memberId);
+      return peer && alive(peer) && peer.state === 'connected' ? peer.files?.generations ?? null : null;
+    },
     accept: (memberId: string, transferId: string, factory?: FileSinkFactory) => filePeer(memberId, true).accept(transferId, factory),
     reject: (memberId: string, transferId: string) => filePeer(memberId).reject(transferId),
     cancel: (memberId: string, transferId: string) => peers.get(memberId)?.files?.cancel(transferId) ?? Promise.resolve(),

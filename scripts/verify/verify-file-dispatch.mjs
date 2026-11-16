@@ -233,6 +233,25 @@ try {
     }
     assert.equal(ids.size, 100); await s.dispatch.close(a.sourceId); assert.equal(s.dispatch.size, 0);
   });
+  await check('reentrant-source-request-busy-does-not-leave-queued-work', async () => {
+    const original = source(), next = source();
+    let attempted = false, result;
+    const s = setup({ changed(snapshot, dispatch) {
+      if (snapshot.sourceId !== next.sourceId || attempted) return;
+      attempted = true;
+      result = dispatch.request(original.sourceId, 'first-peer', { sourceId: original.sourceId,
+        requestId: crypto.randomUUID(), requestSequence: 1, requestGeneration: crypto.randomUUID() });
+    } });
+    s.dispatch.submit([original], ['first-peer']);
+    const firstId = s.dispatch.get(original.sourceId).targets[0].transferId;
+    s.emit('first-peer', firstId, 'delivered'); await flush();
+    s.dispatch.submit([next], ['second-peer']);
+    assert.equal(result, 'busy');
+    assert.equal(s.dispatch.get(original.sourceId).targets[0].state, 'delivered');
+    const secondId = s.dispatch.get(next.sourceId).targets[0].transferId;
+    s.emit('second-peer', secondId, 'delivered'); await flush();
+    assert.equal(s.offers.length, 2);
+  });
 
   const sessionBundle = await build({ entryPoints: ['src/lib/transfer/file-session.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
   const { createFileSession } = await import(`data:text/javascript;base64,${Buffer.from(sessionBundle.outputFiles[0].text).toString('base64')}`);
