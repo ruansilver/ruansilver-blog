@@ -17,7 +17,7 @@ const out = path.join(run, 'file-product-download');
 const nativeRoot = path.join(run, 'file-product-native');
 const report = { checks: [], downloads: [], pageErrors: [], scope: 'Actual local Pages/DO product room, native RTC, external system Chrome with isolated profile and no download interception.' };
 
-async function bounded(promise, timeoutMs = 10000) {
+export async function bounded(promise, timeoutMs = 10000) {
   let timer;
   try { return await Promise.race([promise, new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error('Owned process operation timed out')), timeoutMs);
@@ -30,35 +30,43 @@ async function until(predicate, timeoutMs = 30000) {
   while (Date.now() < end) { const result = await predicate(); if (result) return result; await sleep(50); }
   throw new Error('Timeout waiting for ' + report.stage);
 }
-async function hashFile(file) {
+export async function hashFile(file) {
   const hash = createHash('sha256'); let sizeBytes = 0;
   for await (const chunk of createReadStream(file)) { hash.update(chunk); sizeBytes += chunk.length; }
   return { sizeBytes, sha256: hash.digest('hex') };
 }
-async function writeFixture(file, sizeBytes) {
+export async function writeFixture(file, sizeBytes, seed = 3) {
   const handle = await open(file, 'wx');
   try {
     for (let offset = 0; offset < sizeBytes;) {
       const bytes = Buffer.alloc(Math.min(256 * 1024, sizeBytes - offset));
-      for (let index = 0; index < bytes.length; index++) bytes[index] = ((offset + index) * 71 + 3) % 256;
+      for (let index = 0; index < bytes.length; index++) bytes[index] = ((offset + index) * 71 + seed) % 256;
       await handle.write(bytes); offset += bytes.length;
     }
   } finally { await handle.close(); }
 }
-function fileOracle(sizeBytes) {
+export function fileOracle(sizeBytes, seed = 3) {
   const hash = createHash('sha256');
   for (let offset = 0; offset < sizeBytes;) {
     const bytes = Buffer.alloc(Math.min(256 * 1024, sizeBytes - offset));
-    for (let index = 0; index < bytes.length; index++) bytes[index] = ((offset + index) * 71 + 3) % 256;
+    for (let index = 0; index < bytes.length; index++) bytes[index] = ((offset + index) * 71 + seed) % 256;
     hash.update(bytes); offset += bytes.length;
   }
   return hash.digest('hex');
 }
 
-function observeProduct() {
-  const probe = window.__downloadProbe = { frames: [], channels: [], clicks: [], binaryBytes: 0, pickerCalls: 0 };
+export function observeProduct() {
+  const probe = window.__downloadProbe = { frames: [], channels: [], clicks: [], binaryBytes: 0, transfers: {}, failures: [], beforeUnload: new Set(), pickerCalls: 0 };
+  const consoleError = console.error;
+  console.error = function(...args) {
+    if (args[0] === 'Transfer file operation failed' && typeof args[1]?.stage === 'string' && typeof args[1]?.name === 'string') {
+      probe.failures.push({ stage: args[1].stage, name: args[1].name, atMs: Date.now() });
+    }
+    return Reflect.apply(consoleError, this, args);
+  };
   const add = EventTarget.prototype.addEventListener;
   EventTarget.prototype.addEventListener = function(type, listener, options) {
+    if (type === 'beforeunload' && this === window) probe.beforeUnload.add(listener);
     if (type === 'click' && this instanceof Element && this.id === 'transfer-app' && typeof listener === 'function') {
       return add.call(this, type, function(event) {
         if (event.target.closest?.('[data-action=accept-file]')) probe.clicks.push({ trusted: event.isTrusted,
@@ -68,14 +76,27 @@ function observeProduct() {
     }
     return add.call(this, type, listener, options);
   };
+  const remove = EventTarget.prototype.removeEventListener;
+  EventTarget.prototype.removeEventListener = function(type, listener, options) {
+    if (type === 'beforeunload' && this === window) probe.beforeUnload.delete(listener);
+    return remove.call(this, type, listener, options);
+  };
   const picker = window.showSaveFilePicker;
   if (picker) window.showSaveFilePicker = function(...args) { probe.pickerCalls++; return Reflect.apply(picker, this, args); };
   const watch = channel => {
+    const channelId = probe.channels.length;
     probe.channels.push(channel);
     if (channel.label !== 'transfer-file-v1') return;
     const record = (data, direction, trusted) => {
-      if (typeof data === 'string') probe.frames.push({ ...JSON.parse(data), direction, trusted, atMs: Date.now() });
-      else if (direction === 'received') probe.binaryBytes += data.byteLength - 28;
+      if (typeof data === 'string') probe.frames.push({ ...JSON.parse(data), channelId, direction, trusted, atMs: Date.now() });
+      else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+        const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        const hex = [...bytes.subarray(4, 20)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+        const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+        const stats = probe.transfers[id] ??= { sentBytes: 0, receivedBytes: 0, sentFrames: 0, receivedFrames: 0 };
+        stats[direction + 'Bytes'] += bytes.length - 28; stats[direction + 'Frames']++;
+        if (direction === 'received') probe.binaryBytes += bytes.length - 28;
+      }
     };
     const send = channel.send;
     channel.send = function(data) { const result = Reflect.apply(send, this, [data]); record(data, 'sent', true); return result; };
@@ -88,6 +109,46 @@ function observeProduct() {
   };
 }
 
+export async function launchProductDownloadChrome({ profile, downloads, display, prompt = false }) {
+  await mkdir(downloads, { recursive: true });
+  await mkdir(path.join(profile, 'Default'), { recursive: true });
+  await writeFile(path.join(profile, 'Default', 'Preferences'), JSON.stringify({
+    download: { default_directory: downloads, prompt_for_download: prompt, directory_upgrade: true },
+    profile: { default_content_setting_values: { notifications: 2 } },
+  }));
+  const chrome = spawn('/usr/bin/google-chrome', ['--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run',
+    '--no-default-browser-check', '--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--password-store=basic',
+    '--disable-background-networking', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows', '--window-size=1280,900', 'about:blank'],
+  { env: { ...process.env, DISPLAY: display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/ruansilver-download-no-bus', GTK_USE_PORTAL: '0' },
+    stdio: ['ignore', 'ignore', 'pipe'] });
+  const chromeExit = once(chrome, 'close').then(([code, signal]) => ({ code, signal }));
+  let chromeLog = ''; chrome.stderr.on('data', bytes => { chromeLog = (chromeLog + bytes).slice(-16000); });
+  let browser;
+  const close = async () => {
+    await bounded(browser?.close(), 5000).catch(() => {});
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      chrome.kill('SIGTERM');
+      await bounded(chromeExit, 5000).catch(async () => { chrome.kill('SIGKILL'); await bounded(chromeExit); });
+    }
+    const result = { chromePid: chrome.pid, chromeExit: await chromeExit, chromeLog,
+      remainingDownloads: await readdir(downloads), profile, profileRemoved: false };
+    await rm(profile, { recursive: true, force: true }); result.profileRemoved = true;
+    return result;
+  };
+  try {
+    let activePort;
+    const deadline = Date.now() + 30000;
+    while (!(activePort = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => null))) {
+      if (Date.now() > deadline || chrome.exitCode !== null) throw new Error('Owned Chrome did not start');
+      await sleep(50);
+    }
+    const debuggingPort = Number(activePort.split('\n')[0]);
+    browser = await chromium.connectOverCDP('http://127.0.0.1:' + debuggingPort, { noDefaults: true, isLocal: true });
+    return { browser, context: browser.contexts()[0], close, chromePid: chrome.pid, debuggingPort };
+  } catch (error) { await close(); throw error; }
+}
+
 async function runPolicy({ base, signed, display, prompt, action = 'save', name, sizeBytes }) {
   const mode = prompt ? 'prompt-' + action : 'default';
   const profile = '/tmp/ruansilver-product-download-' + process.pid + '-' + mode;
@@ -97,29 +158,15 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
   const targetPath = path.join(downloads, name);
   await mkdir(sourceDirectory, { recursive: true });
   await mkdir(downloads, { recursive: true });
-  await mkdir(path.join(profile, 'Default'), { recursive: true });
-  const preferences = { download: { default_directory: downloads, prompt_for_download: prompt, directory_upgrade: true },
-    profile: { default_content_setting_values: { notifications: 2 } } };
-  await writeFile(path.join(profile, 'Default', 'Preferences'), JSON.stringify(preferences));
   await writeFixture(sourcePath, sizeBytes);
   const sourceHash = await hashFile(sourcePath);
   assert.deepEqual(sourceHash, { sizeBytes, sha256: fileOracle(sizeBytes) });
 
-  const chrome = spawn('/usr/bin/google-chrome', ['--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run',
-    '--no-default-browser-check', '--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--password-store=basic',
-    '--disable-background-networking', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows', '--window-size=1280,900', 'about:blank'],
-  { env: { ...process.env, DISPLAY: display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/ruansilver-download-no-bus', GTK_USE_PORTAL: '0' },
-    stdio: ['ignore', 'ignore', 'pipe'] });
-  const chromeExit = once(chrome, 'close').then(([code, signal]) => ({ code, signal }));
-  let chromeLog = ''; chrome.stderr.on('data', bytes => { chromeLog = (chromeLog + bytes).slice(-16000); });
-  let browser; const contexts = [], productPages = []; stage(mode + ':browser-start');
+  const owned = await launchProductDownloadChrome({ profile, downloads, display, prompt });
+  const browser = owned.browser, contexts = [], productPages = []; stage(mode + ':browser-start');
   try {
-    const activePort = await until(() => readFile(path.join(profile, 'DevToolsActivePort'), 'utf8').catch(() => null));
-    const debuggingPort = Number(activePort.split('\n')[0]);
-    browser = await chromium.connectOverCDP('http://127.0.0.1:' + debuggingPort, { noDefaults: true, isLocal: true });
     report.browserVersion = browser.version();
-    const context = browser.contexts()[0]; contexts.push(context);
+    const context = owned.context; contexts.push(context);
     await context.addInitScript(observeProduct);
     const requests = [];
     context.on('request', request => { if (new URL(request.url()).pathname.startsWith('/transfer/download/')) requests.push(request.url()); });
@@ -231,15 +278,7 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
     throw error;
   } finally {
     for (const context of contexts) await bounded(context.close(), 5000).catch(() => {});
-    await bounded(browser?.close(), 5000).catch(() => {});
-    if (chrome.exitCode === null) {
-      chrome.kill('SIGTERM');
-      await bounded(chromeExit, 5000).catch(async () => { chrome.kill('SIGKILL'); await bounded(chromeExit); });
-    }
-    const cleanup = { mode, chromePid: chrome.pid, chromeExit: await chromeExit, chromeLog,
-      remainingDownloads: await readdir(downloads), profileRemoved: false };
-    await rm(profile, { recursive: true, force: true });
-    cleanup.profileRemoved = true;
+    const cleanup = { mode, ...await owned.close() };
     await rm(sourceDirectory, { recursive: true }); await rm(downloads, { recursive: true });
     (report.cleanup ??= []).push(cleanup);
   }

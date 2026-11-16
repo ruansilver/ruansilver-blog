@@ -40,6 +40,7 @@
     "verify:transfer-file-session": "node scripts/verify/verify-file-session.mjs",
     "verify:transfer-file-window": "node scripts/verify/verify-file-window.mjs",
     "verify:transfer-file-product": "node scripts/verify/verify-transfer-rooms.mjs --file-product-download",
+    "verify:transfer-file-product-download-desktop": "node scripts/verify/verify-transfer-rooms.mjs --file-product-download-desktop",
     "verify:transfer-file-product-download": "node scripts/verify/verify-transfer-rooms.mjs --file-product-download",
     "verify:transfer-file-product-native": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native",
     "verify:transfer-file-product-native-faults": "node scripts/verify/verify-transfer-rooms.mjs --file-product-native-faults",
