@@ -82,7 +82,6 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
     const code = await source.locator('[data-action=copy-code]').textContent(); scene.roomCode = code;
     for (const page of receivers) {
       await page.bringToFront(); await page.getByLabel('房间码', { exact: true }).fill(code);
-      await page.getByRole('button', { name: '加入', exact: true }).click();
     }
     for (const page of pages) await page.waitForFunction(count => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
       && window.__downloadProbe.channels.filter(channel => channel.label === 'transfer-file-v1' && channel.readyState === 'open').length === count - 1

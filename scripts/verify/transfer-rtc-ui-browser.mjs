@@ -57,7 +57,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     await page.waitForSelector('#transfer-app[data-controller-ready="true"]'); return page;
   }
   async function join(page, code) {
-    await page.getByLabel('房间码', { exact: true }).fill(code); await page.getByRole('button', { name: '加入', exact: true }).click();
+    await page.getByLabel('房间码', { exact: true }).fill(code);
   }
   async function exit(page) {
     if (await page.getByRole('button', { name: '更多', exact: true }).isVisible()) await page.getByRole('button', { name: '更多', exact: true }).click();

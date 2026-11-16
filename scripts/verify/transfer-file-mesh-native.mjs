@@ -58,7 +58,6 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
 
   async function join(page) {
     await page.getByLabel('房间码', { exact: true }).fill(code);
-    await page.getByRole('button', { name: '加入', exact: true }).click();
     await page.waitForSelector('#transfer-app[data-screen=chat]');
   }
 

@@ -82,7 +82,7 @@ export async function verifyRoomLifecycleBrowser({ base, report, check, pageFor,
     await page.evaluate(() => {
       for (let index = 0; index < 3; index++) { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); document.dispatchEvent(new Event('astro:page-load')); }
     });
-    await page.getByLabel('房间码', { exact: true }).fill(code); await page.getByRole('button', { name: '加入', exact: true }).click();
+    await page.getByLabel('房间码', { exact: true }).fill(code);
     await screen(page, 'chat'); await count(anchor, 2); assert.equal(joins, 1);
     await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); });
     await count(anchor, 2);
@@ -97,7 +97,7 @@ export async function verifyRoomLifecycleBrowser({ base, report, check, pageFor,
       await page.addInitScript(() => { window.__sockets = []; const Native = window.WebSocket; window.WebSocket = class extends Native { constructor(...args) { super(...args); window.__sockets.push(this); } }; });
       try {
         await page.goto(`${proxy.base}/transfer/`, { waitUntil: 'domcontentloaded' }); await page.waitForSelector('#transfer-app[data-controller-ready="true"]');
-        await page.getByLabel('房间码', { exact: true }).fill(code); await page.getByRole('button', { name: '加入', exact: true }).click();
+        await page.getByLabel('房间码', { exact: true }).fill(code);
         await bounded(proxy.reached); await screen(page, 'connecting');
         assert.equal(await page.evaluate(() => window.__sockets[0].readyState), 0);
         if (action === 'cancel') await page.getByRole('button', { name: '取消', exact: true }).click();
@@ -105,7 +105,10 @@ export async function verifyRoomLifecycleBrowser({ base, report, check, pageFor,
         proxy.release();
         await page.waitForFunction(() => window.__sockets[0].readyState === 3);
         await count(anchor, 1);
-        if (action === 'cancel') await screen(page, 'lobby');
+        if (action === 'cancel') {
+          await screen(page, 'lobby');
+          assert.equal(await page.getByLabel('房间码', { exact: true }).inputValue(), '');
+        }
       } finally { await page.context().close(); await proxy.close(); }
     });
   }
@@ -128,7 +131,10 @@ export async function verifyRoomLifecycleBrowser({ base, report, check, pageFor,
       if (action === 'cancel') await page.getByRole('button', { name: '取消', exact: true }).click();
       else await navigateAway(page);
       await bounded(closed.promise); release(); await count(anchor, 1);
-      if (action === 'cancel') await screen(page, 'lobby');
+      if (action === 'cancel') {
+          await screen(page, 'lobby');
+          assert.equal(await page.getByLabel('房间码', { exact: true }).inputValue(), '');
+        }
       await page.context().close();
     });
   }
@@ -211,6 +217,6 @@ export async function verifyRoomLifecycleBrowser({ base, report, check, pageFor,
   });
   report.lifecycleBoundary = 'Native delayed 101 via raw loopback proxy; delayed 201/ack and rename responses via explicit network gates. pagehide/pageshow are synthetic browser events; soft navigation is the actual Astro router. Server slots observed on a real anchor.';
   await exit(anchor); await joinCode(anchor, code); await screen(anchor, 'error');
-  assert.equal(await anchor.locator('[data-connection-label]').textContent(), '房间已失效');
+  assert.match(await anchor.locator('[data-connection-label]').textContent(), /没有找到房间/);
   await anchor.context().close();
 }

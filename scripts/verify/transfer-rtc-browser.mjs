@@ -62,7 +62,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
   const exit = async (page) => { await page.getByRole('button', { name: '退出房间', exact: true }).click(); };
   const join = async (page, code) => {
     await open(page); await page.getByLabel('房间码', { exact: true }).fill(code);
-    await page.getByRole('button', { name: '加入', exact: true }).click(); await count(page, 2);
+     await count(page, 2);
   };
   async function closed(page) {
     await page.waitForFunction(() => window.__rtc.pcs.every((pc) => pc.connectionState === 'closed')
@@ -185,7 +185,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       }
     });
     c = await pageFor('rtc-c');
-    await open(c); await c.getByLabel('房间码', { exact: true }).fill(code); await c.getByRole('button', { name: '加入', exact: true }).click();
+    await open(c); await c.getByLabel('房间码', { exact: true }).fill(code);
     await check('new member receives no history and accepts first source sequence greater than one', async () => {
       await Promise.all([connected(a), connected(b), connected(c)]);
       assert.equal(await c.locator('.transfer-message-text').count(), 0);
@@ -280,7 +280,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       assert.equal(await d.evaluate(() => window.__navigationSentinel), true);
       await d.evaluate(() => { const link = document.createElement('a'); link.href = '/transfer/'; document.body.append(link); link.click(); });
       await d.waitForURL('**/transfer/');
-      await d.getByLabel('房间码', { exact: true }).fill(code); await d.getByRole('button', { name: '加入', exact: true }).click();
+      await d.getByLabel('房间码', { exact: true }).fill(code);
       await connected(d); assert.deepEqual(await messages(d), []);
     });
     await check('refresh drops messages and old native peer; new session receives no replay', async () => {
@@ -326,7 +326,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
     });
     const delayed = await pageFor('rtc-late-description'); await open(delayed);
     await delayed.evaluate(() => { window.__rtc.holdRemote = true; });
-    await delayed.getByLabel('房间码', { exact: true }).fill(code); await delayed.getByRole('button', { name: '加入', exact: true }).click();
+    await delayed.getByLabel('房间码', { exact: true }).fill(code);
     await check('injected delayed native SDP completion after exit cannot resurrect or send', async () => {
       await delayed.waitForFunction(() => window.__rtc.releases.length > 0);
       await exit(delayed); await count(a, 1); await closed(delayed);
@@ -340,7 +340,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
     await check('actual signed JWT expiry after native connection disposes RTC and disables old sends', async () => {
       await Promise.all([connected(a), connected(expiring)]);
       await expiring.waitForSelector('#transfer-app[data-screen="error"]', { timeout: 35000 });
-      assert.equal(await expiring.locator('[data-connection-label]').textContent(), '授权已过期');
+      assert.match(await expiring.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
       const expiredId = await expiring.evaluate(() => window.__rtc.room.memberId);
       await a.waitForFunction(id => !window.__rtc.members.some(member => member.memberId === id && member.isOnline !== false), expiredId);
       await Promise.all([closed(a), closed(expiring)]);

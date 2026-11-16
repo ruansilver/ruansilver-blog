@@ -73,7 +73,7 @@ export async function verifyMemberBrowser({ out, report, check, pageFor, open, s
   await check('concurrent seventh browsers are rejected; after one leaves exactly one wins the final slot', async () => {
     contenders = [await pageFor('browser-seventh'), await pageFor('browser-eighth')];
     await Promise.all(contenders.map(async (page) => { await joinCode(page, code); await screen(page, 'error');
-      assert.equal(await page.locator('[data-connection-label]').textContent(), '房间已满'); }));
+      assert.match(await page.locator('[data-connection-label]').textContent(), /房间已满.*6\/6/); }));
     await pages[5].getByRole('button', { name: '关闭成员', exact: true }).click(); await exit(pages[5]);
     await Promise.all(pages.slice(0, 5).map((page) => count(page, 5)));
     await Promise.all(contenders.map((page) => joinCode(page, code)));

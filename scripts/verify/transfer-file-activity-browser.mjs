@@ -81,7 +81,6 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         const code = await source.locator('[data-action=copy-code]').textContent();
         await receiver.getByLabel('房间码', { exact: true }).fill(code);
-        await receiver.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
         await source.getByLabel('选择文件', { exact: true }).setInputFiles({
           name: `file-activity-${mode}.bin`, mimeType: 'application/octet-stream', buffer: Buffer.alloc(32769, 41),

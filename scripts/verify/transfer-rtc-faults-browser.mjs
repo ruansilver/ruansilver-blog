@@ -38,7 +38,6 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
   }
   async function join(page, code) {
     await page.getByLabel('房间码', { exact: true }).fill(code);
-    await page.getByRole('button', { name: '加入', exact: true }).click();
   }
   async function exit(page) {
     if (await page.getByRole('button', { name: '更多', exact: true }).isVisible()) await page.getByRole('button', { name: '更多', exact: true }).click();

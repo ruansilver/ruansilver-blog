@@ -645,7 +645,6 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
 
     stage = 'multi-attachment-unified';
     await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
-    await target.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
     await source.getByRole('button', { name: '发送', exact: true }).click();
     await target.locator('[data-direction=receive][data-file-phase=offered]').waitFor();
@@ -781,7 +780,6 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     };
     const join = async () => {
       await retryTarget.getByLabel('房间码', { exact: true }).fill(code);
-      await retryTarget.getByRole('button', { name: '加入', exact: true }).click();
       await connected();
     };
     await join();
@@ -1126,7 +1124,6 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await source.getByRole('button', { name: '创建房间', exact: true }).click();
     await source.waitForSelector('#transfer-app[data-screen=chat]');
     await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
-    await target.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
   }
   async function activeCancellationMatrix(source, target) {
@@ -1951,7 +1948,6 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     assertClosed(retirement[0], oldNativeB[0], false); assertClosed(retirement[1], oldNativeB[1], true);
     assert.deepEqual(retirement[1].rows, []); assert.equal(retirement[1].notice, undefined);
     await historyPeer.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
-    await historyPeer.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([owner, historyPeer].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
     const historyJoined = await snap(), oldNativeC = [historyJoined[0], historyJoined[2]].map(nativeIndexes);
     assertFactoryHeld(historyJoined[0]);
@@ -2709,7 +2705,6 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         }
         const peer = pair[actorIndex];
         await peer.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
-        await peer.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all(pair.map((p) => p.waitForSelector('#transfer-app[data-connection=connected]')));
       }
       await sample(source, target, stage + '-recovery', 4097);
@@ -2989,12 +2984,10 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await a.waitForSelector('#transfer-app[data-screen=chat]');
     const code = await a.locator('[data-action=copy-code]').textContent();
     await b.getByLabel('房间码', { exact: true }).fill(code);
-    await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
     if (measurement) {
       for (const page of pages.slice(2)) {
         await page.getByLabel('房间码', { exact: true }).fill(code);
-        await page.getByRole('button', { name: '加入', exact: true }).click();
         await page.waitForSelector('#transfer-app[data-screen=chat]');
       }
       await Promise.all(pages.map(page => page.waitForFunction(count =>

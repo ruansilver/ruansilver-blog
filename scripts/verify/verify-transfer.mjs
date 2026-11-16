@@ -5,6 +5,7 @@ import { extname, join, resolve, relative } from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
+import { verifyTransferEntry } from './transfer-entry-ui.mjs';
 import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
 import { messageVisibleText } from './message-markdown-text.mjs';
@@ -136,174 +137,7 @@ try {
   page.on('websocket', (socket) => roomRequests.push(socket.url()));
   await fresh(page, baseUrl + '/transfer/');
   const initialStorage = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
-  assert.equal(await page.getByRole('button', { name: '创建房间', exact: true }).count(), 1);
-  assert.equal(await page.getByRole('button', { name: '加入', exact: true }).count(), 1);
-  assert.equal(await page.getByRole('button', { name: '使用系统键盘', exact: true }).count(), 1);
-  assert.equal(await page.getByRole('group', { name: '房间码数字键盘', exact: true }).getByRole('button').count(), 12);
-  assert.equal(await page.locator('#transfer-app input').count(), 1);
-  assert.equal(await page.locator('#transfer-app :disabled').count(), 0);
-  assert.equal(await page.locator('#transfer-app textarea, #transfer-app select, #transfer-app [type="file"], #transfer-app details').count(), 0);
-  assert.doesNotMatch(await page.locator('#transfer-app').textContent(), /ROOM|LIVE TEXT|FILES|DEVICE CAPABILITIES|尚未就绪|未取得|未连接/);
-  await page.getByLabel('房间码', { exact: true }).focus();
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('transfer-room-code').getAttribute('aria-invalid') === 'true');
-  assert.equal(await page.getByLabel('房间码', { exact: true }).evaluate((el) => el === document.activeElement), true);
-  assert.notEqual(await page.getByLabel('房间码', { exact: true }).evaluate((el) => getComputedStyle(el).outlineStyle), 'none');
-  await page.getByLabel('房间码', { exact: true }).fill('<script>');
-  await page.keyboard.press('Enter');
-  assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby');
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.evaluate(() => navigator.clipboard.writeText(' 000000 '));
-  await page.getByLabel('房间码', { exact: true }).fill('');
-  await page.keyboard.press('Control+V');
-  await page.waitForFunction(() => document.getElementById('transfer-room-code').value.includes('000000'));
-  assert.equal(await page.locator('.transfer-join').evaluate((el) => el.classList.contains('is-ready')), true);
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('transfer-app').dataset.screen === 'error');
-  assert.equal(await page.locator('#transfer-app button').count(), 1);
-  assert.doesNotMatch(await page.locator('#transfer-app').textContent(), /尚未就绪|已入房/);
-  await page.getByRole('button', { name: '返回', exact: true }).click();
-  assert.deepEqual(await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } })), initialStorage);
-  pass('大厅创建/显式加入和页面键盘入口，无隐藏模块/灰禁用按钮，格式/原生粘贴/有效点亮与静态服务404时真实不可用反馈');
-
-
-  report.roomKeypad = [];
-  for (const width of [1440, 390, 320]) {
-    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
-    for (const theme of ['dark', 'light']) {
-      await fresh(page, baseUrl + '/transfer/');
-      await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
-      const input = page.getByRole('textbox', { name: '房间码', exact: true });
-      const keypad = page.getByRole('group', { name: '房间码数字键盘', exact: true });
-      const digit = value => keypad.getByRole('button', { name: `数字 ${value}`, exact: true });
-      const clear = keypad.getByRole('button', { name: '清空房间码', exact: true });
-      const remove = keypad.getByRole('button', { name: '删除房间码数字', exact: true });
-      const beforeRequests = roomRequests.length;
-      assert.equal(await input.getAttribute('inputmode'), 'none');
-      assert.equal(await input.getAttribute('maxlength'), null);
-      assert.equal(await input.isEditable(), true);
-      assert.equal(await input.evaluate(el => el.readOnly || el.disabled), false);
-      for (let value = 0; value <= 9; value++) {
-        assert.equal(await digit(value).count(), 1);
-        assert.equal(await digit(value).getAttribute('type'), 'button');
-      }
-      const targets = await keypad.getByRole('button').evaluateAll(buttons => buttons.map(button => {
-        const rect = button.getBoundingClientRect();
-        return { label: button.getAttribute('aria-label'), width: rect.width, height: rect.height };
-      }));
-      assert.equal(targets.length, 12);
-      assert.ok(targets.every(({ label, width, height }) => label && width >= 44 && height >= 44), JSON.stringify(targets));
-      for (const value of '000001') await digit(value).click();
-      assert.equal(await input.inputValue(), '000001');
-      assert.equal(await input.evaluate(el => el === document.activeElement), false, 'Page keys do not focus the native input');
-      assert.equal(await page.locator('[data-room-code-status]').textContent(), '房间码 0 0 0 0 0 1，可点击加入');
-      assert.equal(await page.locator('.transfer-join').evaluate(el => el.classList.contains('is-ready')), true);
-      await digit(9).click();
-      assert.equal(await input.inputValue(), '000001', 'A full value is unchanged without a selection');
-      assert.match(await page.locator('#transfer-room-notice').textContent(), /先删除或选中/);
-      await remove.click();
-      assert.equal(await input.inputValue(), '00000');
-      assert.equal(await page.locator('#transfer-room-notice').textContent(), '');
-      await digit(1).click();
-      await input.focus();
-      await input.evaluate(el => el.setSelectionRange(2, 4));
-      await digit(8).click();
-      assert.equal(await input.inputValue(), '00801', 'Page keys replace the selected range');
-      await input.focus();
-      await input.evaluate(el => el.setSelectionRange(2, 2));
-      await digit(7).click();
-      assert.equal(await input.inputValue(), '007801', 'Page keys insert at the caret');
-      await input.focus();
-      await input.evaluate(el => el.setSelectionRange(2, 4));
-      await remove.click();
-      assert.equal(await input.inputValue(), '0001', 'Delete removes the selected range');
-      await input.focus();
-      await input.evaluate(el => el.setSelectionRange(0, 0));
-      await remove.click();
-      assert.equal(await input.inputValue(), '0001', 'Delete at the beginning leaves the value intact');
-      await clear.click();
-      assert.equal(await input.inputValue(), '');
-      assert.equal(await page.locator('[data-room-code-status]').textContent(), '房间码已清空');
-      await clear.focus();
-      await page.keyboard.press('Tab');
-      assert.equal(await digit(0).evaluate(el => el === document.activeElement), true);
-      assert.notEqual(await digit(0).evaluate(el => getComputedStyle(el).outlineStyle), 'none');
-      await page.keyboard.press('Space');
-      assert.equal(await input.inputValue(), '0', 'Space activates the focused digit once');
-      await page.keyboard.press('Tab');
-      assert.equal(await remove.evaluate(el => el === document.activeElement), true);
-      await page.keyboard.press('Space');
-      assert.equal(await input.inputValue(), '');
-      for (const value of '994391') {
-        await digit(value).click();
-        await input.evaluate(el => {
-          el.blur();
-          el.setSelectionRange(0, 0);
-        });
-      }
-      assert.equal(await input.inputValue(), '994391', 'Page keys append when Android resets the blurred caret to zero');
-      await page.getByRole('button', { name: '使用系统键盘', exact: true }).click();
-      assert.deepEqual(await input.evaluate(el => [el.selectionStart, el.selectionEnd]), [6, 6], 'System keyboard restores the saved caret');
-      await page.getByRole('button', { name: '使用页面键盘', exact: true }).click();
-      assert.equal(await input.getAttribute('inputmode'), 'none');
-      assert.equal(await input.inputValue(), '994391');
-      await clear.click();
-      assert.equal(await input.inputValue(), '');
-      await page.getByRole('button', { name: '使用系统键盘', exact: true }).click();
-      assert.equal(await input.getAttribute('inputmode'), 'numeric');
-      assert.equal(await input.evaluate(el => el === document.activeElement), true);
-      await page.keyboard.type('000001');
-      assert.equal(await input.inputValue(), '000001', 'Physical typing preserves leading zeros');
-      await input.fill('');
-      await page.evaluate(() => navigator.clipboard.writeText(' 000001 '));
-      await page.keyboard.press('Control+V');
-      await page.waitForFunction(() => document.getElementById('transfer-room-code').value === ' 000001 ');
-      assert.equal(await page.locator('.transfer-join').evaluate(el => el.classList.contains('is-ready')), true);
-      await page.getByRole('button', { name: '使用页面键盘', exact: true }).click();
-      assert.equal(await input.getAttribute('inputmode'), 'none');
-      assert.equal(await input.inputValue(), ' 000001 ', 'Switching input mode retains the native value');
-      await input.fill('00000');
-      await page.getByRole('button', { name: '加入', exact: true }).click();
-      assert.equal(await input.getAttribute('aria-invalid'), 'true');
-      await digit(1).click();
-      assert.equal(await input.inputValue(), '000001');
-      assert.equal(await input.getAttribute('aria-invalid'), null);
-      assert.equal(await page.locator('#transfer-room-notice').textContent(), '');
-      assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby', 'Input completion never automatically joins');
-      assert.equal(roomRequests.length, beforeRequests, 'Keypad/editing/mode changes do not create or join rooms');
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      await remove.scrollIntoViewIfNeeded();
-      assert.equal(await remove.evaluate(el => { const rect = el.getBoundingClientRect(); return rect.top >= 0 && rect.bottom <= innerHeight; }), true, 'Bottom row remains reachable by scrolling');
-      assert.deepEqual((await textContrast(page)).filter(({ ratio }) => ratio < 4.5), []);
-      await screenshot(page, `room-keypad-${width}-${theme}`, 'six-digit-page-keypad');
-      report.roomKeypad.push({ width, theme, targets, leadingZero: true, selectionEditing: true, nativeInput: true, explicitJoin: true });
-    }
-  }
-  pass('1440/390/320明暗页面数字键盘：前导零/满码显式加入、删除选区插入清空、Tab/Space焦点、系统输入/物理键盘/原生粘贴与44px触控目标');
-
-  for (const width of [1440, 390, 320]) {
-    await page.setViewportSize({ width, height: 900 });
-    for (const oldCode of ['123456789012', 'Room-123456789012']) {
-      const beforeRequests = roomRequests.length;
-      await fresh(page, `${baseUrl}/transfer/?room=${oldCode}`);
-      assert.match(await page.locator('#transfer-room-notice').textContent(), /旧版房间码已失效.*创建新房间.*六位房间码/);
-      assert.equal(await page.getByRole('button', { name: '创建房间', exact: true }).count(), 1);
-      const input = page.getByLabel('房间码', { exact: true });
-      assert.equal(await input.getAttribute('inputmode'), 'none');
-      assert.equal(await input.getAttribute('maxlength'), null);
-      await input.fill(oldCode); await page.getByRole('button', { name: '加入', exact: true }).click();
-      assert.equal(await input.inputValue(), oldCode, 'Old input is never truncated');
-      assert.equal(await input.getAttribute('aria-invalid'), 'true');
-      assert.match(await page.locator('#transfer-room-notice').textContent(), /旧版房间码已失效/);
-      assert.equal(roomRequests.length, beforeRequests);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      await input.fill('000000');
-      assert.equal(await page.locator('.transfer-join').evaluate(el => el.classList.contains('is-ready')), true);
-      assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby', 'Six digits still require explicit join');
-      assert.equal(await page.locator('#transfer-room-notice').textContent(), '');
-    }
-    await screenshot(page, `six-digit-lobby-${width}`, 'six-digit-input');
-  }
+  await verifyTransferEntry({ page, context, baseUrl, fresh, roomRequests, textContrast, screenshot, report, pass });
   await page.setViewportSize({ width: 1440, height: 900 });
   await fresh(page, baseUrl + '/transfer/');
   const saved = { roomCode: 'Room-123456789012', memberId: null, resumeTokens: ['a'.repeat(64)], expiresAtMs: Date.now() + 60000, state: 'suspended' };
@@ -329,15 +163,18 @@ try {
 
   await fresh(page, baseUrl + '/transfer/?room=000007');
   assert.equal(await page.locator('#transfer-app input').count(), 0);
-  assert.equal(await page.locator('#transfer-app button').count(), 1);
+  assert.equal(await page.locator('#transfer-app button:visible').count(), 1);
   await page.getByRole('button', { name: '加入 000007', exact: true }).click();
   await page.waitForFunction(() => document.getElementById('transfer-app').dataset.screen === 'error');
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: '创建房间', exact: true }).count(), 1);
+  assert.equal(await page.getByLabel('房间码', { exact: true }).inputValue(), '');
   await fresh(page, baseUrl + '/transfer/');
   assert.equal(await page.evaluate(async () => {
     for (let i = 0; i < 4; i++) document.dispatchEvent(new Event('astro:page-load'));
     const root = document.getElementById('transfer-app');
     const observer = new MutationObserver(() => {});
-    observer.observe(root, { childList: true });
+    observer.observe(root, { attributes: true, attributeFilter: ['data-screen'] });
     root.querySelector('[data-action="create"]').click();
     const count = observer.takeRecords().length;
     observer.disconnect();

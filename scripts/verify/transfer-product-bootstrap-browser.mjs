@@ -117,7 +117,6 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     await a.waitForSelector('#transfer-app[data-screen=chat]');
     const roomCode = await a.locator('[data-action=copy-code]').textContent();
     await b.getByLabel('房间码', { exact: true }).fill(roomCode);
-    await b.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([a, b].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     report.members = await Promise.all([a, b].map(inspect));
     check('complete-Astro-bootstrap-bound-original-cleanup-and-real-room-native-RTC', report.members.every(item => item.memberId && item.exact
@@ -252,7 +251,6 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     stage = 'owned-failure';
     const c = await pageFor('s136-failure');
     await c.getByLabel('房间码', { exact: true }).fill(roomCode);
-    await c.getByRole('button', { name: '加入', exact: true }).click();
     await c.waitForSelector('#transfer-app[data-connection=connected]');
     const ready = c.waitForEvent('filechooser'); await c.getByRole('button', { name: '添加附件', exact: true }).click();
     await c.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
@@ -291,7 +289,6 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     await d.waitForSelector('#transfer-app[data-screen=chat]');
     const cleanupRoom = await d.locator('[data-action=copy-code]').textContent();
     await e.getByLabel('房间码', { exact: true }).fill(cleanupRoom);
-    await e.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([d, e].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     const cleanupChooser = d.waitForEvent('filechooser');
     await d.getByRole('button', { name: '添加附件', exact: true }).click();
@@ -414,7 +411,6 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       const code = await creator.locator('[data-action=copy-code]').textContent();
       assert.ok(!report.generations.some(item => item.roomCode === code));
       await joiner.getByLabel('房间码', { exact: true }).fill(code);
-      await joiner.getByRole('button', { name: '加入', exact: true }).click();
       await Promise.all([f, g].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
       const joined = await Promise.all([f, g].map(inspect));
       assert.ok(joined.every(item => item.exact && item.state.valid && item.counts.installations === 1
@@ -472,7 +468,6 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     await g.getByRole('button', { name: '创建房间', exact: true }).click();
     await g.waitForSelector('#transfer-app[data-screen=chat]');
     await f.getByLabel('房间码', { exact: true }).fill(await g.locator('[data-action=copy-code]').textContent());
-    await f.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([f, g].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     const reinstalledTexts = [await generationText(f, g, 'S150 reinstalled forward'), await generationText(g, f, 'S150 reinstalled reverse')];
     const reinstalledSave = await generationSave(g, f, 'reinstalled-reverse');
@@ -495,7 +490,6 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       await owner.waitForSelector('#transfer-app[data-screen=chat]');
       const oldRoomCode = await owner.locator('[data-action=copy-code]').textContent();
       await survivor.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
-      await survivor.getByRole('button', { name: '加入', exact: true }).click();
       await Promise.all([owner, survivor].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
       await owner.bringToFront();
       const chooser = owner.waitForEvent('filechooser');
@@ -585,7 +579,6 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       await owner.waitForSelector('#transfer-app[data-screen=chat]');
       const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
       await survivor.getByLabel('房间码', { exact: true }).fill(newRoomCode);
-      await survivor.getByRole('button', { name: '加入', exact: true }).click();
       await Promise.all([owner, survivor].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
       const texts = [await generationText(owner, survivor, `S151 ${action} forward`),
         await generationText(survivor, owner, `S151 ${action} reverse`)];

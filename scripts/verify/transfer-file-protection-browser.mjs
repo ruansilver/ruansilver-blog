@@ -77,7 +77,6 @@ export async function verifyFileProtectionBrowser({ base, signed, out }) {
       await a.waitForSelector('#transfer-app[data-screen=chat]');
       const code = await a.locator('[data-action=copy-code]').textContent();
       await b.getByLabel('房间码', { exact: true }).fill(code);
-      await b.getByRole('button', { name: '加入', exact: true }).click();
       await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     }
     async function offer() {

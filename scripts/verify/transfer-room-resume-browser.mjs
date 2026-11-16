@@ -115,7 +115,6 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
   }
   async function join(page, code) {
     await page.getByLabel('房间码', { exact: true }).fill(code);
-    await page.getByRole('button', { name: '加入', exact: true }).click();
     await page.waitForSelector('#transfer-app[data-screen="chat"]');
   }
   async function exit(page) {

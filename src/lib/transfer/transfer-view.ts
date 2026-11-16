@@ -22,9 +22,9 @@ export interface ChatView {
   screen: 'chat'; roomCode: string; selfId: string; connection: ConnectionState;
   members: MemberView[]; messages: MessageView[];
 }
-export type TransferView = { screen: 'lobby'; sharedRoomCode?: string; notice?: string }
-  | { screen: 'connecting' } | { screen: 'error'; reason: 'full' | 'expired' | 'unauthorized' | 'unavailable' }
-  | ChatView;
+type RoomEntry = { roomCode?: string; sharedRoomCode?: string; notice?: string };
+export type TransferView = (({ screen: 'lobby' } | { screen: 'connecting' }
+  | { screen: 'error'; reason: 'full' | 'expired' | 'unauthorized' | 'unavailable' }) & RoomEntry) | ChatView;
 
 export const lobbyMarkup = `<div class="transfer-entry"><section class="transfer-lobby" aria-label="加入房间">
   ${['tl', 'tr', 'bl', 'br'].map((corner) => `<span class="transfer-lobby-corner ${corner}" aria-hidden="true"></span>`).join('')}
@@ -34,10 +34,11 @@ export const lobbyMarkup = `<div class="transfer-entry"><section class="transfer
   <form data-join-form novalidate>
     <label for="transfer-room-code">房间码</label>
     <div class="transfer-code-entry">
-      <input id="transfer-room-code" aria-label="房间码" aria-describedby="transfer-code-help transfer-room-notice" name="room" type="text" inputmode="none" placeholder="六位数字" autocomplete="off" autocapitalize="off" spellcheck="false" />
-      <button class="transfer-button transfer-join" type="submit">加入</button>
+      <input id="transfer-room-code" aria-label="房间码" aria-describedby="transfer-code-help transfer-room-notice" name="room" type="text" inputmode="none" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" />
+      <div class="transfer-code-slots" aria-hidden="true">${Array.from({ length: 6 }, () => '<span data-code-slot></span>').join('')}</div>
     </div>
-    <div class="transfer-code-tools"><p id="transfer-code-help">点按数字，输完后加入</p><button class="transfer-text-button" type="button" data-action="room-keyboard">使用系统键盘</button></div>
+  <div class="transfer-entry-status"><p id="transfer-room-notice" data-connection-label class="transfer-notice" role="status" aria-live="polite" aria-atomic="true"></p><button class="transfer-text-button" type="button" data-action="back" hidden>取消</button></div>
+    <div class="transfer-code-tools"><p id="transfer-code-help">输满六位自动加入</p><button class="transfer-text-button" type="button" data-action="room-keyboard">使用系统键盘</button></div>
     <div class="transfer-code-keypad" role="group" aria-label="房间码数字键盘">
       ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((digit) => `<button class="transfer-button" type="button" data-room-digit="${digit}" aria-label="数字 ${digit}">${digit}</button>`).join('')}
       <button class="transfer-button transfer-code-edit" type="button" data-action="room-clear" aria-label="清空房间码">清空</button>
@@ -46,7 +47,6 @@ export const lobbyMarkup = `<div class="transfer-entry"><section class="transfer
     </div>
     <span class="transfer-visually-hidden" data-room-code-status role="status" aria-live="polite" aria-atomic="true"></span>
   </form>
-  <p id="transfer-room-notice" class="transfer-notice" role="status" aria-live="polite"></p>
 </section><div class="transfer-lobby-notes"><p>最多6人同时在线。</p><p>不保存聊天记录。</p></div></div>`;
 
 export function formatFileSize(bytes: number): string {
@@ -326,27 +326,61 @@ export function renderMessages(root: HTMLElement, chat: ChatView): void {
   restoreMessageScroll(root, scroll, inserted);
 }
 
+export function updateRoomCodeSlots(root: HTMLElement, input: HTMLInputElement): void {
+  const caret = Math.min(5, input.selectionStart ?? input.value.length);
+  for (const [index, slot] of Array.from(root.querySelectorAll<HTMLElement>('[data-code-slot]')).entries()) {
+    setText(slot, /^\d{0,6}$/.test(input.value) ? input.value[index] ?? '' : '');
+    slot.dataset.active = String(index === caret);
+    slot.dataset.selected = String(index >= (input.selectionStart ?? 0) && index < (input.selectionEnd ?? 0));
+  }
+}
+
 export function renderTransferView(root: HTMLElement, view: TransferView): void {
   root.dataset.screen = view.screen;
   root.dataset.connection = 'disconnected';
-  if (view.screen === 'lobby') {
-    root.innerHTML = lobbyMarkup;
-    root.querySelector('#transfer-room-notice')!.textContent = view.notice ?? '';
-    if (view.sharedRoomCode) {
-      root.querySelector('form')!.remove();
-      root.querySelector('.transfer-divider')!.remove();
-      const join = root.querySelector<HTMLButtonElement>('[data-action="create"]')!;
-      join.dataset.action = 'join-shared';
-      join.textContent = `加入 ${view.sharedRoomCode}`;
+  if (view.screen !== 'chat') {
+    const shared = Boolean(view.sharedRoomCode);
+    const currentShared = root.querySelector('[data-action="join-shared"]') !== null;
+    if (!root.querySelector('.transfer-entry') || currentShared !== shared) {
+      root.innerHTML = lobbyMarkup;
+      if (shared) {
+        const form = root.querySelector('form')!;
+        form.before(form.querySelector('.transfer-entry-status')!);
+        form.remove();
+        root.querySelector('.transfer-divider')!.remove();
+        root.querySelector<HTMLButtonElement>('[data-action="create"]')!.dataset.action = 'join-shared';
+      }
     }
-    return;
-  }
-  if (view.screen === 'connecting' || view.screen === 'error') {
-    const messages = { full: '房间已满', expired: '房间已失效', unauthorized: '授权已过期', unavailable: '暂时无法连接，请稍后重试' };
-    root.innerHTML = `<section class="transfer-lobby transfer-state" aria-label="连接状态"><h1>TRANSFER</h1><p class="transfer-state-message" role="status"><span class="transfer-dot" aria-hidden="true"></span><span data-connection-label></span></p><button class="transfer-button transfer-primary" type="button" data-action="back"></button></section>`;
-    root.dataset.connection = view.screen === 'connecting' ? 'connecting' : 'failed';
-    root.querySelector('[data-connection-label]')!.textContent = view.screen === 'connecting' ? '正在连接房间' : messages[view.reason];
-    root.querySelector('[data-action="back"]')!.textContent = view.screen === 'connecting' ? '取消' : view.reason === 'expired' ? '重新创建' : '返回';
+    const pending = view.screen === 'connecting';
+    const joining = Boolean(view.roomCode || shared);
+    root.dataset.connection = pending ? 'connecting' : view.screen === 'error' ? 'failed' : 'disconnected';
+    const card = root.querySelector<HTMLElement>('.transfer-lobby')!;
+    card.setAttribute('aria-busy', String(pending));
+    card.dataset.entryPending = pending ? joining ? 'join' : 'create' : '';
+    const primary = card.querySelector<HTMLButtonElement>('.transfer-primary')!;
+    const primaryText = shared ? `加入 ${view.sharedRoomCode}` : '创建房间';
+    primary.textContent = pending && (!joining || shared) ? shared ? '加入中…' : '创建中…' : primaryText;
+    card.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach(control => { control.disabled = pending; });
+    const input = card.querySelector<HTMLInputElement>('#transfer-room-code');
+    if (input && view.roomCode !== undefined && input.value !== view.roomCode) input.value = view.roomCode;
+    const cancel = card.querySelector<HTMLButtonElement>('[data-action="back"]')!;
+    cancel.hidden = view.screen === 'lobby';
+    cancel.textContent = pending ? '取消' : '返回';
+    cancel.disabled = false;
+    const notice = card.querySelector<HTMLElement>('#transfer-room-notice')!;
+    const errors = {
+      full: '房间已满（6/6）。请等待成员退出，或创建新房间。',
+      expired: `没有找到房间${view.roomCode ? ` ${view.roomCode}` : ''}。检查号码，或创建新房间。`,
+      unauthorized: '授权已过期。请刷新页面重新授权。',
+      unavailable: '暂时无法连接。请稍后重新输入房间码，或创建新房间。',
+    };
+    notice.textContent = pending ? joining ? '加入中…' : '正在创建房间…'
+      : view.screen === 'error' ? errors[view.reason] : view.notice ?? '';
+    notice.dataset.level = view.screen === 'error' ? 'error' : 'info';
+    if (input) {
+      input.setAttribute('aria-invalid', String(view.screen === 'error'));
+      updateRoomCodeSlots(root, input);
+    }
     return;
   }
   root.innerHTML = `<section class="transfer-chat" aria-label="房间聊天">

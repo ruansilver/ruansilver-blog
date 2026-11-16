@@ -143,7 +143,6 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
 
   async function join(page, code) {
     await page.getByLabel('房间码', { exact: true }).fill(code);
-    await page.getByRole('button', { name: '加入', exact: true }).click();
   }
 
   async function exit(page) {

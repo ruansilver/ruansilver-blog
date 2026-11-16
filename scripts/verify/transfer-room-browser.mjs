@@ -54,7 +54,6 @@ export async function verifyRoomBrowser({ base, signed, out }) {
   const count = (page, number) => page.waitForFunction((number) => document.querySelector('[data-member-count]')?.textContent === `${number}/6`, number);
   async function joinCode(page, code) {
     await open(page); await page.getByLabel('房间码', { exact: true }).fill(code);
-    await page.getByRole('button', { name: '加入', exact: true }).click();
   }
   async function enterPageCode(page, code) {
     const input = page.getByLabel('房间码', { exact: true });
@@ -72,9 +71,9 @@ export async function verifyRoomBrowser({ base, signed, out }) {
         const state = { digits: index + 1, screen: await page.locator('#transfer-app').getAttribute('data-screen'),
           roomRequests: requests.length, sockets: page.roomSockets.length - socketsBefore };
         entry.steps.push(state);
-        assert.deepEqual(state, { digits: index + 1, screen: 'lobby', roomRequests: 0, sockets: 0 }, 'Even six page digits require explicit join');
+        if (index < 5) assert.deepEqual(state, { digits: index + 1, screen: 'lobby', roomRequests: 0, sockets: 0 }, 'First five page digits make no request');
       }
-      assert.equal(await page.locator('.transfer-join').evaluate((button) => button.classList.contains('is-ready')), true);
+      assert.equal(await page.getByRole('button', { name: '加入', exact: true }).count(), 0);
       return entry;
     } finally { page.off('request', observe); }
   }
@@ -110,7 +109,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await open(first);
       const requests = [];
       first.on('request', (request) => { if (request.url().includes('/api/transfer')) requests.push(request.url()); });
-      for (const value of ['Room-abc', '12345', 'Room-123456', '123456789012', 'Room-123456789012', '１２３４５６７８９０１２', '<script>']) {
+      for (const value of ['Room-abc', '12345', '1234567', '123456789012', 'Room-123456789012', '１２３４５６７８９０１２', '<script>']) {
         const input = first.getByLabel('房间码', { exact: true });
         await input.fill(value);
         assert.equal(await input.inputValue(), value, 'Native invalid input is never truncated or filtered');
@@ -119,7 +118,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
           await first.getByRole('button', { name: '数字 1', exact: true }).click();
           assert.equal(await input.inputValue(), value, 'A page digit cannot shorten or remap a legacy code');
         }
-        await first.getByRole('button', { name: '加入', exact: true }).click();
+        await input.press('Enter');
         assert.equal(await input.inputValue(), value);
         assert.equal(await input.getAttribute('aria-invalid'), 'true');
       }
@@ -181,25 +180,24 @@ export async function verifyRoomBrowser({ base, signed, out }) {
         });
       });
       await open(gated);
-      const keypadEntry = await enterPageCode(gated, roomCode);
-      // Retain the native whitespace path as well as page-key input. Only the
-      // shared normalizer at explicit submit may remove surrounding whitespace.
-      const input = gated.getByLabel('房间码', { exact: true });
-      await input.fill(` ${roomCode} `);
-      assert.equal(await input.inputValue(), ` ${roomCode} `);
       await gated.evaluate(() => {
         window.__oldJoinForm = document.querySelector('[data-join-form]');
-        window.__oldJoinButton = document.querySelector('.transfer-join');
+        window.__oldJoinInput = document.querySelector('#transfer-room-code');
         window.__oldDigitButton = document.querySelector('[data-room-digit]');
       });
-      await input.press('Enter');
+      const keypadEntry = await enterPageCode(gated, roomCode);
       await gated.evaluate(() => {
-        window.__oldJoinButton.click(); window.__oldDigitButton.click(); window.__oldJoinForm.requestSubmit();
+        window.__oldDigitButton.click();
+        window.__oldJoinInput.dispatchEvent(new Event('input', { bubbles: true }));
+        window.__oldJoinInput.dispatchEvent(new Event('change', { bubbles: true }));
+        window.__oldJoinForm.requestSubmit();
       });
       await gated.keyboard.press('Enter');
       keypadEntry.afterRepeatedEnter = await gated.locator('#transfer-app').getAttribute('data-screen');
       assert.equal(keypadEntry.afterRepeatedEnter, 'connecting', 'Repeated Enter must not activate cancellation while joining');
-      assert.equal(await gated.locator('.transfer-state-message').evaluate((element) => element === document.activeElement), true);
+      assert.equal(await gated.locator('#transfer-room-notice').evaluate((element) => element === document.activeElement), true);
+      assert.equal(await gated.evaluate(() => window.__oldJoinInput === document.querySelector('#transfer-room-code')), true);
+      assert.equal(await gated.getByLabel('房间码', { exact: true }).isDisabled(), true);
       await gated.keyboard.press('Tab');
       assert.equal(await gated.getByRole('button', { name: '取消', exact: true }).evaluate((element) => element === document.activeElement), true, 'Explicit cancellation stays keyboard reachable');
       let timer;
@@ -223,7 +221,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       second = await pageFor('browser-second');
       await open(second);
       const keypadEntry = await enterPageCode(second, roomCode);
-      await second.getByRole('button', { name: '加入', exact: true }).click(); await screen(second, 'chat');
+      await screen(second, 'chat');
       await count(first, 2); await count(second, 2);
       assert.equal(await second.evaluate(() => JSON.parse(sessionStorage.getItem('rs-transfer-resume')).roomCode), roomCode);
       keypadEntry.afterAcknowledgement = { screen: 'chat', serverMembers: 2, canonicalRoomCode: roomCode };
@@ -398,9 +396,9 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await second.getByRole('button', { name: '关闭成员', exact: true }).click();
       await exit(second); await screen(second, 'lobby');
       await joinCode(second, roomCode); await screen(second, 'error');
-      assert.equal(await second.locator('[data-connection-label]').textContent(), '房间已失效');
+      assert.match(await second.locator('[data-connection-label]').textContent(), /没有找到房间/);
       const created = second.waitForRequest((request) => new URL(request.url()).pathname === '/api/transfer/rooms' && request.method() === 'POST');
-      await second.getByRole('button', { name: '重新创建', exact: true }).click(); await created;
+      await second.getByRole('button', { name: '创建房间', exact: true }).click(); await created;
       await screen(second, 'chat');
       assert.notEqual(await second.locator('[data-action="copy-code"]').textContent(), roomCode);
       await exit(second);
@@ -415,23 +413,23 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.deepEqual(observed, { error: { type: 'Event', status: null }, code: 1006, reason: '' });
       report.browserHandshake = observed;
       await joinCode(first, '000000'); await screen(first, 'error');
-      assert.equal(await first.locator('[data-connection-label]').textContent(), '房间已失效');
+      assert.match(await first.locator('[data-connection-label]').textContent(), /没有找到房间/);
       const anonymous = await pageFor('none', null); await joinCode(anonymous, roomCode); await screen(anonymous, 'error');
-      assert.equal(await anonymous.locator('[data-connection-label]').textContent(), '授权已过期');
+      assert.match(await anonymous.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
       await anonymous.getByRole('button', { name: '返回', exact: true }).click(); await screen(anonymous, 'lobby');
       assert.equal(await anonymous.getByLabel('房间码', { exact: true }).inputValue(), '');
       assert.equal(await anonymous.getByLabel('房间码', { exact: true }).getAttribute('inputmode'), 'none');
       assert.equal(await anonymous.getByRole('button', { name: '数字 0', exact: true }).count(), 1);
       const invalid = await pageFor('invalid', 'not-a-signed-jwt'); await joinCode(invalid, roomCode); await screen(invalid, 'error');
-      assert.equal(await invalid.locator('[data-connection-label]').textContent(), '授权已过期');
+      assert.match(await invalid.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
       const unknownKey = await pageFor('unknown', await signed({}, { header: { kid: 'unknown-key' } }));
       await joinCode(unknownKey, roomCode); await screen(unknownKey, 'error');
-      assert.equal(await unknownKey.locator('[data-connection-label]').textContent(), '授权已过期');
+      assert.match(await unknownKey.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
       const parts = (await signed({ sub: 'browser-bad-signature' })).split('.');
       parts[2] = (parts[2][0] === 'A' ? 'B' : 'A') + parts[2].slice(1);
       const forged = await pageFor('forged', parts.join('.'));
       await joinCode(forged, roomCode); await screen(forged, 'error');
-      assert.equal(await forged.locator('[data-connection-label]').textContent(), '授权已过期');
+      assert.match(await forged.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
     });
     await check('service/unknown HTTP failures remain unavailable and never claim membership', async () => {
       const unavailable = await pageFor('browser-unavailable');

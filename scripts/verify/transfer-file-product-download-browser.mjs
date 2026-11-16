@@ -191,7 +191,6 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
     const roomCode = await source.locator('[data-action=copy-code]').textContent();
     await receiver.bringToFront();
     await receiver.getByLabel('房间码', { exact: true }).fill(roomCode);
-    await receiver.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     stage(mode + ':source-file-offer');
     await source.bringToFront();
@@ -317,7 +316,8 @@ async function verifyMixedProduct({ base, signed }) {
     await pages[0].waitForSelector('#transfer-app[data-screen=chat]');
     const code = await pages[0].locator('[data-action=copy-code]').textContent();
     await pages[1].getByLabel('房间码', { exact: true }).fill(code);
-    await pages[1].getByRole('button', { name: '加入', exact: true }).click();
+    // The exact historical v2 controller still requires an explicit form submit.
+    await pages[1].getByLabel('房间码', { exact: true }).press('Enter');
     await Promise.all(pages.map(page => page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
       && window.__downloadProbe.channels.find(channel => channel.label === 'transfer-file-v1')?.readyState === 'closed', null, { polling: 100 })));
     const hint = '文件协议不兼容或不可用，请双方刷新后重试';

@@ -21,7 +21,6 @@ export async function verifyNativeFileUi({ source, good, target, report, root, r
   setStage('narrow-ui-join');
   const code = await source.locator('[data-action=copy-code]').textContent();
   await target.getByLabel('房间码', { exact: true }).fill(code);
-  await target.getByRole('button', { name: '加入', exact: true }).click();
   for (const page of all) {
     await page.waitForFunction(() => window.__nativeProduct.members.length === 3
       && document.querySelector('#transfer-app')?.dataset.connection === 'connected');

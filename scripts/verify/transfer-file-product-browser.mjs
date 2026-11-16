@@ -532,7 +532,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         const oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
         await owner.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
-        await owner.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, owner].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         const bytes = Buffer.from([29, 61, 97]), selectedId = await choose(source, bytes);
         await send(source); await offered(owner).waitFor();
@@ -605,7 +604,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           await owner.waitForSelector('#transfer-app[data-screen=chat]');
           const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
           await newcomer.getByLabel('房间码', { exact: true }).fill(newRoomCode);
-          await newcomer.getByRole('button', { name: '加入', exact: true }).click();
           await Promise.all([owner, newcomer].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
           joined = await owner.evaluate(snapshot, ids); newPeerMemberId = await newcomer.evaluate(() => window.__productSave.selfId);
           assert.equal(new Set([before.memberId, sourceBefore.memberId, joined.memberId, newPeerMemberId]).size, 4);
@@ -690,7 +688,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         const oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
         await owner.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
-        await owner.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, owner].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         if (action === 'soft-navigation') { await barrier(source, owner); await barrier(owner, source); }
         const selectedId = await choose(source, Buffer.from([31, 53, 73]));
@@ -752,7 +749,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         const newRoomCode = await owner.locator('[data-action=copy-code]').textContent();
         assert.notEqual(newRoomCode, oldRoomCode);
         await newcomer.getByLabel('房间码', { exact: true }).fill(newRoomCode);
-        await newcomer.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([owner, newcomer].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         const joined = await owner.evaluate(snapshot, ids), newPeerMemberId = await newcomer.evaluate(() => window.__productSave.selfId);
         assert.equal(joined.realmId, before.realmId); assert.notEqual(joined.memberId, before.memberId);
@@ -835,7 +831,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         const oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
         await target.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
-        await target.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         if (action === 'soft-navigation') { await barrier(source, target); await barrier(target, source); }
         const bytes = Buffer.from([31, 53, 73]), selectedId = await choose(source, bytes);
@@ -910,7 +905,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await owner.waitForSelector('#transfer-app[data-screen=chat]');
         const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
         await newcomer.getByLabel('房间码', { exact: true }).fill(newRoomCode);
-        await newcomer.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([owner, newcomer].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         const joined = await owner.evaluate(snapshot, ids), newPeerMemberId = await newcomer.evaluate(() => window.__productSave.selfId);
         assert.equal(new Set([sourceBefore.memberId, receiverBefore.memberId, joined.memberId, newPeerMemberId]).size, 4);
@@ -1003,7 +997,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         const oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
         await target.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
-        await target.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         await barrier(source, target); await barrier(target, source);
         const bytes = Buffer.from([31, 53, 73]), selectedId = await choose(source, bytes);
@@ -1158,7 +1151,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await owner.waitForSelector('#transfer-app[data-screen=chat]');
         const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
         await newcomer.getByLabel('房间码', { exact: true }).fill(newRoomCode);
-        await newcomer.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([owner, newcomer].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         const joined = await owner.evaluate(snapshot, ids), newPeerMemberId = await newcomer.evaluate(() => window.__productSave.selfId);
         assert.equal(new Set([sourceBefore.memberId, receiverBefore.memberId, joined.memberId, newPeerMemberId]).size, 4);
@@ -1220,7 +1212,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.getByRole('button', { name: '创建房间', exact: true }).click();
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
-        await target.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         const selectedId = await choose(source, Buffer.from([13, 27, 43]));
         await send(source); await offered(target).waitFor();
@@ -1326,7 +1317,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.getByRole('button', { name: '创建房间', exact: true }).click();
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
-        await target.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         const bytes = Buffer.from([19, 37, 61]), selectedId = await choose(source, bytes);
         await source.evaluate((id) => { window.__productSave.holdReads[id] = true; }, selectedId);
@@ -1470,7 +1460,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.getByRole('button', { name: '创建房间', exact: true }).click();
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
-        await target.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         const bytes = Buffer.from([23, 47, 71]), selectedId = await choose(source, bytes);
         await send(source); await offered(target).waitFor();
@@ -1578,7 +1567,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.getByRole('button', { name: '创建房间', exact: true }).click();
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
-        await target.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         const bytes = Buffer.from([17, 29, 41]), selectedId = await choose(source, bytes);
         await send(source); await offered(target).waitFor();
@@ -1695,7 +1683,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     await capacitySource.getByRole('button', { name: '创建房间', exact: true }).click();
     await capacitySource.waitForSelector('#transfer-app[data-screen=chat]');
     await capacityTarget.getByLabel('房间码', { exact: true }).fill(await capacitySource.locator('[data-action=copy-code]').textContent());
-    await capacityTarget.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all([capacitySource, capacityTarget].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
     let capacityIds, capacityFirst, capacityExtra;
     await check('32 actual Files: one offer and 31 admitted queued drafts have an accurate waiting notice', async () => {
@@ -1782,7 +1769,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
     const multiCode = await multiSource.locator('[data-action=copy-code]').textContent();
     async function joinMulti(page) {
       await page.getByLabel('房间码', { exact: true }).fill(multiCode);
-      await page.getByRole('button', { name: '加入', exact: true }).click();
     }
     async function connected(group) {
       for (const page of group) await page.waitForFunction((count) => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
@@ -2002,7 +1988,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.getByRole('button', { name: '创建房间', exact: true }).click(); await source.waitForSelector('#transfer-app[data-screen=chat]');
         const code = await source.locator('[data-action=copy-code]').textContent();
         for (const page of [good, target]) {
-          await page.getByLabel('房间码', { exact: true }).fill(code); await page.getByRole('button', { name: '加入', exact: true }).click();
+          await page.getByLabel('房间码', { exact: true }).fill(code);
         }
         await connected([source, good, target]);
         await choose(source, multiBytes); await send(source);
@@ -2065,7 +2051,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       assert.equal(await a.locator('[data-message-id]').count(), 0);
     });
     b = await pageFor('file-product-b');
-    await b.getByLabel('房间码', { exact: true }).fill(code); await b.getByRole('button', { name: '加入', exact: true }).click();
+    await b.getByLabel('房间码', { exact: true }).fill(code);
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
     await check('unified submit consumes only successful offer; real multi-block bytes, saved and text ACK', async () => {
       await send(a); await offered(b).waitFor();
@@ -2272,7 +2258,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       await source.getByRole('button', { name: '创建房间', exact: true }).click();
       await source.waitForSelector('#transfer-app[data-screen=chat]');
       await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
-      await target.getByRole('button', { name: '加入', exact: true }).click();
       await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
       const bytes = Buffer.alloc(16356 + 5, 53), selectedId = await choose(source, bytes);
       if (scenario.read) await source.evaluate(({ selectedId, name }) => { window.__productSave.readFaults[selectedId] = name; }, { selectedId, name: scenario.read });
@@ -2385,7 +2370,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
       await source.getByRole('button', { name: '创建房间', exact: true }).click();
       await source.waitForSelector('#transfer-app[data-screen=chat]');
       await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
-      await target.getByRole('button', { name: '加入', exact: true }).click();
       await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
       const bytes = Buffer.from([83, 96, 117]);
       await choose(source, bytes); await send(source); await offered(target).waitFor();
@@ -2437,7 +2421,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         const oldRoomCode = await owner.locator('[data-action=copy-code]').textContent();
         async function join(page, code) {
           await page.getByLabel('房间码', { exact: true }).fill(code);
-          await page.getByRole('button', { name: '加入', exact: true }).click();
           await Promise.all([owner, page].map((p) => p.waitForSelector('#transfer-app[data-connection=connected]')));
         }
         await join(peer, oldRoomCode);
@@ -2660,7 +2643,6 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.waitForSelector('#transfer-app[data-screen=chat]');
         const code = await source.locator('[data-action=copy-code]').textContent();
         await target.getByLabel('房间码', { exact: true }).fill(code);
-        await target.getByRole('button', { name: '加入', exact: true }).click();
         await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
         await source.bringToFront();
         await source.evaluate(() => { window.__productSave.captureEntryFile = true; });
@@ -2761,7 +2743,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
         await source.getByRole('button', { name: '创建房间', exact: true }).click(); await source.waitForSelector('#transfer-app[data-screen=chat]');
         const code = await source.locator('[data-action=copy-code]').textContent();
         for (const page of [good, target]) {
-          await page.getByLabel('房间码', { exact: true }).fill(code); await page.getByRole('button', { name: '加入', exact: true }).click();
+          await page.getByLabel('房间码', { exact: true }).fill(code);
         }
         await connected([source, good, target]);
         const longMemberName = '窄屏同名成员标签用于实际边界检查' ;

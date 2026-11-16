@@ -693,7 +693,6 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     await source.waitForSelector('#transfer-app[data-screen=chat]');
     const roomCode = await source.locator('[data-action=copy-code]').textContent();
     await receiver.getByLabel('房间码', { exact: true }).fill(roomCode);
-    await receiver.getByRole('button', { name: '加入', exact: true }).click();
     await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     if (calibration) {
       if (delayCase) await progress('connected', true);

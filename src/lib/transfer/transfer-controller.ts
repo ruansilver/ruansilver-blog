@@ -1,6 +1,6 @@
 import { createComposerNotices } from './composer-notices';
 import { captureMessageScroll, restoreMessageScroll, recordMessageScroll, scrollToLatestMessage, markMessageScrollGesture } from './message-scroll';
-import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
+import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
@@ -21,7 +21,7 @@ const FILE_DOWNLOAD_FAILURE_HINTS = new Map([
   ['FileBudgetError', '文件处理容量暂时占用，请等待当前文件清理完成后重试'],
 ]);
 const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入新的六位房间码加入。';
-const INVALID_ROOM_HINT = '请输入六位数字房间码，不带 Room- 前缀。';
+const INVALID_ROOM_HINT = '请输入六位数字房间码，检查号码后重试。';
 const FILE_PROTOCOL_UNAVAILABLE_HINT = '文件协议不兼容或不可用，请双方刷新后重试';
 
 export function detectFileDownloadCapabilities() {
@@ -65,6 +65,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const incomingCleanups = new Map<string, Promise<void>>();
   let peerStates = new Map<string, ConnectionState>();
   const fileCapabilities = new Map<string, boolean>();
+  let lastSubmittedRoomCode: string | null = null;
+  let roomCodeComposing = false;
+  let roomCodeDrag: { pointerId: number; start: number } | null = null;
   let roomCodeSelection: { value: string; start: number; end: number } | null = null;
   const sentMessages = new Map<string, TextSend>();
   let operationGeneration = 0;
@@ -330,7 +333,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     fileDraft.clear();
     sentMessages.clear();
     roomCodeSelection = null;
+    roomCodeDrag = null;
+    roomCodeComposing = false;
     isComposing = false;
+    if (view.screen === 'chat' && next.screen === 'lobby') lastSubmittedRoomCode = null;
     view = next;
     notices.reset();
     fileSubmitFeedback = 'none';
@@ -338,7 +344,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     observeComposer();
     // Repeated Enter after submitting must not activate the new Cancel button.
     const focusTarget = root.querySelector<HTMLElement>(next.screen === 'connecting'
-      ? '.transfer-state-message' : '#transfer-room-code, .transfer-primary');
+      ? '#transfer-room-notice' : '#transfer-room-code, .transfer-primary');
     if (next.screen === 'connecting' && focusTarget) focusTarget.tabIndex = -1;
     focusTarget?.focus();
   }
@@ -538,7 +544,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const memberViews = (members: RoomMember[]) => members.map(({ memberId, displayName }) => ({
       id: memberId, name: displayName, connection: peerStates.get(memberId) ?? 'joined' as ConnectionState,
     }));
-    changeView({ screen: 'connecting' });
+    const entry = { ...(roomCode ? { roomCode } : {}),
+      ...(!root.querySelector('#transfer-room-code') && sharedRoomCode ? { sharedRoomCode } : {}) };
+    changeView({ screen: 'connecting', ...entry });
     roomSession = createRoomSession({
       joined: (room) => {
         if (!current()) return;
@@ -655,7 +663,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       failed: (reason) => {
         if (!current()) return;
         stopRoom();
-        changeView({ screen: 'error', reason });
+        changeView({ screen: 'error', reason, ...entry });
       },
       signal: (data) => { if (current()) rtcSession?.receive(data); },
       signalFailed: (error) => { if (current()) rtcSession?.signalFailed(error); },
@@ -860,12 +868,36 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     input.focus();
   }
 
-  function updateRoomCodeInput(input: HTMLInputElement): void {
+  function normalizeRoomCodeCandidate(value: string): string | null {
+    const candidate = value.replace(/\s/g, '').replace(/^room-/i, '');
+    return /^\d{0,6}$/.test(candidate) ? candidate : null;
+  }
+  function updateRoomCodeInput(input: HTMLInputElement, submitted = false): void {
+    if (input.disabled || roomSession || view.screen === 'chat' || roomCodeComposing) return;
+    const candidate = normalizeRoomCodeCandidate(input.value);
+    if (candidate !== null && input.value !== candidate) input.value = candidate;
+    const normalized = normalizeRoomCode(input.value);
+    rememberRoomCodeSelection(input);
+    if (normalized && normalized === lastSubmittedRoomCode) return;
+    lastSubmittedRoomCode = null;
     input.removeAttribute('aria-invalid');
-    root.querySelector('#transfer-room-notice')!.textContent = '';
-    root.querySelector('.transfer-join')!.classList.toggle('is-ready', Boolean(normalizeRoomCode(input.value)));
-    root.querySelector('[data-room-code-status]')!.textContent = input.value
-      ? `房间码 ${input.value.split('').join(' ')}${normalizeRoomCode(input.value) ? '，可点击加入' : ''}` : '房间码已清空';
+    const notice = root.querySelector<HTMLElement>('#transfer-room-notice')!;
+    notice.textContent = '';
+    notice.dataset.level = 'info';
+    view = { screen: 'lobby' };
+    root.dataset.screen = 'lobby';
+    root.dataset.connection = 'disconnected';
+    root.querySelector<HTMLButtonElement>('[data-action="back"]')!.hidden = true;
+    if (candidate === null || (submitted && !normalized)) {
+      input.setAttribute('aria-invalid', 'true');
+      notice.dataset.level = 'error';
+      notice.textContent = isLegacyRoomCode(input.value.replace(/\s/g, '')) ? LEGACY_ROOM_HINT : INVALID_ROOM_HINT;
+    }
+    root.querySelector('[data-room-code-status]')!.textContent = candidate === null ? '' : candidate
+      ? `房间码 ${candidate.split('').join(' ')}` : '房间码已清空';
+    if (!normalized) return;
+    lastSubmittedRoomCode = normalized;
+    requestRoom(normalized);
   }
   function getRoomCodeSelection(input: HTMLInputElement): { start: number; end: number } {
     if (document.activeElement === input) {
@@ -886,15 +918,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const start = input.selectionStart;
     const end = input.selectionEnd;
     if (start !== null && end !== null) roomCodeSelection = { value: input.value, start, end };
+    updateRoomCodeSlots(root, input);
   }
   function editRoomCode(button: HTMLButtonElement): void {
     const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
-    if (!input || view.screen !== 'lobby') return;
+    if (!input || input.disabled || view.screen === 'chat') return;
     const { start, end } = getRoomCodeSelection(input);
     const digit = button.dataset.roomDigit;
     if (digit !== undefined) {
-      // Only page keys stop at six. Native editing/paste retains invalid and
-      // legacy input verbatim so it can never become a different valid room.
+      // Keep invalid full candidates intact until the user edits or clears them.
       if (input.value.length - (end - start) >= 6) {
         root.querySelector('#transfer-room-notice')!.textContent = '请先删除或选中要替换的数字。';
         return;
@@ -913,6 +945,31 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     // Do not focus the input here: page keys work without opening a soft keyboard.
     updateRoomCodeInput(input);
   }
+  function roomCodePointerPosition(input: HTMLInputElement, clientX: number): number {
+    const bounds = input.getBoundingClientRect();
+    return Math.max(0, Math.min(input.value.length, Math.round((clientX - bounds.left) / (bounds.width / 6) - .5)));
+  }
+  root.addEventListener('pointerdown', (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.id !== 'transfer-room-code' || input.disabled || event.button !== 0 || event.pointerType === 'touch') return;
+    event.preventDefault();
+    input.focus();
+    const position = roomCodePointerPosition(input, event.clientX);
+    const start = event.shiftKey ? input.selectionStart ?? position : position;
+    input.setSelectionRange(Math.min(start, position), Math.max(start, position));
+    roomCodeDrag = { pointerId: event.pointerId, start };
+    input.setPointerCapture(event.pointerId);
+    rememberRoomCodeSelection(input);
+  }, { signal });
+  root.addEventListener('pointermove', (event) => {
+    const input = event.target;
+    if (!roomCodeDrag || roomCodeDrag.pointerId !== event.pointerId || !(input instanceof HTMLInputElement)) return;
+    const end = roomCodePointerPosition(input, event.clientX);
+    input.setSelectionRange(Math.min(roomCodeDrag.start, end), Math.max(roomCodeDrag.start, end));
+    rememberRoomCodeSelection(input);
+  }, { signal });
+  root.addEventListener('lostpointercapture', () => { roomCodeDrag = null; }, { signal });
+  root.addEventListener('pointerup', () => { roomCodeDrag = null; }, { signal });
   root.addEventListener('pointerdown', (event) => {
     const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
     if (input && document.activeElement === input && event.target !== input) rememberRoomCodeSelection(input);
@@ -937,21 +994,34 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     if (!(form instanceof HTMLFormElement) || !form.matches('[data-join-form]')) return;
     event.preventDefault();
-    const code = form.querySelector<HTMLInputElement>('input')!;
-    const normalized = normalizeRoomCode(code.value);
-    code.setAttribute('aria-invalid', String(!normalized));
-    if (!normalized) {
-      root.querySelector('#transfer-room-notice')!.textContent = isLegacyRoomCode(code.value) ? LEGACY_ROOM_HINT : INVALID_ROOM_HINT;
-      code.focus();
-      return;
+    const input = form.querySelector<HTMLInputElement>('input')!;
+    updateRoomCodeInput(input, true);
+    if (input.getAttribute('aria-invalid') === 'true') input.focus();
+  }, { signal });
+  root.addEventListener('beforeinput', (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.id !== 'transfer-room-code' || input.disabled || roomCodeComposing) return;
+    if (event.data === null) return;
+    const { start, end } = getRoomCodeSelection(input);
+    const candidate = event.inputType === 'insertReplacementText' ? event.data
+      : input.value.slice(0, start) + event.data + input.value.slice(end);
+    if (event.cancelable && normalizeRoomCodeCandidate(candidate) === null) {
+      event.preventDefault();
+      input.value = candidate;
+      updateRoomCodeInput(input);
     }
-    code.value = normalized;
-    requestRoom(normalized);
+  }, { signal });
+  root.addEventListener('paste', (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.id !== 'transfer-room-code' || input.disabled || !event.clipboardData) return;
+    event.preventDefault();
+    const { start, end } = getRoomCodeSelection(input);
+    input.setRangeText(event.clipboardData.getData('text/plain'), start, end, 'end');
+    updateRoomCodeInput(input);
   }, { signal });
   root.addEventListener('input', (event) => {
     const target = event.target;
     if (target instanceof HTMLInputElement && target.id === 'transfer-room-code') {
-      rememberRoomCodeSelection(target);
       updateRoomCodeInput(target);
     }
     if (target instanceof HTMLTextAreaElement) {
@@ -962,6 +1032,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }, { signal });
   root.addEventListener('change', (event) => {
     const target = event.target;
+    if (target instanceof HTMLInputElement && target.id === 'transfer-room-code') updateRoomCodeInput(target);
     if (target instanceof HTMLInputElement && target.type === 'file' && target.files) {
       selectFiles(target.files);
       target.value = '';
@@ -980,9 +1051,14 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }, { signal });
   root.addEventListener('compositionstart', (event) => {
     if (event.target instanceof HTMLTextAreaElement) isComposing = true;
+    if (event.target instanceof HTMLInputElement && event.target.id === 'transfer-room-code') roomCodeComposing = true;
   }, { signal });
   root.addEventListener('compositionend', (event) => {
     if (event.target instanceof HTMLTextAreaElement) isComposing = false;
+    if (event.target instanceof HTMLInputElement && event.target.id === 'transfer-room-code') {
+      roomCodeComposing = false;
+      updateRoomCodeInput(event.target);
+    }
   }, { signal });
   root.addEventListener('keydown', (event) => {
     if (event.target instanceof HTMLTextAreaElement && event.key === 'Enter'
@@ -997,7 +1073,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }, { signal });
   root.addEventListener('click', (event) => {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null;
-    if (!target) return;
+    if (!target || target.disabled) return;
     if (target.dataset.removeFile !== undefined) {
       const sourceId = target.dataset.removeFile;
       fileSources.delete(sourceId);
@@ -1027,8 +1103,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (action === 'create') requestRoom();
     if (action === 'join-shared' && sharedRoomCode) requestRoom(sharedRoomCode);
     if (action === 'back') {
-      if (view.screen === 'error' && view.reason === 'expired') requestRoom();
-      else { stopRoom(); changeView({ screen: 'lobby', ...(sharedRoomCode ? { sharedRoomCode } : {}) }); }
+      const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
+      const code = input ? '' : undefined;
+      lastSubmittedRoomCode = null;
+      stopRoom();
+      changeView({ screen: 'lobby', ...(code !== undefined ? { roomCode: code } : {}),
+        ...(!input && view.screen === 'connecting' && sharedRoomCode ? { sharedRoomCode } : {}) });
     }
     if (action === 'exit' && confirmLeave()) { stopRoom(); changeView({ screen: 'lobby' }); }
     if (action === 'attach' && view.screen === 'chat') {

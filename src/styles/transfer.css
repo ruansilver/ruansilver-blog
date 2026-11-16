@@ -61,10 +61,20 @@ body:has(#transfer-app[data-controller-ready="true"]) { --soft: color-mix(in srg
 .transfer-divider::before,.transfer-divider::after{content:'';height:1px;flex:1;background:var(--transfer-border)}
 .transfer-lobby form{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .transfer-lobby form>label{font-size:14px;color:var(--transfer-muted)}
-.transfer-code-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
-.transfer-lobby input{width:100%;padding:12px 16px;min-height:48px}
-.transfer-lobby #transfer-room-code{font-family:var(--mono);font-size:22px;letter-spacing:.12em}
-.transfer-lobby #transfer-room-code::placeholder{font-family:var(--serif);font-size:16px;letter-spacing:normal}
+.transfer-code-entry{position:relative;min-width:0;height:56px}
+.transfer-lobby #transfer-room-code{position:absolute;inset:0;z-index:1;width:100%;height:100%;min-width:0;padding:0;border:0;background:transparent;color:transparent;caret-color:transparent;font-family:var(--mono);font-size:22px;letter-spacing:0;cursor:text}
+.transfer-lobby #transfer-room-code::selection{color:transparent;background:transparent}
+.transfer-code-slots{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;height:100%;pointer-events:none}
+.transfer-code-slots>span{display:flex;align-items:center;justify-content:center;min-width:0;border:1px solid var(--transfer-border);border-radius:10px;background:var(--bg);font:500 22px/1 var(--mono)}
+.transfer-code-entry:focus-within [data-active="true"]{border-color:var(--transfer-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--transfer-accent) 15%,transparent)}
+.transfer-code-entry [data-selected="true"]{background:var(--transfer-surface-2)}
+.transfer-code-entry:has([aria-invalid="true"]) .transfer-code-slots>span{border-color:var(--transfer-danger)}
+.transfer-entry-status{display:flex;align-items:flex-start;gap:8px;min-height:24px;margin-top:8px}
+.transfer-entry-status .transfer-notice{flex:1;min-width:0;margin:0;font-size:13px}
+.transfer-entry-status [data-level="error"]{color:var(--transfer-danger)}
+.transfer-entry-status button{flex:none}
+.transfer-lobby[data-entry-pending="create"]>.transfer-primary::before,.transfer-lobby[data-entry-pending="join"]>[data-action="join-shared"]::before{content:'';display:inline-block;width:16px;height:16px;margin-right:8px;vertical-align:-3px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:transfer-entry-spin .8s linear infinite}
+@keyframes transfer-entry-spin{to{transform:rotate(360deg)}}
 .transfer-code-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--transfer-muted)}
 .transfer-code-tools p{min-width:0}
 .transfer-code-tools button{flex-shrink:0;padding-inline:4px;font-size:12px;color:var(--ink);text-decoration:underline;text-underline-offset:3px}
@@ -73,14 +83,10 @@ body:has(#transfer-app[data-controller-ready="true"]) { --soft: color-mix(in srg
 .transfer-code-keypad .transfer-code-edit{font-family:inherit;font-size:14px}
 .transfer-code-keypad .transfer-button:hover{border-color:var(--teal);background:color-mix(in srgb,var(--teal) 7%,var(--bg))}
 .transfer-code-keypad .transfer-button:active{background:color-mix(in srgb,var(--teal) 16%,var(--bg))}
-.transfer-join{background:transparent}
-.transfer-join.is-ready{border-color:var(--teal);background:color-mix(in srgb,var(--teal) 9%,var(--bg))}
 .transfer-notice{font-size:14px;line-height:1.6;color:var(--ink);overflow-wrap:anywhere}
 .transfer-notice:not(:empty){margin-top:12px}
-.transfer-state h1{margin-bottom:24px}
-.transfer-state-message{display:flex;align-items:center;gap:12px;margin-bottom:24px;font-size:15px}
 .transfer-dot{display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;background:var(--transfer-muted)}
-[data-connection="connecting"] .transfer-dot,[data-connection="joined"] .transfer-dot,[data-connection="partial"] .transfer-dot,[data-connection="failed"] .transfer-state-message .transfer-dot{background:var(--transfer-warn)}
+[data-connection="connecting"] .transfer-dot,[data-connection="joined"] .transfer-dot,[data-connection="partial"] .transfer-dot{background:var(--transfer-warn)}
 [data-connection="connected"] .transfer-chat-bar>.transfer-presence .transfer-dot{background:var(--transfer-accent)}
 [data-connection="failed"] .transfer-presence .transfer-dot{background:var(--transfer-warn)}
 body:has(#transfer-app[data-screen="chat"]){height:100dvh;min-height:0;overflow:hidden}

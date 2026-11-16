@@ -89,7 +89,6 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
   async function ready(page) { await page.waitForSelector('#transfer-app[data-controller-ready="true"]'); }
   async function join(page, code) {
     await ready(page); await page.getByLabel('房间码', { exact: true }).fill(code);
-    await page.getByRole('button', { name: '加入', exact: true }).click();
   }
   async function exit(page) {
     if (await page.getByRole('button', { name: '更多', exact: true }).isVisible()) await page.getByRole('button', { name: '更多', exact: true }).click();
@@ -318,7 +317,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         await remember(group); const id = await selfId(expiring);
         await broadcast(group[0], [...group, expiring], 'before real permission expiry');
         await expiring.waitForSelector('#transfer-app[data-screen="error"]', { timeout: 65000 });
-        assert.equal(await expiring.locator('[data-connection-label]').textContent(), '授权已过期');
+        assert.match(await expiring.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
         await closed(expiring); await unavailableMember(group, id, true);
         const expiresAtMs = scenario.pages.find(({ page }) => page === expiring).expiresAtMs;
         const expiry = await expiring.evaluate(expiresAtMs => window.__life.wsClosed.find(item => item.atMs >= expiresAtMs), expiresAtMs);

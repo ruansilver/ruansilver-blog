@@ -44,7 +44,6 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
   };
   async function join(page, code) {
     await page.getByLabel('房间码', { exact: true }).fill(code);
-    await page.getByRole('button', { name: '加入', exact: true }).click();
   }
   async function create(page) {
     await page.getByRole('button', { name: '创建房间', exact: true }).click(); await count(page, 1);
@@ -198,7 +197,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
         await check('full room rejects seventh; replacement has new identity and no history; survivor objects stay live', async () => {
           const seventh = await pageFor('mesh-seventh'); await join(seventh, code);
           await seventh.waitForSelector('#transfer-app[data-screen="error"]');
-          assert.equal(await seventh.locator('[data-connection-label]').textContent(), '房间已满');
+          assert.match(await seventh.locator('[data-connection-label]').textContent(), /房间已满.*6\/6/);
           await mesh(group, 'seventh-rejected');
           const departed = group.pop(), departedId = await selfId(departed);
           const before = await Promise.all(group.map(snapshot));

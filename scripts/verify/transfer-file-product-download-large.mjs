@@ -203,7 +203,6 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     await sender.page.waitForSelector('#transfer-app[data-screen=chat]');
     const code = await sender.page.locator('[data-action=copy-code]').textContent();
     await receiver.page.bringToFront(); await receiver.page.getByLabel('房间码', { exact: true }).fill(code);
-    await receiver.page.getByRole('button', { name: '加入', exact: true }).click();
     for (const endpoint of endpoints) await endpoint.page.waitForFunction(() => {
       const value = window.__downloadMeasurement();
       return value.connection === 'connected' && value.hello.received === 1 && value.channels[0]?.state === 'open';
