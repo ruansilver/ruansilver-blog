@@ -176,17 +176,27 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   root.addEventListener('keydown', activateWakeLock, { signal, capture: true });
   document.addEventListener('visibilitychange', () => wakeLock.handleVisibilityChange(), { signal });
   const viewport = window.visualViewport;
+  const navigationElement = document.querySelector<HTMLElement>('.nav');
   renderTransferView(root, view);
   function fitVisibleViewport(): void {
     if (signal.aborted) return;
     const zoomed = viewport && viewport.scale > 1.01;
-    root.style.setProperty('--transfer-viewport-height', `${(!zoomed && viewport?.height) || window.innerHeight}px`);
-    root.style.setProperty('--transfer-viewport-top', `${(!zoomed && viewport?.offsetTop) || 0}px`);
+    const height = (!zoomed && viewport?.height) || window.innerHeight;
+    const top = (!zoomed && viewport?.offsetTop) || 0;
+    const navigationBounds = navigationElement?.getBoundingClientRect();
+    const navigationOverlap = navigationBounds
+      ? Math.max(0, Math.min(navigationBounds.bottom, top + height) - Math.max(navigationBounds.top, top))
+      : 0;
+    root.style.setProperty('--transfer-viewport-height', `${height}px`);
+    root.style.setProperty('--transfer-viewport-top', `${top}px`);
+    root.style.setProperty('--transfer-nav-overlap', `${navigationOverlap}px`);
   }
   function scheduleViewportFit(): void {
     if (viewportFrame !== null) return;
     viewportFrame = requestAnimationFrame(() => { viewportFrame = null; fitVisibleViewport(); });
   }
+  const navigationObserver = new ResizeObserver(scheduleViewportFit);
+  if (navigationElement) navigationObserver.observe(navigationElement, { box: 'border-box' });
   window.addEventListener('resize', scheduleViewportFit, { signal });
   viewport?.addEventListener('resize', scheduleViewportFit, { signal });
   viewport?.addEventListener('scroll', scheduleViewportFit, { signal });
@@ -1018,9 +1028,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     lifetime.abort();
     void wakeLock.destroy();
     clearFeedback();
+    navigationObserver.disconnect();
     if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);
     root.style.removeProperty('--transfer-viewport-height');
     root.style.removeProperty('--transfer-viewport-top');
+    root.style.removeProperty('--transfer-nav-overlap');
     closeDialog();
     fileDraft.clear();
     sentMessages.clear();

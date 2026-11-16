@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 import sharp from 'sharp';
 
 // Reuse the production module graph and initialView mounting used by verify-transfer.
-// This captures the current UI and observations, so future design gaps stay visible.
+// Capture comparable design evidence and verify the responsive shell contract.
 const output = resolve('output/playwright/transfer-design');
 const dist = resolve('dist');
 const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon' };
@@ -91,6 +91,40 @@ async function loadView(page, baseUrl, screen) {
   return fonts;
 }
 
+function assertShell(observation) {
+  const { viewport, chat, inputRow, message, nav, coarse } = observation;
+  assert.ok(observation.focusContrast >= 3);
+  assert.ok(observation.graphicsContrast.every((sample) => sample.ratio >= 3), JSON.stringify(observation.graphicsContrast));
+  assert.match(observation.viewportMeta, /viewport-fit=cover/);
+  assert.match(observation.viewportMeta, /interactive-widget=resizes-content/);
+  if (coarse) {
+    assert.equal(observation.visibleOrbs, 2);
+    assert.ok(observation.navControls.every((control) => control.width >= 44 && control.height >= 44));
+  }
+  if (!chat) {
+    assert.ok(observation.lobby.width <= 440 && observation.lobby.left >= 16);
+    assert.equal(observation.volVisible, true);
+    return;
+  }
+  assert.equal(observation.volVisible, false);
+  assert.ok(inputRow.bottom <= viewport.height);
+  assert.ok(Math.abs(inputRow.left - message.left) < 1, JSON.stringify({ inputRow, message }));
+  assert.ok(Math.abs(inputRow.width - message.width) < 1, JSON.stringify({ inputRow, message }));
+  const limit = viewport.width > 1100 ? 760 : 680;
+  assert.ok(message.width <= limit + 1);
+  if (viewport.width <= 640) {
+    assert.equal(chat.left, 0);
+    assert.equal(chat.width, viewport.width);
+    assert.equal(observation.chatBorder, '0px');
+    assert.equal(observation.chatRadius, '0px');
+    assert.ok(Math.abs(chat.top - nav.bottom) < 1);
+  } else {
+    assert.ok(Math.abs(chat.width - viewport.width * .84) < 1);
+    const gap = viewport.height < 500 ? 8 : 16;
+    assert.ok(Math.abs(chat.top - nav.bottom - gap) < 1);
+  }
+}
+
 async function observe(page) {
   return page.evaluate(() => {
     const root = document.getElementById('transfer-app');
@@ -99,7 +133,7 @@ async function observe(page) {
       return element ? { ...element.getBoundingClientRect().toJSON(), visible: element.checkVisibility(), font: getComputedStyle(element).font, cursor: getComputedStyle(element).cursor } : null;
     };
     const style = getComputedStyle(root);
-    const tokens = Object.fromEntries(['--bg', '--ink', '--teal', '--yellow', '--rule', '--soft', '--sans', '--serif', '--disp', '--mono', '--transfer-muted'].map((key) => [key, style.getPropertyValue(key).trim()]));
+    const tokens = Object.fromEntries(['--bg', '--ink', '--teal', '--yellow', '--rule', '--soft', '--sans', '--serif', '--disp', '--mono', '--transfer-muted', '--transfer-surface', '--transfer-surface-2', '--transfer-border', '--transfer-accent', '--transfer-on-primary', '--transfer-danger', '--transfer-warn', '--transfer-column-width', '--transfer-nav-overlap'].map((key) => [key, style.getPropertyValue(key).trim()]));
     const controls = [...root.querySelectorAll('button,input,textarea,select,summary')].filter((element) => element.checkVisibility()).map((element) => {
       const rect = element.getBoundingClientRect();
       return { label: element.getAttribute('aria-label') ?? element.textContent.trim().slice(0, 32), width: rect.width, height: rect.height, fontSize: getComputedStyle(element).fontSize };
@@ -111,6 +145,10 @@ async function observe(page) {
     function over(front, back) { const alpha = front[3] / 255; return [0, 1, 2].map((i) => front[i] * alpha + back[i] * (1 - alpha)).concat(255); }
     function background(element) { return element ? over(rgba(getComputedStyle(element).backgroundColor), background(element.parentElement)) : rgba(style.getPropertyValue('--bg')); }
     function luminance(rgb) { return rgb.slice(0, 3).map((n) => { const v = n / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0); }
+    function contrastRatio(color, bg) {
+      const a = luminance(bg), b = luminance(over(rgba(color), bg));
+      return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+    }
     const contrast = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
@@ -122,9 +160,17 @@ async function observe(page) {
       contrast.push({ text: text.slice(0, 35), ratio: (Math.max(a, b) + .05) / (Math.min(a, b) + .05) });
     }
     return { theme: document.documentElement.dataset.theme, screen: root.dataset.screen, viewport: { width: innerWidth, height: innerHeight }, tokens,
-      nav: box('.nav'), lobby: box('.transfer-lobby'), chat: box('.transfer-chat'), header: box('.transfer-chat-bar'), stream: box('[data-message-stream]'), input: box('textarea'), message: box('.transfer-message'), title: box('.transfer-lobby h1'), subtitle: box('.transfer-lobby header p'),
+      nav: box('.nav'), lobby: box('.transfer-lobby'), chat: box('.transfer-chat'), header: box('.transfer-chat-bar'), stream: box('[data-message-stream]'), input: box('textarea'), message: box('.transfer-message'), inputRow: box('.transfer-input-row'), composer: box('.transfer-composer'), title: box('.transfer-lobby h1'), subtitle: box('.transfer-lobby header p'),
       documentWidth: document.documentElement.scrollWidth, documentHeight: document.documentElement.scrollHeight,
       viewportMeta: document.querySelector('meta[name=viewport]').content, orbCount: document.querySelectorAll('.orb').length, visibleOrbs: [...document.querySelectorAll('.orb')].filter((element) => element.checkVisibility()).length,
+      navControls: [...document.querySelectorAll('.nav .icon-btn,.nav .mark,.navlinks a')].filter((element) => element.checkVisibility()).map((element) => ({ label: element.getAttribute('aria-label'), ...element.getBoundingClientRect().toJSON() })),
+      coarse: matchMedia('(pointer:coarse)').matches,
+      volVisible: document.querySelector('.corner').checkVisibility(),
+      chatBorder: root.querySelector('.transfer-chat') ? getComputedStyle(root.querySelector('.transfer-chat')).borderLeftWidth : null,
+      chatRadius: root.querySelector('.transfer-chat') ? getComputedStyle(root.querySelector('.transfer-chat')).borderRadius : null,
+      graphicsContrast: [...document.querySelectorAll('.transfer-dot,.nav .mb-i')].filter((element) => element.checkVisibility()).map((element) => ({
+        className: element.className, ratio: contrastRatio(getComputedStyle(element).backgroundColor, background(element.parentElement)) })),
+      focusContrast: contrastRatio(style.getPropertyValue('--transfer-accent'), background(root.querySelector('textarea') ?? root.querySelector('input'))),
       controls, textContrastMinimum: Math.min(...contrast.map((entry) => entry.ratio)), contrastFailures: contrast.filter((entry) => entry.ratio < 4.5),
       under44px: controls.filter((control) => control.width < 44 || control.height < 44),
       codeOverflowsLocally: [...root.querySelectorAll('pre')].map((element) => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth })),
@@ -137,7 +183,7 @@ try {
   await writeFile(join(output, 'fixture.json'), JSON.stringify(fixture, null, 2));
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
-  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  browser = await chromium.launch({ channel: 'chrome', headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
   report.browser = browser.version();
   for (const viewport of viewports) {
     for (const theme of ['dark', 'light']) {
@@ -165,10 +211,18 @@ try {
         const observation = await observe(page);
         assert.equal(observation.theme, theme);
         assert.equal(observation.screen, screen);
+        assertShell(observation);
         assert.ok(observation.documentWidth <= viewport.width, JSON.stringify(observation));
         assert.equal(observation.contrastFailures.length, 0, JSON.stringify(observation.contrastFailures));
         report.screenshots.push({ path, sha256: hash(bytes), bytes: bytes.length, capturedAt: new Date().toISOString(), codeHead: report.codeHead, fixtureId: screen === 'lobby' ? 'production-lobby' : report.fixtureId, fixtureSha256: screen === 'chat' ? report.fixtureSha256 : null, fonts, ...observation });
       }
+      const target = page.locator('.transfer-message-text').first();
+      await target.scrollIntoViewIfNeeded();
+      await target.hover();
+      assert.equal(await target.evaluate((element) => getComputedStyle(element).cursor), 'text');
+      assert.equal(await page.locator('#cursor').evaluate((element) => getComputedStyle(element).visibility), 'hidden');
+      await page.getByRole('button', { name: '明暗切换' }).hover();
+      assert.equal(await page.locator('#cursor').evaluate((element) => getComputedStyle(element).visibility), 'visible');
       await page.getByLabel('输入消息', { exact: true }).focus();
       await page.keyboard.press('Shift+Tab');
       report.screenshots.at(-1).keyboardFocus = await page.locator(':focus').evaluate((element) => ({ label: element.getAttribute('aria-label'), outlineStyle: getComputedStyle(element).outlineStyle, outlineWidth: getComputedStyle(element).outlineWidth }));
@@ -176,12 +230,15 @@ try {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       report.screenshots.at(-1).reducedMotion = await page.locator('.transfer-chat').evaluate((element) => ({ transition: getComputedStyle(element).transitionDuration, animation: getComputedStyle(element).animationName }));
       assert.equal(report.screenshots.at(-1).reducedMotion.transition, '0s');
+      console.log(`PASS matrix ${viewport.width}x${viewport.height} ${theme}`);
       await page.evaluate(() => window.__designCleanup());
       assert.equal(await page.locator('#transfer-app').getAttribute('style'), '');
+      assert.equal(await page.locator('.orb').evaluateAll((elements) => elements.filter((element) => element.checkVisibility()).length), 10);
+      assert.equal(await page.locator('.nav .mark').evaluate((element) => element.getBoundingClientRect().height), 34);
       await context.close();
     }
   }
-  const context = await browser.newContext();
+  const context = await browser.newContext({ hasTouch: true });
   await context.route('**/api/transfer/**', (route) => route.fulfill({ contentType: 'application/json', body: '{"revision":0,"available":false}' }));
   const page = await context.newPage();
   page.on('pageerror', (error) => report.pageErrors.push(error.message));
@@ -191,13 +248,47 @@ try {
     if (url.pathname.startsWith('/api/transfer/')) report.apiRequests.push({ method: request.method(), pathname: url.pathname });
     if (request.url().startsWith('http') && !request.url().startsWith(baseUrl)) report.externalRequests.push({ method: request.method(), url: request.url() });
   });
-  for (const width of [320, 360, 640, 641, 1100, 1101, 2560]) {
+  for (const width of [320, 360, 390, 640, 641, 768, 800, 801, 860, 861, 1100, 1101, 2560]) {
     await page.setViewportSize({ width, height: 900 });
     await loadView(page, baseUrl, 'chat');
     const observation = await observe(page);
+    assertShell(observation);
     assert.ok(observation.documentWidth <= width);
     assert.ok(observation.input.bottom <= 900);
     report.extraSizes.push(observation);
+    console.log(`PASS shell ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loadView(page, baseUrl, 'chat');
+  await page.evaluate(() => window.__designCleanup());
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForFunction(() => document.getElementById('transfer-app')?.dataset.controllerReady === 'true');
+  const navigationTheme = await page.locator('html').getAttribute('data-theme');
+  // Use production lobby navigation to exercise its automatic lifecycle cleanup.
+  report.navigation = [];
+  for (const path of ['/blog/', '/transfer/']) {
+    await page.evaluate((path) => {
+      const link = document.createElement('a');
+      link.href = path;
+      document.body.append(link);
+      link.click();
+    }, path);
+    await page.waitForURL(baseUrl + path);
+    await page.waitForFunction((path) => location.pathname === path && (path !== '/transfer/' || document.getElementById('transfer-app')?.dataset.controllerReady === 'true'), path);
+    const state = await page.evaluate(() => ({ path: location.pathname, viewport: document.querySelector('meta[name=viewport]').content,
+      cursor: getComputedStyle(document.getElementById('cursor')).visibility,
+      nav: document.querySelector('.nav').checkVisibility(), vol: document.querySelector('.corner').checkVisibility(),
+      orbs: [...document.querySelectorAll('.orb')].filter((element) => element.checkVisibility()).length,
+      footer: document.querySelector('.foot').checkVisibility(), theme: document.documentElement.dataset.theme }));
+    assert.equal(state.nav, true);
+    assert.equal(state.vol, true);
+    assert.equal(state.footer, true);
+    assert.equal(state.cursor, 'visible');
+    assert.equal(state.orbs, path === '/blog/' ? 10 : 2);
+    assert.equal(state.theme, navigationTheme);
+    if (path === '/blog/') assert.equal(state.viewport, 'width=device-width, initial-scale=1');
+    else assert.match(state.viewport, /viewport-fit=cover/);
+    report.navigation.push(state);
   }
   await context.close();
   assert.equal(report.screenshots.length, 16);
@@ -205,7 +296,7 @@ try {
   assert.ok(report.apiRequests.every((request) => request.method === 'GET' && request.pathname === '/api/transfer/translation'));
   assert.ok(report.externalRequests.every((request) => request.method === 'GET' && ['fonts.googleapis.com', 'fonts.gstatic.com'].includes(new URL(request.url).hostname)));
   report.status = 'passed';
-  console.log('PASS — 16 Transfer baseline screenshots, loaded fonts, SHA, tokens, contrast, geometry and seven extra widths');
+  console.log('PASS — 16 Transfer screenshots, loaded fonts, SHA, tokens, contrast, responsive shell and thirteen extra widths');
 } catch (error) {
   report.status = 'failed';
   report.error = error.stack;

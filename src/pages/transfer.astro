@@ -3,7 +3,7 @@ import Base from '../layouts/Base.astro';
 import { lobbyMarkup } from '../lib/transfer/transfer-view';
 import '../styles/transfer.css';
 ---
-<Base title="Transfer" description="临时房间内的文字与文件传输工具" path="/transfer/" noindex>
+<Base title="Transfer" description="临时房间内的文字与文件传输工具" path="/transfer/" noindex transferViewport>
   <main class="transfer-page" id="transfer-app" data-screen="lobby" data-connection="disconnected">
     <Fragment set:html={lobbyMarkup} />
     <noscript><p>请启用 JavaScript 后使用此工具。</p></noscript>

@@ -24,7 +24,8 @@ export type TransferView = { screen: 'lobby'; sharedRoomCode?: string; notice?: 
   | { screen: 'connecting' } | { screen: 'error'; reason: 'full' | 'expired' | 'unauthorized' | 'unavailable' }
   | ChatView;
 
-export const lobbyMarkup = `<section class="transfer-lobby" aria-label="加入房间">
+export const lobbyMarkup = `<div class="transfer-entry"><section class="transfer-lobby" aria-label="加入房间">
+  ${['tl', 'tr', 'bl', 'br'].map((corner) => `<span class="transfer-lobby-corner ${corner}" aria-hidden="true"></span>`).join('')}
   <header><h1>TRANSFER</h1><p>把文字和文件，带到另一端。</p></header>
   <button class="transfer-button transfer-primary" type="button" data-action="create">创建房间</button>
   <div class="transfer-divider"><span>或</span></div>
@@ -44,7 +45,7 @@ export const lobbyMarkup = `<section class="transfer-lobby" aria-label="加入�
     <span class="transfer-visually-hidden" data-room-code-status role="status" aria-live="polite" aria-atomic="true"></span>
   </form>
   <p id="transfer-room-notice" class="transfer-notice" role="status" aria-live="polite"></p>
-</section>`;
+</section><div class="transfer-lobby-notes"><p>最多6人同时在线。</p><p>不保存聊天记录。</p></div></div>`;
 
 export function formatFileSize(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;

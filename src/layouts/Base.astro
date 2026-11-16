@@ -22,6 +22,7 @@ interface Props {
   breadcrumbs?: Crumb[];
   noindex?: boolean;
   immersive?: boolean;
+  transferViewport?: boolean;
 }
 const {
   title,
@@ -37,6 +38,7 @@ const {
   breadcrumbs,
   noindex = false,
   immersive = false,
+  transferViewport = false,
 } = Astro.props;
 
 const SITE_URL = Astro.site ?? new URL('https://ruansilver.com');
@@ -104,7 +106,7 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
 <html lang="zh-CN" data-theme="dark" data-immersive={immersive ? 'true' : undefined}>
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content={`width=device-width, initial-scale=1${transferViewport ? ", viewport-fit=cover, interactive-widget=resizes-content" : ""}`} />
   <link rel="icon" href="/kangaroo.png" type="image/png" sizes="512x512" />
   <link rel="apple-touch-icon" href="/kangaroo.png" />
   <title>{fullTitle}</title>
