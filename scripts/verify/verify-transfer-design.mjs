@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { extname, join, relative, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+import sharp from 'sharp';
+
+// Reuse the production module graph and initialView mounting used by verify-transfer.
+// This captures the current UI and observations, so future design gaps stay visible.
+const output = resolve('output/playwright/transfer-design');
+const dist = resolve('dist');
+const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon' };
+const hash = (value) => createHash('sha256').update(value).digest('hex');
+const viewports = [{ width: 1920, height: 1080 }, { width: 1280, height: 800 }, { width: 390, height: 844 }, { width: 844, height: 390 }];
+const fixture = {
+  screen: 'chat', roomCode: '001234', selfId: 'self-0001', connection: 'connected',
+  members: [
+    { id: 'self-0001', name: '阮银', connection: 'connected' },
+    { id: 'peer-0002', name: '访客', connection: 'connected' },
+    { id: 'peer-0003', name: '访客', connection: 'connected' },
+  ],
+  messages: [
+    { id: 's004-01', senderId: 'peer-0002', senderName: '访客', text: '文字与文件，放在同一个房间。\n这一条与下一条来自同一成员。' },
+    { id: 's004-02', senderId: 'peer-0002', senderName: '访客', text: '**保留格式**，包含 `inline code` 和[项目链接](https://ruansilver.com/)。\n\n- 第一项\n- 第二项', translation: { state: 'translated', text: '**Keep formatting** with `inline code` and a [project link](https://ruansilver.com/).\n\n- First item\n- Second item' } },
+    { id: 's004-03', senderId: 'self-0001', senderName: '阮银', text: '收到，保留这一段作为本人消息对照。' },
+    { id: 's004-04', senderId: 'peer-0003', senderName: '访客', text: '```typescript\nconst roomCode = "001234";\nconst veryLongLine = "' + 'code-line-'.repeat(24) + '";\n```' },
+    { id: 's004-05', senderId: 'peer-0003', senderName: '访客', text: '长地址 https://ruansilver.com/transfer/?room=001234&document=' + 'long-document-name-'.repeat(15) },
+    { id: 's004-06', senderId: 'peer-0002', senderName: '访客', file: { name: '跨设备设计资料-'.repeat(10) + '最终稿.pdf', size: 12_000_000, progress: 63, phase: 'transferring', direction: 'receive', memberId: 'peer-0002', transferId: 's004-file-active' } },
+    { id: 's004-07', senderId: 'self-0001', senderName: '阮银', file: { name: '多接收端资料.zip', size: 24_000_000, progress: 40, phase: 'failed', direction: 'send', receivers: [{ id: 'peer-0002', name: '访客 · 0002', progress: 100, complete: true }, { id: 'peer-0003', name: '访客 · 0003', progress: 40, complete: false }] } },
+    { id: 's004-08', senderId: 'peer-0003', senderName: '访客', file: { name: '交付说明.txt', size: 2048, progress: 100, phase: 'delivered', direction: 'receive' } },
+  ],
+};
+const report = {
+  startedAt: new Date().toISOString(), codeHead: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+  fixtureId: 's004-production-initial-view-v1', fixtureSha256: hash(JSON.stringify(fixture)),
+  boundary: 'Production lobby and production controller/view initialView. Room membership, network transfer, translations and progress are presentation inputs.',
+  inputHashes: {}, screenshots: [], extraSizes: [], pageErrors: [], externalRequests: [], apiRequests: [],
+};
+for (const path of ['src/styles/global.css', 'src/styles/transfer.css', 'src/layouts/Base.astro', 'src/components/Bg.astro', 'src/pages/transfer.astro', 'src/lib/transfer/transfer-controller.ts', 'src/lib/transfer/transfer-view.ts', 'src/lib/transfer/message-markdown.ts', 'package-lock.json', 'scripts/verify/verify-transfer-design.mjs', 'dist/transfer/index.html']) {
+  report.inputHashes[path] = hash(await readFile(path));
+}
+const bundle = await build({ stdin: { contents: "export * from './src/lib/transfer/transfer-controller.ts';\nexport * from './src/lib/transfer/transfer-view.ts';", resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
+const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64');
+report.moduleSha256 = hash(bundle.outputFiles[0].contents);
+const server = createServer(async (request, response) => {
+  try {
+    let pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
+    if (pathname.endsWith('/')) pathname += 'index.html';
+    const file = resolve(dist, '.' + pathname);
+    if (relative(dist, file).startsWith('..')) throw new Error('outside dist');
+    response.writeHead(200, { 'content-type': mime[extname(file)] ?? 'application/octet-stream' });
+    response.end(await readFile(file));
+  } catch { response.writeHead(404); response.end(); }
+});
+let browser;
+
+async function loadView(page, baseUrl, screen) {
+  await page.goto(baseUrl + '/transfer/', { waitUntil: 'load' });
+  await page.waitForFunction(() => document.getElementById('transfer-app')?.dataset.controllerReady === 'true');
+  if (screen === 'chat') {
+    await page.evaluate(async ({ moduleUrl, fixture }) => {
+      document.dispatchEvent(new Event('astro:before-swap'));
+      window.__designModule = await import(moduleUrl);
+      window.__designCleanup = window.__designModule.mountTransferPage(document.getElementById('transfer-app'), fixture);
+      document.dispatchEvent(new Event('astro:page-load'));
+      document.querySelector('[data-message-stream]').scrollTop = 0;
+    }, { moduleUrl, fixture });
+    assert.equal(await page.locator('[data-message-id]').count(), fixture.messages.length);
+    assert.equal(await page.locator('[data-translation-original]').count(), 1);
+    assert.equal(await page.locator('pre code').count(), 1);
+    assert.equal(await page.locator('[data-file-content]').count(), 3);
+  }
+  // Base applies its preloaded font stylesheet after window.load.
+  await page.waitForFunction(() => [...document.querySelectorAll('link')].some((link) => link.href.startsWith('https://fonts.googleapis.com/') && link.rel === 'stylesheet' && link.sheet));
+  const fonts = await page.evaluate(async () => {
+    const requests = [['Big Shoulders Display', '700', 'TRANSFER'], ['Noto Sans SC', '400', '房间文字'], ['IBM Plex Mono', '400', '001234'], ['Noto Serif SC', '600', '把文字和文件']];
+    const loaded = [];
+    for (const [family, weight, sample] of requests) {
+      const faces = await document.fonts.load(`${weight} 16px "${family}"`, sample);
+      loaded.push({ family, faces: faces.length, loaded: faces.every((face) => face.status === 'loaded') });
+    }
+    await document.fonts.ready;
+    return { status: document.fonts.status, loaded, stylesheet: [...document.querySelectorAll('link')].filter((link) => link.href.startsWith('https://fonts.googleapis.com/')).map((link) => ({ href: link.href, rel: link.rel, applied: Boolean(link.sheet) })) };
+  });
+  assert.equal(fonts.status, 'loaded');
+  assert.ok(fonts.loaded.every((font) => font.faces > 0 && font.loaded), JSON.stringify(fonts));
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  return fonts;
+}
+
+async function observe(page) {
+  return page.evaluate(() => {
+    const root = document.getElementById('transfer-app');
+    const box = (selector) => {
+      const element = document.querySelector(selector);
+      return element ? { ...element.getBoundingClientRect().toJSON(), visible: element.checkVisibility(), font: getComputedStyle(element).font, cursor: getComputedStyle(element).cursor } : null;
+    };
+    const style = getComputedStyle(root);
+    const tokens = Object.fromEntries(['--bg', '--ink', '--teal', '--yellow', '--rule', '--soft', '--sans', '--serif', '--disp', '--mono', '--transfer-muted'].map((key) => [key, style.getPropertyValue(key).trim()]));
+    const controls = [...root.querySelectorAll('button,input,textarea,select,summary')].filter((element) => element.checkVisibility()).map((element) => {
+      const rect = element.getBoundingClientRect();
+      return { label: element.getAttribute('aria-label') ?? element.textContent.trim().slice(0, 32), width: rect.width, height: rect.height, fontSize: getComputedStyle(element).fontSize };
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    function rgba(value) { context.clearRect(0, 0, 1, 1); context.fillStyle = value; context.fillRect(0, 0, 1, 1); return [...context.getImageData(0, 0, 1, 1).data]; }
+    function over(front, back) { const alpha = front[3] / 255; return [0, 1, 2].map((i) => front[i] * alpha + back[i] * (1 - alpha)).concat(255); }
+    function background(element) { return element ? over(rgba(getComputedStyle(element).backgroundColor), background(element.parentElement)) : rgba(style.getPropertyValue('--bg')); }
+    function luminance(rgb) { return rgb.slice(0, 3).map((n) => { const v = n / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0); }
+    const contrast = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const element = walker.currentNode.parentElement;
+      const text = walker.currentNode.textContent.trim();
+      if (!text || !element.checkVisibility()) continue;
+      const bg = background(element), fg = over(rgba(getComputedStyle(element).color), bg);
+      const a = luminance(bg), b = luminance(fg);
+      contrast.push({ text: text.slice(0, 35), ratio: (Math.max(a, b) + .05) / (Math.min(a, b) + .05) });
+    }
+    return { theme: document.documentElement.dataset.theme, screen: root.dataset.screen, viewport: { width: innerWidth, height: innerHeight }, tokens,
+      nav: box('.nav'), lobby: box('.transfer-lobby'), chat: box('.transfer-chat'), header: box('.transfer-chat-bar'), stream: box('[data-message-stream]'), input: box('textarea'), message: box('.transfer-message'), title: box('.transfer-lobby h1'), subtitle: box('.transfer-lobby header p'),
+      documentWidth: document.documentElement.scrollWidth, documentHeight: document.documentElement.scrollHeight,
+      viewportMeta: document.querySelector('meta[name=viewport]').content, orbCount: document.querySelectorAll('.orb').length, visibleOrbs: [...document.querySelectorAll('.orb')].filter((element) => element.checkVisibility()).length,
+      controls, textContrastMinimum: Math.min(...contrast.map((entry) => entry.ratio)), contrastFailures: contrast.filter((entry) => entry.ratio < 4.5),
+      under44px: controls.filter((control) => control.width < 44 || control.height < 44),
+      codeOverflowsLocally: [...root.querySelectorAll('pre')].map((element) => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth })),
+    };
+  });
+}
+
+try {
+  await mkdir(output, { recursive: true });
+  await writeFile(join(output, 'fixture.json'), JSON.stringify(fixture, null, 2));
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  report.browser = browser.version();
+  for (const viewport of viewports) {
+    for (const theme of ['dark', 'light']) {
+      const context = await browser.newContext({ viewport, deviceScaleFactor: 1, locale: 'zh-CN', timezoneId: 'Asia/Singapore', hasTouch: viewport.width <= 844 });
+      context.setDefaultTimeout(30_000);
+      await context.addInitScript((theme) => localStorage.setItem('rs-theme', theme), theme);
+      await context.route('**/api/transfer/**', (route) => {
+        report.apiRequests.push({ method: route.request().method(), pathname: new URL(route.request().url()).pathname });
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: 0, available: false }) });
+      });
+      const page = await context.newPage();
+      page.on('pageerror', (error) => report.pageErrors.push(error.message));
+      page.on('websocket', (socket) => report.apiRequests.push({ method: 'WS', pathname: socket.url() }));
+      page.on('request', (request) => {
+        if (request.url().startsWith('http') && !request.url().startsWith(baseUrl)) report.externalRequests.push({ method: request.method(), url: request.url() });
+      });
+      for (const screen of ['lobby', 'chat']) {
+        const fonts = await loadView(page, baseUrl, screen);
+        await page.screenshot({ path: join(output, `${viewport.width}x${viewport.height}-${theme}-${screen}.png`), fullPage: false, animations: 'disabled', caret: 'hide' });
+        const path = `${viewport.width}x${viewport.height}-${theme}-${screen}.png`;
+        const bytes = await readFile(join(output, path));
+        const metadata = await sharp(bytes).metadata();
+        assert.equal(metadata.width, viewport.width);
+        assert.equal(metadata.height, viewport.height);
+        const observation = await observe(page);
+        assert.equal(observation.theme, theme);
+        assert.equal(observation.screen, screen);
+        assert.ok(observation.documentWidth <= viewport.width, JSON.stringify(observation));
+        assert.equal(observation.contrastFailures.length, 0, JSON.stringify(observation.contrastFailures));
+        report.screenshots.push({ path, sha256: hash(bytes), bytes: bytes.length, capturedAt: new Date().toISOString(), codeHead: report.codeHead, fixtureId: screen === 'lobby' ? 'production-lobby' : report.fixtureId, fixtureSha256: screen === 'chat' ? report.fixtureSha256 : null, fonts, ...observation });
+      }
+      await page.getByLabel('输入消息', { exact: true }).focus();
+      await page.keyboard.press('Shift+Tab');
+      report.screenshots.at(-1).keyboardFocus = await page.locator(':focus').evaluate((element) => ({ label: element.getAttribute('aria-label'), outlineStyle: getComputedStyle(element).outlineStyle, outlineWidth: getComputedStyle(element).outlineWidth }));
+      assert.equal(report.screenshots.at(-1).keyboardFocus.outlineWidth, '2px');
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      report.screenshots.at(-1).reducedMotion = await page.locator('.transfer-chat').evaluate((element) => ({ transition: getComputedStyle(element).transitionDuration, animation: getComputedStyle(element).animationName }));
+      assert.equal(report.screenshots.at(-1).reducedMotion.transition, '0s');
+      await page.evaluate(() => window.__designCleanup());
+      assert.equal(await page.locator('#transfer-app').getAttribute('style'), '');
+      await context.close();
+    }
+  }
+  const context = await browser.newContext();
+  await context.route('**/api/transfer/**', (route) => route.fulfill({ contentType: 'application/json', body: '{"revision":0,"available":false}' }));
+  const page = await context.newPage();
+  page.on('pageerror', (error) => report.pageErrors.push(error.message));
+  page.on('websocket', (socket) => report.apiRequests.push({ method: 'WS', pathname: socket.url() }));
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/transfer/')) report.apiRequests.push({ method: request.method(), pathname: url.pathname });
+    if (request.url().startsWith('http') && !request.url().startsWith(baseUrl)) report.externalRequests.push({ method: request.method(), url: request.url() });
+  });
+  for (const width of [320, 360, 640, 641, 1100, 1101, 2560]) {
+    await page.setViewportSize({ width, height: 900 });
+    await loadView(page, baseUrl, 'chat');
+    const observation = await observe(page);
+    assert.ok(observation.documentWidth <= width);
+    assert.ok(observation.input.bottom <= 900);
+    report.extraSizes.push(observation);
+  }
+  await context.close();
+  assert.equal(report.screenshots.length, 16);
+  assert.deepEqual(report.pageErrors, []);
+  assert.ok(report.apiRequests.every((request) => request.method === 'GET' && request.pathname === '/api/transfer/translation'));
+  assert.ok(report.externalRequests.every((request) => request.method === 'GET' && ['fonts.googleapis.com', 'fonts.gstatic.com'].includes(new URL(request.url).hostname)));
+  report.status = 'passed';
+  console.log('PASS — 16 Transfer baseline screenshots, loaded fonts, SHA, tokens, contrast, geometry and seven extra widths');
+} catch (error) {
+  report.status = 'failed';
+  report.error = error.stack;
+  throw error;
+} finally {
+  await browser?.close();
+  if (server.listening) await new Promise((done) => server.close(done));
+  report.finishedAt = new Date().toISOString();
+  report.cleanup = { browserClosed: !browser?.isConnected(), serverClosed: !server.listening };
+  await writeFile(join(output, 'results.json'), JSON.stringify(report, null, 2));
+}
