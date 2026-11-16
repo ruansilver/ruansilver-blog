@@ -163,11 +163,13 @@ try {
       const observation = await page.evaluate(({ language, code }) => {
         const root = render('```' + language + ' ignored-info\n' + code + '```');
         return { code: root.querySelector('pre code').textContent, language: root.querySelector('[data-code-language]').dataset.codeLanguage,
-          label: root.querySelector('.transfer-code-head').textContent, classes: [...root.querySelectorAll('code span')].map(node => node.className),
+          label: root.querySelector('.transfer-code-head').textContent, numberTexts: [...root.querySelectorAll('.transfer-syntax-number')].map(node => node.textContent),
+          functionTexts: [...root.querySelectorAll('.transfer-syntax-function')].map(node => node.textContent), classes: [...root.querySelectorAll('code span')].map(node => node.className),
           tags: [...root.querySelector('code').querySelectorAll('*')].map(node => node.tagName), active: root.querySelectorAll('img,script,svg,[onclick]').length };
       }, { language, code });
       assert.equal(observation.code, code); assert.equal(observation.language, language); assert.equal(observation.active, 0);
       assert.ok(observation.classes.length > 0 && observation.classes.every(name => /^transfer-syntax-(keyword|string|number|comment|function)$/.test(name)));
+      if (language === 'python') { assert.ok(observation.numberTexts.includes('1')); assert.ok(observation.functionTexts.includes('len')); }
       assert.ok(observation.tags.every(tag => tag === 'SPAN')); (report.highlightSamples ??= []).push(observation);
     }
     for (const language of ['javascript', 'JS', 'ts', 'sh', 'bash', 'py']) {

@@ -270,7 +270,7 @@ try {
     await syntaxPage.evaluate(({ theme, fixture }) => {
       document.documentElement.dataset.theme = theme;
       const chat = structuredClone(fixture);
-      chat.messages = [{ id: 'syntax', senderId: 'peer-0002', senderName: '访客', text: '```js\n// TODO 注释\nfunction read() { return "文字" + 42; }\n```' },
+      chat.messages = [{ id: 'syntax', senderId: 'peer-0002', senderName: '访客', text: '用于代码前的段落。\n\n```js\n// TODO 注释\nfunction read() { return "文字" + 42; }\n```' },
         { id: 'unknown-language', senderId: 'self-0001', senderName: '阮银', text: '```' + 'unknown-language-'.repeat(20) + '\n纯文本\n```' },
         { id: 'system-line', senderId: 'peer-0002', senderName: '访客', system: 'joined', displayedAtMs: 1700000000000 }];
       window.__designModule.renderMessages(document.getElementById('transfer-app'), chat);
@@ -284,12 +284,13 @@ try {
         width: node.getBoundingClientRect().width, clipped: node.scrollWidth > node.clientWidth, overflow: getComputedStyle(node).overflow,
         labelLength: node.textContent.length })),
       overflow: stream.scrollWidth > stream.clientWidth,
+      paragraphCount: stream.querySelectorAll('.transfer-message-text p').length,
       paragraphsHaveNoBorder: [...stream.querySelectorAll('.transfer-message-text p')].every(node => getComputedStyle(node).borderTopWidth === '0px'),
       systemFontSize: getComputedStyle(stream.querySelector('.transfer-system-message')).fontSize,
     }));
     assert.deepEqual(syntax.classes, ['transfer-syntax-comment', 'transfer-syntax-function', 'transfer-syntax-keyword', 'transfer-syntax-number', 'transfer-syntax-string']);
     assert.ok(syntax.headers.every(head => head.height === 36)); assert.equal(syntax.headers[1].clipped, true);
-    assert.equal(syntax.headers[1].overflow, 'hidden'); assert.equal(syntax.overflow, false); assert.equal(syntax.paragraphsHaveNoBorder, true);
+    assert.equal(syntax.headers[1].overflow, 'hidden'); assert.equal(syntax.overflow, false); assert.ok(syntax.paragraphCount > 0); assert.equal(syntax.paragraphsHaveNoBorder, true);
     assert.equal(syntax.systemFontSize, '12px');
     report.syntaxThemes.push({ theme, ...syntax, textContrastMinimum: observation.textContrastMinimum });
     await syntaxPage.screenshot({ path: join(output, `320-syntax-${theme}.png`), animations: 'disabled' });
