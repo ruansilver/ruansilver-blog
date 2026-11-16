@@ -72,7 +72,9 @@
     "verify:turn-client": "node scripts/verify/verify-turn-client.mjs",
     "verify:turn-client-native": "node scripts/verify/verify-turn-client-native.mjs",
     "verify:turn-admin": "node scripts/verify/verify-turn-admin.mjs",
-    "verify:transfer-markdown": "node scripts/verify/verify-message-markdown.mjs"
+    "verify:transfer-markdown": "node scripts/verify/verify-message-markdown.mjs",
+    "verify:transfer-file-request-lifecycle": "node scripts/verify/verify-file-request-lifecycle.mjs",
+    "verify:transfer-file-request-download": "node scripts/verify/verify-file-request-download.mjs"
   },
   "dependencies": {
     "@astrojs/markdoc": "^0.15.11",

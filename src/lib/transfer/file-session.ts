@@ -613,9 +613,12 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   channel.addEventListener('close', () => stop(), { signal: listening.signal });
   channel.addEventListener('error', () => stop(), { signal: listening.signal });
   if (channel.readyState === 'open') open();
-  function sendSourceControl(frame: FileSourceRequest): void {
+  function sendSourceControl(frame: FileSourceRequest): () => void {
     if (!sourceRequests || !ready()) throw unavailable();
     try { control(frame); } catch (error) { stop(error); throw error; }
+    const key = `${frame.requestId}:${frame.type}`;
+    const pending = controls.get(key);
+    return () => { if (pending && controls.get(key) === pending) controls.delete(key); };
   }
   return { offer, accept, reject, cancel, sendSourceControl, disconnect: stop, dispose,
     get ready() { return ready(); },

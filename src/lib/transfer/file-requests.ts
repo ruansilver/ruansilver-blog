@@ -2,6 +2,7 @@ import { createFileDispatch, FILE_DISPATCH_PEERS_MAX, FILE_DISPATCH_SOURCES_MAX 
 import type { FileSource } from './file-draft';
 import type { FileSourceOffer, FileSourceRequest } from './file-protocol';
 import type { FileSinkFactory, FileTransfer, FileTransferState } from './file-session';
+import type { FileSink } from './file-sink';
 import type { createRtcSession } from './rtc-session';
 
 export const FILE_SOURCE_REQUEST_TIMEOUT_MS = 15_000;
@@ -12,14 +13,19 @@ export type FileRequestSnapshot = {
   memberId: string; sourceId: string; requestId: string; requestSequence: number; requestGeneration: string;
   state: 'waiting' | FileTransferState; transferId?: string; reason?: 'unavailable' | 'busy' | 'metadata'; errorName?: string;
 };
-type Request = { snapshot: FileRequestSnapshot; timer: ReturnType<typeof setTimeout> | null; cleanup: Promise<void> | null; cleaning: boolean };
+export type FileRequestSinkFactory = (source: Readonly<ReceivedFileSource>, signal: AbortSignal) => Promise<FileSink>;
+type Request = {
+  snapshot: FileRequestSnapshot; timer: ReturnType<typeof setTimeout> | null;
+  lifetime: AbortController; opening: Promise<FileSink> | null; handed: boolean;
+  cleanup: Promise<void> | null; cleaning: boolean; revokeControl: (() => void) | null;
+};
 type Peer = { localGeneration: string; remoteGeneration: string; sequence: number; receivedSequence: number; request: Request | null };
 const terminal = (state: FileRequestSnapshot['state']) => ['delivered', 'rejected', 'cancelled', 'failed'].includes(state);
 const unavailable = () => new DOMException('File source is unavailable', 'InvalidStateError');
 
 // Opt-in v4 coordinator. Dispatch owns source Files, session owns transfers,
 // and this owner retains bounded metadata plus one request per current peer.
-// S028 verifies pre-opened download-sink ownership before product integration.
+// A prepared sink belongs to the request until the session invokes its factory.
 export function createFileRequests(files: ReturnType<typeof createRtcSession>['files'], callbacks: {
   changed: (request: FileRequestSnapshot) => void;
   cleanupError: (error: { memberId: string; sourceId?: string; transferId?: string; name: string }) => void;
@@ -27,6 +33,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
 }) {
   const peers = new Map<string, Peer>();
   const received = new Map<string, Map<string, ReceivedFileSource>>();
+  const cleanups = new Set<Promise<void>>();
   let disposed = false;
   let cleanupFailure: Promise<void> | null = null;
   let disposal: Promise<void> | null = null;
@@ -42,19 +49,42 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
   function cleanupRequest(request: Request): Promise<void> {
     if (request.cleanup) return request.cleanup;
     request.cleaning = true;
-    const { memberId, transferId } = request.snapshot;
-    let operation: Promise<void>;
-    try { operation = transferId ? files.cancel(memberId, transferId) : Promise.resolve(); }
-    catch (error) { operation = Promise.reject(error); }
+    const revokeControl = request.revokeControl; request.revokeControl = null;
+    revokeControl?.();
+    let resolve!: () => void, reject!: (error: unknown) => void;
+    const operation = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
     request.cleanup = operation;
-    void operation.then(() => { request.cleaning = false; }, (error) => {
+    cleanups.add(operation);
+    const { memberId, transferId } = request.snapshot;
+    // Capture the current session's cancellation before removal or replacement.
+    let cancellation: Promise<void>;
+    try { cancellation = transferId ? files.cancel(memberId, transferId) : Promise.resolve(); }
+    catch (error) { cancellation = Promise.reject(error); }
+    const opening = request.handed ? null : request.opening;
+    void Promise.allSettled([cancellation, (async () => {
+      if (!opening) return;
+      let sink: FileSink;
+      try { sink = await opening; }
+      catch (error) {
+        // An AggregateError means preparation also failed to clean its resource.
+        if (error instanceof AggregateError) throw error;
+        return;
+      }
+      await sink.abort();
+    })()]).then((results) => {
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    }).then(resolve, reject);
+    request.lifetime.abort();
+    void operation.then(() => { request.cleaning = false; request.opening = null; cleanups.delete(operation); }, (error) => {
+      request.opening = null;
+      cleanups.delete(operation);
       cleanupFailure ??= operation;
       callbacks.cleanupError({ memberId, transferId, name: error instanceof Error ? error.name : 'Error' });
     });
     return operation;
   }
-  function peer(memberId: string): Peer {
-    if (disposed || cleanupFailure || !files.ready(memberId)) throw unavailable();
+  function peer(memberId: string, starting = false): Peer {
+    if (disposed || cleanupFailure || (starting && cleanups.size >= FILE_DISPATCH_PEERS_MAX) || !files.ready(memberId)) throw unavailable();
     const generations = files.generations(memberId);
     if (!generations?.local || !generations.remote) throw unavailable();
     const current = peers.get(memberId);
@@ -73,7 +103,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     clearTimer(request);
     request.snapshot.state = 'failed'; request.snapshot.errorName = errorName;
     if (reason) request.snapshot.reason = reason;
-    if (request.snapshot.transferId) void cleanupRequest(request);
+    void cleanupRequest(request);
     publish(request);
   }
   function matches(request: Request | null | undefined, frame: FileSourceRequest | FileSourceOffer): request is Request {
@@ -84,11 +114,12 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
   function control(memberId: string, frame: FileSourceRequest): void {
     if (disposed) return;
     let owner: Peer;
-    try { owner = peer(memberId); } catch { return; }
+    try { owner = peer(memberId, frame.type === 'file-source-request'); } catch { return; }
     if (frame.type === 'file-source-reject') {
       const request = owner.request;
       if (!matches(request, frame) || request.snapshot.state !== 'waiting') return;
       clearTimer(request); request.snapshot.state = 'rejected'; request.snapshot.reason = frame.reason;
+      void cleanupRequest(request);
       publish(request); return;
     }
     if (frame.requestGeneration !== owner.remoteGeneration || frame.requestSequence <= owner.receivedSequence) return;
@@ -121,28 +152,49 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
       return true;
     }
     if (!known || !request) return false;
-    clearTimer(request); request.snapshot.state = 'offered'; request.snapshot.transferId = offer.transferId;
+    clearTimer(request);
+    const revokeControl = request.revokeControl; request.revokeControl = null;
+    revokeControl?.();
+    request.snapshot.state = 'offered'; request.snapshot.transferId = offer.transferId;
     // Session publishes after installing its incoming owner, so consumers can
     // synchronously accept from changed() without racing owner creation.
     return true;
   }
-  function request(memberId: string, sourceId: string): FileRequestSnapshot {
-    const owner = peer(memberId);
-    if (!received.get(memberId)?.has(sourceId)) throw unavailable();
+  function request(memberId: string, sourceId: string, prepare?: FileRequestSinkFactory): FileRequestSnapshot {
+    const owner = peer(memberId, true);
+    const source = received.get(memberId)?.get(sourceId);
+    if (!source) throw unavailable();
     if (owner.request && (owner.request.cleaning || !terminal(owner.request.snapshot.state))) {
       throw new DOMException('File request is in use', 'InvalidStateError');
     }
     if (owner.sequence >= Number.MAX_SAFE_INTEGER) throw unavailable();
     const snapshot: FileRequestSnapshot = { memberId, sourceId, requestId: crypto.randomUUID(),
       requestSequence: ++owner.sequence, requestGeneration: owner.localGeneration, state: 'waiting' };
-    const pending: Request = { snapshot, timer: null, cleanup: null, cleaning: false };
+    const pending: Request = { snapshot, timer: null, lifetime: new AbortController(), opening: null,
+      handed: false, cleanup: null, cleaning: false, revokeControl: null };
     owner.request = pending;
     pending.timer = setTimeout(() => {
       if (owner.request === pending && pending.snapshot.state === 'waiting') fail(pending, 'TimeoutError');
     }, FILE_SOURCE_REQUEST_TIMEOUT_MS);
+    if (prepare) {
+      // Invoke before sending the source request, still inside the trusted action.
+      // Install the Promise before user code can synchronously cancel/dispose.
+      let resolve!: (sink: FileSink) => void, reject!: (error: unknown) => void;
+      pending.opening = new Promise<FileSink>((yes, no) => { resolve = yes; reject = no; });
+      void pending.opening.catch((error) => {
+        if (!terminal(snapshot.state)) fail(pending, error instanceof Error ? error.name : 'Error');
+      });
+      try { Promise.resolve(prepare({ ...source }, pending.lifetime.signal)).then(resolve, reject); }
+      catch (error) { reject(error); }
+    }
+    if (disposed || terminal(snapshot.state)) return { ...snapshot };
     try {
-      files.sendSourceControl(memberId, { version: 4, type: 'file-source-request', sourceId,
-        requestId: snapshot.requestId, requestSequence: snapshot.requestSequence, requestGeneration: snapshot.requestGeneration });
+      pending.revokeControl = files.sendSourceControl(memberId, { version: 4, type: 'file-source-request', sourceId,
+        requestId: snapshot.requestId, requestSequence: snapshot.requestSequence, requestGeneration: snapshot.requestGeneration }) ?? null;
+      if (terminal(snapshot.state)) {
+        const revokeControl = pending.revokeControl; pending.revokeControl = null;
+        revokeControl?.();
+      }
     } catch (error) {
       fail(pending, error instanceof Error ? error.name : 'Error');
       return { ...snapshot };
@@ -159,15 +211,29 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     if (event.errorName) request.snapshot.errorName = event.errorName;
     if (terminal(event.state)) void cleanupRequest(request);
     publish(request);
+    if (event.state === 'offered' && request.opening && request.snapshot.state === 'offered') {
+      void accept(event.memberId, request.snapshot.requestId).catch(() => { /* Snapshot and cleanupError retain the failure. */ });
+    }
   }
-  function accept(memberId: string, requestId: string, factory: FileSinkFactory): Promise<void> {
+  function accept(memberId: string, requestId: string, factory?: FileSinkFactory): Promise<void> {
     const request = peers.get(memberId)?.request;
     if (disposed || !request || request.snapshot.requestId !== requestId
       || request.snapshot.state !== 'offered' || !request.snapshot.transferId) return Promise.reject(unavailable());
-    request.snapshot.state = 'opening'; publish(request);
+    if (request.opening && factory) return Promise.reject(unavailable());
+    const sinkFactory: FileSinkFactory | undefined = request.opening ? (_offer, signal) => {
+      if (request.handed || request.lifetime.signal.aborted) return Promise.reject(unavailable());
+      request.handed = true;
+      signal.addEventListener('abort', () => request.lifetime.abort(), { once: true });
+      if (signal.aborted) request.lifetime.abort();
+      return request.opening!;
+    } : factory;
+    request.snapshot.state = 'opening';
     let operation: Promise<void>;
-    try { operation = files.accept(memberId, request.snapshot.transferId, factory); }
+    try { operation = files.accept(memberId, request.snapshot.transferId, sinkFactory); }
     catch (error) { operation = Promise.reject(error); }
+    // The session invokes its factory synchronously. Publish only after that
+    // handoff so a changed() cancellation always sees its actual owner.
+    if (request.snapshot.state === 'opening') publish(request);
     return operation.catch(async (error) => {
       if (!terminal(request.snapshot.state)) fail(request, error instanceof Error ? error.name : 'Error');
       try { await cleanupRequest(request); }
@@ -193,20 +259,22 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
   }
   function dispose(): Promise<void> {
     if (disposal) return disposal;
+    let resolve!: () => void, reject!: (error: unknown) => void;
+    disposal = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    void disposal.catch(() => { /* Await dispose() and cleanupError retain failure. */ });
     disposed = true;
-    const cleanups = Array.from(peers, ([memberId, owner]) => owner.request
+    const currentCleanups = Array.from(peers, ([memberId, owner]) => owner.request
       ? cancelRequest(memberId, owner.request.snapshot.requestId) : Promise.resolve());
     peers.clear(); received.clear();
-    disposal = Promise.allSettled([...cleanups, dispatch.dispose(), cleanupFailure]).then((results) => {
+    void Promise.allSettled([...currentCleanups, ...cleanups, dispatch.dispose(), cleanupFailure]).then((results) => {
       for (const result of results) if (result.status === 'rejected') throw result.reason;
-    });
-    void disposal.catch(() => { /* Await dispose() and cleanupError retain failure. */ });
+    }).then(resolve, reject);
     return disposal;
   }
   return { dispatch, control, offered, request, transfer, accept, cancelRequest, removeMember, dispose,
     submit(entries: readonly FileSource[], memberIds: readonly string[]) {
       if (disposed || cleanupFailure) throw unavailable();
-      for (const memberId of memberIds) peer(memberId);
+      for (const memberId of memberIds) peer(memberId, true);
       return dispatch.submit(entries, memberIds);
     },
     closeSource: dispatch.close,

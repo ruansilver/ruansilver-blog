@@ -8,12 +8,13 @@ import { promisify } from 'node:util';
 import { connect } from 'node:net';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { setupFileRequests as setup } from './file-requests-fixture.mjs';
 
 const out = `output/s027-file-requests/run-${process.pid}`;
 await mkdir(out, { recursive: true });
 const results = [], samples = [], groups = [], sinks = new Map();
 const ids = ['12345678-1234-4234-8234-123456789abc', '22345678-1234-4234-8234-123456789abc', '32345678-1234-4234-8234-123456789abc'];
-const report = { results, samples, groups, scope: 'Real RTCPeerConnection, production file session/dispatch/integrity/reservation and host FileSink files. S027 explicitly accepts after a matched offer. Pre-opened production download sink handoff belongs to S028.' };
+const report = { results, samples, groups, scope: 'Real RTC, production request/session/dispatch/integrity/reservation and host files. Original S027 identity matrix plus prepared-sink and queued-control failure regressions. Actual production SW downloads use verify-file-request-download.mjs.' };
 let browser, server, port, pages = [], contexts = [], stage = 'start', groupNumber = 0;
 const execute = promisify(execFile);
 const pattern = (size, offset, seed) => Buffer.from(Uint8Array.from({ length: size }, (_, i) => ((offset + i) * 31 + Math.floor((offset + i) / 251) + seed) & 255));
@@ -29,123 +30,6 @@ async function check(name, work) {
   console.log(`PASS ${name}`);
 }
 
-function setup({ selfId, members, legacy }) {
-  const s = window.fixture = { selfId, members, legacy, events: [], requests: [], controls: [], text: [], sent: [], errors: [],
-    pcs: [], channels: [], heldOffers: [], states: {}, capabilities: [], fault: {}, factoryCalls: 0,
-    stats: { reads: 0, maxReadBytes: 0, writes: 0, maxWriteBytes: 0, closes: 0, aborts: 0,
-      receivedChunks: 0, trustedChunks: 0, maxFrameBytes: 0, maxBufferedBytes: 0 } };
-  const peerIds = members.filter((id) => id !== selfId);
-  const NativePC = window.RTCPeerConnection;
-  window.RTCPeerConnection = class extends NativePC {
-    constructor(...args) {
-      super(...args);
-      s.pcs.push(this);
-      this.addEventListener('datachannel', (event) => observe(event.channel, peerIds[s.pcs.indexOf(this)]));
-    }
-    createDataChannel(...args) {
-      const channel = super.createDataChannel(...args);
-      observe(channel, peerIds[s.pcs.indexOf(this)]);
-      return channel;
-    }
-  };
-  function observe(channel, memberId) {
-    s.channels.push({ channel, memberId });
-    const nativeSend = channel.send.bind(channel);
-    channel.fixtureSend = nativeSend;
-    channel.send = (data) => {
-      if (channel.label === 'transfer-file-v1') {
-        const bytes = typeof data === 'string' ? new TextEncoder().encode(data).byteLength : data.byteLength;
-        s.stats.maxFrameBytes = Math.max(s.stats.maxFrameBytes, bytes);
-        if (typeof data === 'string') {
-          const frame = JSON.parse(data);
-          s.controls.push({ direction: 'send', memberId, frame });
-          if (s.fault.holdOffers && frame.type === 'file-offer' && frame.requestId) {
-            s.heldOffers.push({ memberId, frame });
-            return;
-          }
-        }
-      }
-      nativeSend(data);
-      s.stats.maxBufferedBytes = Math.max(s.stats.maxBufferedBytes, channel.bufferedAmount);
-    };
-    channel.addEventListener('message', (event) => {
-      if (channel.label !== 'transfer-file-v1') return;
-      if (typeof event.data === 'string') s.controls.push({ direction: 'receive', memberId, frame: JSON.parse(event.data) });
-      else { s.stats.receivedChunks++; s.stats.trustedChunks += Number(event.isTrusted); }
-    });
-  }
-  s.rawSend = (memberId, frame) => {
-    const entry = s.channels.find((entry) => entry.memberId === memberId && entry.channel.label === 'transfer-file-v1');
-    if (!entry) throw new Error('File channel missing');
-    entry.channel.fixtureSend(JSON.stringify(frame));
-  };
-  const callbacks = {
-    states: (states) => { s.states = Object.fromEntries(states); },
-    text: (event) => s.text.push(event), sent: (event) => s.sent.push(event),
-    file: (event) => { s.events.push(event); s.owner?.transfer(event); },
-    fileCapability: (event) => s.capabilities.push(event), fileCleanupError: (error) => s.errors.push(error),
-  };
-  if (!legacy) callbacks.sourceRequests = {
-    control: (memberId, frame) => s.owner.control(memberId, frame),
-    offered: (memberId, offer) => {
-      if (s.fault.offered === 'throw') throw new DOMException('Injected offer callback failure', 'OperationError');
-      if (s.fault.offered === 'dispose') { s.callbackDisposal = s.rtc.dispose(); return true; }
-      if (s.fault.offered === 'decline') return false;
-      return s.owner.offered(memberId, offer);
-    },
-  };
-  s.rtc = window.module.createRtcSession(selfId, (target, payload) => { void window.relaySignal(target, payload); return true; }, callbacks);
-  if (!legacy) s.owner = window.module.createFileRequests(s.rtc.files, {
-    changed: (snapshot) => {
-      s.requests.push(snapshot);
-      if (s.fault.acceptOnOffered && snapshot.state === 'offered') {
-        s.fault.acceptOnOffered = false;
-        s.reentrantAccept = s.owner.accept(snapshot.memberId, snapshot.requestId, s.sinkFactory(snapshot.transferId));
-        void s.reentrantAccept.catch((error) => { s.reentrantError = { name: error.name, message: error.message }; });
-      }
-    },
-    cleanupError: (error) => s.errors.push(error),
-  });
-  s.makeFile = ({ sizeBytes, seed = 0, name = 'same-name.bin', mediaType = 'application/octet-stream' }) => {
-    const parts = [];
-    for (let offset = 0; offset < sizeBytes; offset += 65536) {
-      parts.push(Uint8Array.from({ length: Math.min(65536, sizeBytes - offset) }, (_, i) => ((offset + i) * 31 + Math.floor((offset + i) / 251) + seed) & 255));
-    }
-    const file = new File(parts, name, { type: mediaType });
-    file.arrayBuffer = () => { throw new Error('Whole File read forbidden'); };
-    file.slice = (start, end) => {
-      const blob = File.prototype.slice.call(file, start, end);
-      return { async arrayBuffer() {
-        s.stats.reads++;
-        s.stats.maxReadBytes = Math.max(s.stats.maxReadBytes, end - start);
-        return blob.arrayBuffer();
-      } };
-    };
-    return file;
-  };
-  s.submit = ({ sourceId, targets, ...specification }) => s.owner.submit([{ sourceId, file: s.makeFile(specification) }], targets);
-  s.sinkFactory = (id) => async () => {
-    s.factoryCalls++;
-    await window.hostOpen(id);
-    let writtenBytes = 0;
-    return {
-      get writtenBytes() { return writtenBytes; },
-      async write(offsetBytes, bytes) {
-        if (offsetBytes !== writtenBytes) throw new Error('Non-contiguous write');
-        s.stats.writes++;
-        s.stats.maxWriteBytes = Math.max(s.stats.maxWriteBytes, bytes.byteLength);
-        let binary = '';
-        for (const byte of bytes) binary += String.fromCharCode(byte);
-        await window.hostWrite(id, btoa(binary));
-        writtenBytes += bytes.byteLength;
-      },
-      async close() { s.stats.closes++; await window.hostClose(id); return { sizeBytes: writtenBytes }; },
-      async abort() { s.stats.aborts++; await window.hostClose(id); },
-    };
-  };
-  s.acceptFirst = (memberId, transferId) => s.rtc.files.accept(memberId, transferId, s.sinkFactory(transferId));
-  s.acceptRequest = (memberId, requestId, transferId) => s.owner.accept(memberId, requestId, s.sinkFactory(transferId));
-}
 
 async function disposeGroup() {
   if (!pages.length) return;
@@ -153,17 +37,26 @@ async function disposeGroup() {
   for (const page of pages) {
     observations.push(await page.evaluate(async () => {
       const s = window.fixture;
-      await s.owner?.dispose();
-      await s.rtc.dispose();
+      const cleanup = await Promise.allSettled([s.owner?.dispose(), s.rtc.dispose()]);
       return { selfId: s.selfId, legacy: s.legacy, states: s.states, capabilities: s.capabilities,
         events: s.events, requests: s.requests, controls: s.controls, errors: s.errors, stats: s.stats,
+        expectedCleanupFailure: s.fault.expectedCleanupFailure,
+        cleanup: cleanup.map(result => result.status === 'fulfilled' ? { status: result.status }
+          : { status: result.status, name: result.reason?.name }),
         records: s.owner?.records(), usedBytes: window.module.fileResources?.usedBytes,
         channels: s.channels.map(({ channel, memberId }) => ({ memberId, label: channel.label, state: channel.readyState })) };
     }));
   }
   for (const snapshot of observations) {
-    assert.equal(snapshot.usedBytes, 0, 'Every document releases production reservations after owner and RTC disposal');
-    assert.equal(snapshot.errors.length, 0);
+    if (snapshot.expectedCleanupFailure) {
+      assert.ok(snapshot.usedBytes > 0, 'Failed native cleanup retains its production reservation');
+      assert.ok(snapshot.cleanup.some(result => result.status === 'rejected'));
+      assert.ok(snapshot.errors.some(error => error.name === 'AbortCleanupError'));
+    } else {
+      assert.equal(snapshot.usedBytes, 0, 'Every normal document releases production reservations after disposal');
+      assert.equal(snapshot.errors.length, 0);
+      assert.ok(snapshot.cleanup.every(result => result.status === 'fulfilled'));
+    }
     assert.ok(snapshot.channels.every(({ state }) => state === 'closed' || state === 'closing'));
   }
   groups.push({ groupNumber, observations });
@@ -295,7 +188,7 @@ async function legacyBundle() {
 try {
   report.inputHead = (await execute('git', ['rev-parse', 'HEAD'])).stdout.trim();
   report.inputs = [];
-  for (const path of ['src/lib/transfer/file-protocol.ts', 'src/lib/transfer/file-session.ts', 'src/lib/transfer/file-dispatch.ts', 'src/lib/transfer/file-requests.ts', 'src/lib/transfer/rtc-session.ts', 'scripts/verify/verify-file-requests.mjs']) {
+  for (const path of ['src/lib/transfer/file-protocol.ts', 'src/lib/transfer/file-session.ts', 'src/lib/transfer/file-dispatch.ts', 'src/lib/transfer/file-requests.ts', 'src/lib/transfer/rtc-session.ts', 'scripts/verify/verify-file-requests.mjs', 'scripts/verify/file-requests-fixture.mjs']) {
     report.inputs.push({ path, sha256: createHash('sha256').update(await readFile(path)).digest('hex') });
   }
   const compiled = await build({ stdin: { contents: "export {createRtcSession} from './src/lib/transfer/rtc-session.ts'; export {createFileRequests} from './src/lib/transfer/file-requests.ts'; export {fileResources} from './src/lib/transfer/file-resources.ts'; export {encodeFileControl, decodeFileControl, FILE_CHUNK_BYTES_MAX} from './src/lib/transfer/file-protocol.ts';", resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
@@ -550,6 +443,85 @@ try {
       await pages[0].waitForFunction(() => window.fixture.events.some((event) => event.direction === 'send' && ['rejected', 'failed'].includes(event.state)));
       assert.equal(await pages[1].evaluate(() => window.fixture.events.filter((event) => event.state === 'offered').length), 0);
       assert.equal(await pages[1].evaluate(() => window.fixture.factoryCalls), 0);
+      await disposeGroup();
+    });
+  }
+  await check('cancel-removes-queued-source-request-before-native-send-and-new-action-recovers', async () => {
+    await group();
+    const sourceId = randomUUID();
+    await first(0, 1, sourceId);
+    await pages[1].evaluate(() => { window.fixture.fault.blockSourceRequests = true; });
+    const pending = await beginRequest(0, 1, sourceId);
+    await pages[1].waitForFunction(() => window.fixture.blockedSourceRequests > 0);
+    await pages[1].evaluate(async ({ memberId, requestId }) => {
+      const s = window.fixture;
+      await s.owner.cancelRequest(memberId, requestId);
+      s.fault.blockSourceRequests = false;
+      s.channels.find(({ channel }) => channel.label === 'transfer-file-v1').channel.dispatchEvent(new Event('bufferedamountlow'));
+    }, { memberId: ids[0], requestId: pending.requestId });
+    // The next successful file action is an ordered-channel barrier. Any stale
+    // queued request would precede it and would occupy the source's send slot.
+    await again(0, 1, sourceId);
+    assert.equal(await pages[0].evaluate(requestId => window.fixture.controls.filter(({ direction, frame }) =>
+      direction === 'receive' && frame.type === 'file-source-request' && frame.requestId === requestId).length, pending.requestId), 0);
+  });
+  await check('prepared-opening-rejection-after-session-handoff-releases-and-recovers', async () => {
+    await group();
+    const sourceId = randomUUID();
+    await first(0, 1, sourceId);
+    await pages[1].evaluate(({ memberId, sourceId }) => {
+      const s = window.fixture;
+      s.owner.request(memberId, sourceId, () => new Promise((_resolve, reject) => { s.rejectOpening = reject; }));
+    }, { memberId: ids[0], sourceId });
+    await pages[1].waitForFunction(memberId => window.fixture.owner.getRequest(memberId)?.state === 'opening', ids[0]);
+    await pages[1].evaluate(() => window.fixture.rejectOpening(new DOMException('Injected opening refusal', 'NotAllowedError')));
+    await pages[1].waitForFunction(memberId => window.fixture.owner.getRequest(memberId)?.state === 'failed', ids[0]);
+    assert.equal(await pages[1].evaluate(memberId => window.fixture.owner.getRequest(memberId).errorName, ids[0]), 'NotAllowedError');
+    await pages[1].evaluate(async memberId => {
+      const s = window.fixture;
+      await s.owner.cancelRequest(memberId, s.owner.getRequest(memberId).requestId);
+    }, ids[0]);
+    await pages[0].waitForFunction(sourceId => window.fixture.owner.dispatch.get(sourceId).targets[0].cleanup === 'complete', sourceId);
+    await again(0, 1, sourceId);
+  });
+  for (const failureStage of ['write', 'close']) {
+    await check(`prepared-${failureStage}-and-abort-failure-retain-original-error-and-production-reservation`, async () => {
+      await group();
+      const sourceId = randomUUID();
+      await first(0, 1, sourceId);
+      await pages[1].evaluate(({ memberId, sourceId, failureStage }) => {
+        const s = window.fixture;
+        s.fault.expectedCleanupFailure = true;
+        s.owner.request(memberId, sourceId, async () => {
+          let writtenBytes = 0;
+          return {
+            get writtenBytes() { return writtenBytes; },
+            async write(_offset, bytes) {
+              if (failureStage === 'write') throw new DOMException('Injected write refusal', 'QuotaExceededError');
+              writtenBytes += bytes.length;
+            },
+            async close() { throw new DOMException('Injected close refusal', 'QuotaExceededError'); },
+            async abort() { throw new DOMException('Injected cleanup refusal', 'AbortCleanupError'); },
+          };
+        });
+      }, { memberId: ids[0], sourceId, failureStage });
+      await pages[1].waitForFunction(memberId => window.fixture.owner.getRequest(memberId)?.state === 'failed'
+        && window.fixture.errors.some(error => error.name === 'AbortCleanupError'), ids[0]);
+      const observation = await pages[1].evaluate(({ memberId, sourceId }) => {
+        const s = window.fixture;
+        let admission;
+        try { s.owner.request(memberId, sourceId); admission = 'accepted'; } catch (error) { admission = error.name; }
+        return { request: s.owner.getRequest(memberId), admission, usedBytes: window.module.fileResources.usedBytes,
+          ready: s.rtc.files.ready(memberId), events: s.events, errors: s.errors };
+      }, { memberId: ids[0], sourceId });
+      assert.equal(observation.request.errorName, 'QuotaExceededError');
+      assert.equal(observation.admission, 'InvalidStateError');
+      assert.equal(observation.ready, false);
+      assert.ok(observation.usedBytes > 0);
+      assert.ok(observation.events.some(event => event.state === 'failed' && event.errorName === 'QuotaExceededError'
+        && event.errorStage === `receive-${failureStage}`));
+      report.cleanupFaults ??= [];
+      report.cleanupFaults.push({ failureStage, observation });
       await disposeGroup();
     });
   }
