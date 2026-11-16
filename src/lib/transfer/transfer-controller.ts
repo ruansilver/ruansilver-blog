@@ -21,6 +21,7 @@ const FILE_DOWNLOAD_FAILURE_HINTS = new Map([
   ['FileBudgetError', '文件处理容量暂时占用，请等待当前文件清理完成后重试'],
 ]);
 const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入新的六位房间码加入。';
+const ROOM_KEYBOARD_PREFERENCE_KEY = 'rs-transfer-keyboard';
 const INVALID_ROOM_HINT = '请输入六位数字房间码，检查号码后重试。';
 const FILE_PROTOCOL_UNAVAILABLE_HINT = '文件协议不兼容或不可用，请双方刷新后重试';
 
@@ -187,6 +188,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const viewport = window.visualViewport;
   const navigationElement = document.querySelector<HTMLElement>('.nav');
   const coarsePointer = window.matchMedia('(pointer: coarse)');
+  const shortEntryViewport = window.matchMedia('(height < 520px)');
+  let roomKeyboardPreference: 'page' | 'system' | null = null;
+  try {
+    const saved = localStorage.getItem(ROOM_KEYBOARD_PREFERENCE_KEY);
+    if (saved === 'page' || saved === 'system') roomKeyboardPreference = saved;
+  } catch { /* Unavailable storage leaves the environment default active. */ }
   const mobileLayout = window.matchMedia('(max-width: 640px)');
   const shortLandscape = window.matchMedia('(max-height: 500px) and (orientation: landscape)');
   let observedInput: HTMLTextAreaElement | null = null;
@@ -201,7 +208,22 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (!signal.aborted) { notices.refresh(); restoreMessageScroll(root); }
   });
   renderTransferView(root, view);
+  syncRoomKeyboard();
   observeComposer();
+  function syncRoomKeyboard(): void {
+    if (signal.aborted) return;
+    const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
+    const keypad = root.querySelector<HTMLElement>('#transfer-code-keypad');
+    const toggle = root.querySelector<HTMLButtonElement>('[data-action="room-keyboard"]');
+    if (!input || !keypad || !toggle) return;
+    const pageKeyboard = roomKeyboardPreference === 'page'
+      || (roomKeyboardPreference === null && (coarsePointer.matches || shortEntryViewport.matches));
+    input.inputMode = pageKeyboard ? 'none' : 'numeric';
+    if (!pageKeyboard && keypad.contains(document.activeElement)) toggle.focus({ preventScroll: true });
+    keypad.hidden = !pageKeyboard;
+    toggle.textContent = pageKeyboard ? '使用系统键盘' : '屏幕键盘';
+    toggle.setAttribute('aria-expanded', String(pageKeyboard));
+  }
   function fitComposer(): void {
     if (signal.aborted) return;
     const input = root.querySelector<HTMLTextAreaElement>('textarea');
@@ -271,6 +293,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   viewport?.addEventListener('resize', scheduleViewportFit, { signal });
   viewport?.addEventListener('scroll', scheduleViewportFit, { signal });
   coarsePointer.addEventListener('change', scheduleComposerFit, { signal });
+  coarsePointer.addEventListener('change', syncRoomKeyboard, { signal });
+  shortEntryViewport.addEventListener('change', syncRoomKeyboard, { signal });
   mobileLayout.addEventListener('change', scheduleComposerFit, { signal });
   shortLandscape.addEventListener('change', scheduleComposerFit, { signal });
   document.fonts.addEventListener('loadingdone', scheduleComposerFit, { signal });
@@ -337,10 +361,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     roomCodeComposing = false;
     isComposing = false;
     if (view.screen === 'chat' && next.screen === 'lobby') lastSubmittedRoomCode = null;
+    const enteringRoom = view.screen !== 'chat' && next.screen === 'chat';
     view = next;
     notices.reset();
     fileSubmitFeedback = 'none';
     renderTransferView(root, view);
+    syncRoomKeyboard();
+    if (enteringRoom && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      root.querySelector<HTMLElement>('.transfer-chat')!.dataset.roomEnter = '';
+    }
     observeComposer();
     // Repeated Enter after submitting must not activate the new Cancel button.
     const focusTarget = root.querySelector<HTMLElement>(next.screen === 'connecting'
@@ -348,6 +377,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (next.screen === 'connecting' && focusTarget) focusTarget.tabIndex = -1;
     focusTarget?.focus();
   }
+  function finishRoomEntryAnimation(event: AnimationEvent): void {
+    if (event.animationName === 'transfer-room-enter' && event.target instanceof HTMLElement) {
+      delete event.target.dataset.roomEnter;
+    }
+  }
+  root.addEventListener('animationend', finishRoomEntryAnimation, { signal });
+  root.addEventListener('animationcancel', finishRoomEntryAnimation, { signal });
   function updateFileCapabilityNotice(): void {
     notices.set('file-capability', Array.from(fileCapabilities.values()).includes(false) ? FILE_PROTOCOL_UNAVAILABLE_HINT : '', 'warn');
     refreshFileSubmitNotice();
@@ -1089,15 +1125,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (action === 'room-keyboard') {
       const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
       if (input) {
-        const useSystemKeyboard = input.inputMode === 'none';
         const selection = getRoomCodeSelection(input);
-        input.inputMode = useSystemKeyboard ? 'numeric' : 'none';
-        target.textContent = useSystemKeyboard ? '使用页面键盘' : '使用系统键盘';
-        if (useSystemKeyboard) {
-          input.focus();
-          input.setSelectionRange(selection.start, selection.end);
-        }
+        roomKeyboardPreference = input.inputMode === 'none' ? 'system' : 'page';
+        try { localStorage.setItem(ROOM_KEYBOARD_PREFERENCE_KEY, roomKeyboardPreference); }
+        catch { /* The active mount still retains the user's choice. */ }
+        syncRoomKeyboard();
+        if (roomKeyboardPreference === 'system') input.focus({ preventScroll: true });
         else input.blur();
+        input.setSelectionRange(selection.start, selection.end);
+        rememberRoomCodeSelection(input);
       }
     }
     if (action === 'create') requestRoom();

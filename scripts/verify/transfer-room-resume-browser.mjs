@@ -346,6 +346,8 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
     });
     await Promise.all(contexts.map(context => context.close()));
     let gatedGroup, gatedOwner, gatedPeer, outgoingSignal, incomingSignal, ownerUpstream, peerRoute;
+    let resolveCandidateCapture;
+    const candidateCapture = new Promise(resolve => { resolveCandidateCapture = resolve; });
     let discardAcceptance = false;
     const gateObservation = report.scenarios.acceptanceAndGenerationGate = { droppedAcceptances: [],
       upstreamReplays: 0, downstreamReplays: 0, forwardedStaleSignals: 0 };
@@ -356,6 +358,7 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
         route.onMessage(message => {
           const frame = JSON.parse(message);
           if (!outgoingSignal && frame.type === 'rtc-signal' && frame.candidate !== undefined) outgoingSignal = message;
+          if (outgoingSignal && incomingSignal) resolveCandidateCapture();
           upstream.send(message);
         });
         upstream.onMessage(message => {
@@ -383,6 +386,7 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
             else if (frame.fromRtcGeneration === JSON.parse(incomingSignal).fromRtcGeneration
               && gateObservation.upstreamReplays) gateObservation.forwardedStaleSignals++;
           }
+          if (outgoingSignal && incomingSignal) resolveCandidateCapture();
           route.send(message);
         });
         route.onClose(() => upstream.close());
@@ -394,7 +398,20 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
       const code = await create(gatedOwner);
       await join(gatedPeer, code);
       await mesh(gatedGroup, 'lost-acceptance-initial');
+      // A connected native pair may precede its final trickled candidate.
+      // Replay testing needs both captured wire frames before fault injection.
+      const capture = gateObservation.candidateCapture = { atConnected: { outgoing: Boolean(outgoingSignal), incoming: Boolean(incomingSignal) } };
+      const captureStartedAtMs = Date.now();
+      location = 'capture-replayable-ice-candidates';
+      let captureTimer;
+      try {
+        await Promise.race([candidateCapture, new Promise((_, reject) => {
+          captureTimer = setTimeout(() => reject(new Error('Replayable ICE candidates were not captured')), 10000);
+        })]);
+      } finally { clearTimeout(captureTimer); }
+      capture.waitedMs = Date.now() - captureStartedAtMs;
       assert.ok(outgoingSignal && incomingSignal);
+      capture.ready = { outgoing: true, incoming: true };
       await Promise.all(gatedGroup.map(preserveReferences));
       const before = await snapshot(gatedOwner);
       const originalId = before.selfId;

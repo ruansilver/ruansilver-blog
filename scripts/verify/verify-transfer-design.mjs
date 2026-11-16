@@ -52,9 +52,13 @@ const server = createServer(async (request, response) => {
     if (pathname.endsWith('/')) pathname += 'index.html';
     const file = resolve(dist, '.' + pathname);
     if (relative(dist, file).startsWith('..')) throw new Error('outside dist');
+    const body = await readFile(file);
     response.writeHead(200, { 'content-type': mime[extname(file)] ?? 'application/octet-stream' });
-    response.end(await readFile(file));
-  } catch { response.writeHead(404); response.end(); }
+    response.end(body);
+  } catch (error) {
+    (report.missingFiles ??= []).push({ pathname: request.url, code: error.code });
+    response.writeHead(404); response.end();
+  }
 });
 let browser;
 
@@ -126,7 +130,7 @@ function assertShell(observation) {
     assert.ok(observation.navControls.every((control) => control.width >= 44 && control.height >= 44));
   }
   if (!chat) {
-    assert.ok(observation.lobby.width <= 440 && observation.lobby.left >= 16);
+    assert.ok(observation.lobby.width <= (viewport.height < 520 && viewport.width > viewport.height && viewport.width >= 560 ? 760 : 440) && observation.lobby.left >= 16);
     assert.equal(observation.volVisible, true);
     return;
   }

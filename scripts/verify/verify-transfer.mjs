@@ -5,6 +5,7 @@ import { extname, join, resolve, relative } from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
+import { verifyTransferKeyboard } from './transfer-keyboard-ui.mjs';
 import { verifyTransferEntry } from './transfer-entry-ui.mjs';
 import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
@@ -138,6 +139,7 @@ try {
   await fresh(page, baseUrl + '/transfer/');
   const initialStorage = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
   await verifyTransferEntry({ page, context, baseUrl, fresh, roomRequests, textContrast, screenshot, report, pass });
+  await verifyTransferKeyboard({ page, context, baseUrl, fresh, fixture, chatFixture, screenshot, report, pass });
   await page.setViewportSize({ width: 1440, height: 900 });
   await fresh(page, baseUrl + '/transfer/');
   const saved = { roomCode: 'Room-123456789012', memberId: null, resumeTokens: ['a'.repeat(64)], expiresAtMs: Date.now() + 60000, state: 'suspended' };
@@ -185,6 +187,7 @@ try {
     if (await page.getByRole('button', { name: '返回', exact: true }).count()) {
       await page.getByRole('button', { name: '返回', exact: true }).click();
     }
+    if (await page.locator('#transfer-code-keypad').isHidden()) await page.getByRole('button', { name: '屏幕键盘', exact: true }).click();
     await page.getByRole('button', { name: '数字 1', exact: true }).click();
     assert.equal(await page.getByLabel('房间码', { exact: true }).inputValue(), '1', 'Repeated mounts keep a single keypad listener');
     await page.getByRole('button', { name: '使用系统键盘', exact: true }).click();
@@ -197,7 +200,7 @@ try {
     await page.locator('.hero-tools a[href="/transfer/"]').click();
     await ready(page);
     assert.equal(await page.getByLabel('房间码', { exact: true }).inputValue(), '');
-    assert.equal(await page.getByLabel('房间码', { exact: true }).getAttribute('inputmode'), 'none');
+    assert.equal(await page.getByLabel('房间码', { exact: true }).getAttribute('inputmode'), 'numeric');
   }
   await page.getByLabel('房间码', { exact: true }).fill('Room-cross-document');
   await page.evaluate(() => location.assign('/about/'));

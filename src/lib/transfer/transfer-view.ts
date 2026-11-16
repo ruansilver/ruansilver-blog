@@ -34,16 +34,16 @@ export const lobbyMarkup = `<div class="transfer-entry"><section class="transfer
   <form data-join-form novalidate>
     <label for="transfer-room-code">房间码</label>
     <div class="transfer-code-entry">
-      <input id="transfer-room-code" aria-label="房间码" aria-describedby="transfer-code-help transfer-room-notice" name="room" type="text" inputmode="none" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" />
+      <input id="transfer-room-code" aria-label="房间码" aria-describedby="transfer-code-help transfer-room-notice" name="room" type="text" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" />
       <div class="transfer-code-slots" aria-hidden="true">${Array.from({ length: 6 }, () => '<span data-code-slot></span>').join('')}</div>
     </div>
   <div class="transfer-entry-status"><p id="transfer-room-notice" data-connection-label class="transfer-notice" role="status" aria-live="polite" aria-atomic="true"></p><button class="transfer-text-button" type="button" data-action="back" hidden>取消</button></div>
-    <div class="transfer-code-tools"><p id="transfer-code-help">输满六位自动加入</p><button class="transfer-text-button" type="button" data-action="room-keyboard">使用系统键盘</button></div>
-    <div class="transfer-code-keypad" role="group" aria-label="房间码数字键盘">
+    <div class="transfer-code-tools"><p id="transfer-code-help">输满六位自动加入</p><button class="transfer-text-button" type="button" data-action="room-keyboard" aria-expanded="false" aria-controls="transfer-code-keypad">屏幕键盘</button></div>
+    <div id="transfer-code-keypad" class="transfer-code-keypad" hidden role="group" aria-label="房间码数字键盘">
       ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((digit) => `<button class="transfer-button" type="button" data-room-digit="${digit}" aria-label="数字 ${digit}">${digit}</button>`).join('')}
-      <button class="transfer-button transfer-code-edit" type="button" data-action="room-clear" aria-label="清空房间码">清空</button>
+      <button class="transfer-button transfer-code-edit" type="button" data-action="room-clear" aria-label="清空房间码"><span aria-hidden="true">×</span></button>
       <button class="transfer-button" type="button" data-room-digit="0" aria-label="数字 0">0</button>
-      <button class="transfer-button transfer-code-edit" type="button" data-action="room-delete" aria-label="删除房间码数字">删除</button>
+      <button class="transfer-button transfer-code-edit" type="button" data-action="room-delete" aria-label="删除房间码数字"><span aria-hidden="true">⌫</span></button>
     </div>
     <span class="transfer-visually-hidden" data-room-code-status role="status" aria-live="polite" aria-atomic="true"></span>
   </form>

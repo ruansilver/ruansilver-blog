@@ -64,6 +64,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     page.on('request', observe);
     try {
       assert.equal(await input.inputValue(), '');
+      if (await page.locator('#transfer-code-keypad').isHidden()) await page.getByRole('button', { name: '屏幕键盘', exact: true }).click();
       assert.equal(await input.getAttribute('inputmode'), 'none');
       for (const [index, digit] of [...code].entries()) {
         await page.getByRole('button', { name: `数字 ${digit}`, exact: true }).click();
@@ -107,6 +108,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     first = await pageFor('browser-first');
     await check('invalid/short/alphabetic codes are rejected without any room request', async () => {
       await open(first);
+      await first.getByRole('button', { name: '屏幕键盘', exact: true }).click();
       const requests = [];
       first.on('request', (request) => { if (request.url().includes('/api/transfer')) requests.push(request.url()); });
       for (const value of ['Room-abc', '12345', '1234567', '123456789012', 'Room-123456789012', '１２３４５６７８９０１２', '<script>']) {
@@ -208,7 +210,22 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.equal(await gated.locator('.transfer-chat').count(), 0);
       assert.equal(sockets, 1); assert.equal(joins, 1);
       keypadEntry.inFlight = { sockets, joins, serverMembers: 2, screen: 'connecting' };
+      await gated.evaluate(() => {
+        window.__entryAnimations = [];
+        document.getElementById('transfer-app').addEventListener('animationstart', event => {
+          if (event.animationName === 'transfer-room-enter') window.__entryAnimations.push({
+            name: event.animationName, duration: getComputedStyle(event.target).animationDuration,
+          });
+        });
+      });
       release(); await screen(gated, 'chat'); await count(gated, 2);
+      await gated.waitForFunction(() => window.__entryAnimations.length === 1
+        && !document.querySelector('.transfer-chat').hasAttribute('data-room-enter'));
+      assert.deepEqual(await gated.evaluate(() => window.__entryAnimations), [{ name: 'transfer-room-enter', duration: '0.2s' }]);
+      await gated.emulateMedia({ reducedMotion: 'reduce' });
+      await gated.emulateMedia({ reducedMotion: 'no-preference' });
+      assert.equal(await gated.evaluate(() => window.__entryAnimations.length), 1);
+      keypadEntry.roomEntryAnimation = { count: 1, duration: '0.2s', flagCleaned: true, mediaChangeDidNotReplay: true };
       assert.equal(await gated.evaluate(() => JSON.parse(sessionStorage.getItem('rs-transfer-resume')).roomCode), roomCode);
       keypadEntry.afterAcknowledgement = { screen: 'chat', serverMembers: 2, canonicalRoomCode: roomCode };
       await exit(gated); await count(first, 1);
@@ -219,9 +236,13 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await first.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'metadata-only.txt', mimeType: 'text/plain', buffer: Buffer.from('not transferred') });
       await first.getByLabel('输入消息').focus();
       second = await pageFor('browser-second');
+      await second.emulateMedia({ reducedMotion: 'reduce' });
       await open(second);
       const keypadEntry = await enterPageCode(second, roomCode);
       await screen(second, 'chat');
+      assert.equal(await second.locator('.transfer-chat').getAttribute('data-room-enter'), null);
+      assert.equal(await second.locator('.transfer-chat').evaluate(el => el.getAnimations().length), 0);
+      keypadEntry.reducedMotionEntry = { animations: 0, noPendingFlag: true };
       await count(first, 2); await count(second, 2);
       assert.equal(await second.evaluate(() => JSON.parse(sessionStorage.getItem('rs-transfer-resume')).roomCode), roomCode);
       keypadEntry.afterAcknowledgement = { screen: 'chat', serverMembers: 2, canonicalRoomCode: roomCode };
@@ -418,8 +439,8 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.match(await anonymous.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
       await anonymous.getByRole('button', { name: '返回', exact: true }).click(); await screen(anonymous, 'lobby');
       assert.equal(await anonymous.getByLabel('房间码', { exact: true }).inputValue(), '');
-      assert.equal(await anonymous.getByLabel('房间码', { exact: true }).getAttribute('inputmode'), 'none');
-      assert.equal(await anonymous.getByRole('button', { name: '数字 0', exact: true }).count(), 1);
+      assert.equal(await anonymous.getByLabel('房间码', { exact: true }).getAttribute('inputmode'), 'numeric');
+      assert.equal(await anonymous.locator('#transfer-code-keypad').isHidden(), true);
       const invalid = await pageFor('invalid', 'not-a-signed-jwt'); await joinCode(invalid, roomCode); await screen(invalid, 'error');
       assert.match(await invalid.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
       const unknownKey = await pageFor('unknown', await signed({}, { header: { kid: 'unknown-key' } }));
@@ -441,8 +462,8 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       response = { status: 410, contentType: 'text/html', body: '<p>Unknown upstream response</p>' };
       await unavailable.getByRole('button', { name: '返回', exact: true }).click();
       await screen(unavailable, 'lobby');
-      assert.equal(await unavailable.getByLabel('房间码', { exact: true }).getAttribute('inputmode'), 'none');
-      assert.equal(await unavailable.getByRole('button', { name: '数字 0', exact: true }).count(), 1);
+      assert.equal(await unavailable.getByLabel('房间码', { exact: true }).getAttribute('inputmode'), 'numeric');
+      assert.equal(await unavailable.locator('#transfer-code-keypad').isHidden(), true);
       await unavailable.getByRole('button', { name: '创建房间', exact: true }).click();
       await screen(unavailable, 'error'); assert.match(await unavailable.locator('[data-connection-label]').textContent(), /暂时无法连接/);
     });

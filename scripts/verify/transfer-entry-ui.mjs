@@ -111,6 +111,7 @@ export async function verifyTransferEntry({ page, context, baseUrl, fresh, roomR
     for (const theme of ['dark', 'light']) {
       await fresh(page, baseUrl + '/transfer/');
       await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
+      if (await keypad.isHidden()) await page.getByRole('button', { name: '屏幕键盘', exact: true }).click();
       await input.fill('0013');
       await input.evaluate(el => el.setSelectionRange(1, 3));
       await digit(9).click();
@@ -129,7 +130,7 @@ export async function verifyTransferEntry({ page, context, baseUrl, fresh, roomR
       await page.keyboard.type('00001');
       assert.equal(await input.inputValue(), '00001');
       await input.press('Backspace'); assert.equal(await input.inputValue(), '0000');
-      await page.getByRole('button', { name: '使用页面键盘', exact: true }).click();
+      await page.getByRole('button', { name: '屏幕键盘', exact: true }).click();
       assert.equal(await input.getAttribute('inputmode'), 'none');
       assert.equal(await input.inputValue(), '0000');
       await clear().click();
