@@ -463,6 +463,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await source.bringToFront();
     const chooserReady = source.waitForEvent('filechooser');
     await source.getByRole('button', { name: '添加附件', exact: true }).click();
+    await source.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
     const chooser = await chooserReady; await chooser.setFiles(sourcePath);
     await source.waitForFunction((size) => window.__nativeProduct.selected.at(-1)?.sizeBytes === size, sizeBytes);
     const selection = await source.evaluate(() => window.__nativeProduct.selected.at(-1));
@@ -623,6 +624,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     await source.bringToFront();
     const chooserReady = source.waitForEvent('filechooser');
     await source.getByRole('button', { name: '添加附件', exact: true }).click();
+    await source.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
     await (await chooserReady).setFiles(entries.map((e) => e.sourcePath));
     await source.waitForFunction(() => window.__nativeProduct.selected.length === 3
       && document.querySelectorAll('[data-pending-files] li').length === 3);

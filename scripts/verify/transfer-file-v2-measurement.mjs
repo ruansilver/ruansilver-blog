@@ -189,6 +189,7 @@ export async function verifyFileV2Measurement({ pages, report, root, row, fixtur
   await source.bringToFront();
   const ready = source.waitForEvent('filechooser');
   await source.getByRole('button', { name: '添加附件', exact: true }).click();
+  await source.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
   await (await ready).setFiles(sourcePath);
   await source.waitForFunction(size => window.__nativeProduct.selected[0]?.sizeBytes === size, sizeBytes);
   const sourceSession = await source.context().newCDPSession(source);

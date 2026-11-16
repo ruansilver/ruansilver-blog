@@ -130,6 +130,12 @@ function assertShell(observation) {
   }
   assert.equal(observation.volVisible, false);
   assert.ok(inputRow.bottom <= viewport.height);
+  assert.equal(observation.send.disabled, true);
+  assert.equal(observation.send.width, 44);
+  assert.equal(observation.send.height, 44);
+  assert.equal(observation.attachmentInputs, 3);
+  assert.equal(observation.input.height, 44);
+  assert.equal(observation.composerRadius, viewport.width <= 640 ? '22px' : '24px');
   assert.ok(Math.abs(inputRow.left - message.left) < 1, JSON.stringify({ inputRow, message }));
   assert.ok(Math.abs(inputRow.width - message.width) < 1, JSON.stringify({ inputRow, message }));
   const limit = viewport.width > 1100 ? 760 : 680;
@@ -188,6 +194,10 @@ async function observe(page) {
       navControls: [...document.querySelectorAll('.nav .icon-btn,.nav .mark,.navlinks a')].filter((element) => element.checkVisibility()).map((element) => ({ label: element.getAttribute('aria-label'), ...element.getBoundingClientRect().toJSON() })),
       coarse: matchMedia('(pointer:coarse)').matches,
       volVisible: document.querySelector('.corner').checkVisibility(),
+      send: root.querySelector('[data-action="send"]') ? { disabled: root.querySelector('[data-action="send"]').disabled,
+        ...root.querySelector('[data-action="send"]').getBoundingClientRect().toJSON() } : null,
+      attachmentInputs: root.querySelectorAll('[data-file-input]').length,
+      composerRadius: root.querySelector('.transfer-compose-field') ? getComputedStyle(root.querySelector('.transfer-compose-field')).borderRadius : null,
       chatBorder: root.querySelector('.transfer-chat') ? getComputedStyle(root.querySelector('.transfer-chat')).borderLeftWidth : null,
       chatRadius: root.querySelector('.transfer-chat') ? getComputedStyle(root.querySelector('.transfer-chat')).borderRadius : null,
       graphicsContrast: [...document.querySelectorAll('.transfer-dot,.nav .mb-i')].filter((element) => element.checkVisibility()).map((element) => ({

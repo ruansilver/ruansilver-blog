@@ -268,6 +268,29 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.equal(await first.locator('[data-direction=send]').count(), 1);
       await second.locator('[data-direction=receive][data-file-phase=offered]').waitFor();
     });
+    await check('real text failure retains the draft and coarse Enter inserts a newline before button send', async () => {
+      const input = first.getByLabel('输入消息', { exact: true });
+      const send = first.getByRole('button', { name: '发送', exact: true });
+      const tooLong = 'x'.repeat(8193);
+      await input.fill(tooLong);
+      await send.click();
+      assert.match(await first.locator('[data-compose-notice]').textContent(), /超过 8 KiB/);
+      assert.equal(await input.inputValue(), tooLong);
+      const cdp = await first.context().newCDPSession(first);
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+      await first.waitForFunction(() => matchMedia('(pointer: coarse)').matches);
+      await input.fill('触屏第一行');
+      await input.press('Enter');
+      await input.pressSequentially('触屏第二行');
+      assert.equal(await input.inputValue(), '触屏第一行\n触屏第二行');
+      await send.click();
+      await second.locator('.transfer-message-text').filter({ hasText: '触屏第一行' }).waitFor();
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await send.isDisabled(), true);
+      assert.equal(await input.evaluate(element => element.getBoundingClientRect().height), 44);
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+      await cdp.detach();
+    });
     await check('duplicate service snapshots, nicknames and connection updates preserve system rows and first-display time', async () => {
       const before = await first.locator('.transfer-system-message').allTextContents();
       assert.equal(before.length, 4); assert.equal(await third.locator('.transfer-system-message').count(), 0);
@@ -294,19 +317,29 @@ export async function verifyRoomBrowser({ base, signed, out }) {
         && node.closest('[data-message-id]').querySelector('time').dateTime === window.__stableMessageTime), true);
       const empty = '```js\n\n```';
       await first.getByLabel('输入消息', { exact: true }).fill(empty);
-      assert.equal(await first.getByRole('button', { name: '发送', exact: true }).count(), 0);
+      assert.equal(await first.getByRole('button', { name: '发送', exact: true }).isDisabled(), true);
       const countBefore = await second.locator('.transfer-message-text').count();
       await first.getByLabel('输入消息', { exact: true }).press('Enter');
       assert.equal(await second.locator('.transfer-message-text').count(), countBefore);
       // Resolve the preceding offer before exercising the next per-peer dispatch slot.
       await Promise.all([second, third].map(page => page.getByRole('button', { name: '拒绝文件', exact: true }).click()));
-      await first.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'empty-code-attachment.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment') });
+      await first.getByLabel('选择文件', { exact: true }).setInputFiles([
+        { name: 'empty-code-attachment.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment') },
+        { name: 'queued-attachment.txt', mimeType: 'text/plain', buffer: Buffer.from('queued attachment') },
+      ]);
       await first.getByRole('button', { name: '发送', exact: true }).click();
       await second.getByText('empty-code-attachment.txt', { exact: true }).waitFor();
       assert.equal(await second.locator('.transfer-message-text').count(), countBefore);
+      assert.equal(await first.locator('[data-pending-files] li').count(), 1);
+      assert.match(await first.locator('[data-compose-notice]').textContent(), /1 份附件已排队/);
+      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByRole('button', { name: '拒绝文件', exact: true }).click()));
+      await Promise.all([second, third].map(page => page.getByText('queued-attachment.txt', { exact: true }).waitFor()));
+      await first.waitForFunction(() => document.querySelectorAll('[data-pending-files] li').length === 0);
+      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByRole('button', { name: '拒绝文件', exact: true }).click()));
       await first.getByLabel('输入消息', { exact: true }).fill('');
       report.messageMembership = { initialBaseline: true, realJoins: 3, duplicateServiceSnapshots: 3,
-        nicknameAndConnectionStable: true, timestampAndBodyStable: true, emptyTextFiltered: true, attachmentIndependent: true };
+        nicknameAndConnectionStable: true, timestampAndBodyStable: true, emptyTextFiltered: true, attachmentIndependent: true,
+        queuedAttachments: 2, recipientsPerAttachment: 2 };
     });
     await check('explicit exit updates peers; last exit expires old code and re-create sends POST', async () => {
       await exit(third); await screen(third, 'lobby'); await count(first, 2);

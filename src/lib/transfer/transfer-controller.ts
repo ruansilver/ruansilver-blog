@@ -52,6 +52,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let dragDepth = 0;
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let viewportFrame: number | null = null;
+  let composerFrame: number | null = null;
+  let isComposing = false;
   let roomSession: RoomSession | null = null;
   let rtcSession: ReturnType<typeof createRtcSession> | null = null;
   let turnProtectionNotice = '';
@@ -178,7 +180,56 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   document.addEventListener('visibilitychange', () => wakeLock.handleVisibilityChange(), { signal });
   const viewport = window.visualViewport;
   const navigationElement = document.querySelector<HTMLElement>('.nav');
+  const coarsePointer = window.matchMedia('(pointer: coarse)');
+  const mobileLayout = window.matchMedia('(max-width: 640px)');
+  const shortLandscape = window.matchMedia('(max-height: 500px) and (orientation: landscape)');
+  let observedInput: HTMLTextAreaElement | null = null;
+  let observedInputWidth = 0;
+  const composerObserver = new ResizeObserver((entries) => {
+    const entry = entries.find(({ target }) => target === observedInput);
+    if (!entry || entry.contentRect.width === observedInputWidth) return;
+    observedInputWidth = entry.contentRect.width;
+    scheduleComposerFit();
+  });
   renderTransferView(root, view);
+  observeComposer();
+  function fitComposer(): void {
+    if (signal.aborted) return;
+    const input = root.querySelector<HTMLTextAreaElement>('textarea');
+    const composer = root.querySelector<HTMLElement>('.transfer-composer');
+    const field = root.querySelector<HTMLElement>('.transfer-compose-field');
+    if (!input || !composer || !field) return;
+    const style = getComputedStyle(input);
+    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    const lineHeight = parseFloat(style.lineHeight);
+    const maxRows = shortLandscape.matches ? 1 : mobileLayout.matches ? 5 : 8;
+    const composerStyle = getComputedStyle(composer);
+    const fieldStyle = getComputedStyle(field);
+    const available = parseFloat(composerStyle.maxHeight)
+      - parseFloat(composerStyle.paddingTop) - parseFloat(composerStyle.paddingBottom)
+      - parseFloat(composerStyle.borderTopWidth) - parseFloat(composerStyle.borderBottomWidth)
+      - parseFloat(fieldStyle.paddingTop) - parseFloat(fieldStyle.paddingBottom)
+      - parseFloat(fieldStyle.borderTopWidth) - parseFloat(fieldStyle.borderBottomWidth);
+    const maxHeight = Math.max(44, Math.min(lineHeight * maxRows + padding + border, available));
+    const scrollTop = input.scrollTop;
+    input.style.height = '0px';
+    const contentHeight = input.scrollHeight + border;
+    input.style.height = `${Math.max(44, Math.min(contentHeight, maxHeight))}px`;
+    input.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
+    input.scrollTop = scrollTop;
+  }
+  function scheduleComposerFit(): void {
+    if (signal.aborted || composerFrame !== null) return;
+    composerFrame = requestAnimationFrame(() => { composerFrame = null; fitComposer(); });
+  }
+  function observeComposer(): void {
+    composerObserver.disconnect();
+    observedInput = root.querySelector<HTMLTextAreaElement>('textarea');
+    observedInputWidth = 0;
+    if (observedInput) composerObserver.observe(observedInput);
+    fitComposer();
+  }
   function fitVisibleViewport(): void {
     if (signal.aborted) return;
     const zoomed = viewport && viewport.scale > 1.01;
@@ -191,6 +242,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.style.setProperty('--transfer-viewport-height', `${height}px`);
     root.style.setProperty('--transfer-viewport-top', `${top}px`);
     root.style.setProperty('--transfer-nav-overlap', `${navigationOverlap}px`);
+    fitComposer();
   }
   function scheduleViewportFit(): void {
     if (viewportFrame !== null) return;
@@ -201,6 +253,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   window.addEventListener('resize', scheduleViewportFit, { signal });
   viewport?.addEventListener('resize', scheduleViewportFit, { signal });
   viewport?.addEventListener('scroll', scheduleViewportFit, { signal });
+  coarsePointer.addEventListener('change', scheduleComposerFit, { signal });
+  mobileLayout.addEventListener('change', scheduleComposerFit, { signal });
+  shortLandscape.addEventListener('change', scheduleComposerFit, { signal });
+  document.fonts.addEventListener('loadingdone', scheduleComposerFit, { signal });
+  void document.fonts.ready.then(scheduleComposerFit);
   fitVisibleViewport();
 
   function clearFeedback(): void {
@@ -237,6 +294,19 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.append(dialog);
     dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(); }, { signal: dialogLifetime.signal });
     dialog.addEventListener('click', (event) => { if (event.target === dialog) closeDialog(); }, { signal: dialogLifetime.signal });
+    dialog.addEventListener('keydown', (event) => {
+      if (event.key !== 'Tab') return;
+      const controls = Array.from(next.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], [tabindex]'))
+        .filter((element) => element.tabIndex >= 0 && !element.matches(':disabled') && element.checkVisibility());
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }, { signal: dialogLifetime.signal });
     document.documentElement.classList.add('rs-lock');
     dialog.showModal();
   }
@@ -246,8 +316,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     fileDraft.clear();
     sentMessages.clear();
     roomCodeSelection = null;
+    isComposing = false;
     view = next;
     renderTransferView(root, view);
+    observeComposer();
     // Repeated Enter after submitting must not activate the new Cancel button.
     const focusTarget = root.querySelector<HTMLElement>(next.screen === 'connecting'
       ? '.transfer-state-message' : '#transfer-room-code, .transfer-primary');
@@ -264,16 +336,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (notice) { notice.textContent = text; notice.hidden = !text; }
   }
   function updateSendButton(): void {
-    const slot = root.querySelector<HTMLElement>('[data-send-slot]');
-    if (!slot) return;
-    const canSend = fileDraft.size || hasMessageContent(root.querySelector<HTMLTextAreaElement>('textarea')?.value);
-    if (canSend && !slot.firstChild) {
-      slot.innerHTML = '<button class="transfer-button transfer-primary" type="button" data-action="send">发送</button>';
-    } else if (!canSend) {
-      const hadFocus = slot.contains(document.activeElement);
-      slot.replaceChildren();
-      if (hadFocus) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
-    }
+    const button = root.querySelector<HTMLButtonElement>('[data-action="send"]');
+    if (!button) return;
+    const canSend = fileDraft.size > 0 || hasMessageContent(root.querySelector<HTMLTextAreaElement>('textarea')?.value);
+    if (!canSend && document.activeElement === button) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
+    button.disabled = !canSend;
   }
   function renderPendingFiles(): void {
     const list = root.querySelector<HTMLElement>('[data-pending-files]')!;
@@ -302,8 +369,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (signal.aborted || view.screen !== 'chat') return;
     fileDraft.add(files);
     renderPendingFiles();
-    const input = root.querySelector<HTMLInputElement>('input[type="file"]');
-    if (input) input.value = '';
   }
   const terminalFile = (state: string) => ['delivered', 'rejected', 'cancelled', 'failed', 'unavailable'].includes(state);
   const fileProgress = (written: number, size: number, delivered: boolean) => delivered ? 100 : size ? written / size * 100 : 0;
@@ -596,7 +661,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         view.messages.push({ id: result.message.id, senderId: view.selfId, senderName: '我', text: input.value, displayedAtMs: Date.now(),
           delivery: deliveryText(result.message, view) });
         renderMessages(root, view);
-        input.value = ''; input.style.height = 'auto';
+        input.value = '';
+        fitComposer();
         notice = '逐端接收结果见消息下方';
       } else notice = result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
         ? '等待中的消息较多，请稍后重试' : view.connection === 'failed'
@@ -861,15 +927,17 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       updateRoomCodeInput(target);
     }
     if (target instanceof HTMLTextAreaElement) {
-      target.style.height = 'auto';
-      target.style.height = `${Math.min(112, target.scrollHeight)}px`;
+      fitComposer();
       showComposeNotice('');
       updateSendButton();
     }
   }, { signal });
   root.addEventListener('change', (event) => {
     const target = event.target;
-    if (target instanceof HTMLInputElement && target.type === 'file' && target.files) selectFiles(target.files);
+    if (target instanceof HTMLInputElement && target.type === 'file' && target.files) {
+      selectFiles(target.files);
+      target.value = '';
+    }
     if (target instanceof HTMLSelectElement && target.matches('[data-language]')) {
       if (!['original', 'zh', 'en'].includes(target.value) || view.screen !== 'chat') return;
       root.querySelectorAll<HTMLSelectElement>('[data-language]').forEach((select) => { select.value = target.value; });
@@ -882,8 +950,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         .map((message) => ({ id: message.id, text: message.text! })));
     }
   }, { signal });
+  root.addEventListener('compositionstart', (event) => {
+    if (event.target instanceof HTMLTextAreaElement) isComposing = true;
+  }, { signal });
+  root.addEventListener('compositionend', (event) => {
+    if (event.target instanceof HTMLTextAreaElement) isComposing = false;
+  }, { signal });
   root.addEventListener('keydown', (event) => {
-    if (event.target instanceof HTMLTextAreaElement && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    if (event.target instanceof HTMLTextAreaElement && event.key === 'Enter'
+      && !isComposing && !event.isComposing && event.keyCode !== 229 && !event.shiftKey && window.matchMedia('(pointer: fine)').matches) {
       event.preventDefault();
       submitMessage();
     }
@@ -928,7 +1003,18 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       else { stopRoom(); changeView({ screen: 'lobby', ...(sharedRoomCode ? { sharedRoomCode } : {}) }); }
     }
     if (action === 'exit' && confirmLeave()) { stopRoom(); changeView({ screen: 'lobby' }); }
-    if (action === 'attach') root.querySelector<HTMLInputElement>('input[type="file"]')!.click();
+    if (action === 'attach' && view.screen === 'chat') {
+      const menu = document.createElement('dialog');
+      menu.className = 'transfer-dialog transfer-menu transfer-attachment-dialog';
+      menu.setAttribute('aria-labelledby', 'transfer-attachment-title');
+      menu.innerHTML = '<header><h2 id="transfer-attachment-title">添加附件</h2><button type="button" class="transfer-icon-button" aria-label="关闭附件面板" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-attachment="file">文件</button><button class="transfer-text-button" type="button" data-attachment="album">相册</button><button class="transfer-text-button" type="button" data-attachment="camera">拍照</button>';
+      openDialog(menu, target);
+    }
+    const attachment = target.dataset.attachment;
+    if (dialog?.contains(target) && ['file', 'album', 'camera'].includes(attachment ?? '')) {
+      closeDialog();
+      root.querySelector<HTMLInputElement>(`[data-file-input="${attachment}"]`)?.click();
+    }
     if (action === 'send') submitMessage();
     if (action === 'close-dialog') closeDialog();
     if (action === 'members' && view.screen === 'chat') openDialog(createMemberDialog(view), target);
@@ -1040,7 +1126,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     void wakeLock.destroy();
     clearFeedback();
     navigationObserver.disconnect();
+    composerObserver.disconnect();
     if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);
+    if (composerFrame !== null) cancelAnimationFrame(composerFrame);
     root.style.removeProperty('--transfer-viewport-height');
     root.style.removeProperty('--transfer-viewport-top');
     root.style.removeProperty('--transfer-nav-overlap');

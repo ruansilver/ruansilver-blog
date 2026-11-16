@@ -5,6 +5,7 @@ import { extname, join, resolve, relative } from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
+import { verifyTransferComposer } from './transfer-composer-ui.mjs';
 import { messageVisibleText } from './message-markdown-text.mjs';
 
 const DIST = resolve('dist');
@@ -102,6 +103,7 @@ try {
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
+  await verifyTransferComposer({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   context.setDefaultTimeout(20_000);
   await context.addInitScript(() => {
@@ -828,7 +830,7 @@ try {
       const model = state === 'chat' ? chatFixture : state === 'error' ? { screen: 'error', reason: 'expired' } : { screen: 'lobby' };
       await fixture(page, model);
       await page.evaluate(() => document.documentElement.dataset.theme = 'dark');
-      assert.equal(await page.locator('#transfer-app :disabled').count(), 0);
+      assert.equal(await page.locator('#transfer-app :disabled').count(), state === 'chat' ? 1 : 0);
       assert.ok(await page.locator('#transfer-app .transfer-primary').count() <= 1);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       if (state === 'chat') {

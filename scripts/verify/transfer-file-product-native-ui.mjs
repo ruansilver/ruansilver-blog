@@ -101,6 +101,7 @@ export async function verifyNativeFileUi({ source, good, target, report, root, r
   async function attach(page, file) {
     await page.bringToFront(); const ready = page.waitForEvent('filechooser');
     await page.getByRole('button', { name: '添加附件', exact: true }).click();
+    await page.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
     await (await ready).setFiles(file);
   }
   await attach(source, sourcePath);

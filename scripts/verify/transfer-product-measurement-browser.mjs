@@ -426,6 +426,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
         }
         const chooser = sender.waitForEvent('filechooser');
         await sender.getByRole('button', { name: '添加附件', exact: true }).click();
+        await sender.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
         await (await chooser).setFiles(sourcePath);
         await sender.getByRole('button', { name: '发送', exact: true }).click();
         const row = receiver.locator('[data-direction=receive][data-file-phase=offered]');
@@ -706,6 +707,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     await runPhase('transfer', async () => {
       const chooser = source.waitForEvent('filechooser');
       await source.getByRole('button', { name: '添加附件', exact: true }).click();
+      await source.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
       await (await chooser).setFiles(sourcePath);
       await source.getByRole('button', { name: '发送', exact: true }).click();
       const row = receiver.locator('[data-direction=receive][data-file-phase=offered]');

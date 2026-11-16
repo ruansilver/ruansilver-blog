@@ -536,7 +536,8 @@ await check('real-FileChooser-controller-source-and-native-read-Promise-through-
     });
     await page.getByRole('button', { name: '创建房间', exact: true }).click();
     await page.evaluate(() => fixtureRoomCallbacks.joined({ roomCode: '000001', memberId: 'self', members: [{ memberId: 'self', displayName: 'Self' }] }));
-    const choosing = page.waitForEvent('filechooser'); await page.getByRole('button', { name: '添加附件', exact: true }).click(); const chooser = await choosing;
+    const choosing = page.waitForEvent('filechooser'); await page.getByRole('button', { name: '添加附件', exact: true }).click();
+    await page.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click(); const chooser = await choosing;
     await page.evaluate(input => { input.addEventListener('change', () => { state.originalFile = input.files[0]; }, { capture: true, once: true }); }, chooser.element());
     await chooser.setFiles(source);
     let evaluationTimer;

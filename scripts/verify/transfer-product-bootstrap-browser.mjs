@@ -133,6 +133,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       await a.bringToFront();
       const ready = a.waitForEvent('filechooser');
       await a.getByRole('button', { name: '添加附件', exact: true }).click();
+      await a.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
       await (await ready).setFiles(file);
     }
     await a.evaluate(() => window.__transferProductBootstrap.repeatFirstFile(1));
@@ -254,6 +255,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     await c.getByRole('button', { name: '加入', exact: true }).click();
     await c.waitForSelector('#transfer-app[data-connection=connected]');
     const ready = c.waitForEvent('filechooser'); await c.getByRole('button', { name: '添加附件', exact: true }).click();
+    await c.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
     await (await ready).setFiles(sourcePaths[1]);
     await c.evaluate(() => window.__transferProductBootstrap.repeatFirstFile(32));
     await c.waitForFunction(() => { const item = window.__transferProductBootstrap.snapshot();
@@ -293,6 +295,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     await Promise.all([d, e].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     const cleanupChooser = d.waitForEvent('filechooser');
     await d.getByRole('button', { name: '添加附件', exact: true }).click();
+    await d.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
     await (await cleanupChooser).setFiles(sourcePaths[1]);
     await d.getByRole('button', { name: '发送', exact: true }).click();
     const cancelledRow = e.locator('[data-direction=receive][data-file-phase=offered]');
@@ -347,6 +350,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       await sender.bringToFront();
       const chooser = sender.waitForEvent('filechooser');
       await sender.getByRole('button', { name: '添加附件', exact: true }).click();
+      await sender.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
       await (await chooser).setFiles(sourcePaths[1]);
       await sender.getByRole('button', { name: '发送', exact: true }).click();
       const row = receiver.locator('[data-direction=receive][data-file-phase=offered]');
@@ -496,6 +500,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       await owner.bringToFront();
       const chooser = owner.waitForEvent('filechooser');
       await owner.getByRole('button', { name: '添加附件', exact: true }).click();
+      await owner.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
       await (await chooser).setFiles(sourcePaths[1]);
       await owner.getByRole('button', { name: '发送', exact: true }).click();
       const row = survivor.locator('[data-direction=receive][data-file-phase=offered]');

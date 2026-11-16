@@ -2670,6 +2670,7 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           const filePath = path.join(out, 'product-entry-select.bin'); await writeFile(filePath, expected, { flag: 'wx' });
           const chooserReady = source.waitForEvent('filechooser');
           await source.getByRole('button', { name: '添加附件', exact: true }).click();
+          await source.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: '文件', exact: true }).click();
           const chooser = await chooserReady; await chooser.setFiles(filePath);
           mechanism = 'Product attach click -> Playwright intercepted filechooser.setFiles(owned host path); no OS dialog interaction.';
         } else if (entry === 'paste') {
