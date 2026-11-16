@@ -15,11 +15,12 @@ import { chromium } from 'playwright';
 const exec = promisify(execFile);
 const prompt = process.argv.includes('--prompt');
 const multipleAllowed = process.argv.includes('--multiple-allowed');
+const activation = process.argv.includes('--activation');
 const run = path.resolve('output/transfer-rooms', `run-${process.pid}`);
 const out = path.join(run, 'file-product-native');
 const profile = `/tmp/ruansilver-download-${process.pid}`;
 const downloads = path.join(out, 'downloads');
-const report = { startedAt: new Date().toISOString(), prompt, multipleAllowed, checks: [], requests: [], pageErrors: [],
+const report = { startedAt: new Date().toISOString(), prompt, multipleAllowed, activation, checks: [], requests: [], pageErrors: [],
   scope: 'Direct production download module and real Chrome SW/default download. No RTC, Android or 20GB claim.',
   downloadControl: 'External Chrome, persistent default context, CDP noDefaults; no setDownloadBehavior/saveAs.' };
 let browser, chrome, owner, ownerExit, chromeExit, server;
@@ -56,33 +57,79 @@ const html = `<!doctype html><title>Download module verification</title>
 import * as api from '/module.js'; window.api=api; window.jobs=[];
 window.configure=config=>{window.config=config;window.result=null;};
 document.querySelector('#cancel').onclick=()=>window.controller?.abort();
-window.run=async config=>{
+const mark = (record, phase, detail = {}) => record.samples.push({
+ phase, atMs: performance.now(), isActive: navigator.userActivation.isActive,
+ hasBeenActive: navigator.userActivation.hasBeenActive, ...detail,
+});
+if (${activation}) {
+ const channelPeers = new WeakMap(), NativeMessageChannel = window.MessageChannel;
+ window.MessageChannel = class extends NativeMessageChannel {
+  constructor() {
+   super();
+   channelPeers.set(this.port2, this.port1);
+  }
+ };
+ const postMessage = ServiceWorker.prototype.postMessage;
+ ServiceWorker.prototype.postMessage = function(message, transfer) {
+  if (message?.type === 'register') {
+   const record = window.jobs.findLast(job => job.config.activation && job.config.name === message.name && !job.token);
+   if (record) {
+    record.token = message.token;
+    mark(record, 'register');
+    // Capture before the production onmessage handler resolves its await.
+    channelPeers.get(transfer?.[1])?.addEventListener('message', event => mark(record, event.data.type), { capture: true });
+   }
+  }
+  return Reflect.apply(postMessage, this, [message, transfer]);
+ };
+}
+window.run=async (config,event)=>{
  const controller=new AbortController();window.controller=controller;
- const record={config,phase:'opening'};window.jobs.push(record);
+ const record={config,phase:'opening',samples:[]};window.jobs.push(record);
+ mark(record,'click',{isTrusted:event?.isTrusted===true});
  let sink;
  try {
-  sink=await api.openFileDownload(config.name,config.sizeBytes,controller.signal);record.phase='open';
+  const open = () => {
+   mark(record, 'open-call');
+   return api.openFileDownload(config.name, config.sizeBytes, controller.signal).then(opened => {
+    sink = opened;
+    mark(record, 'open-ready');
+    return opened;
+   });
+  };
+  if (config.activation) {
+   const opened = config.order === 'sink-first' ? open() : null;
+   void opened?.catch(() => {});
+   mark(record, 'request');
+   await fetch('/source?delayMs=' + config.sourceDelayMs, { signal: controller.signal });
+   mark(record, 'source-ready');
+   sink = await (opened ?? open());
+  } else sink = await open();
+  record.phase='open';
   window.sink=sink;
   for(let offset=0;offset<config.sizeBytes;){
    const count=Math.min(256*1024,config.sizeBytes-offset),bytes=new Uint8Array(count);
+   record.maxWriteBytes=Math.max(record.maxWriteBytes ?? 0,count);
    for(let i=0;i<count;i++)bytes[i]=((offset+i)*31+17)%256;
+   if(offset===0)mark(record,'first-write');
    await sink.write(offset,bytes);offset+=count;record.bytes=offset;
    if(config.hold && offset===count){record.phase='holding';await new Promise(resolve=>window.release=resolve);record.phase='writing';}
    if(config.delayMs)await new Promise(resolve=>setTimeout(resolve,config.delayMs));
   }
   const close=sink.close();if(sink.close()!==close)throw new Error('close identity');
   record.close=await close;record.phase='done';record.state=sink.state;record.writtenBytes=sink.writtenBytes;
+  mark(record,'delivered');
   await sink.abort();
  } catch(error){record.error={name:error?.name,message:error?.message};record.phase='error';record.state=sink?.state;await sink?.abort();}
  window.result=record;return record;
 };
-document.querySelector('#receive').onclick=()=>{window.run(window.config);};
+document.querySelector('#receive').onclick=event=>{window.run(window.config,event);};
 await api.prepareFileDownload();window.ready=true;
 </script>`;
 try {
   await mkdir(run, { recursive: true });
   let display;
-  if (prompt) {
+  if (prompt || activation) {
     owner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
     ownerExit = once(owner, 'close').then(([code, signal]) => ({ code, signal }));
     const lines = createInterface({ input: owner.stdout });
@@ -92,14 +139,23 @@ try {
   const prefs = { download: { default_directory: downloads, prompt_for_download: prompt, directory_upgrade: true } };
   if (multipleAllowed) prefs.profile = { default_content_setting_values: { automatic_downloads: 1 } };
   await writeFile(path.join(profile, 'Default', 'Preferences'), JSON.stringify(prefs)); report.preferencesBefore = prefs;
+  report.automaticDownloadsPolicy = multipleAllowed ? 'Explicitly allowed for this profile' : 'Fresh profile; automatic_downloads unset (Chrome default)';
   const compiled = await build({ entryPoints: ['src/lib/transfer/file-download.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
   const worker = await readFile('public/transfer/download/worker.js');
   report.inputs = {};
-  for (const file of ['src/lib/transfer/file-download.ts', 'src/lib/transfer/file-save.ts', 'public/transfer/download/worker.js']) {
+  for (const file of ['src/lib/transfer/file-download.ts', 'src/lib/transfer/file-save.ts', 'public/transfer/download/worker.js', 'scripts/verify/verify-file-download.mjs']) {
     report.inputs[file] = createHash('sha256').update(await readFile(file)).digest('hex');
   }
   server = createServer((request, response) => {
     report.requests.push(request.url);
+    if (activation && request.url.startsWith('/source?')) {
+      const delayMs = Number(new URL(request.url, 'http://localhost').searchParams.get('delayMs'));
+      const timer = setTimeout(() => {
+        response.writeHead(200, { 'Cache-Control': 'no-store' }); response.end('source-ready');
+      }, [0, 500, 6000].includes(delayMs) ? delayMs : 0);
+      response.on('close', () => clearTimeout(timer));
+      return;
+    }
     const body = request.url === '/transfer/' ? html : request.url.startsWith('/module.js') ? compiled.outputFiles[0].text
       : request.url === '/transfer/download/worker.js' ? Buffer.concat([worker,Buffer.from(`\n// test update ${workerRevision}\n`)]) : null;
     response.writeHead(body === null ? 404 : 200, { 'Content-Type': request.url === '/transfer/' ? 'text/html' : 'text/javascript', 'Cache-Control': 'no-store' });
@@ -108,7 +164,7 @@ try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); report.port = server.address().port;
   chrome = spawn('/usr/bin/google-chrome', [`--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
     '--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--password-store=basic', '--disable-background-networking',
-    ...(!prompt ? ['--headless=new'] : []), 'about:blank'], { env: { ...process.env, ...(display ? { DISPLAY: display,
+    ...(!prompt && !activation ? ['--headless=new'] : []), 'about:blank'], { env: { ...process.env, ...(display ? { DISPLAY: display,
       DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/ruansilver-download-no-bus', GTK_USE_PORTAL: '0' } : {}) }, stdio: ['ignore', 'ignore', 'pipe'] });
   chromeExit = once(chrome, 'close').then(([code, signal]) => ({ code, signal }));
   let chromeLog = ''; chrome.stderr.on('data', bytes => chromeLog += bytes);
@@ -117,6 +173,12 @@ try {
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${report.debugPort}`, { noDefaults: true, isLocal: true });
   report.browserVersion = browser.version();
   const context = browser.contexts()[0]; const page = await context.newPage(); page.setDefaultTimeout(20000);
+  report.downloadRequests = [];
+  context.on('request', request => {
+    if (/\/transfer\/download\/[0-9a-f-]{36}$/.test(new URL(request.url()).pathname)) {
+      report.downloadRequests.push({ url: request.url(), navigation: request.isNavigationRequest(), atMs: Date.now() });
+    }
+  });
   page.on('pageerror', error => report.pageErrors.push(error.message));
   await page.goto(`http://127.0.0.1:${report.port}/transfer/`); await page.waitForFunction(() => window.ready);
   const downloadsPage = await context.newPage(); await downloadsPage.goto('chrome://downloads/');
@@ -136,7 +198,88 @@ try {
     assert.equal(result.phase, 'done', JSON.stringify(result)); assert.equal(result.state, 'delivered');
     return result;
   }
-  if (prompt) {
+  if (activation) {
+    // Playwright evaluate/waitForFunction sets userGesture:true in Chromium.
+    // Every read/configuration during this experiment uses the raw CDP boundary.
+    const session = await context.newCDPSession(page);
+    const read = async expression => {
+      const result = await session.send('Runtime.evaluate', { expression, returnByValue: true, userGesture: false });
+      assert.equal(result.exceptionDetails, undefined, JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    };
+    report.activationControl = { method: 'Runtime.evaluate', userGesture: false,
+      clickMethod: 'Playwright locator.click, checked in page event',
+      source: 'Local HTTP readiness response with real 0/500/6000ms server delay; payload generated in bounded blocks after readiness.' };
+    report.activationCases = [];
+    async function observe(config) {
+      stage = `activation-${report.activationCases.length + 1}-${config.order}-${config.sourceDelayMs}`;
+      const observation = { config, stage };
+      report.activationCases.push(observation);
+      await page.bringToFront();
+      await until(async () => await read('!navigator.userActivation.isActive'));
+      const before = await items();
+      await read(`window.configure(${JSON.stringify({ ...config, activation: true })})`);
+      await page.locator('#receive').click();
+      if (prompt) {
+        const repeatCount = report.activationCases.filter(item => item !== observation && item.config.name === config.name).length;
+        const destination = repeatCount ? `${path.parse(config.name).name}-${repeatCount + 1}.bin` : config.name;
+        await exec('python3', ['scripts/verify/x11-file-dialog.py', '--display', display, '--run-pid', String(process.pid),
+          '--action', 'save', '--path', path.join(downloads, destination),
+          '--screenshot', path.join(out, `${stage}.png`)], { timeout: 30000 });
+      }
+      const result = await until(() => read('window.result'));
+      observation.result = result;
+      assert.equal(result.phase, 'done', JSON.stringify(result));
+      const sample = phase => result.samples.find(item => item.phase === phase);
+      assert.equal(sample('click').isTrusted, true);
+      assert.equal(sample('click').isActive, true);
+      assert.equal(result.state, 'delivered');
+      assert.equal(result.writtenBytes, config.sizeBytes);
+      assert.ok((result.maxWriteBytes ?? 0) <= 256 * 1024);
+      assert.equal(result.samples.filter(item => item.phase === 'register').length, 1);
+      assert.equal(result.samples.filter(item => item.phase === 'consumed').length, 1);
+      assert.ok(sample('source-ready').atMs - sample('request').atMs >= config.sourceDelayMs - 10);
+      if (config.order === 'sink-first') {
+        assert.ok(sample('open-call').atMs <= sample('request').atMs);
+        if (config.sourceDelayMs >= 500) assert.ok(sample('consumed').atMs < sample('source-ready').atMs);
+      } else assert.ok(sample('open-call').atMs >= sample('source-ready').atMs);
+      if (config.sourceDelayMs === 6000) assert.equal(sample('source-ready').isActive, false);
+      if (config.sizeBytes) assert.ok(sample('first-write').atMs >= sample('source-ready').atMs);
+      assert.equal(report.downloadRequests.filter(request => request.url.endsWith(result.token)).length, 1);
+      const browserItems = await until(async () => {
+        const added = (await items()).filter(item => !before.some(old => old.filePath === item.filePath));
+        return added.length === 1 && added[0].state === 2 ? added : null;
+      });
+      const target = await diskHash(browserItems[0].filePath);
+      assert.deepEqual(target, { sizeBytes: config.sizeBytes, sha256: expected(config.sizeBytes) });
+      Object.assign(observation, { browserItems, target });
+      pass(stage, { token: result.token, sizeBytes: target.sizeBytes, sha256: target.sha256 });
+      return observation;
+    }
+    try {
+      for (const order of ['request-first', 'sink-first']) {
+        for (const sourceDelayMs of [0, 500, 6000]) {
+          await observe({ name: `${order}-${sourceDelayMs}.bin`, order, sourceDelayMs, sizeBytes: 16 * 1024 * 1024 });
+        }
+      }
+      for (const sizeBytes of [0, 1, 256 * 1024 - 1, 256 * 1024, 256 * 1024 + 1]) {
+        await observe({ name: `boundary-${sizeBytes}.bin`, order: 'sink-first', sourceDelayMs: 0, sizeBytes });
+      }
+      const sameName = { name: 'activation-repeat.bin', order: 'sink-first', sourceDelayMs: 0, sizeBytes: 262145 };
+      const first = await observe(sameName);
+      const second = await observe(sameName);
+      assert.notEqual(first.result.token, second.result.token);
+      assert.notEqual(first.browserItems[0].filePath, second.browserItems[0].filePath);
+      pass('activation-same-name-new-token-and-target');
+      report.activationGetCount = report.downloadRequests.length;
+      assert.equal(report.activationGetCount, report.activationCases.length);
+      assert.equal(report.requests.filter(url => url.startsWith('/source?')).length, report.activationCases.length);
+    } catch (error) {
+      report.activationFailure = { stage, job: await read('window.jobs.at(-1)').catch(() => null),
+        browserItems: await items().catch(() => null) };
+      throw error;
+    } finally { await session.detach(); }
+  } else if (prompt) {
     stage = 'prompt-confirm'; const sizeBytes = 16 * 1024 * 1024;
     const result = await receive({ name: 'confirm.bin', sizeBytes });
     await until(async () => (await items()).find(item => item.fileName === 'confirm.bin' && item.state === 2));
@@ -271,10 +414,19 @@ try {
 } catch(error) { report.failure={stage,name:error.name,message:error.message,stack:error.stack};process.exitCode=1;console.error(report.failure); }
 finally {
   if(browser)await browser.close().catch(()=>{});
-  if(chrome?.exitCode===null){chrome.kill('SIGTERM');report.chromeExit=await limit(chromeExit).catch(error=>({error:error.message}));}
-  if(server)await new Promise(resolve=>server.close(resolve));
+  if (chrome) {
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      chrome.kill('SIGTERM');
+      await limit(chromeExit, 5000).catch(() => { chrome.kill('SIGKILL'); });
+    }
+    report.chromeExit = await limit(chromeExit).catch(error => ({ error: error.message }));
+    if (chrome.exitCode !== null || chrome.signalCode !== null) {
+      await rm(profile, { recursive: true, force: true }); report.profileRemoved = true;
+    }
+  }
+  if(server){await new Promise(resolve=>server.close(resolve));report.serverClosed=true;}
   if(owner){owner.stdin.end();report.displayExit=await limit(ownerExit).catch(error=>({error:error.message}));}
-  if(chrome?.exitCode!==null){await rm(profile,{recursive:true,force:true});report.profileRemoved=true;}
+  if(activation){await rm(downloads,{recursive:true,force:true});report.downloadsRemoved=true;}
   report.finishedAt=new Date().toISOString();
   await mkdir(out,{recursive:true});await writeFile(path.join(out,'report.json'),JSON.stringify(report,null,2));
   console.log(`Report ${path.join(out,'report.json')}`);
