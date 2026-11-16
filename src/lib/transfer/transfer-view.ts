@@ -1,3 +1,4 @@
+import { captureMessageScroll, restoreMessageScroll } from './message-scroll';
 import { connectionLabels, renderConnectionState, type ConnectionState } from './connection-view';
 import type { TranslationDisplay } from './translation-client';
 import { renderMessageMarkdown } from './message-markdown';
@@ -277,19 +278,15 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
 export function updateFileMessage(root: HTMLElement, message: MessageView): void {
   const stream = root.querySelector<HTMLElement>('[data-message-stream]');
   if (!stream) return;
-  const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
-  const previousScrollTop = stream.scrollTop;
+  const scroll = captureMessageScroll(root);
   const row = Array.from(root.querySelectorAll<HTMLElement>('[data-message-id]')).find((row) => row.dataset.messageId === message.id);
   if (row && message.file) updateFileRow(row, message.file);
-  stream.scrollTop = nearBottom ? stream.scrollHeight : previousScrollTop;
-  const latest = root.querySelector<HTMLButtonElement>('[data-action="latest"]');
-  if (latest) latest.hidden = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+  restoreMessageScroll(root, scroll);
 }
 
 export function renderMessages(root: HTMLElement, chat: ChatView): void {
   const stream = root.querySelector<HTMLElement>('[data-message-stream]')!;
-  const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
-  const previousScrollTop = stream.scrollTop;
+  const scroll = captureMessageScroll(root);
   const focused = stream.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
   const existing = new Map(Array.from(stream.querySelectorAll<HTMLElement>('[data-message-id],[data-system-id]'), (row) => [row.dataset.messageId ?? row.dataset.systemId, row]));
   const messages = chat.messages.filter((message) => message.system || message.file || message.delivery
@@ -302,10 +299,13 @@ export function renderMessages(root: HTMLElement, chat: ChatView): void {
   const wanted = new Set(messages.map(({ id }) => id));
   for (const [id, row] of existing) if (!wanted.has(id!)) { row.remove(); existing.delete(id); }
   if (messages.length) stream.querySelector('[data-empty-messages]')?.remove();
+  let inserted = false;
   for (const [index, message] of messages.entries()) {
     let row = existing.get(message.id);
     if (!row) {
       row = document.createElement('article'); row.className = 'transfer-message';
+      row.dataset.messageEnter = '';
+      inserted = true;
       if (message.system) row.dataset.systemId = message.id; else row.dataset.messageId = message.id;
     }
     const previous = messages[index - 1];
@@ -323,10 +323,7 @@ export function renderMessages(root: HTMLElement, chat: ChatView): void {
     if (alone) { const hint = document.createElement('span'); hint.textContent = '分享房间链接，邀请其他成员加入。'; empty.append(hint); }
   }
   if (focused?.isConnected && !focused.closest('[hidden]') && !focused.matches(':disabled') && document.activeElement !== focused) focused.focus({ preventScroll: true });
-  if (nearBottom) stream.scrollTop = stream.scrollHeight;
-  else stream.scrollTop = previousScrollTop;
-  const latest = root.querySelector<HTMLButtonElement>('[data-action="latest"]')!;
-  latest.hidden = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+  restoreMessageScroll(root, scroll, inserted);
 }
 
 export function renderTransferView(root: HTMLElement, view: TransferView): void {
@@ -363,7 +360,7 @@ export function renderTransferView(root: HTMLElement, view: TransferView): void 
       <p class="transfer-action-feedback" data-action-feedback role="status" aria-live="polite" hidden></p>
     </header>
     <div class="transfer-timeline"><div class="transfer-message-stream" data-message-stream role="log" aria-label="消息" aria-live="polite" tabindex="0"></div><button class="transfer-button transfer-latest" type="button" data-action="latest" hidden>回到最新 ↓</button></div>
-    <footer class="transfer-composer"><div class="transfer-compose-context"><ul class="transfer-pending" data-pending-files aria-label="待发送文件"></ul><p class="transfer-notice" data-turn-protection role="status" aria-live="polite" hidden></p><p class="transfer-notice" data-compose-notice role="status" aria-live="polite"></p></div><div class="transfer-input-row"><div class="transfer-compose-field"><button class="transfer-icon-button transfer-attach" type="button" aria-label="添加附件" aria-haspopup="dialog" data-action="attach">＋</button><input class="transfer-file-input" data-file-input="file" type="file" multiple tabindex="-1" aria-label="选择文件" /><input class="transfer-file-input" data-file-input="album" type="file" accept="image/*" multiple tabindex="-1" aria-label="选择相册照片" /><input class="transfer-file-input" data-file-input="camera" type="file" accept="image/*" capture="environment" tabindex="-1" aria-label="拍照附件" /><textarea aria-label="输入消息" placeholder="输入消息…" rows="1"></textarea><button class="transfer-icon-button transfer-send" type="button" aria-label="发送" data-action="send" disabled><span aria-hidden="true">↑</span></button></div></div></footer>
+    <footer class="transfer-composer"><div class="transfer-compose-context"><ul class="transfer-pending" data-pending-files aria-label="待发送文件"></ul><div class="transfer-notice-panel" data-notice-panel hidden><div id="transfer-notice-lines" class="transfer-notice-lines" data-notice-lines><p class="transfer-notice" data-turn-protection role="status" aria-live="polite" hidden></p><div data-compose-notice></div></div><button class="transfer-text-button" type="button" data-action="toggle-notices" aria-controls="transfer-notice-lines" aria-expanded="false" hidden>展开提示</button></div></div><div class="transfer-input-row"><div class="transfer-compose-field"><button class="transfer-icon-button transfer-attach" type="button" aria-label="添加附件" aria-haspopup="dialog" data-action="attach">＋</button><input class="transfer-file-input" data-file-input="file" type="file" multiple tabindex="-1" aria-label="选择文件" /><input class="transfer-file-input" data-file-input="album" type="file" accept="image/*" multiple tabindex="-1" aria-label="选择相册照片" /><input class="transfer-file-input" data-file-input="camera" type="file" accept="image/*" capture="environment" tabindex="-1" aria-label="拍照附件" /><textarea aria-label="输入消息" placeholder="输入消息…" rows="1"></textarea><button class="transfer-icon-button transfer-send" type="button" aria-label="发送" data-action="send" disabled><span aria-hidden="true">↑</span></button></div></div></footer>
   </section>`;
   root.querySelector('[data-action="copy-code"]')!.textContent = view.roomCode;
   root.querySelector('[data-member-count]')!.textContent = `${view.members.length}/6`;
@@ -423,6 +420,7 @@ function renderMemberList(dialog: HTMLElement, chat: ChatView): void {
 
 // Membership updates preserve composer, file metadata, focus and open dialogs.
 export function updateRoomMembers(root: HTMLElement, chat: ChatView): void {
+  const scroll = captureMessageScroll(root);
   root.querySelector('[data-member-count]')!.textContent = `${chat.members.length}/6`;
   root.querySelector('[data-action="members"]')!.setAttribute('aria-label', `成员，${chat.members.length}/6`);
   renderConnectionState(root, chat.connection);
@@ -433,11 +431,14 @@ export function updateRoomMembers(root: HTMLElement, chat: ChatView): void {
     const message = chat.messages.find(({ id }) => id === row.dataset.messageId);
     if (message && !message.system) updateMessageHeader(row, message, chat, row.dataset.groupStart === 'true');
   }
-  if (!root.querySelector('[data-message-id]')) renderMessages(root, chat);
+  if (!root.querySelector('[data-message-id]')) { renderMessages(root, chat); return; }
+  restoreMessageScroll(root, scroll);
 }
 
 export function updateMessageDelivery(root: HTMLElement, id: string, text: string): void {
+  const scroll = captureMessageScroll(root);
   const row = Array.from(root.querySelectorAll<HTMLElement>('[data-message-id]')).find((row) => row.dataset.messageId === id);
   const delivery = row?.querySelector<HTMLElement>('[data-message-delivery]');
-  if (delivery) delivery.textContent = text;
+  if (delivery) setText(delivery, text);
+  restoreMessageScroll(root, scroll);
 }

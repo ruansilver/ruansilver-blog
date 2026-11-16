@@ -5,6 +5,7 @@ import { extname, join, resolve, relative } from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
+import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
 import { messageVisibleText } from './message-markdown-text.mjs';
 
@@ -31,7 +32,9 @@ function moduleUrl(source) { return 'data:text/javascript;base64,' + Buffer.from
 // One module graph, like production: mounting and direct view updates must share
 // the renderer's per-container source cache rather than two isolated copies.
 const controllerBundle = await build({ stdin: { contents: `export * from './src/lib/transfer/transfer-controller.ts';
-export * from './src/lib/transfer/transfer-view.ts';`, resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
+export * from './src/lib/transfer/transfer-view.ts';
+export * from './src/lib/transfer/message-scroll.ts';
+export * from './src/lib/transfer/composer-notices.ts';`, resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
 const controllerModule = moduleUrl(controllerBundle.outputFiles[0].text);
 const chatFixture = {
   screen: 'chat', roomCode: '000000', selfId: 'self-01', connection: 'connected',
@@ -55,6 +58,8 @@ async function fixture(page, state) {
     window.__fixtureState = state;
     window.__fixtureCleanup = window.__transferController.mountTransferPage(document.getElementById('transfer-app'), state);
     document.dispatchEvent(new Event('astro:page-load'));
+    const rows = document.querySelectorAll('#transfer-app .transfer-message');
+    await Promise.all([...rows].flatMap(row => row.getAnimations()).map(animation => animation.finished.catch(() => {})));
   }, { controllerModule, state });
   await ready(page);
 }
@@ -104,6 +109,7 @@ try {
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
   await verifyTransferComposer({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
+  await verifyTransferReading({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   context.setDefaultTimeout(20_000);
   await context.addInitScript(() => {
@@ -452,7 +458,7 @@ try {
     window.__transferView.renderMessages(document.getElementById('transfer-app'), state);
   });
   assert.equal(await page.locator('[data-message-stream]').evaluate((el) => el.scrollTop), 0);
-  await page.getByRole('button', { name: '回到最新 ↓', exact: true }).click();
+  await page.getByRole('button', { name: '↓ 新消息', exact: true }).click();
   assert.ok(await page.locator('[data-message-stream]').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2));
   const aggregate = structuredClone(chatFixture);
   aggregate.messages[1].file.receivers = Array.from({ length: 5 }, (_, i) => ({ name: '接收者-' + i, complete: i < 3, progress: i < 3 ? 100 : 62 }));
@@ -566,7 +572,7 @@ try {
           documentWidth: document.documentElement.scrollWidth, documentHeight: document.documentElement.scrollHeight, height: innerHeight,
           streamWidth: stream.clientWidth, streamScrollWidth: stream.scrollWidth, headerBottom: header.getBoundingClientRect().bottom,
           streamTop: stream.getBoundingClientRect().top, composerBottom: composer.getBoundingClientRect().bottom,
-          noticeLeft: composer.querySelector('[data-compose-notice]').getBoundingClientRect().left,
+          noticeLeft: composer.querySelector('[data-notice-panel]').getBoundingClientRect().left,
           inputRowLeft: composer.querySelector('.transfer-input-row').getBoundingClientRect().left + parseFloat(getComputedStyle(composer.querySelector('.transfer-input-row')).paddingLeft),
           maxMessageWidth: Math.max(...[...stream.children].map(el => el.getBoundingClientRect().width)), boxes, overflowing, overlap };
       });
@@ -896,6 +902,7 @@ try {
     await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'landscape-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('layout fixture') });
     await page.getByLabel('输入消息').fill('横屏草稿\n保留第二行');
     await page.evaluate(() => {
+      document.querySelector('[data-notice-panel]').hidden = false;
       const turn = document.querySelector('[data-turn-protection]');
       turn.hidden = false;
       turn.textContent = '中继暂时不可用。中继连接已暂停，经中继传输的文件可能中断，直连传输可继续。';

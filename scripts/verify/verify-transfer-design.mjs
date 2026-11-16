@@ -40,7 +40,7 @@ const report = {
   boundary: 'Production lobby and production controller/view initialView. Room membership, network transfer, translations and progress are presentation inputs.',
   inputHashes: {}, screenshots: [], extraSizes: [], pageErrors: [], externalRequests: [], apiRequests: [],
 };
-for (const path of ['src/styles/global.css', 'src/styles/transfer.css', 'src/layouts/Base.astro', 'src/components/Bg.astro', 'src/pages/transfer.astro', 'src/lib/transfer/transfer-controller.ts', 'src/lib/transfer/transfer-view.ts', 'src/lib/transfer/message-markdown.ts', 'package-lock.json', 'scripts/verify/verify-transfer-design.mjs', 'dist/transfer/index.html']) {
+for (const path of ['src/styles/global.css', 'src/styles/transfer.css', 'src/layouts/Base.astro', 'src/components/Bg.astro', 'src/pages/transfer.astro', 'src/lib/transfer/transfer-controller.ts', 'src/lib/transfer/transfer-view.ts', 'src/lib/transfer/message-markdown.ts', 'src/lib/transfer/message-scroll.ts', 'src/lib/transfer/composer-notices.ts', 'package-lock.json', 'scripts/verify/verify-transfer-design.mjs', 'dist/transfer/index.html']) {
   report.inputHashes[path] = hash(await readFile(path));
 }
 const bundle = await build({ stdin: { contents: "export * from './src/lib/transfer/transfer-controller.ts';\nexport * from './src/lib/transfer/transfer-view.ts';", resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
@@ -69,6 +69,8 @@ async function loadView(page, baseUrl, screen) {
       window.__designCleanup = window.__designModule.mountTransferPage(document.getElementById('transfer-app'), fixture);
       document.dispatchEvent(new Event('astro:page-load'));
       document.querySelector('[data-message-stream]').scrollTop = 0;
+      const rows = document.querySelectorAll('#transfer-app .transfer-message');
+      await Promise.all([...rows].flatMap(row => row.getAnimations()).map(animation => animation.finished.catch(() => {})));
     }, { moduleUrl, fixture });
     assert.equal(await page.locator('[data-message-id]').count(), fixture.messages.length);
     assert.equal(await page.locator('[data-translation-original]').count(), 1);
@@ -277,7 +279,7 @@ try {
   await loadView(syntaxPage, baseUrl, 'chat');
   report.syntaxThemes = [];
   for (const theme of ['dark', 'light']) {
-    await syntaxPage.evaluate(({ theme, fixture }) => {
+    await syntaxPage.evaluate(async ({ theme, fixture }) => {
       document.documentElement.dataset.theme = theme;
       const chat = structuredClone(fixture);
       chat.messages = [{ id: 'syntax', senderId: 'peer-0002', senderName: '访客', text: '用于代码前的段落。\n\n```js\n// TODO 注释\nfunction read() { return "文字" + 42; }\n```' },
@@ -285,6 +287,8 @@ try {
         { id: 'system-line', senderId: 'peer-0002', senderName: '访客', system: 'joined', displayedAtMs: 1700000000000 }];
       window.__designModule.renderMessages(document.getElementById('transfer-app'), chat);
       document.querySelector('[data-message-stream]').scrollTop = 0;
+      const rows = document.querySelectorAll('#transfer-app .transfer-message');
+      await Promise.all([...rows].flatMap(row => row.getAnimations()).map(animation => animation.finished.catch(() => {})));
     }, { theme, fixture });
     const observation = await observe(syntaxPage);
     assert.equal(observation.contrastFailures.length, 0, JSON.stringify(observation.contrastFailures));

@@ -291,6 +291,24 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
       await cdp.detach();
     });
+    await check('real TURN risk survives input and signaling recovery clears only its own warning', async () => {
+      await first.waitForFunction(() => document.querySelector('[data-turn-protection]')?.textContent.includes('中继'));
+      const turn = await first.locator('[data-turn-protection]').textContent();
+      await first.evaluate(() => {
+        const socket = window.__membershipReplay.listeners.at(-1).socket;
+        socket.close(1000, 'reading-recovery-check');
+      });
+      await first.waitForFunction(() => document.getElementById('transfer-app').dataset.signaling === 'reconnecting');
+      assert.match(await first.locator('[data-compose-notice]').textContent(), /恢复房间连接/);
+      await first.getByLabel('输入消息').fill('恢复时保留的草稿');
+      assert.equal(await first.locator('[data-turn-protection]').textContent(), turn);
+      await first.waitForFunction(() => document.getElementById('transfer-app').dataset.signaling === 'connected');
+      assert.doesNotMatch(await first.locator('[data-compose-notice]').textContent(), /恢复房间连接/);
+      assert.equal(await first.locator('[data-turn-protection]').textContent(), turn);
+      assert.equal(await first.getByLabel('输入消息').inputValue(), '恢复时保留的草稿');
+      report.noticeRecovery = { layer: 'real local Pages/DO, original room socket close and resume',
+        turnRiskPreserved: true, signalingSourceCleared: true, inputPreserved: true };
+    });
     await check('duplicate service snapshots, nicknames and connection updates preserve system rows and first-display time', async () => {
       const before = await first.locator('.transfer-system-message').allTextContents();
       assert.equal(before.length, 4); assert.equal(await third.locator('.transfer-system-message').count(), 0);
@@ -340,6 +358,26 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       report.messageMembership = { initialBaseline: true, realJoins: 3, duplicateServiceSnapshots: 3,
         nicknameAndConnectionStable: true, timestampAndBodyStable: true, emptyTextFiltered: true, attachmentIndependent: true,
         queuedAttachments: 2, recipientsPerAttachment: 2 };
+    });
+    await check('blocked historical file retry clears its feedback after a successful new attempt', async () => {
+      const row = first.locator('[data-direction=send]').filter({ hasText: 'metadata-only.txt' });
+      await first.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'retry-slot-busy.txt', mimeType: 'text/plain', buffer: Buffer.from('busy') });
+      await first.getByRole('button', { name: '发送', exact: true }).click();
+      await Promise.all([second, third].map(page => page.getByText('retry-slot-busy.txt', { exact: true }).waitFor()));
+      await row.getByRole('button', { name: '重试文件', exact: true }).click();
+      assert.match(await first.locator('[data-compose-notice]').textContent(), /此接收方仍有文件待处理/);
+      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByRole('button', { name: '拒绝文件', exact: true }).click()));
+      await first.waitForFunction(() => {
+        const busy = [...document.querySelectorAll('[data-direction=send]')].find(row => row.textContent.includes('retry-slot-busy.txt'));
+        const retry = busy?.querySelector('[data-action=retry-file]');
+        return busy?.dataset.filePhase === 'rejected' && retry && !retry.disabled && !retry.hidden;
+      });
+      await row.getByRole('button', { name: '重试文件', exact: true }).click();
+      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByText('metadata-only.txt', { exact: true }).waitFor()));
+      assert.doesNotMatch(await first.locator('[data-compose-notice]').textContent(), /此接收方仍有文件待处理/);
+      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByRole('button', { name: '拒绝文件', exact: true }).click()));
+      report.fileRetryNotice = { layer: 'real local RTC, actual file offers/rejections and dispatch peer slot',
+        blockedFeedback: true, successfulRetryCleared: true };
     });
     await check('explicit exit updates peers; last exit expires old code and re-create sends POST', async () => {
       await exit(third); await screen(third, 'lobby'); await count(first, 2);

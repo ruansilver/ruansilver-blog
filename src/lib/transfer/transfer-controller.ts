@@ -1,3 +1,5 @@
+import { createComposerNotices } from './composer-notices';
+import { captureMessageScroll, restoreMessageScroll, recordMessageScroll, scrollToLatestMessage, markMessageScrollGesture } from './message-scroll';
 import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { hasMessageContent } from './message-markdown-parser.mjs';
@@ -56,7 +58,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let isComposing = false;
   let roomSession: RoomSession | null = null;
   let rtcSession: ReturnType<typeof createRtcSession> | null = null;
-  let turnProtectionNotice = '';
+  const notices = createComposerNotices(root);
+  let fileSubmitFeedback: 'none' | 'capability' | 'pending' = 'none';
   let fileDispatch: ReturnType<typeof createFileDispatch> | null = null;
   const fileSources = new Map<string, { name: string; size: number; snapshot?: FileDispatchSnapshot }>();
   const incomingCleanups = new Map<string, Promise<void>>();
@@ -191,6 +194,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     observedInputWidth = entry.contentRect.width;
     scheduleComposerFit();
   });
+  const timelineObserver = new ResizeObserver(() => {
+    if (!signal.aborted) { notices.refresh(); restoreMessageScroll(root); }
+  });
   renderTransferView(root, view);
   observeComposer();
   function fitComposer(): void {
@@ -199,6 +205,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const composer = root.querySelector<HTMLElement>('.transfer-composer');
     const field = root.querySelector<HTMLElement>('.transfer-compose-field');
     if (!input || !composer || !field) return;
+    const scroll = captureMessageScroll(root);
     const style = getComputedStyle(input);
     const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
     const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
@@ -218,6 +225,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     input.style.height = `${Math.max(44, Math.min(contentHeight, maxHeight))}px`;
     input.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
     input.scrollTop = scrollTop;
+    notices.refresh();
+    restoreMessageScroll(root, scroll);
   }
   function scheduleComposerFit(): void {
     if (signal.aborted || composerFrame !== null) return;
@@ -225,6 +234,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function observeComposer(): void {
     composerObserver.disconnect();
+    timelineObserver.disconnect();
+    const stream = root.querySelector<HTMLElement>('[data-message-stream]');
+    if (stream) timelineObserver.observe(stream);
     observedInput = root.querySelector<HTMLTextAreaElement>('textarea');
     observedInputWidth = 0;
     if (observedInput) composerObserver.observe(observedInput);
@@ -232,6 +244,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function fitVisibleViewport(): void {
     if (signal.aborted) return;
+    const scroll = captureMessageScroll(root);
     const zoomed = viewport && viewport.scale > 1.01;
     const height = (!zoomed && viewport?.height) || window.innerHeight;
     const top = (!zoomed && viewport?.offsetTop) || 0;
@@ -243,6 +256,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.style.setProperty('--transfer-viewport-top', `${top}px`);
     root.style.setProperty('--transfer-nav-overlap', `${navigationOverlap}px`);
     fitComposer();
+    restoreMessageScroll(root, scroll);
   }
   function scheduleViewportFit(): void {
     if (viewportFrame !== null) return;
@@ -318,6 +332,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     roomCodeSelection = null;
     isComposing = false;
     view = next;
+    notices.reset();
+    fileSubmitFeedback = 'none';
     renderTransferView(root, view);
     observeComposer();
     // Repeated Enter after submitting must not activate the new Cancel button.
@@ -326,14 +342,28 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (next.screen === 'connecting' && focusTarget) focusTarget.tabIndex = -1;
     focusTarget?.focus();
   }
-  function showComposeNotice(text: string): void {
-    const notice = root.querySelector<HTMLElement>('[data-compose-notice]');
-    if (notice) notice.textContent = text;
+  function updateFileCapabilityNotice(): void {
+    notices.set('file-capability', Array.from(fileCapabilities.values()).includes(false) ? FILE_PROTOCOL_UNAVAILABLE_HINT : '', 'warn');
+    refreshFileSubmitNotice();
   }
-  function showTurnProtectionNotice(text: string): void {
-    turnProtectionNotice = text;
-    const notice = root.querySelector<HTMLElement>('[data-turn-protection]');
-    if (notice) { notice.textContent = text; notice.hidden = !text; }
+  function refreshFileSubmitNotice(): void {
+    if (!fileDraft.size) {
+      fileSubmitFeedback = 'none';
+      notices.set('file-submit', '');
+    } else if (fileSubmitFeedback === 'capability') {
+      const selfId = view.screen === 'chat' ? view.selfId : null;
+      const ready = view.screen === 'chat' && view.members.some(({ id }) => id !== selfId && rtcSession?.files.ready(id));
+      notices.set('file-submit', ready || Array.from(fileCapabilities.values()).includes(false)
+        ? '' : '正在确认文件传输能力，请稍后重试', 'warn');
+      if (ready) fileSubmitFeedback = 'none';
+    } else if (fileSubmitFeedback === 'pending') {
+      const pending = fileDraft.entries().map(({ sourceId }) => fileDispatch?.get(sourceId));
+      const queued = pending.filter(snapshot => snapshot?.targets.some(({ state }) => state === 'queued')).length;
+      const messages = queued ? [queued + ' 份附件已排队，将依次发送，可移除'] : [];
+      if (fileDraft.size > queued) messages.push(pending.some(snapshot => !snapshot) && fileDispatch && fileDispatch.size >= FILE_DISPATCH_SOURCES_MAX
+        ? '文件记录已达32份，请关闭旧文件记录后重试' : '附件尚未提交，已保留，可稍后重试或移除');
+      notices.set('file-submit', messages.join('；'), fileDraft.size > queued ? 'warn' : 'info');
+    }
   }
   function updateSendButton(): void {
     const button = root.querySelector<HTMLButtonElement>('[data-action="send"]');
@@ -343,6 +373,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     button.disabled = !canSend;
   }
   function renderPendingFiles(): void {
+    const scroll = captureMessageScroll(root);
     const list = root.querySelector<HTMLElement>('[data-pending-files]')!;
     const hadFocus = list.contains(document.activeElement);
     list.replaceChildren();
@@ -363,6 +394,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       list.append(row);
     }
     updateSendButton();
+    refreshFileSubmitNotice();
+    restoreMessageScroll(root, scroll);
     if (hadFocus) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
   }
   function selectFiles(files: FileList | File[]): void {
@@ -406,6 +439,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       if (fileDraft.size !== size) renderPendingFiles();
     }
     if (!snapshot.submitted) {
+      refreshFileSubmitNotice();
       if (!snapshot.hasSource) fileSources.delete(snapshot.sourceId);
       return;
     }
@@ -479,7 +513,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function stopRoom(preserveResume = false): void {
     operationGeneration++;
-    showTurnProtectionNotice('');
+    notices.reset();
     translationClient.reset();
     fileActivity.clear();
     updateFileActivity();
@@ -501,7 +535,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (roomSession || signal.aborted) return;
     const generation = ++operationGeneration;
     const current = () => !signal.aborted && operationGeneration === generation;
-    let turnNotice = '';
     const memberViews = (members: RoomMember[]) => members.map(({ memberId, displayName }) => ({
       id: memberId, name: displayName, connection: peerStates.get(memberId) ?? 'joined' as ConnectionState,
     }));
@@ -525,27 +558,23 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             if (!current() || view.screen !== 'chat') return;
             root.dataset.turn = state.available ? 'available' : 'unavailable';
             if (state.available) {
-              showTurnProtectionNotice('');
-              if (root.querySelector('[data-compose-notice]')?.textContent === turnNotice) showComposeNotice('');
-              turnNotice = '';
+              notices.set('turn', '');
               return;
             }
-            const previousTurnNotice = turnNotice;
-            turnNotice = /budget|quota|protect|reserve|disabled/.test(state.reason) ? '中继额度保护已生效。'
+            let turnNotice = /budget|quota|protect|reserve|disabled/.test(state.reason) ? '中继额度保护已生效。'
               : /analytics|billing|history|usage-stale/.test(state.reason) ? '中继用量暂时无法核实。'
               : /limit/.test(state.reason) ? '中继请求已达上限，稍后会自动重试。'
               : state.reason === 'turn-credentials-expired' ? '中继使用期限已到。' : '中继暂时不可用。';
             const mustStopRelay = turnLeaseRequiresStop(state);
             turnNotice += mustStopRelay ? '中继连接已暂停，经中继传输的文件可能中断，直连传输可继续。'
               : '正在重试，中继授权到期后相关文件传输可能中断。';
-            showTurnProtectionNotice(mustStopRelay ? turnNotice : '');
-            if (!mustStopRelay) showComposeNotice(turnNotice);
-            else if (root.querySelector('[data-compose-notice]')?.textContent === previousTurnNotice) showComposeNotice('');
+            notices.set('turn', turnNotice, mustStopRelay ? 'error' : 'warn');
           },
           states: (states) => {
             if (!current() || view.screen !== 'chat') return;
             peerStates = states;
             for (const [id, state] of states) if (state !== 'connected') fileCapabilities.delete(id);
+            updateFileCapabilityNotice();
             const connected = Array.from(states.values()).filter((state) => state === 'connected').length;
             view.connection = !states.size ? 'joined' : connected === states.size ? 'connected' : connected ? 'partial'
               : Array.from(states.values()).every((state) => state === 'failed') ? 'failed'
@@ -575,21 +604,20 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           fileCapability: ({ memberId, ready }) => {
             if (!current() || view.screen !== 'chat') return;
             fileCapabilities.set(memberId, ready);
-            if (!ready && !turnProtectionNotice) showComposeNotice(FILE_PROTOCOL_UNAVAILABLE_HINT);
-            else if (!Array.from(fileCapabilities.values()).includes(false)
-              && root.querySelector('[data-compose-notice]')?.textContent === FILE_PROTOCOL_UNAVAILABLE_HINT) showComposeNotice('');
+            updateFileCapabilityNotice();
             for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
           },
           fileCleanupError: (event) => {
             if (!current() || view.screen !== 'chat') return;
             reportFileFailure('file-cleanup', event.name);
+            notices.set('file-cleanup', '传输资源清理失败，请退出房间后重试', 'error');
             const message = view.messages.find((message) => message.id === incomingMessageId(event));
             if (message?.file) { message.file.cleanup = 'failed'; updateFileMessage(root, message); }
           },
         }, room.members.find(member => member.memberId === room.memberId)?.rtcGeneration);
         fileDispatch = createFileDispatch(rtcSession.files, {
           changed: (snapshot) => { if (current()) updateSource(snapshot); },
-          cleanupError: () => { if (current()) showComposeNotice('传输资源清理失败，请退出房间后重试'); },
+          cleanupError: () => { if (current()) notices.set('file-cleanup', '传输资源清理失败，请退出房间后重试', 'error'); },
         });
         rtcSession.members(room.members);
       },
@@ -599,6 +627,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         const previousMembers = view.members;
         const departed = previousMembers.filter(({ id }) => id !== selfId && !members.some(({ memberId }) => memberId === id));
         for (const { id } of departed) fileCapabilities.delete(id);
+        updateFileCapabilityNotice();
         view.members = memberViews(members);
         const arrived = view.members.filter(({ id }) => id !== selfId && !previousMembers.some((member) => member.id === id));
         for (const [action, changed, snapshot] of [
@@ -634,10 +663,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         if (!current() || view.screen !== 'chat') return;
         const recovering = root.dataset.signaling === 'reconnecting';
         root.dataset.signaling = state;
-        if (state === 'reconnecting') showComposeNotice('正在恢复房间连接，现有传输可继续');
+        if (state === 'reconnecting') notices.set('signaling', '正在恢复房间连接，现有传输可继续', 'warn');
         else if (recovering) {
           rtcSession?.signalingRestored();
-          showComposeNotice('房间连接已恢复');
+          notices.set('signaling', '');
         }
       },
     }, roomCode);
@@ -653,7 +682,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (view.screen !== 'chat') return;
     const input = root.querySelector<HTMLTextAreaElement>('textarea');
     if (!input) return;
-    let notice = '';
+    notices.set('text-submit', '');
+    notices.set('file-submit', '');
     if (hasMessageContent(input.value)) {
       const result = rtcSession?.sendText(input.value);
       if (result?.message) {
@@ -663,19 +693,18 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         renderMessages(root, view);
         input.value = '';
         fitComposer();
-        notice = '逐端接收结果见消息下方';
-      } else notice = result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
+        notices.set('text-submit', '逐端接收结果见消息下方');
+      } else notices.set('text-submit', result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
         ? '等待中的消息较多，请稍后重试' : view.connection === 'failed'
-          ? '连接已失效，请退出房间后重新加入再发送' : '暂时无法发送，请稍后重试';
+          ? '连接已失效，请退出房间后重新加入再发送' : '暂时无法发送，请稍后重试', 'error');
     }
     if (fileDraft.size) {
       const selfId = view.selfId;
       const recipients = view.members.filter(({ id }) => id !== selfId);
       if (!recipients.some(({ id }) => rtcSession?.files.ready(id))) {
-        const fileNotice = recipients.some(({ id }) => fileCapabilities.get(id) === false)
-          ? FILE_PROTOCOL_UNAVAILABLE_HINT : '正在确认文件传输能力，请稍后重试';
+        fileSubmitFeedback = 'capability';
         updateSendButton();
-        showComposeNotice(`${notice}${notice ? '；' : ''}${fileNotice}`);
+        refreshFileSubmitNotice();
         return;
       }
       const entries = fileDraft.entries();
@@ -683,18 +712,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       fileDispatch?.submit(entries, recipients.map(({ id }) => id));
       for (const { sourceId } of entries) if (!fileDispatch?.get(sourceId)) fileSources.delete(sourceId);
       if (fileDraft.size) {
-        const pending = fileDraft.entries().map(({ sourceId }) => fileDispatch?.get(sourceId));
-        const queued = pending.filter((snapshot) => snapshot?.targets.some(({ state }) => state === 'queued')).length;
-        const pendingNotices = queued ? [`${queued} 份附件已排队，将依次发送，可移除`] : [];
-        if (fileDraft.size > queued) pendingNotices.push(pending.some((snapshot) => !snapshot) && fileDispatch && fileDispatch.size >= FILE_DISPATCH_SOURCES_MAX
-          ? '文件记录已达32份，请关闭旧文件记录后重试' : '附件尚未提交，已保留，可稍后重试或移除');
-        notice += `${notice ? '；' : ''}${pendingNotices.join('；')}`;
+        fileSubmitFeedback = 'pending';
+        refreshFileSubmitNotice();
       }
-      else notice += `${notice ? '；' : ''}${recipients.some(({ id }) => fileCapabilities.get(id) === false)
-        ? FILE_PROTOCOL_UNAVAILABLE_HINT : '附件已提交，逐端结果见文件行'}`;
+      else notices.set('file-submit', '附件已提交，逐端结果见文件行');
     }
     updateSendButton();
-    showComposeNotice(notice);
   }
   function actOnFile(action: string, target: HTMLElement): void {
     if (view.screen !== 'chat') return;
@@ -704,6 +727,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const file = message.file;
     const sourceId = id?.startsWith('file-source:') ? id.slice('file-source:'.length) : undefined;
     if (action === 'close-file') {
+      notices.set('file-submit', '');
+      refreshFileSubmitNotice();
       const hadFocus = Boolean(target.closest('[data-message-id]')?.contains(document.activeElement));
       // Revoke the model before cleanup callbacks. No historical tombstone Set.
       if (hasMessageContent(message.text)) delete message.file;
@@ -735,7 +760,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           if (!fileDispatch.retry(sourceId, member.memberId)) retryBlocked = true;
         }
       }
-      if (retryBlocked) showComposeNotice('此接收方仍有文件待处理，请稍后重试');
+      if (action === 'retry-file') {
+        notices.set('file-submit', retryBlocked ? '此接收方仍有文件待处理，请稍后重试' : '', 'warn');
+        if (!retryBlocked) refreshFileSubmitNotice();
+      }
       return;
     }
     if (!file.memberId || !file.transferId || !rtcSession || !view.members.some(({ id }) => id === file.memberId)) return;
@@ -928,7 +956,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     if (target instanceof HTMLTextAreaElement) {
       fitComposer();
-      showComposeNotice('');
+      notices.set('text-submit', '');
       updateSendButton();
     }
   }, { signal });
@@ -941,7 +969,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (target instanceof HTMLSelectElement && target.matches('[data-language]')) {
       if (!['original', 'zh', 'en'].includes(target.value) || view.screen !== 'chat') return;
       root.querySelectorAll<HTMLSelectElement>('[data-language]').forEach((select) => { select.value = target.value; });
-      showComposeNotice(target.value === 'original' ? '' : '已启用翻译，收到的文字将提交第三方翻译服务。');
+      notices.set('translation', target.value === 'original' ? '' : '已启用翻译，收到的文字将提交第三方翻译服务。');
       for (const message of view.messages) delete message.translation;
       renderMessages(root, view);
       const selfId = view.selfId;
@@ -1016,6 +1044,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       root.querySelector<HTMLInputElement>(`[data-file-input="${attachment}"]`)?.click();
     }
     if (action === 'send') submitMessage();
+    if (action === 'toggle-notices') notices.toggle();
     if (action === 'close-dialog') closeDialog();
     if (action === 'members' && view.screen === 'chat') openDialog(createMemberDialog(view), target);
     if (action === 'copy-code' && view.screen === 'chat') void copyText(view.roomCode, target, false);
@@ -1064,10 +1093,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       openDialog(menu, target);
     }
     if (action === 'latest') {
-      const stream = root.querySelector<HTMLElement>('[data-message-stream]')!;
       const hadFocus = document.activeElement === target;
-      stream.scrollTop = stream.scrollHeight;
-      target.hidden = true;
+      scrollToLatestMessage(root);
       if (hadFocus) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
     }
     if (action === 'retry-translation' && !target.disabled && view.screen === 'chat') {
@@ -1107,10 +1134,25 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.querySelector('[data-drop-overlay]')?.remove();
     if (event.dataTransfer) selectFiles(event.dataTransfer.files);
   }, { signal });
+  const markScrollGesture = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest('[data-message-stream]')) markMessageScrollGesture(root);
+  };
+  root.addEventListener('wheel', markScrollGesture, { signal, passive: true });
+  root.addEventListener('touchmove', markScrollGesture, { signal, passive: true });
+  root.addEventListener('pointerdown', markScrollGesture, { signal, capture: true });
+  root.addEventListener('pointermove', event => { if (event.buttons) markScrollGesture(event); }, { signal, passive: true });
+  root.addEventListener('keydown', (event) => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) markScrollGesture(event);
+  }, { signal });
+  root.addEventListener('animationend', (event) => {
+    if (event.target instanceof HTMLElement && event.target.matches('.transfer-message[data-message-enter]')) delete event.target.dataset.messageEnter;
+  }, { signal });
+  root.addEventListener('toggle', (event) => {
+    if (event.target instanceof HTMLDetailsElement && event.target.closest('[data-message-stream]')) restoreMessageScroll(root);
+  }, { signal, capture: true });
   root.addEventListener('scroll', (event) => {
     if (!(event.target instanceof HTMLElement) || !event.target.matches('[data-message-stream]')) return;
-    const stream = event.target;
-    root.querySelector<HTMLButtonElement>('[data-action="latest"]')!.hidden = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+    recordMessageScroll(root);
   }, { signal, capture: true });
 
   const resumableRoomCode = !initialView && readResumableRoomCode(sharedRoomCode ?? undefined, () => {
@@ -1127,6 +1169,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     clearFeedback();
     navigationObserver.disconnect();
     composerObserver.disconnect();
+    timelineObserver.disconnect();
     if (viewportFrame !== null) cancelAnimationFrame(viewportFrame);
     if (composerFrame !== null) cancelAnimationFrame(composerFrame);
     root.style.removeProperty('--transfer-viewport-height');
