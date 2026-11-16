@@ -228,6 +228,7 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-dialog::backdrop{background:rgb(0 0 0 / .4)}
 .transfer-dialog header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
 .transfer-dialog input{min-height:44px}
+.transfer-exit-actions{display:flex;justify-content:flex-end;gap:12px;margin-top:20px}
 .transfer-dialog ul{list-style:none}
 .transfer-dialog li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;padding:12px 0}
 .transfer-member-identity{min-width:0;overflow-wrap:anywhere}

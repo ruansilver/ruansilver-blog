@@ -15,12 +15,20 @@ export async function getTranslationLanguage(page) {
 }
 
 export async function exitTransferRoom(page, options) {
+  const confirmation = page.getByRole('dialog', { name: '退出房间？', exact: true });
+  if (!options?.trial && await confirmation.isVisible()) {
+    await confirmation.getByRole('button', { name: '确认退出', exact: true }).click();
+    return;
+  }
   const exit = page.getByRole('button', { name: '退出房间', exact: true });
   if (!await exit.isVisible()) {
     if (await page.getByRole('dialog').isVisible()) await page.keyboard.press('Escape');
     await page.getByRole('button', { name: '更多', exact: true }).click();
   }
   await exit.click(options);
+  if (!options?.trial) {
+    if (await confirmation.isVisible()) await confirmation.getByRole('button', { name: '确认退出', exact: true }).click();
+  }
   if (await page.getByRole('dialog', { name: '更多操作', exact: true }).isVisible()) await page.keyboard.press('Escape');
 }
 

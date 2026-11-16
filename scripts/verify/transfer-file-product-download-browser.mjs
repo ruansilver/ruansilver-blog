@@ -357,6 +357,7 @@ export async function verifyFileProductDownloadBrowser({ base, signed }) {
     await runPolicy({ base, signed, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
     await runPolicy({ base, signed, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
     await verifyMixedProduct({ base, signed });
+    report.stage = 'file-activity';
     report.fileActivity = await verifyFileActivityBrowser({ base, signed, out });
     report.passed = true;
   } catch (error) {

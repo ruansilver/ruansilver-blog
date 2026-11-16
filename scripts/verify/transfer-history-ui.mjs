@@ -72,6 +72,14 @@ export async function verifyRoomPanelHistory(page) {
 }
 
 export async function verifyProtectedPanelHistory(page) {
+  // File opening/progress can resize a row just before this probe begins.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.evaluate(() => {
+    const stream = document.querySelector('[data-message-stream]');
+    stream.dispatchEvent(new Event('wheel', { bubbles: true }));
+    stream.scrollTop = Math.min(60, stream.scrollHeight - stream.clientHeight);
+    stream.dispatchEvent(new Event('scroll'));
+  });
   await observe(page);
   const dialogs = [];
   const dismiss = async dialog => { dialogs.push(dialog.type()); await dialog.dismiss(); };

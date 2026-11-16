@@ -53,8 +53,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let dialog: HTMLDialogElement | null = null;
   let dialogLifetime: AbortController | null = null;
   let dialogTrigger: HTMLElement | null = null;
+  let dialogDismiss: (() => void) | null = null;
   let shareGeneration = 0;
-  const panelHistory = createPanelHistory(signal, () => closeDialog(false));
+  const panelHistory = createPanelHistory(signal, (panelTraversal) => closeDialog(false, panelTraversal));
   let dragDepth = 0;
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let viewportFrame: number | null = null;
@@ -324,10 +325,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     feedbackTimer = setTimeout(clearFeedback, 2800);
   }
 
-  function closeDialog(releaseHistory = true): void {
+  function closeDialog(releaseHistory = true, restoreContext = false): void {
     shareGeneration++;
     if (releaseHistory) panelHistory.close();
     if (!dialog) return;
+    const restore = restoreContext ? dialogDismiss : null;
+    dialogDismiss = null;
     dialogLifetime?.abort();
     dialogLifetime = null;
     dialog.close();
@@ -336,20 +339,26 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     document.documentElement.classList.remove('rs-lock');
     const focusTarget = dialogTrigger?.isConnected && dialogTrigger.checkVisibility()
       ? dialogTrigger : root.querySelector<HTMLElement>('.transfer-chat-bar [data-action="more"]');
-    if (!signal.aborted) focusTarget?.focus({ preventScroll: true });
     dialogTrigger = null;
+    if (!signal.aborted) {
+      if (restore) restore();
+      else focusTarget?.focus({ preventScroll: true });
+    }
   }
-  function openDialog(next: HTMLDialogElement, trigger: HTMLElement): void {
+  function openDialog(next: HTMLDialogElement, trigger: HTMLElement, dismiss?: () => void): void {
     const returnFocus = dialog?.contains(trigger) ? dialogTrigger ?? trigger : trigger;
     closeDialog(false);
     dialog = next;
     dialogLifetime = new AbortController();
     dialogTrigger = returnFocus;
+    dialogDismiss = dismiss ?? null;
     const dialogSignal = dialogLifetime.signal;
-    const grip = document.createElement('div');
+    delete next.dataset.dragging;
+    next.style.removeProperty('--transfer-dialog-drag');
+    const grip = next.querySelector<HTMLElement>('.transfer-dialog-grip') ?? document.createElement('div');
     grip.className = 'transfer-dialog-grip';
     grip.setAttribute('aria-hidden', 'true');
-    grip.append(document.createElement('span'));
+    grip.replaceChildren(document.createElement('span'));
     next.prepend(grip);
     root.append(dialog);
     const outsidePanel = (event: MouseEvent) => {
@@ -371,7 +380,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }, { signal: dialogSignal });
     next.addEventListener('pointercancel', () => { backdropPointer = null; backdropClick = false; }, { signal: dialogSignal });
     next.addEventListener('click', (event) => {
-      if (backdropClick && event.target === next && outsidePanel(event)) closeDialog();
+      if (backdropClick && event.target === next && outsidePanel(event)) closeDialog(true, true);
       backdropClick = false;
     }, { signal: dialogSignal });
     let drag: { pointerId: number; x: number; y: number } | null = null;
@@ -396,13 +405,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
       resetDrag();
       // Match the site's image viewer dismissal distance and direction bias.
-      if (mobileLayout.matches && dy > 80 && dy > Math.abs(dx) * 1.4) closeDialog();
+      if (mobileLayout.matches && dy > 80 && dy > Math.abs(dx) * 1.4) closeDialog(true, true);
     }, { signal: dialogSignal });
     grip.addEventListener('pointercancel', resetDrag, { signal: dialogSignal });
     grip.addEventListener('lostpointercapture', resetDrag, { signal: dialogSignal });
     mobileLayout.addEventListener('change', resetDrag, { signal: dialogSignal });
-    next.addEventListener('close', () => closeDialog(), { signal: dialogSignal });
-    next.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(); }, { signal: dialogSignal });
+    next.addEventListener('close', () => {
+      if (dialog === next && !next.open) closeDialog(true, true);
+    }, { signal: dialogSignal });
+    next.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(true, true); }, { signal: dialogSignal });
     dialog.addEventListener('keydown', (event) => {
       if (event.key !== 'Tab') return;
       const controls = Array.from(next.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], [tabindex]'))
@@ -419,6 +430,31 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     document.documentElement.classList.add('rs-lock');
     dialog.showModal();
     panelHistory.show();
+  }
+  function requestExit(trigger: HTMLElement): void {
+    if (view.screen !== 'chat' || dialog?.classList.contains('transfer-exit-dialog')) return;
+    if (!fileActivity.size) { stopRoom(); changeView({ screen: 'lobby' }); return; }
+    const generation = operationGeneration;
+    const previous = dialog;
+    const previousTrigger = dialogTrigger ?? trigger;
+    const previousScrollTop = previous?.scrollTop ?? 0;
+    const confirmation = document.createElement('dialog');
+    confirmation.className = 'transfer-dialog transfer-exit-dialog';
+    confirmation.setAttribute('aria-labelledby', 'transfer-exit-title');
+    confirmation.setAttribute('aria-describedby', 'transfer-exit-description');
+    confirmation.innerHTML = '<header><h2 id="transfer-exit-title">退出房间？</h2></header><p id="transfer-exit-description">仍有文件传输或资源清理未完成。退出将取消传输，并继续清理占用的资源。</p><div class="transfer-exit-actions"><button class="transfer-text-button" type="button" data-action="close-dialog" autofocus>取消</button><button class="transfer-text-button transfer-danger" type="button" data-confirm-exit>确认退出</button></div>';
+    openDialog(confirmation, trigger, () => {
+      if (operationGeneration !== generation || view.screen !== 'chat' || !previous) return;
+      openDialog(previous, previousTrigger);
+      previous.scrollTop = previousScrollTop;
+      syncLanguageControls();
+      trigger.focus({ preventScroll: true });
+    });
+    confirmation.querySelector('[data-confirm-exit]')!.addEventListener('click', () => {
+      if (signal.aborted || operationGeneration !== generation || dialog !== confirmation || view.screen !== 'chat') return;
+      stopRoom();
+      changeView({ screen: 'lobby' });
+    }, { signal: dialogLifetime!.signal });
   }
   function syncLanguageControls(): void {
     for (const button of root.querySelectorAll<HTMLButtonElement>('button[data-language]')) {
@@ -1003,7 +1039,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         if (current()) showShareFallback(link.href, button);
       }
     } finally {
-      if (!signal.aborted && operationGeneration === generation && button.isConnected) {
+      if (!signal.aborted && operationGeneration === generation) {
         button.disabled = false;
         button.removeAttribute('aria-busy');
       }
@@ -1271,7 +1307,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       changeView({ screen: 'lobby', ...(code !== undefined ? { roomCode: code } : {}),
         ...(!input && view.screen === 'connecting' && sharedRoomCode ? { sharedRoomCode } : {}) });
     }
-    if (action === 'exit' && confirmLeave()) { stopRoom(); changeView({ screen: 'lobby' }); }
+    if (action === 'exit') requestExit(target);
     if (action === 'attach' && view.screen === 'chat') {
       const menu = document.createElement('dialog');
       menu.className = 'transfer-dialog transfer-menu transfer-attachment-dialog';
@@ -1286,7 +1322,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     if (action === 'send') submitMessage();
     if (action === 'toggle-notices') notices.toggle();
-    if (action === 'close-dialog') closeDialog();
+    if (action === 'close-dialog') closeDialog(true, true);
     if (action === 'members' && view.screen === 'chat') openDialog(createMemberDialog(view), target);
     if (action === 'copy-code' && view.screen === 'chat') void copyRoomCode(view.roomCode, target);
     if (action === 'share' && view.screen === 'chat') void shareRoom(target);

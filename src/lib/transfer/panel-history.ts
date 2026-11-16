@@ -11,7 +11,7 @@ let pendingReturn: { cancel: () => void } | null = null;
 
 // Astro owns the page index. A panel adds one same-URL entry with that same
 // index, and consumes only traversals between its own two marked entries.
-export function createPanelHistory(signal: AbortSignal, dismiss: () => void) {
+export function createPanelHistory(signal: AbortSignal, dismiss: (panelTraversal: boolean) => void) {
   const navigation = (window as Window & { navigation?: NavigationHistory }).navigation;
   let previous = readEntry(history.state);
   let pair: { id: string; url: string; baseKey?: string; panelKey?: string } | null = null;
@@ -109,14 +109,14 @@ export function createPanelHistory(signal: AbortSignal, dismiss: () => void) {
     backStarted = false;
     if (!panelTraversal) {
       open = false;
-      dismiss();
+      dismiss(false);
       return;
     }
     beforeEvent.preventDefault();
     if (wasReturning && open && !current.panel) pushPanel();
     else {
       open = false;
-      dismiss();
+      dismiss(true);
     }
   }, { signal });
   document.addEventListener('rs:panel-history-ready', () => {
