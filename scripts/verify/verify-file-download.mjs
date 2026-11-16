@@ -11,18 +11,21 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { concurrencyHtml, workerObservation, verifyDownloadConcurrency } from './file-download-concurrency.mjs';
 
 const exec = promisify(execFile);
 const prompt = process.argv.includes('--prompt');
 const multipleAllowed = process.argv.includes('--multiple-allowed');
 const activation = process.argv.includes('--activation');
 const waits = process.argv.includes('--waits');
+const concurrency = process.argv.includes('--concurrency');
 assert.ok(!waits || (activation && !prompt), '--waits requires --activation with default saving');
+assert.ok(!concurrency || (activation && !prompt && !waits), '--concurrency requires --activation with default saving');
 const run = path.resolve('output/transfer-rooms', `run-${process.pid}`);
 const out = path.join(run, 'file-product-native');
 const profile = `/tmp/ruansilver-download-${process.pid}`;
 const downloads = path.join(out, 'downloads');
-const report = { startedAt: new Date().toISOString(), prompt, multipleAllowed, activation, waits, checks: [], requests: [], pageErrors: [], lifecycle: [],
+const report = { startedAt: new Date().toISOString(), prompt, multipleAllowed, activation, waits, concurrencyMode: concurrency, checks: [], requests: [], pageErrors: [], lifecycle: [],
   scope: 'Direct production download module and real Chrome SW/default download. No RTC, Android or 20GB claim.',
   downloadControl: 'External Chrome, persistent default context, CDP noDefaults; no setDownloadBehavior/saveAs.' };
 let browser, chrome, owner, ownerExit, chromeExit, server;
@@ -233,7 +236,7 @@ try {
   const compiled = await build({ entryPoints: ['src/lib/transfer/file-download.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
   const worker = await readFile('public/transfer/download/worker.js');
   report.inputs = {};
-  for (const file of ['src/lib/transfer/file-download.ts', 'src/lib/transfer/file-save.ts', 'public/transfer/download/worker.js', 'scripts/verify/verify-file-download.mjs']) {
+  for (const file of ['src/lib/transfer/file-download.ts', 'src/lib/transfer/file-save.ts', 'public/transfer/download/worker.js', 'scripts/verify/verify-file-download.mjs', 'scripts/verify/file-download-concurrency.mjs']) {
     report.inputs[file] = createHash('sha256').update(await readFile(file)).digest('hex');
   }
   server = createServer((request, response) => {
@@ -253,8 +256,8 @@ try {
       request.on('end', () => { report.lifecycle.push(JSON.parse(body)); response.writeHead(204); response.end(); });
       return;
     }
-    const body = request.url === '/transfer/' ? html : request.url.startsWith('/module.js') ? compiled.outputFiles[0].text
-      : request.url === '/transfer/download/worker.js' ? Buffer.concat([worker,Buffer.from(`\n// test update ${workerRevision}\n`)]) : null;
+    const body = request.url === '/transfer/' ? (concurrency ? concurrencyHtml : html) : request.url.startsWith('/module.js') ? compiled.outputFiles[0].text
+      : request.url === '/transfer/download/worker.js' ? Buffer.concat([worker,Buffer.from(`\n// test update ${workerRevision}\n${concurrency ? workerObservation : ''}`)]) : null;
     response.writeHead(body === null ? 404 : 200, { 'Content-Type': request.url === '/transfer/' ? 'text/html' : 'text/javascript', 'Cache-Control': 'no-store' });
     response.end(body ?? 'Not found');
   });
@@ -296,7 +299,10 @@ try {
     assert.equal(result.phase, 'done', JSON.stringify(result)); assert.equal(result.state, 'delivered');
     return result;
   }
-  if (activation) {
+  if (concurrency) {
+    stage = 'concurrency';
+    await verifyDownloadConcurrency({ context, page, downloadsPage, chromePid: chrome.pid, out, report, items, until, pass, diskHash, expected });
+  } else if (activation) {
     // Playwright evaluate/waitForFunction sets userGesture:true in Chromium.
     // Every read/configuration during this experiment uses the raw CDP boundary.
     const session = await context.newCDPSession(page);
