@@ -76,7 +76,8 @@ if (${activation}) {
    if (record) {
     record.token = message.token;
     mark(record, 'register');
-    // Capture before the production onmessage handler resolves its await.
+    // Observe replies alongside the production handler. Its await may resume
+    // before this observer callback runs.
     channelPeers.get(transfer?.[1])?.addEventListener('message', event => mark(record, event.data.type), { capture: true });
    }
   }
@@ -209,6 +210,7 @@ try {
     };
     report.activationControl = { method: 'Runtime.evaluate', userGesture: false,
       clickMethod: 'Playwright locator.click, checked in page event',
+      workerReplyTiming: 'Page observer callback time; production open-ready may precede this observer after the same reply.',
       source: 'Local HTTP readiness response with real 0/500/6000ms server delay; payload generated in bounded blocks after readiness.' };
     report.activationCases = [];
     async function observe(config) {
