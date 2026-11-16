@@ -1,7 +1,9 @@
 // Isolated verification telemetry only. This classifier is not a wire validator.
 // In particular, never use the production decoder here: it returns a payload view.
 const FRAME_TYPES = ['text', 'text-ack', 'file-offer', 'file-accept', 'file-ack', 'file-end', 'file-saved',
-  'file-reject', 'file-cancel', 'file-chunk', 'file-binary', 'unknown'];
+  'file-reject', 'file-cancel', 'file-hello', 'file-window', 'file-delivered', 'file-chunk', 'file-binary', 'unknown'];
+const FILE_CONTROLS = ['file-offer', 'file-accept', 'file-ack', 'file-end', 'file-saved',
+  'file-reject', 'file-cancel', 'file-hello', 'file-window', 'file-delivered'];
 const OPERATIONS = ['read', 'write', 'close', 'getFile'];
 const OUTCOMES = ['native-send', 'native-error', 'received'];
 const LATENCY_UPPER_MS = [0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 5000, Infinity];
@@ -37,7 +39,7 @@ export function transferMeasurementFrame(channel, data) {
     if (bytes > (kind === 'file' ? 2048 : 53248)) { result.header = 'oversized'; return result; }
     let frame;
     try { frame = JSON.parse(data); } catch { result.header = 'malformed'; return result; }
-    const allowed = kind === 'file' ? FRAME_TYPES.slice(2, 9) : FRAME_TYPES.slice(0, 2);
+    const allowed = kind === 'file' ? FILE_CONTROLS : FRAME_TYPES.slice(0, 2);
     if (!allowed.includes(frame?.type)) return result;
     result.type = frame.type;
     if (kind === 'text') result.sequence = Number.isSafeInteger(frame.sequence) && frame.sequence > 0 ? frame.sequence : null;

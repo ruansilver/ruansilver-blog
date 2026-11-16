@@ -26,6 +26,7 @@ import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
 import { verifyFileProductNativeBrowser } from './transfer-file-product-native-browser.mjs';
 import { verifyFileProductDownloadBrowser } from './transfer-file-product-download-browser.mjs';
 import { verifyFileProductDownloadDesktop } from './transfer-file-product-download-desktop.mjs';
+import { verifyFileProductDownloadLarge } from './transfer-file-product-download-large.mjs';
 import { verifyTransferProductBootstrapBrowser } from './transfer-product-bootstrap-browser.mjs';
 import { verifyTransferProductMeasurementBrowser, TRANSFER_DELAY_CASES, TRANSFER_PROGRESSIVE_CASES } from './transfer-product-measurement-browser.mjs';
 import { processIdentity } from './transfer-process-sampler-client.mjs';
@@ -52,6 +53,8 @@ const withFileProtection = process.argv.includes('--file-protection');
 const withFileProduct = process.argv.includes('--file-product');
 const withFileProductDownload = process.argv.includes('--file-product-download');
 const withFileProductDownloadDesktop = process.argv.includes('--file-product-download-desktop');
+const withFileProductDownloadLarge = process.argv.includes('--file-product-download-large');
+const withFileProductDownloadLargeSmoke = process.argv.includes('--file-product-download-large-smoke');
 const withFileProductNative = process.argv.includes('--file-product-native');
 const withFileProductNativeV2Measurement = process.argv.includes('--file-product-native-v2-measurement');
 const translationProviderFile = process.env.TRANSFER_TRANSLATION_PROVIDER_FILE;
@@ -391,6 +394,7 @@ export class TransferRoom extends ProductionTransferRoom {
   if (withFileProtection) { stage = 'fileProtection'; report.fileProtection = await verifyFileProtectionBrowser({ base, signed, out }); }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
   if (withFileProductDownloadDesktop) { stage = 'fileProductDownloadDesktop'; report.fileProductDownloadDesktop = await verifyFileProductDownloadDesktop({ base, signed, out }); }
+  if (withFileProductDownloadLarge || withFileProductDownloadLargeSmoke) { stage = 'fileProductDownloadLarge'; report.fileProductDownloadLarge = await verifyFileProductDownloadLarge({ base, signed, out, smoke: withFileProductDownloadLargeSmoke }); }
   if (withFileProductDownload) { stage = 'fileProductDownload'; report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed }); }
   if (withFileProductNative) { stage = 'fileProductNative'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out }); }
   if (withProductBootstrap) { stage = 'productBootstrap'; report.productBootstrap = await verifyTransferProductBootstrapBrowser({ base, signed, out }); }

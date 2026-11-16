@@ -109,8 +109,9 @@ export function observeProduct() {
   };
 }
 
-export async function launchProductDownloadChrome({ profile, downloads, display, prompt = false }) {
+export async function launchProductDownloadChrome({ profile, downloads, display, prompt = false, tmpDirectory }) {
   await mkdir(downloads, { recursive: true });
+  if (tmpDirectory) await mkdir(tmpDirectory, { recursive: true });
   await mkdir(path.join(profile, 'Default'), { recursive: true });
   await writeFile(path.join(profile, 'Default', 'Preferences'), JSON.stringify({
     download: { default_directory: downloads, prompt_for_download: prompt, directory_upgrade: true },
@@ -120,7 +121,7 @@ export async function launchProductDownloadChrome({ profile, downloads, display,
     '--no-default-browser-check', '--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--password-store=basic',
     '--disable-background-networking', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows', '--window-size=1280,900', 'about:blank'],
-  { env: { ...process.env, DISPLAY: display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/ruansilver-download-no-bus', GTK_USE_PORTAL: '0' },
+  { env: { ...process.env, ...(tmpDirectory ? { TMPDIR: tmpDirectory } : {}), DISPLAY: display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/ruansilver-download-no-bus', GTK_USE_PORTAL: '0' },
     stdio: ['ignore', 'ignore', 'pipe'] });
   const chromeExit = once(chrome, 'close').then(([code, signal]) => ({ code, signal }));
   let chromeLog = ''; chrome.stderr.on('data', bytes => { chromeLog = (chromeLog + bytes).slice(-16000); });
@@ -146,7 +147,7 @@ export async function launchProductDownloadChrome({ profile, downloads, display,
     const debuggingPort = Number(activePort.split('\n')[0]);
     browser = await chromium.connectOverCDP('http://127.0.0.1:' + debuggingPort, { noDefaults: true, isLocal: true });
     return { browser, context: browser.contexts()[0], close, chromePid: chrome.pid, debuggingPort };
-  } catch (error) { await close(); throw error; }
+  } catch (error) { error.ownedChrome = await close(); throw error; }
 }
 
 async function runPolicy({ base, signed, display, prompt, action = 'save', name, sizeBytes }) {

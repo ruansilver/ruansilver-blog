@@ -65,15 +65,17 @@ check('header-only read never slices or copies binary payload; Blob and detached
 check('all production controls classify without retaining names, MIME, digest, reason or arbitrary fields', () => {
   const controls = [
     { type: 'file-offer', name: marker, mediaType: 'text/plain', sizeBytes: 9, chunkBytes: 9 },
-    { type: 'file-accept' }, { type: 'file-ack', writtenBytes: 9 },
-    { type: 'file-end', sizeBytes: 9, sha256: 'a'.repeat(64) }, { type: 'file-saved', sizeBytes: 9, sha256: 'a'.repeat(64) },
+    { type: 'file-hello' }, { type: 'file-accept', writtenBytes: 0, sendLimitBytes: 9 },
+    { type: 'file-ack', writtenBytes: 9, sendLimitBytes: 9 }, { type: 'file-window', windowBytes: 4194304 },
+    { type: 'file-end', sizeBytes: 9, sha256: 'a'.repeat(64) }, { type: 'file-delivered', sizeBytes: 9, sha256: 'a'.repeat(64) },
     { type: 'file-reject', reason: 'declined' }, { type: 'file-cancel', reason: 'cancelled' },
   ];
   const summary = createTransferMeasurementSummary();
   for (const control of controls) {
-    const wire = encodeFileControl({ version: 1, transferId, ...control });
+    const wire = encodeFileControl(control.type === 'file-hello' ? { version: 3, ...control }
+      : { version: 3, transferId, ...control, ...(control.type === 'file-offer' ? { chunkBytes: 2020 } : {}) });
     const metadata = transferMeasurementFrame(file, wire);
-    assert.equal(metadata.type, control.type); assert.equal(metadata.transferId, transferId);
+    assert.equal(metadata.type, control.type); assert.equal(metadata.transferId, control.type === 'file-hello' ? null : transferId);
     assert.equal(metadata.writtenBytes, control.type === 'file-ack' ? 9 : null);
     sample(summary, wire);
   }
