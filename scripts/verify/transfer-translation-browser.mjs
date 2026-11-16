@@ -1,3 +1,4 @@
+import { exitTransferRoom, getTranslationLanguage, readTransferRoomCode, setTranslationLanguage } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -146,10 +147,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
   }
 
   async function exit(page) {
-    if (await page.getByRole('button', { name: '更多', exact: true }).isVisible()) {
-      await page.getByRole('button', { name: '更多', exact: true }).click();
-    }
-    await page.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(page);
   }
 
   async function mesh(label) {
@@ -169,7 +167,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
   }
 
   async function language(endpoint, value) {
-    await endpoint.page.getByLabel('翻译显示语言', { exact: true }).selectOption(value);
+    await setTranslationLanguage(endpoint.page, value);
     endpoint.language = value;
   }
 
@@ -260,14 +258,14 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     await check('Six actual signed product members establish fifteen native pairs and thirty endpoints', async () => {
       await endpoints[0].page.getByRole('button', { name: '创建房间', exact: true }).click();
       await count(endpoints[0].page, 1);
-      code = await endpoints[0].page.locator('[data-action="copy-code"]').textContent();
+      code = await readTransferRoomCode(endpoints[0].page);
       for (const endpoint of endpoints.slice(1)) await join(endpoint.page, code);
       await mesh('six-initial');
     });
     const languages = ['original', 'zh', 'en', 'original', 'en', 'zh'];
     await check('Six independent language choices retain exact originals across all thirty directed recipients', async () => {
       for (const endpoint of endpoints) await language(endpoint, languages[endpoint.index]);
-      assert.deepEqual(await Promise.all(endpoints.map(({ page }) => page.getByLabel('翻译显示语言', { exact: true }).inputValue())), languages);
+      assert.deepEqual(await Promise.all(endpoints.map(({ page }) => getTranslationLanguage(page))), languages);
       for (const endpoint of endpoints) await broadcast(endpoint, `真实原文 ${endpoint.index}，English！🙂\nAPI \`const x = 1;\` https://example.test/a?x=1&y=2`);
     });
     await check('Translated rows reveal exact original details and preserve punctuation, protected text and markup as text', async () => {
@@ -395,7 +393,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       endpoint.language = 'original';
       await mesh('rejoined-new-member');
       assert.notEqual(await selfId(endpoint.page), oldMemberId);
-      assert.equal(await endpoint.page.getByLabel('翻译显示语言', { exact: true }).inputValue(), 'original');
+      assert.equal(await getTranslationLanguage(endpoint.page), 'original');
       assert.equal(await endpoint.page.locator('[data-message-id]').count(), 0);
       assert.equal(await row(endpoint.page, id).count(), 0);
       const calls = endpoint.requests.length;
@@ -417,7 +415,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       await join(endpoint.page, code);
       endpoint.language = 'original';
       await mesh('soft-navigation-new-member');
-      assert.equal(await endpoint.page.getByLabel('翻译显示语言', { exact: true }).inputValue(), 'original');
+      assert.equal(await getTranslationLanguage(endpoint.page), 'original');
       assert.equal(await row(endpoint.page, id).count(), 0);
     });
     await check('Every received original and ACK crosses its authoritative native channel exactly once', async () => {

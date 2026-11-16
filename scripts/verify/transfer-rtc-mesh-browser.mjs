@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode, setTranslationLanguage } from './transfer-room-controls.mjs';
 import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
 import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
@@ -39,17 +40,14 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
   const count = (page, n) => page.waitForFunction((n) => document.querySelector('[data-member-count]')?.textContent === `${n}/6`, n);
   const selfId = (page) => page.evaluate(() => window.__mesh.selfId);
   const exit = async (page) => {
-    if (await page.getByRole('button', { name: '更多', exact: true }).isVisible()) {
-      await page.getByRole('button', { name: '更多', exact: true }).click();
-    }
-    await page.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(page);
   };
   async function join(page, code) {
     await page.getByLabel('房间码', { exact: true }).fill(code);
   }
   async function create(page) {
     await page.getByRole('button', { name: '创建房间', exact: true }).click(); await count(page, 1);
-    return page.locator('[data-action="copy-code"]').textContent();
+    return readTransferRoomCode(page);
   }
   async function snapshot(page) {
     return page.evaluate(() => ({ selfId: window.__mesh.selfId,
@@ -162,7 +160,7 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
       const originals = ['  你好 English 🌏 é\n多行  ', 'const x = `https://example.org/a?x=1&y=2`;',
         '<img src=x onerror="window.__injected=1">', '日本語 العربية 🙂', 'line1\n\nline3', '实际粘贴\n🌏 clipboard'];
       await check(`${mode}: every source broadcasts exact original to all five recipients with five ACKs`, async () => {
-        await group[0].getByLabel('翻译显示语言').selectOption('en');
+        await setTranslationLanguage(group[0], 'en');
         for (const [i, page] of group.entries()) await broadcast(page, group, originals[i], i === 5);
         await verifyMessages(group);
       });

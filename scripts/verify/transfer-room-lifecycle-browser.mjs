@@ -1,3 +1,4 @@
+import { readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
@@ -63,7 +64,7 @@ async function delayedUpgrade(base) {
 export async function verifyRoomLifecycleBrowser({ base, report, check, pageFor, open, screen, count, joinCode, exit }) {
   const anchor = await pageFor('lifecycle-anchor'); await open(anchor);
   await anchor.getByRole('button', { name: '创建房间', exact: true }).click(); await screen(anchor, 'chat');
-  const code = await anchor.locator('[data-action="copy-code"]').textContent();
+  const code = await readTransferRoomCode(anchor);
   // Use the real router through an ordinary same-origin link, with a document
   // sentinel to distinguish a soft navigation from a full document replacement.
   async function navigateAway(page) {

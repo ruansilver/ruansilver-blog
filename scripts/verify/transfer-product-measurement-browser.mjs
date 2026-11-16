@@ -1,3 +1,4 @@
+import { readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -691,7 +692,7 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     report.roomConnectionStartedMonotonicMs = performance.now();
     await source.getByRole('button', { name: '创建房间', exact: true }).click();
     await source.waitForSelector('#transfer-app[data-screen=chat]');
-    const roomCode = await source.locator('[data-action=copy-code]').textContent();
+    const roomCode = await readTransferRoomCode(source, { historical: true });
     await receiver.getByLabel('房间码', { exact: true }).fill(roomCode);
     await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     if (calibration) {

@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
 import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import assert from 'node:assert/strict';
@@ -93,8 +94,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
     await ready(page); await page.getByLabel('房间码', { exact: true }).fill(code);
   }
   async function exit(page) {
-    if (await page.getByRole('button', { name: '更多', exact: true }).isVisible()) await page.getByRole('button', { name: '更多', exact: true }).click();
-    await page.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(page);
   }
   async function closed(page) {
     await page.waitForFunction(() => window.__mesh.pairs.every(({ pc, channels }) => pc.connectionState === 'closed'
@@ -125,7 +125,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       scenario.pages.find(({ page }) => page === group[5]).expiresAtMs = expiresAtMs;
     }
     await group[0].getByRole('button', { name: '创建房间', exact: true }).click(); await count(group[0], 1);
-    const code = await group[0].locator('[data-action="copy-code"]').textContent();
+    const code = await readTransferRoomCode(group[0]);
     await Promise.all(group.slice(1).map((page) => join(page, code)));
     await check(`${kind}: six authoritative members establish fifteen native pairs / thirty endpoints`, () => mesh(group));
     return { group, code };

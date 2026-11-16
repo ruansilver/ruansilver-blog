@@ -1,3 +1,4 @@
+import { exitTransferRoom, getTranslationLanguage, setTranslationLanguage } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -10,6 +11,7 @@ import { verifyTransferEntry } from './transfer-entry-ui.mjs';
 import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
 import { verifyTransferShare } from './transfer-share-ui.mjs';
+import { verifyTransferHeader } from './transfer-header-ui.mjs';
 import { messageVisibleText } from './message-markdown-text.mjs';
 
 const DIST = resolve('dist');
@@ -114,6 +116,7 @@ try {
   await verifyTransferComposer({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferReading({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   await verifyTransferShare({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
+  await verifyTransferHeader({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   context.setDefaultTimeout(20_000);
   await context.addInitScript(() => {
@@ -215,7 +218,7 @@ try {
   roomRequests.length = 0; // Isolated display fixtures below must not make room requests.
   const storageBeforeChat = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
   await fixture(page, chatFixture);
-  assert.equal(await page.locator('.transfer-connection-label').textContent(), '');
+  assert.equal(await page.locator('.transfer-connection-label').textContent(), '全部连通');
   assert.equal(await page.locator('[data-action="members"]').getAttribute('title'), '全部连通');
   await page.getByRole('button', { name: '成员，3/6', exact: true }).click();
   assert.equal(await page.getByRole('dialog', { name: '成员' }).isVisible(), true);
@@ -233,10 +236,10 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('dialog').count(), 0);
   assert.equal(await page.getByRole('button', { name: '成员，3/6', exact: true }).evaluate((el) => el === document.activeElement), true);
-  await page.getByRole('button', { name: '分享', exact: true }).click();
+  await page.getByRole('button', { name: '分享房间', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[data-action-feedback]')?.textContent === '房间链接已复制');
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), baseUrl + '/transfer/?room=000000');
-  await page.getByRole('button', { name: '000000', exact: true }).click();
+  await page.locator('[data-action=copy-code]').click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '000000');
   await page.waitForFunction(() => document.querySelector('[data-action-feedback]')?.textContent === '房间号已复制');
   assert.equal(await page.locator('[data-action-feedback]').isVisible(), true);
@@ -244,20 +247,20 @@ try {
     window.__nativeClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } } });
   });
-  await page.getByRole('button', { name: '000000', exact: true }).click();
+  await page.locator('[data-action=copy-code]').click();
   await page.waitForFunction(() => document.querySelector('[data-action-feedback]')?.textContent.includes('复制失败'));
   assert.equal(await page.evaluate(() => getSelection().toString()), '000000');
   await page.evaluate(() => { delete navigator.clipboard; });
-  await page.getByLabel('翻译显示语言').selectOption('en');
+  await setTranslationLanguage(page, 'en');
   assert.match(await page.locator('[data-compose-notice]').textContent(), /第三方/);
   assert.match(await page.locator('[data-message-stream]').textContent(), /你好，文件在这里/);
   const independent = await context.newPage();
   await fresh(independent, baseUrl + '/transfer/');
   await fixture(independent, chatFixture);
-  assert.equal(await independent.getByLabel('翻译显示语言').inputValue(), 'original');
-  assert.equal(await page.getByLabel('翻译显示语言').inputValue(), 'en');
+  assert.equal(await getTranslationLanguage(independent), 'original');
+  assert.equal(await getTranslationLanguage(page), 'en');
   await independent.close();
-  await page.getByLabel('翻译显示语言').selectOption('original');
+  await setTranslationLanguage(page, 'original');
   await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: '<unsafe>.txt', mimeType: 'text/plain', buffer: Buffer.from('actual file') });
   assert.match(await page.locator('[data-pending-files]').textContent(), /<unsafe>.txt.*11 B/);
   assert.equal(await page.locator('[data-pending-files] script, [data-pending-files] img').count(), 0);
@@ -368,7 +371,7 @@ try {
   assert.equal(await page.getByLabel('分享链接', { exact: true }).inputValue(), baseUrl + '/transfer/?room=000000');
   assert.match(await page.getByRole('dialog', { name: '更多操作' }).getByRole('status').textContent(), /复制失败/);
   await page.evaluate(() => { delete navigator.clipboard; });
-  await page.getByRole('button', { name: '退出房间', exact: true }).click();
+  await exitTransferRoom(page);
   assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby');
   assert.equal(await page.locator('dialog').count(), 0);
   assert.equal(await page.locator('html').evaluate((el) => el.classList.contains('rs-lock')), false);
@@ -441,15 +444,9 @@ try {
       assert.ok(await dialog.evaluate(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight + 1; }));
       await page.keyboard.press('Escape');
       assert.equal(await page.getByRole('button', { name: '成员，3/6', exact: true }).evaluate(el => el === document.activeElement), true);
-      if (width <= 640) {
-        await page.getByRole('button', { name: '更多', exact: true }).click();
-        await page.getByRole('dialog', { name: '更多操作' }).getByLabel('翻译显示语言').selectOption('original');
-        await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '退出房间', exact: true }).click({ trial: true });
-        await page.keyboard.press('Escape');
-      } else {
-        await page.getByRole('button', { name: '分享', exact: true }).click({ trial: true });
-        await page.getByRole('button', { name: '退出房间', exact: true }).click({ trial: true });
-      }
+      await setTranslationLanguage(page, 'original');
+      await page.getByRole('button', { name: '分享房间', exact: true }).click({ trial: true });
+      await exitTransferRoom(page, { trial: true });
       await input.focus();
       assert.match(await input.inputValue(), /宽度变化后保留消息草稿/);
       assert.notEqual(await input.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
@@ -604,9 +601,7 @@ try {
       const beforeOriginal = retryPosts.length;
       await retryButton.click();
       assert.equal(retryPosts.length, beforeOriginal, 'Original mode never admits translation');
-      if (width <= 640) await page.getByRole('button', { name: '更多', exact: true }).click();
-      await page.getByLabel('翻译显示语言', { exact: true }).filter({ visible: true }).selectOption('en');
-      if (width <= 640) await page.keyboard.press('Escape');
+      await setTranslationLanguage(page, 'en');
       await page.waitForFunction(() => document.querySelector('[data-message-id="translation-retry"] [data-translation-status]')?.textContent === '翻译失败，已显示原文'
         && Boolean(document.querySelector('[data-message-id="translation-stable"] [data-translation-original]')));
       const stableOriginal = page.locator('[data-message-id="translation-stable"] [data-translation-original]');
@@ -689,10 +684,9 @@ try {
         assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true, 'chat文档不应滚动');
         assert.ok(await page.getByLabel('输入消息').evaluate((el) => { const rect = el.getBoundingClientRect(); return rect.top >= 0 && rect.bottom <= innerHeight; }));
         if (width === 390) {
-          assert.equal(await page.locator('.transfer-chat-bar select').isVisible(), false);
-          await page.getByRole('button', { name: '更多', exact: true }).click();
-          assert.equal(await page.getByRole('dialog', { name: '更多操作' }).isVisible(), true);
-          assert.equal(await page.getByRole('dialog').getByLabel('翻译显示语言').isVisible(), true);
+          assert.equal(await page.locator('.transfer-chat-bar [role="group"][aria-label="翻译显示语言"]').isVisible(), false);
+          await page.getByRole('button', { name: '翻译显示语言', exact: true }).click();
+          assert.equal(await page.getByRole('dialog', { name: '翻译显示语言', exact: true }).getByRole('group', { name: '翻译显示语言', exact: true }).isVisible(), true);
           await page.keyboard.press('Escape');
         }
       }
@@ -736,9 +730,9 @@ try {
   await page.locator('[data-action=members]').click();
   await page.getByRole('dialog').waitFor({ state: 'visible' });
   await page.getByRole('dialog').locator('[data-action=close-dialog]').click();
-  assert.equal(await page.locator('[data-action=more]').isVisible(), false);
-  await page.getByRole('button', { name: '分享', exact: true }).click({ trial: true });
-  await page.getByRole('button', { name: '退出房间', exact: true }).click({ trial: true });
+  assert.equal(await page.locator('[data-action=more]').isVisible(), true);
+  await page.getByRole('button', { name: '分享房间', exact: true }).click({ trial: true });
+  await exitTransferRoom(page, { trial: true });
   report.shortLandscape = shortLandscape;
   report.shortLandscapeDraft = [];
   for (const theme of ['dark', 'light']) {
@@ -916,9 +910,10 @@ try {
   assert.notEqual(await page.locator('html').getAttribute('data-theme'), previousTheme);
   await fixture(page, chatFixture);
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => new Promise((resolve) => { window.__resolveCopy = resolve; }) } }));
-  await page.getByRole('button', { name: '分享', exact: true }).click();
+  const shareMarkup = await page.getByRole('button', { name: '分享房间', exact: true }).innerHTML();
+  await page.getByRole('button', { name: '分享房间', exact: true }).click();
   await page.evaluate(() => { window.__oldShare = document.querySelector('[data-action="share"]'); window.__fixtureCleanup(); window.__resolveCopy(); });
-  assert.equal(await page.evaluate(() => window.__oldShare.textContent), '分享');
+  assert.equal(await page.evaluate(() => window.__oldShare.innerHTML), shareMarkup);
   assert.equal(await page.locator('#transfer-app').evaluate((el) => el.childElementCount), 0);
   assert.equal(await page.locator('html').evaluate((el) => el.classList.contains('rs-lock')), false);
   assert.deepEqual(errors, []);

@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -603,7 +604,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     report.multiAttachments = { boundary: 'Two-context normal native UI. Same names/sizes with distinct disk bytes; intercepted source chooser, real GTK saves. No injected method, hold or native finally fallback.' };
     const evidence = report.multiAttachments;
     stage = 'multi-attachment-unsubmitted';
-    await target.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(target);
     await target.waitForSelector('#transfer-app[data-screen=lobby]');
     await source.waitForFunction(() => window.__nativeProduct.members.length === 1);
     const { mkdir } = await import('node:fs/promises');
@@ -644,7 +645,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     evidence.unsubmitted = { sourceIds, selectedIds: selections.map((e) => e.selectedId), retainedText: true, pending: 3, messages: 0, fileFrames: 0 };
 
     stage = 'multi-attachment-unified';
-    await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
+    await target.getByLabel('房间码', { exact: true }).fill(await readTransferRoomCode(source, { historical: true }));
     await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
     await source.getByRole('button', { name: '发送', exact: true }).click();
     await target.locator('[data-direction=receive][data-file-phase=offered]').waitFor();
@@ -772,7 +773,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
   async function multiTargetMatrix(source, savedTarget, retryTarget) {
     const evidence = report.multiTarget = { boundary: 'Three independent headed contexts, same-name members, one original disk File. Actual reject, GTK Cancel and two GTK saves; no injected sink, hold, fault or native finally fallback.', nodes: [], stages: [] };
     stage = 'multi-target-join';
-    const all = [source, savedTarget, retryTarget], code = await source.locator('[data-action=copy-code]').textContent();
+    const all = [source, savedTarget, retryTarget], code = await readTransferRoomCode(source, { historical: true });
     const member = (page) => page.evaluate(() => window.__nativeProduct.memberId);
     const connected = async () => {
       for (const page of all) await page.waitForFunction(() => window.__nativeProduct.members.length === 3
@@ -1006,7 +1007,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     stage = 'multi-target-rejoin';
     const beforeExit = await targetState(retryTarget);
     const identityBefore = await retryTarget.evaluate(() => ({ realmId: window.__nativeProduct.realmId, memberId: window.__nativeProduct.memberId }));
-    await retryTarget.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(retryTarget);
     await retryTarget.waitForSelector('#transfer-app[data-screen=lobby]');
     await source.waitForFunction(() => window.__nativeProduct.members.length === 2);
     await join(); const newcomer = await member(retryTarget); assert.notEqual(newcomer, cMemberId);
@@ -1123,7 +1124,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
   async function joinRoom(source, target) {
     await source.getByRole('button', { name: '创建房间', exact: true }).click();
     await source.waitForSelector('#transfer-app[data-screen=chat]');
-    await target.getByLabel('房间码', { exact: true }).fill(await source.locator('[data-action=copy-code]').textContent());
+    await target.getByLabel('房间码', { exact: true }).fill(await readTransferRoomCode(source, { historical: true }));
     await Promise.all([source, target].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
   }
   async function activeCancellationMatrix(source, target) {
@@ -1159,7 +1160,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
           notice: document.querySelector('[data-compose-notice]')?.textContent };
       }, { transferId, selectedId: selection.selectedId, rowId: i ? receiverId : sourceId, diagnosticStart: diagnosticStarts[i] })));
       const before = { observed: await snapshot(), host: await hostState(targetPath), atMs: Date.now() };
-      const oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
+      const oldRoomCode = await readTransferRoomCode(source, { historical: true });
       let preflight, held;
       if (!test.offered) {
         if (test.hold === 'read') await source.evaluate((selectedId) => { window.__nativeProduct.readHolds[selectedId] = true; }, selection.selectedId);
@@ -1296,7 +1297,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await source.evaluate(() => { window.__nativeProduct.readHolds = {}; });
       await target.evaluate(() => { window.__nativeProduct.faults = {}; });
       if (test.cleanup) {
-        for (const page of [target, source]) await page.getByRole('button', { name: '退出房间', exact: true }).click();
+        for (const page of [target, source]) await exitTransferRoom(page);
         await target.waitForFunction(() => window.__nativeProduct.diagnostics.some((d) => d.stage === 'rtc-dispose' && d.name === 'SecurityError'));
         evidence.afterExitDiagnostics = await target.evaluate(() => window.__nativeProduct.diagnostics.filter((d) => d.stage === 'rtc-dispose'));
         await joinRoom(source, target);
@@ -1304,7 +1305,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await sample(source, target, stage + '-recovery', 4097);
       await text(target, source, stage + '-recovery-reverse');
       const recovery = report.samples.at(-1);
-      const recoveryRoomCode = await source.locator('[data-action=copy-code]').textContent();
+      const recoveryRoomCode = await readTransferRoomCode(source, { historical: true });
       if (test.cleanup) assert.notEqual(recoveryRoomCode, oldRoomCode); else assert.equal(recoveryRoomCode, oldRoomCode);
       assert.notEqual(recovery.transferId, transferId); assert.notEqual(recovery.selection.selectedId, selection.selectedId);
       assert.equal(recovery.call.injections, undefined); assert.equal(recovery.call.gate, undefined);
@@ -1413,8 +1414,8 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       const { hold, cleanup = false } = test, id = `${softNavigation ? 'owner-soft-navigation' : 'owner-cross-room'}-${cleanup ? 'closed-cleanup-error' : hold}`;
       stage = id;
       if (index) {
-        for (const p of [source, target, newcomer]) if (await p.getByRole('button', { name: '退出房间', exact: true }).isVisible()) {
-          await p.getByRole('button', { name: '退出房间', exact: true }).click();
+        for (const p of [source, target, newcomer]) if (await p.locator('#transfer-app[data-screen=chat]').isVisible()) {
+          await exitTransferRoom(p);
           await p.waitForSelector('#transfer-app[data-screen=lobby]');
         }
         // Six original rooms plus six new rooms: each creator stays within
@@ -1430,7 +1431,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         isSource: i === 0, diagnosticStart: diagnosticStarts[i], softNavigation }));
       if (softNavigation) await Promise.all(pair.map(installNavigationProbe));
       const snap = () => Promise.all(pair.map((p, i) => snapshot(p, ids[i])));
-      const targetPath = path.join(root, id + '-target.bin'), oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
+      const targetPath = path.join(root, id + '-target.bin'), oldRoomCode = await readTransferRoomCode(source, { historical: true });
       const before = { observed: await snap(), host: await hostState(targetPath) };
       const oldNative = before.observed.map((s) => ({ pcIndex: s.native.pcs.length - 1,
         channelIndexes: [s.native.channels.length - 2, s.native.channels.length - 1], socketIndex: s.native.sockets.length - 1 }));
@@ -1476,7 +1477,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       if (softNavigation) {
         navigation = { away: await navigateOwner(owner, '/about/') };
       } else {
-        await owner.getByRole('button', { name: '退出房间', exact: true }).click();
+        await exitTransferRoom(owner);
         await owner.waitForSelector('#transfer-app[data-screen=lobby]');
       }
       await peer.waitForFunction(() => document.querySelector('[data-member-count]')?.textContent === '1/6');
@@ -1519,7 +1520,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
           assert.equal(away[1].liveStreams, 0);
         }
       }
-      const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
+      const newRoomCode = await readTransferRoomCode(owner, { historical: true }); assert.notEqual(newRoomCode, oldRoomCode);
       const newIdentity = await Promise.all([owner, newcomer].map((p) => p.evaluate(() => ({ realmId: window.__nativeProduct.realmId, memberId: window.__nativeProduct.memberId, native: window.__nativeProduct.nativeState() }))));
       const newNative = newIdentity.map((s) => ({ pcIndex: s.native.pcs.length - 1,
         channelIndexes: [s.native.channels.length - 2, s.native.channels.length - 1], socketIndex: s.native.sockets.length - 1 }));
@@ -1744,7 +1745,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       { operation: 'abort', position: 'before-original-method', name: 'SecurityError' }]);
     assert.equal(failedCall.actualWrittenBytes ?? 0, 0); assert.equal(failed[0].liveStreams, 1);
     const exitAtMs = await owner.evaluate(() => Date.now());
-    await owner.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(owner);
     await owner.waitForSelector('#transfer-app[data-screen=lobby]');
     await peer.waitForFunction(({ pcIndex, channelIndexes, socketIndex }) => {
       const s = window.__nativeProduct;
@@ -1932,7 +1933,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     const abortKey = `before-native:${heldSink.memberId}:${heldSink.transferId}:${heldSink.sinkId}:abort`;
     await owner.evaluate((sink) => { window.__nativeProduct.beforeNativeAbort = sink; }, heldSink);
     const peerExitAtMs = await owner.evaluate(() => Date.now());
-    await peer.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(peer);
     await peer.waitForSelector('#transfer-app[data-screen=lobby]');
     const waitSole = () => owner.waitForFunction(() => {
       const s = window.__nativeProduct; return document.querySelector('[data-member-count]')?.textContent === '1/6'
@@ -1977,7 +1978,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       { operation: 'abort', position: 'before-original-method', name: 'SecurityError' }]);
     await text(historyPeer, owner, `${id}-history-confirmation`); await text(owner, historyPeer, `${id}-history-confirmation-reverse`);
     const history = await snap(), historyExitAtMs = await owner.evaluate(() => Date.now());
-    await historyPeer.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(historyPeer);
     await historyPeer.waitForSelector('#transfer-app[data-screen=lobby]'); await waitSole(); await waitExit(historyPeer);
     const taskBoundaryAtMs = await owner.evaluate(() => new Promise((resolve) => {
       const channel = new MessageChannel(); channel.port1.onmessage = () => {
@@ -1988,7 +1989,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     assert.ok(historyExitAtMs <= taskBoundaryAtMs && taskBoundaryAtMs <= afterHistoryTask[0].atMs);
     assertClosed(afterHistoryTask[0], oldNativeC[0], false); assertClosed(afterHistoryTask[2], oldNativeC[1], true);
     const exitAtMs = await owner.evaluate(() => Date.now());
-    await owner.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(owner);
     await owner.waitForSelector('#transfer-app[data-screen=lobby]'); await waitExit(owner);
     const exited = await snap(); assertFactoryHeld(exited[0]);
     assert.deepEqual(exited[0].rows, []); assert.deepEqual(exited[0].messageIds, []); assert.equal(exited[0].notice, undefined);
@@ -2150,8 +2151,8 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     for (const [index, hold] of ['picker', 'createWritable', 'read', 'write', 'close'].entries()) {
       const id = 'owner-' + action + '-' + hold; stage = id;
       if (index) {
-        for (const page of [source, target, newcomer]) if (await page.getByRole('button', { name: '退出房间', exact: true }).isVisible()) {
-          await page.getByRole('button', { name: '退出房间', exact: true }).click();
+        for (const page of [source, target, newcomer]) if (await page.locator('#transfer-app[data-screen=chat]').isVisible()) {
+          await exitTransferRoom(page);
           await page.waitForSelector('#transfer-app[data-screen=lobby]');
         }
         // Five original rooms and five fresh rooms: source creates six, target four.
@@ -2165,7 +2166,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       const ids = pair.map((_, i) => ({ transferId, selectedId: selection.selectedId, rowId: i ? receiverId : sourceId,
         isSource: i === 0, diagnosticStart: starts[i] }));
       const snap = () => Promise.all(pair.map((p, i) => snapshot(p, ids[i])));
-      const targetPath = path.join(root, id + '-target.bin'), oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
+      const targetPath = path.join(root, id + '-target.bin'), oldRoomCode = await readTransferRoomCode(source, { historical: true });
       const before = { observed: await snap(), host: await hostState(targetPath) };
       const oldNative = before.observed.map((s) => ({ pcIndex: s.native.pcs.length - 1,
         channelIndexes: [s.native.channels.length - 2, s.native.channels.length - 1], socketIndex: s.native.sockets.length - 1 }));
@@ -2241,7 +2242,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
         assert.equal(resumeAfter.state, 'active'); assert.equal(resumeAfter.tokenHashes.length, 1);
         assert.ok(resumeAfter.tokenHashes.every(hash => !resumeBefore.tokenHashes.includes(hash)));
         resumed = { before: resumeBefore, after: resumeAfter, restored };
-        await owner.getByRole('button', { name: '退出房间', exact: true }).click();
+        await exitTransferRoom(owner);
       }
       await owner.waitForSelector('#transfer-app[data-controller-ready=true][data-screen=lobby]');
       const handoff = await owner.evaluate(({ storageKey, action }) => {
@@ -2306,7 +2307,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
           [call[ledger].abort.started, call[ledger].abort.settled, call[ledger].abort.rejected], [1, 1, 0]);
       }
       await joinRoom(owner, newcomer);
-      const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
+      const newRoomCode = await readTransferRoomCode(owner, { historical: true }); assert.notEqual(newRoomCode, oldRoomCode);
       const joined = await Promise.all([owner, newcomer].map((p) => freshView(p, transferId)));
       const newNative = joined.map((s) => ({ pcIndex: s.native.pcs.length - 1,
         channelIndexes: [s.native.channels.length - 2, s.native.channels.length - 1], socketIndex: s.native.sockets.length - 1 }));
@@ -2444,7 +2445,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       const ownerIndex = hold === 'read' ? 0 : 1, actorIndex = 1 - ownerIndex;
       const pair = [source, target], owner = pair[ownerIndex], actor = pair[actorIndex];
       const realmLost = ['reload', 'page-close'].includes(action), disconnected = ['file-dc-close', 'pc-close'].includes(action);
-      const oldRoomCode = await source.locator('[data-action=copy-code]').textContent();
+      const oldRoomCode = await readTransferRoomCode(source, { historical: true });
       const before = { observed: await Promise.all(pair.map((p, i) => snapshot(p, ids[i]))), host: await hostState(targetPath) };
       const oldNative = before.observed.map(state => ({ pcIndex: state.native.pcs.length - 1,
         channelIndexes: [state.native.channels.length - 2, state.native.channels.length - 1] }));
@@ -2489,7 +2490,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       const triggerAtMs = await owner.evaluate(() => Date.now());
       let nativeClose, pageClosed, resumed;
       if (action === 'exit') {
-        await actor.getByRole('button', { name: '退出房间', exact: true }).click();
+        await exitTransferRoom(actor);
         await actor.waitForSelector('#transfer-app[data-screen=lobby]');
       }
       if (action === 'reload') {
@@ -2674,7 +2675,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await source.evaluate(() => { window.__nativeProduct.readHolds = {}; });
       await target.evaluate(() => { window.__nativeProduct.faults = {}; });
       if (disconnected) {
-        for (const p of pair) await p.getByRole('button', { name: '退出房间', exact: true }).click();
+        for (const p of pair) await exitTransferRoom(p);
         await joinRoom(source, target);
       } else if (action === 'reload') {
         await Promise.all(pair.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
@@ -2697,7 +2698,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
           assert.ok(reclaimed.observedAtMs >= triggerAtMs + 120000);
           assert.equal(reclaimed.memberId, held.observed[ownerIndex].memberId);
           assert.equal(reclaimed.native.sockets.at(-1).readyState, 1);
-          assert.equal(await owner.locator('[data-action=copy-code]').textContent(), oldRoomCode);
+          assert.equal(await readTransferRoomCode(owner, { historical: true }), oldRoomCode);
           assert.ok(!reclaimed.memberStatuses.some(member => member.memberId === held.observed[actorIndex].memberId));
           evidence.reservation = { startedAtMs, reclaimedAtMs: reclaimed.observedAtMs,
             elapsedSinceCloseMs: reclaimed.observedAtMs - triggerAtMs, members: reclaimed.members,
@@ -2709,7 +2710,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       }
       await sample(source, target, stage + '-recovery', 4097);
       await text(target, source, stage + '-recovery-reverse');
-      const recovery = report.samples.at(-1), newRoomCode = await source.locator('[data-action=copy-code]').textContent();
+      const recovery = report.samples.at(-1), newRoomCode = await readTransferRoomCode(source, { historical: true });
       assert.notEqual(recovery.transferId, transferId);
       assert.equal(recovery.call.gate, undefined); assert.equal(recovery.call.injections, undefined);
       if (disconnected) assert.notEqual(newRoomCode, oldRoomCode); else assert.equal(newRoomCode, oldRoomCode);
@@ -2870,7 +2871,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await source.evaluate(() => { const s = window.__nativeProduct; s.readFaults = {}; s.corruptEnd = null; });
       await target.evaluate(() => { const s = window.__nativeProduct; s.faults = {}; if (s.restorePicker) { window.showSaveFilePicker = s.restorePicker; delete s.restorePicker; } });
       if (test.cleanup) {
-        for (const page of [target, source]) await page.getByRole('button', { name: '退出房间', exact: true }).click();
+        for (const page of [target, source]) await exitTransferRoom(page);
         await joinRoom(source, target);
         const newMembers = await Promise.all([source, target].map((page) => page.evaluate(() => window.__nativeProduct.memberId)));
         assert.notEqual(newMembers[0], local.memberId); assert.notEqual(newMembers[1], remote.memberId);
@@ -2982,7 +2983,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     stage = 'join'; const [a, b] = pages;
     await a.getByRole('button', { name: '创建房间', exact: true }).click();
     await a.waitForSelector('#transfer-app[data-screen=chat]');
-    const code = await a.locator('[data-action=copy-code]').textContent();
+    const code = await readTransferRoomCode(a, { historical: true });
     await b.getByLabel('房间码', { exact: true }).fill(code);
     await Promise.all([a, b].map((page) => page.waitForSelector('#transfer-app[data-connection=connected]')));
     if (measurement) {
@@ -3040,7 +3041,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       await simultaneousSuccess(a, b);
     }
     stage = 'cleanup';
-    for (const page of pages) if (await page.getByRole('button', { name: '退出房间', exact: true }).isVisible()) await page.getByRole('button', { name: '退出房间', exact: true }).click();
+    for (const page of pages) if (await page.locator('#transfer-app[data-screen=chat]').isVisible()) await exitTransferRoom(page);
     await Promise.all(pages.map((page) => page.waitForFunction(() => window.__nativeProduct.pcs.every((pc) => pc.connectionState === 'closed')
       && window.__nativeProduct.channels.every((channel) => channel.readyState === 'closed') && window.__nativeProduct.sockets.every((socket) => socket.readyState === WebSocket.CLOSED))));
     report.cleanup = await Promise.all(pages.map((page) => page.evaluate(() => ({ pcsClosed: window.__nativeProduct.pcs.every((pc) => pc.connectionState === 'closed'),

@@ -60,6 +60,39 @@ export function memberLabel(member: MemberView, members: MemberView[]): string {
     ? `${member.name} · ${member.id.slice(-4)}` : member.name;
 }
 
+export function renderLanguageSegments(className = ''): string {
+  return `<div class="transfer-language-segments ${className}" role="group" aria-label="翻译显示语言">${[
+    ['original', '原文'], ['en', 'EN'], ['zh', '中'],
+  ].map(([language, label]) => `<button class="transfer-text-button" type="button" data-language="${language}" aria-pressed="${language === 'original'}">${label}</button>`).join('')}</div>`;
+}
+
+function updateMemberAvatar(avatar: HTMLElement, name: string): void {
+  setText(avatar, Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '?');
+  let hash = 0;
+  for (const character of name) hash = (Math.imul(hash, 31) + character.codePointAt(0)!) >>> 0;
+  avatar.style.backgroundColor = `oklch(0.72 0.09 ${hash % 360})`;
+}
+
+function updateMemberPresence(root: HTMLElement, chat: ChatView): void {
+  const presence = root.querySelector<HTMLElement>('[data-action="members"]')!;
+  setText(presence.querySelector('[data-member-count]')!, `${chat.members.length}/6`);
+  presence.setAttribute('aria-label', `成员，${chat.members.length}/6`);
+  const avatars = presence.querySelector<HTMLElement>('.transfer-member-avatars')!;
+  const existing = new Map(Array.from(avatars.children, (item) => [(item as HTMLElement).dataset.memberAvatar, item]));
+  for (const [index, member] of chat.members.slice(0, 3).entries()) {
+    let avatar = existing.get(member.id) as HTMLElement | undefined;
+    if (!avatar) {
+      avatar = document.createElement('span');
+      avatar.className = 'transfer-member-avatar';
+      avatar.dataset.memberAvatar = member.id;
+    }
+    updateMemberAvatar(avatar, member.name);
+    if (avatars.children[index] !== avatar) avatars.insertBefore(avatar, avatars.children[index] ?? null);
+    existing.delete(member.id);
+  }
+  for (const avatar of existing.values()) avatar.remove();
+}
+
 function setText(node: Element, text: string): void {
   if (node.textContent === text) return;
   if (node.childNodes.length === 1 && node.firstChild?.nodeType === Node.TEXT_NODE) node.firstChild.nodeValue = text;
@@ -195,10 +228,7 @@ function updateMessageHeader(row: HTMLElement, message: MessageView, chat: ChatV
   setText(time, `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`);
   const avatar = row.querySelector<HTMLElement>('.transfer-message-avatar')!;
   avatar.hidden = own || !groupStart;
-  setText(avatar, Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '?');
-  let hash = 0;
-  for (const character of name) hash = (Math.imul(hash, 31) + character.codePointAt(0)!) >>> 0;
-  avatar.style.backgroundColor = `oklch(0.72 0.09 ${hash % 360})`;
+  updateMemberAvatar(avatar, name);
 }
 
 function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView, groupStart: boolean): void {
@@ -385,20 +415,20 @@ export function renderTransferView(root: HTMLElement, view: TransferView): void 
   }
   root.innerHTML = `<section class="transfer-chat" aria-label="房间聊天">
     <header class="transfer-chat-bar">
-      <button class="transfer-room-code transfer-text-button" type="button" data-action="copy-code" title="复制房间号"></button>
-      <button class="transfer-text-button transfer-desktop" type="button" data-action="share">分享</button>
-      <button class="transfer-presence transfer-text-button" type="button" data-action="members" aria-haspopup="dialog"><span class="transfer-dot" aria-hidden="true"></span><span data-member-count></span></button>
-      <span class="transfer-connection-label" data-connection-label aria-live="polite"></span>
-      <div class="transfer-desktop transfer-chat-actions"><label class="transfer-language-control"><span>翻译</span><select aria-label="翻译显示语言" title="仅当前页面有效" data-language><option value="original">原文</option><option value="en">EN</option><option value="zh">中</option></select></label><button class="transfer-text-button" type="button" data-action="exit" aria-label="退出房间" title="退出房间">退出</button></div>
-      <button class="transfer-icon-button transfer-mobile" type="button" aria-label="更多" data-action="more" aria-haspopup="dialog">···</button>
+      <div class="transfer-room-identity"><span class="transfer-dot" aria-hidden="true"></span><button class="transfer-room-code transfer-text-button" type="button" data-action="copy-code" aria-label="复制房间号" title="复制房间号"><span class="transfer-room-label">房间</span> <span data-room-code-value></span></button><span class="transfer-connection-label" data-connection-label aria-live="polite"></span></div>
+      <button class="transfer-icon-button transfer-share" type="button" data-action="share" aria-label="分享房间"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7"/></svg></button>
+      ${renderLanguageSegments('transfer-desktop')}
+      <button class="transfer-presence transfer-text-button" type="button" data-action="members" aria-haspopup="dialog"><span class="transfer-member-avatars" aria-hidden="true"></span><span data-member-count></span></button>
+      <button class="transfer-icon-button transfer-language-trigger transfer-mobile" type="button" data-action="language" aria-label="翻译显示语言" aria-haspopup="dialog"><span data-language-label>原文</span></button>
+      <button class="transfer-icon-button" type="button" aria-label="更多" data-action="more" aria-haspopup="dialog">⋯</button>
       <p class="transfer-action-feedback" data-action-feedback role="status" aria-live="polite" hidden></p>
     </header>
     <div class="transfer-timeline"><div class="transfer-message-stream" data-message-stream role="log" aria-label="消息" aria-live="polite" tabindex="0"></div><button class="transfer-button transfer-latest" type="button" data-action="latest" hidden>回到最新 ↓</button></div>
     <footer class="transfer-composer"><div class="transfer-compose-context"><ul class="transfer-pending" data-pending-files aria-label="待发送文件"></ul><div class="transfer-notice-panel" data-notice-panel hidden><div id="transfer-notice-lines" class="transfer-notice-lines" data-notice-lines><p class="transfer-notice" data-turn-protection role="status" aria-live="polite" hidden></p><div data-compose-notice></div></div><button class="transfer-text-button" type="button" data-action="toggle-notices" aria-controls="transfer-notice-lines" aria-expanded="false" hidden>展开提示</button></div></div><div class="transfer-input-row"><div class="transfer-compose-field"><button class="transfer-icon-button transfer-attach" type="button" aria-label="添加附件" aria-haspopup="dialog" data-action="attach">＋</button><input class="transfer-file-input" data-file-input="file" type="file" multiple tabindex="-1" aria-label="选择文件" /><input class="transfer-file-input" data-file-input="album" type="file" accept="image/*" multiple tabindex="-1" aria-label="选择相册照片" /><input class="transfer-file-input" data-file-input="camera" type="file" accept="image/*" capture="environment" tabindex="-1" aria-label="拍照附件" /><textarea aria-label="输入消息" placeholder="输入消息…" rows="1"></textarea><button class="transfer-icon-button transfer-send" type="button" aria-label="发送" data-action="send" disabled><span aria-hidden="true">↑</span></button></div></div></footer>
   </section>`;
-  root.querySelector('[data-action="copy-code"]')!.textContent = view.roomCode;
-  root.querySelector('[data-member-count]')!.textContent = `${view.members.length}/6`;
-  root.querySelector('[data-action="members"]')!.setAttribute('aria-label', `成员，${view.members.length}/6`);
+  root.querySelector('[data-room-code-value]')!.textContent = view.roomCode;
+  root.querySelector('[data-action="copy-code"]')!.setAttribute('aria-label', `复制房间号 ${view.roomCode}`);
+  updateMemberPresence(root, view);
   renderConnectionState(root, view.connection);
   renderMessages(root, view);
 }
@@ -455,8 +485,7 @@ function renderMemberList(dialog: HTMLElement, chat: ChatView): void {
 // Membership updates preserve composer, file metadata, focus and open dialogs.
 export function updateRoomMembers(root: HTMLElement, chat: ChatView): void {
   const scroll = captureMessageScroll(root);
-  root.querySelector('[data-member-count]')!.textContent = `${chat.members.length}/6`;
-  root.querySelector('[data-action="members"]')!.setAttribute('aria-label', `成员，${chat.members.length}/6`);
+  updateMemberPresence(root, chat);
   renderConnectionState(root, chat.connection);
   const dialog = root.querySelector<HTMLElement>('.transfer-member-dialog');
   if (dialog) renderMemberList(dialog, chat);

@@ -1,3 +1,4 @@
+import { setTranslationLanguage } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
@@ -295,7 +296,7 @@ export async function verifyTransferReading({ browser, baseUrl, fixture, chatFix
     // The mounted controller owns these sources. Input clears its own send error
     // while the translation disclosure remains active.
     await mount();
-    await page.evaluate(() => { const select = document.querySelector('[data-language]'); select.value = 'en'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await setTranslationLanguage(page, 'en');
     await page.getByLabel('输入消息').fill('发送失败草稿');
     await page.getByRole('button', { name: '发送', exact: true }).click();
     assert.match(await page.locator('[data-compose-notice]').textContent(), /暂时无法发送/);

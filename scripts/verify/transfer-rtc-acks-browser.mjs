@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
 import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
@@ -43,8 +44,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     await page.getByLabel('房间码', { exact: true }).fill(code);
   }
   async function exit(page) {
-    if (await page.getByRole('button', { name: '更多', exact: true }).isVisible()) await page.getByRole('button', { name: '更多', exact: true }).click();
-    await page.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(page);
   }
   async function closed(page) {
     await page.waitForFunction(() => window.__mesh.pairs.every(({ pc, channels }) => pc.connectionState === 'closed'
@@ -72,7 +72,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     scenario = { kind, pages: [] }; report.scenarios.push(scenario);
     const group = await Promise.all(Array.from({ length: 6 }, (_, i) => pageFor(`acks-${kind}-${i}`)));
     await group[0].getByRole('button', { name: '创建房间', exact: true }).click(); await count(group[0], 1);
-    const code = await group[0].locator('[data-action="copy-code"]').textContent();
+    const code = await readTransferRoomCode(group[0]);
     await Promise.all(group.slice(1).map((page) => join(page, code)));
     await check(`${kind}: fresh six-member native mesh`, () => mesh(group));
     return { group, code };

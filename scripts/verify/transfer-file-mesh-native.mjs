@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
@@ -13,7 +14,7 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
   const evidence = report.fileMesh = { mode, meshes: [], broadcasts: [], texts: [], paths: [], faults: [],
     boundary: 'Six independent headed Chrome contexts, actual signed local room and native RTC. Product disk-backed source File and real GTK saves. Native dialogs are serialized. File metadata and exact DataChannel bytes are observed. Local routes and injected post-native write gates are recorded separately.' };
   const member = page => page.evaluate(() => window.__nativeProduct.memberId);
-  const code = await pages[0].locator('[data-action=copy-code]').textContent();
+  const code = await readTransferRoomCode(pages[0], { historical: true });
 
   async function connected(group, id) {
     const ids = (await Promise.all(group.map(member))).sort();
@@ -688,7 +689,7 @@ export async function verifyFileMeshNative({ pages, report, root, row, offerFile
     const leavingActiveWindow = { startedAtMs: allActiveBeforeLeave.activeWindowStartedAtMs,
       verifiedAtMs: allActiveBeforeLeave.snapshotCompletedAtMs, leaveRequestedAtMs: leaveAtMs,
       durationBeforeLeaveMs: leaveAtMs - allActiveBeforeLeave.activeWindowStartedAtMs };
-    await source.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(source);
     await source.waitForSelector('#transfer-app[data-screen=lobby]');
     assert.equal(await source.locator('[data-message-id]').count(), 0);
     const remaining = pages.slice(1);

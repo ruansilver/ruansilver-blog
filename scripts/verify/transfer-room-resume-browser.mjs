@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -111,7 +112,7 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
   async function create(page) {
     await page.getByRole('button', { name: '创建房间', exact: true }).click();
     await count(page, 1);
-    return page.locator('[data-action="copy-code"]').textContent();
+    return readTransferRoomCode(page);
   }
   async function join(page, code) {
     await page.getByLabel('房间码', { exact: true }).fill(code);
@@ -119,9 +120,7 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
   }
   async function exit(page) {
     if (!await page.locator('#transfer-app[data-screen="chat"]').count()) return;
-    const more = page.getByRole('button', { name: '更多', exact: true });
-    if (await more.isVisible()) await more.click();
-    await page.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(page);
     await page.waitForSelector('#transfer-app[data-screen="lobby"]');
     await page.waitForFunction(() => window.__mesh.pairs.every(({ pc, channels }) =>
       pc.connectionState === 'closed' && channels.every(dc => dc.readyState === 'closed')));

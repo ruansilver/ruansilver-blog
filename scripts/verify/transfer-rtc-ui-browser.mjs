@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
 import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
@@ -62,8 +63,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     await page.getByLabel('房间码', { exact: true }).fill(code);
   }
   async function exit(page) {
-    if (await page.getByRole('button', { name: '更多', exact: true }).isVisible()) await page.getByRole('button', { name: '更多', exact: true }).click();
-    await page.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(page);
   }
   const closed = (page) => page.waitForFunction(() => window.__mesh.pairs.every(({ pc, channels }) => pc.connectionState === 'closed'
     && channels.every((dc) => dc.readyState === 'closed')));
@@ -148,7 +148,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     let group = await Promise.all(Array.from({ length: 6 }, (_, i) => pageFor(`ui-${i}`, i === 0)));
     const [watcher, sender, other, , , victim] = group;
     await watcher.getByRole('button', { name: '创建房间', exact: true }).click(); await count(watcher, 1);
-    const code = await watcher.locator('[data-action="copy-code"]').textContent();
+    const code = await readTransferRoomCode(watcher);
     await check('six actual members establish thirty current native endpoints', async () => {
       await Promise.all(group.slice(1).map((page) => join(page, code))); await mesh(group);
     });

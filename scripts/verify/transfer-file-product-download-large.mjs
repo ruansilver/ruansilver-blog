@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdir, open, readdir, stat, statfs, writeFile } from 'node:fs/promises';
@@ -201,7 +202,7 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     stage('join'); const [sender, receiver] = endpoints;
     await sender.page.bringToFront(); await sender.page.getByRole('button', { name: '创建房间', exact: true }).click();
     await sender.page.waitForSelector('#transfer-app[data-screen=chat]');
-    const code = await sender.page.locator('[data-action=copy-code]').textContent();
+    const code = await readTransferRoomCode(sender.page);
     await receiver.page.bringToFront(); await receiver.page.getByLabel('房间码', { exact: true }).fill(code);
     for (const endpoint of endpoints) await endpoint.page.waitForFunction(() => {
       const value = window.__downloadMeasurement();
@@ -238,7 +239,7 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     }
     assert.deepEqual(report.pageErrors, []);
     await sender.page.bringToFront(); await sender.page.screenshot({ path: path.join(out, 'delivered.png'), timeout: 15000 });
-    for (const endpoint of endpoints) { await endpoint.page.bringToFront(); await endpoint.page.getByRole('button', { name: '退出房间', exact: true }).click(); }
+    for (const endpoint of endpoints) { await endpoint.page.bringToFront(); await exitTransferRoom(endpoint.page); }
     for (const endpoint of endpoints) await endpoint.page.waitForFunction(() => window.__downloadMeasurement().channels.every(channel => channel.state === 'closed'), null, { polling: 100 });
     report.afterLeave = await sample('left-room');
     for (const value of report.afterLeave) {

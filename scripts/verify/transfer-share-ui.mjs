@@ -1,3 +1,4 @@
+import { readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
@@ -56,7 +57,7 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
       await page.getByRole('button', { name: '更多', exact: true }).click();
       return page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '分享', exact: true });
     }
-    return page.getByRole('button', { name: '分享', exact: true });
+    return page.getByRole('button', { name: '分享房间', exact: true });
   }
   async function start() {
     const button = await shareButton();
@@ -84,6 +85,20 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
     await page.goto(baseUrl + '/transfer/', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => document.getElementById('transfer-app')?.dataset.controllerReady === 'true');
     for (const width of [320, 390, 640]) {
+      await mount({ width, share: 'pending' });
+      const button = page.getByRole('button', { name: '分享房间', exact: true });
+      const markup = await button.innerHTML();
+      await button.tap();
+      assert.equal(await button.isDisabled(), true);
+      assert.deepEqual(await calls(), { calls: [{ data: { title: 'Transfer 房间 000000', url: link }, trusted: true, active: true }], copies: [] });
+      await settle('resolve');
+      assert.equal(await button.isEnabled(), true);
+      assert.equal(await button.innerHTML(), markup);
+      assert.equal(await page.locator('dialog').count(), 0);
+      await noFeedback();
+      report.share.cases.push({ width, mode: 'header-native-success', ...(await calls()) });
+    }
+    for (const width of [320, 390, 640]) {
       await mount({ width });
       const button = await start();
       await page.waitForFunction(() => !document.querySelector('dialog [data-action="share"]')?.disabled);
@@ -106,7 +121,8 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
       assert.equal(result.copies.length, 1);
       assert.equal(result.copies[0].text, link);
       assert.equal(result.copies[0].trusted, true);
-      assert.equal(await button.textContent(), '分享');
+      assert.equal(await button.getAttribute('aria-label'), '分享房间');
+      assert.equal(await button.locator('svg').count(), 1);
       report.share.cases.push({ width, height, mode: 'desktop-copy', ...result });
     }
     pass('分享按640/641px断点选择系统能力，320/390/640可信点击内带六位前导零URL，触屏平板与844横屏复制链接');
@@ -160,7 +176,7 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
       await page.getByLabel('输入消息', { exact: true }).fill('分享回退时保留输入草稿');
       await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'share-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata') });
       const before = await page.locator('[data-message-stream]').evaluate(stream => { stream.scrollTop = 100; stream.dispatchEvent(new Event('scroll')); return stream.scrollTop; });
-      const trigger = width <= 640 ? page.getByRole('button', { name: '更多', exact: true }) : page.getByRole('button', { name: '分享', exact: true });
+      const trigger = width <= 640 ? page.getByRole('button', { name: '更多', exact: true }) : page.getByRole('button', { name: '分享房间', exact: true });
       await start();
       const dialog = width <= 640 ? page.getByRole('dialog', { name: '更多操作' }) : page.getByRole('dialog', { name: '分享房间', exact: true });
       const input = dialog.getByLabel('分享链接', { exact: true });
@@ -242,7 +258,7 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
       assert.equal(await page.locator('html').evaluate(element => element.classList.contains('rs-lock')), false);
       if (mode === 'exit') assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby');
       if (mode === 'room-replace') {
-        assert.equal(await page.locator('[data-action="copy-code"]').textContent(), '000009');
+        assert.equal(await readTransferRoomCode(page), '000009');
         assert.equal(await page.locator('[data-action-feedback]').textContent(), '');
       }
       report.share.cases.push({ mode, ...(await calls()) });

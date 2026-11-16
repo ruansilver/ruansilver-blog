@@ -1,10 +1,11 @@
+import { readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 
 // Product UI throughout, using the caller's real signed JWT + Pages/DO harness.
 export async function verifyMemberBrowser({ out, report, check, pageFor, open, screen, count, joinCode, exit }) {
   const pages = [];
-  const codeOf = (page) => page.locator('[data-action="copy-code"]').textContent();
+  const codeOf = (page) => readTransferRoomCode(page);
   const identities = (page) => page.locator('.transfer-member-id').evaluateAll((items) => items.map((item) => item.title).sort());
   async function members(page, number) {
     await count(page, number);

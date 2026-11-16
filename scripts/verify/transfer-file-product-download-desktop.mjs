@@ -1,3 +1,4 @@
+import { readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -79,7 +80,7 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
     const [source, ...receivers] = pages;
     await source.bringToFront(); await source.getByRole('button', { name: '创建房间', exact: true }).click();
     await source.waitForSelector('#transfer-app[data-screen=chat]');
-    const code = await source.locator('[data-action=copy-code]').textContent(); scene.roomCode = code;
+    const code = await readTransferRoomCode(source); scene.roomCode = code;
     for (const page of receivers) {
       await page.bringToFront(); await page.getByLabel('房间码', { exact: true }).fill(code);
     }

@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode, setTranslationLanguage } from './transfer-room-controls.mjs';
 import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
 import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
@@ -68,7 +69,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
   }
   const messageCount = (page, number) => page.waitForFunction((number) => document.querySelectorAll('.transfer-message-text').length === number, number);
   const send = async (page, text) => { await page.getByLabel('输入消息').fill(text); await page.getByLabel('输入消息').press('Enter'); };
-  const exit = async (page) => { await page.getByRole('button', { name: '退出房间', exact: true }).click(); };
+  const exit = async (page) => { await exitTransferRoom(page); };
   const join = async (page, code) => {
     await open(page); await page.getByLabel('房间码', { exact: true }).fill(code);
      await count(page, 2);
@@ -82,7 +83,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
   try {
     a = await pageFor('rtc-a'); await open(a);
     await a.getByRole('button', { name: '创建房间', exact: true }).click(); await count(a, 1);
-    code = await a.locator('[data-action="copy-code"]').textContent();
+    code = await readTransferRoomCode(a);
     await check('native single-member send failure preserves exact draft and unsent attachment', async () => {
       await a.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
       await send(a, '  原文草稿 🌏\ncode();  ');
@@ -111,7 +112,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
     });
     await check('bidirectional exact Unicode/multiline/code/URL/literal HTML; receiver ACK is distinct from send', async () => {
       await a.getByLabel('输入消息').press('Enter'); await messageCount(b, 1);
-      await b.getByLabel('翻译显示语言').selectOption('en');
+      await setTranslationLanguage(b, 'en');
       await send(b, twoWayOriginal); await messageCount(a, 2);
       await assertMessages(a, ['  原文草稿 🌏\ncode();  ', twoWayOriginal]);
       await assertMessages(b, ['  原文草稿 🌏\ncode();  ', twoWayOriginal]);

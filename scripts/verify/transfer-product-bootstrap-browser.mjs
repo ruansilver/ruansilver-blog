@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -115,7 +116,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     stage = 'room';
     await a.getByRole('button', { name: '创建房间', exact: true }).click();
     await a.waitForSelector('#transfer-app[data-screen=chat]');
-    const roomCode = await a.locator('[data-action=copy-code]').textContent();
+    const roomCode = await readTransferRoomCode(a, { historical: true });
     await b.getByLabel('房间码', { exact: true }).fill(roomCode);
     await Promise.all([a, b].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     report.members = await Promise.all([a, b].map(inspect));
@@ -287,7 +288,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     const d = await pageFor('s136-cleanup-source'), e = await pageFor('s136-cleanup-receiver');
     await d.getByRole('button', { name: '创建房间', exact: true }).click();
     await d.waitForSelector('#transfer-app[data-screen=chat]');
-    const cleanupRoom = await d.locator('[data-action=copy-code]').textContent();
+    const cleanupRoom = await readTransferRoomCode(d, { historical: true });
     await e.getByLabel('房间码', { exact: true }).fill(cleanupRoom);
     await Promise.all([d, e].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     const cleanupChooser = d.waitForEvent('filechooser');
@@ -408,7 +409,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       const creator = round % 2 ? f : g, joiner = round % 2 ? g : f;
       await creator.getByRole('button', { name: '创建房间', exact: true }).click();
       await creator.waitForSelector('#transfer-app[data-screen=chat]');
-      const code = await creator.locator('[data-action=copy-code]').textContent();
+      const code = await readTransferRoomCode(creator, { historical: true });
       assert.ok(!report.generations.some(item => item.roomCode === code));
       await joiner.getByLabel('房间码', { exact: true }).fill(code);
       await Promise.all([f, g].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
@@ -420,7 +421,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       const saves = [];
       if (round === 1 || round === 7) saves.push(await generationSave(f, g, `room-${round}-forward`));
       if (round === 7) saves.push(await generationSave(g, f, 'room-7-reverse'));
-      for (const page of [f, g]) await page.getByRole('button', { name: '退出房间', exact: true }).click();
+      for (const page of [f, g]) await exitTransferRoom(page);
       await Promise.all([f, g].map(page => page.waitForFunction(() => {
         const item = window.__transferProductBootstrap.snapshot();
         return item.pendingSockets === 0 && item.retainedPeers === 0 && item.state.authority.retained.rooms === 0
@@ -467,7 +468,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     assert.ok(reinstalled.exact && reinstalled.state.valid && reinstalled.guardInstalled && reinstalled.sentinelOwned && reinstalled.installationIntact);
     await g.getByRole('button', { name: '创建房间', exact: true }).click();
     await g.waitForSelector('#transfer-app[data-screen=chat]');
-    await f.getByLabel('房间码', { exact: true }).fill(await g.locator('[data-action=copy-code]').textContent());
+    await f.getByLabel('房间码', { exact: true }).fill(await readTransferRoomCode(g, { historical: true }));
     await Promise.all([f, g].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     const reinstalledTexts = [await generationText(f, g, 'S150 reinstalled forward'), await generationText(g, f, 'S150 reinstalled reverse')];
     const reinstalledSave = await generationSave(g, f, 'reinstalled-reverse');
@@ -488,7 +489,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       const survivor = await pageFor(`s151-${action}-survivor`);
       await owner.getByRole('button', { name: '创建房间', exact: true }).click();
       await owner.waitForSelector('#transfer-app[data-screen=chat]');
-      const oldRoomCode = await owner.locator('[data-action=copy-code]').textContent();
+      const oldRoomCode = await readTransferRoomCode(owner, { historical: true });
       await survivor.getByLabel('房间码', { exact: true }).fill(oldRoomCode);
       await Promise.all([owner, survivor].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
       await owner.bringToFront();
@@ -570,14 +571,14 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
       assert.equal(await survivor.locator('[data-member-count]').textContent(), '2/6');
       assert.ok(['failed', 'cancelled'].includes(await survivor.locator(`[data-transfer-id="${transferId}"]`).getAttribute('data-file-phase')));
       if (action === 'reload') {
-        await owner.getByRole('button', { name: '退出房间', exact: true }).click();
+        await exitTransferRoom(owner);
         await owner.waitForSelector('#transfer-app[data-screen=lobby]');
       }
-      await survivor.getByRole('button', { name: '退出房间', exact: true }).click();
+      await exitTransferRoom(survivor);
       await survivor.waitForSelector('#transfer-app[data-screen=lobby]');
       await owner.getByRole('button', { name: '创建房间', exact: true }).click();
       await owner.waitForSelector('#transfer-app[data-screen=chat]');
-      const newRoomCode = await owner.locator('[data-action=copy-code]').textContent(); assert.notEqual(newRoomCode, oldRoomCode);
+      const newRoomCode = await readTransferRoomCode(owner, { historical: true }); assert.notEqual(newRoomCode, oldRoomCode);
       await survivor.getByLabel('房间码', { exact: true }).fill(newRoomCode);
       await Promise.all([owner, survivor].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
       const texts = [await generationText(owner, survivor, `S151 ${action} forward`),

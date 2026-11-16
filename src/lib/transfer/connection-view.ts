@@ -9,6 +9,7 @@ export function renderConnectionState(root: HTMLElement, state: ConnectionState)
   root.dataset.connection = state;
   let text = state === 'connected' ? '' : connectionLabels[state];
   if (root.dataset.screen === 'chat') {
+    if (state === 'connected') text = connectionLabels[state];
     if (state === 'connecting') text = '正在恢复连接';
     if (state === 'disconnected') text = '连接已断开，暂时无法收发';
     if (state === 'failed') text = '连接失败，请退出房间后重新加入';

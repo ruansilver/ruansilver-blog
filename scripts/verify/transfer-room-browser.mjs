@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -85,7 +86,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await dialog.accept();
     };
     page.on('dialog', approve);
-    try { await page.getByRole('button', { name: '退出房间', exact: true }).click(); }
+    try { await exitTransferRoom(page); }
     finally { page.off('dialog', approve); }
   }
   let first, second, third, roomCode, shareUrl;
@@ -133,7 +134,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       first.on('websocket', (socket) => socket.on('framesent', ({ payload }) => frames.push(JSON.parse(payload))));
       await first.getByRole('button', { name: '创建房间', exact: true }).click();
       await screen(first, 'chat'); await count(first, 1);
-      roomCode = await first.locator('[data-action="copy-code"]').textContent();
+      roomCode = await readTransferRoomCode(first);
       assert.match(roomCode, /^\d{6}$/);
       assert.equal(creates.length, 1); assert.equal(creates[0].method(), 'POST'); assert.equal(creates[0].postData(), null);
       assert.equal(frames.length, 1);
@@ -265,7 +266,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     });
     await check('real clipboard share contains only room code; third browser joins and open member dialog updates', async () => {
       await second.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-      await second.getByRole('button', { name: '分享', exact: true }).click();
+      await second.getByRole('button', { name: '分享房间', exact: true }).click();
       shareUrl = await second.evaluate(() => navigator.clipboard.readText());
       assert.equal(shareUrl, `${base}/transfer/?room=${roomCode}`);
       third = await pageFor('browser-third'); await open(third, `?room=${roomCode}`);
@@ -421,7 +422,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       const created = second.waitForRequest((request) => new URL(request.url()).pathname === '/api/transfer/rooms' && request.method() === 'POST');
       await second.getByRole('button', { name: '创建房间', exact: true }).click(); await created;
       await screen(second, 'chat');
-      assert.notEqual(await second.locator('[data-action="copy-code"]').textContent(), roomCode);
+      assert.notEqual(await readTransferRoomCode(second), roomCode);
       await exit(second);
     });
     await check('real browser handshake hides HTTP status; ordinary fetch classifies nonexistent and unauthenticated', async () => {

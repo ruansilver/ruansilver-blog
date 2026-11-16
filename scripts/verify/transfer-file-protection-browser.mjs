@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -75,7 +76,7 @@ export async function verifyFileProtectionBrowser({ base, signed, out }) {
     async function joinRoom() {
       await a.getByRole('button', { name: '创建房间', exact: true }).click();
       await a.waitForSelector('#transfer-app[data-screen=chat]');
-      const code = await a.locator('[data-action=copy-code]').textContent();
+      const code = await readTransferRoomCode(a, { historical: true });
       await b.getByLabel('房间码', { exact: true }).fill(code);
       await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
     }
@@ -88,7 +89,7 @@ export async function verifyFileProtectionBrowser({ base, signed, out }) {
     await offer();
     assert.equal(await blocked(a), true); assert.equal(await blocked(b), true);
     assert.deepEqual(await Promise.all(pages.map(page => page.evaluate(() => window.__protection.requests))), [0, 0]);
-    await decide(a, 'confirm', false, () => a.getByRole('button', { name: '退出房间', exact: true }).click());
+    await decide(a, 'confirm', false, () => exitTransferRoom(a));
     await a.waitForSelector('#transfer-app[data-screen=chat][data-connection=connected]');
     check('offered-files-protect-exit-without-wake-lock-and-cancel-keeps-room');
 
@@ -144,12 +145,12 @@ export async function verifyFileProtectionBrowser({ base, signed, out }) {
     await b.getByRole('button', { name: '关闭文件', exact: true }).click();
     await b.waitForFunction(() => window.__protection.releases === 2);
     assert.equal(await blocked(b), true);
-    await decide(b, 'confirm', false, () => b.getByRole('button', { name: '退出房间', exact: true }).click());
+    await decide(b, 'confirm', false, () => exitTransferRoom(b));
     check('closed-row-keeps-held-I/O-leave-protection-and-releases-wake-lock');
 
-    await decide(b, 'confirm', true, () => b.getByRole('button', { name: '退出房间', exact: true }).click());
+    await decide(b, 'confirm', true, () => exitTransferRoom(b));
     await b.waitForSelector('#transfer-app[data-screen=lobby]');
-    await a.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(a);
     await a.waitForSelector('#transfer-app[data-screen=lobby]');
     await joinRoom();
     await offer();
@@ -169,7 +170,7 @@ export async function verifyFileProtectionBrowser({ base, signed, out }) {
     await b.waitForURL('**/about/');
     assert.equal(await blocked(b), false);
     await a.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
-    await a.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(a);
     await a.waitForSelector('#transfer-app[data-screen=lobby]');
     assert.deepEqual(errors, []);
     report.passed = true;

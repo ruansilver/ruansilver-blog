@@ -1,3 +1,4 @@
+import { readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { stat } from 'node:fs/promises';
@@ -19,7 +20,7 @@ export async function verifyNativeFileUi({ source, good, target, report, root, r
   report.expectedFinallySinks = [];
   const all = [source, good, target], member = (page) => page.evaluate(() => window.__nativeProduct.memberId);
   setStage('narrow-ui-join');
-  const code = await source.locator('[data-action=copy-code]').textContent();
+  const code = await readTransferRoomCode(source, { historical: true });
   await target.getByLabel('房间码', { exact: true }).fill(code);
   for (const page of all) {
     await page.waitForFunction(() => window.__nativeProduct.members.length === 3

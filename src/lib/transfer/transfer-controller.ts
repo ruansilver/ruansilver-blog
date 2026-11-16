@@ -1,6 +1,6 @@
 import { createComposerNotices } from './composer-notices';
 import { captureMessageScroll, restoreMessageScroll, recordMessageScroll, scrollToLatestMessage, markMessageScrollGesture } from './message-scroll';
-import { createMemberDialog, formatFileSize, memberLabel, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
+import { createMemberDialog, formatFileSize, memberLabel, renderLanguageSegments, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
@@ -10,7 +10,7 @@ import { createFileDispatch, FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapsho
 import type { FileTransfer } from './file-session';
 import type { ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
-import { createTranslationClient } from './translation-client';
+import { createTranslationClient, type TranslationLanguage } from './translation-client';
 import { fetchTurnCredentials, turnLeaseRequiresStop } from './turn-credentials';
 export { normalizeRoomCode } from './room-code.mjs';
 
@@ -74,6 +74,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const sentMessages = new Map<string, TextSend>();
   let operationGeneration = 0;
   let translationRenderGeneration: number | null = null;
+  let currentLanguage: TranslationLanguage = 'original';
   const translationClient = createTranslationClient({ update: (id, translation) => {
     if (signal.aborted || view.screen !== 'chat') return;
     const selfId = view.selfId;
@@ -209,6 +210,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (!signal.aborted) { notices.refresh(); restoreMessageScroll(root); }
   });
   renderTransferView(root, view);
+  syncLanguageControls();
   syncRoomKeyboard();
   observeComposer();
   function syncRoomKeyboard(): void {
@@ -329,14 +331,17 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     dialog.remove();
     dialog = null;
     document.documentElement.classList.remove('rs-lock');
-    dialogTrigger?.focus();
+    const focusTarget = dialogTrigger?.isConnected && dialogTrigger.checkVisibility()
+      ? dialogTrigger : root.querySelector<HTMLElement>('.transfer-chat-bar [data-action="more"]');
+    focusTarget?.focus({ preventScroll: true });
     dialogTrigger = null;
   }
   function openDialog(next: HTMLDialogElement, trigger: HTMLElement): void {
+    const returnFocus = dialog?.contains(trigger) ? dialogTrigger ?? trigger : trigger;
     closeDialog();
     dialog = next;
     dialogLifetime = new AbortController();
-    dialogTrigger = trigger;
+    dialogTrigger = returnFocus;
     root.append(dialog);
     dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(); }, { signal: dialogLifetime.signal });
     dialog.addEventListener('click', (event) => { if (event.target === dialog) closeDialog(); }, { signal: dialogLifetime.signal });
@@ -356,6 +361,28 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     document.documentElement.classList.add('rs-lock');
     dialog.showModal();
   }
+  function syncLanguageControls(): void {
+    for (const button of root.querySelectorAll<HTMLButtonElement>('button[data-language]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.language === currentLanguage));
+    }
+    const label = { original: '原文', en: 'EN', zh: '中' }[currentLanguage];
+    for (const node of root.querySelectorAll<HTMLElement>('[data-language-label]')) node.textContent = label;
+    for (const button of root.querySelectorAll<HTMLButtonElement>('[data-action="language"]')) {
+      button.setAttribute('aria-description', `当前显示${label}`);
+    }
+  }
+  function setLanguage(language: TranslationLanguage): void {
+    if (view.screen !== 'chat') return;
+    currentLanguage = language;
+    syncLanguageControls();
+    notices.set('translation', language === 'original' ? '' : '已启用翻译，收到的文字将提交第三方翻译服务。');
+    for (const message of view.messages) delete message.translation;
+    renderMessages(root, view);
+    const selfId = view.selfId;
+    translationClient.setLanguage(language, view.messages
+      .filter((message) => message.senderId !== selfId && hasMessageContent(message.text))
+      .map((message) => ({ id: message.id, text: message.text! })));
+  }
   function changeView(next: TransferView): void {
     closeDialog();
     clearFeedback();
@@ -371,6 +398,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     notices.reset();
     fileSubmitFeedback = 'none';
     renderTransferView(root, view);
+    syncLanguageControls();
     syncRoomKeyboard();
     if (enteringRoom && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       root.querySelector<HTMLElement>('.transfer-chat')!.dataset.roomEnter = '';
@@ -562,6 +590,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     operationGeneration++;
     notices.reset();
     translationClient.reset();
+    currentLanguage = 'original';
     fileActivity.clear();
     updateFileActivity();
     const dispatch = fileDispatch, rtc = rtcSession, room = roomSession;
@@ -846,7 +875,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     } catch {
       if (!signal.aborted && button.isConnected) {
         const range = document.createRange();
-        range.selectNodeContents(button);
+        range.selectNodeContents(button.querySelector('[data-room-code-value]')!);
         const selection = window.getSelection();
         selection?.removeAllRanges();
         selection?.addRange(range);
@@ -1119,17 +1148,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       selectFiles(target.files);
       target.value = '';
     }
-    if (target instanceof HTMLSelectElement && target.matches('[data-language]')) {
-      if (!['original', 'zh', 'en'].includes(target.value) || view.screen !== 'chat') return;
-      root.querySelectorAll<HTMLSelectElement>('[data-language]').forEach((select) => { select.value = target.value; });
-      notices.set('translation', target.value === 'original' ? '' : '已启用翻译，收到的文字将提交第三方翻译服务。');
-      for (const message of view.messages) delete message.translation;
-      renderMessages(root, view);
-      const selfId = view.selfId;
-      translationClient.setLanguage(target.value as 'original' | 'zh' | 'en', view.messages
-        .filter((message) => message.senderId !== selfId && hasMessageContent(message.text))
-        .map((message) => ({ id: message.id, text: message.text! })));
-    }
   }, { signal });
   root.addEventListener('compositionstart', (event) => {
     if (event.target instanceof HTMLTextAreaElement) isComposing = true;
@@ -1167,6 +1185,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       return;
     }
     const action = target.dataset.action;
+    const language = target.dataset.language;
+    if (language === 'original' || language === 'en' || language === 'zh') setLanguage(language);
     if (target.dataset.roomDigit !== undefined || action === 'room-delete' || action === 'room-clear') editRoomCode(target);
     if (action === 'room-keyboard') {
       const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
@@ -1242,13 +1262,21 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       input.select();
     }
     if (action === 'cancel-rename') cancelRename(target.closest('form')!);
-    if (action === 'more') {
+    if (action === 'language' && view.screen === 'chat') {
+      const menu = document.createElement('dialog');
+      menu.className = 'transfer-dialog transfer-menu transfer-language-dialog';
+      menu.setAttribute('aria-labelledby', 'transfer-language-title');
+      menu.innerHTML = `<header><h2 id="transfer-language-title">翻译显示语言</h2><button type="button" class="transfer-icon-button" aria-label="关闭语言面板" data-action="close-dialog">×</button></header>${renderLanguageSegments()}`;
+      openDialog(menu, target);
+      syncLanguageControls();
+    }
+    if (action === 'more' && view.screen === 'chat') {
       const menu = document.createElement('dialog');
       menu.className = 'transfer-dialog transfer-menu';
       menu.setAttribute('aria-label', '更多操作');
-      menu.innerHTML = '<header><h2>更多</h2><button type="button" class="transfer-icon-button" aria-label="关闭菜单" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="share">分享</button><p class="transfer-notice" data-action-feedback role="status" aria-live="polite" hidden></p><label>翻译<select aria-label="翻译显示语言" data-language title="仅当前页面有效"><option value="original">原文</option><option value="en">EN</option><option value="zh">中</option></select></label><button class="transfer-text-button" type="button" data-action="exit">退出房间</button>';
-      menu.querySelector('select')!.value = root.querySelector<HTMLSelectElement>('[data-language]')?.value ?? 'original';
+      menu.innerHTML = '<header><h2>更多</h2><button type="button" class="transfer-icon-button" aria-label="关闭菜单" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="share">分享</button><p class="transfer-notice" data-action-feedback role="status" aria-live="polite" hidden></p><button class="transfer-text-button transfer-menu-language" type="button" data-action="language" aria-label="翻译显示语言" aria-haspopup="dialog">翻译 <span data-language-label></span></button><button class="transfer-text-button transfer-danger" type="button" data-action="exit">退出房间</button>';
       openDialog(menu, target);
+      syncLanguageControls();
     }
     if (action === 'latest') {
       const hadFocus = document.activeElement === target;
@@ -1258,9 +1286,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (action === 'retry-translation' && !target.disabled && view.screen === 'chat') {
       const id = target.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
       const message = view.messages.find((item) => item.id === id);
-      const language = root.querySelector<HTMLSelectElement>('[data-language]')?.value;
       if (message?.translation?.state === 'failed' && message.senderId !== view.selfId && message.text
-        && (language === 'zh' || language === 'en')) translationClient.enqueue({ id: message.id, text: message.text });
+        && (currentLanguage === 'zh' || currentLanguage === 'en')) translationClient.enqueue({ id: message.id, text: message.text });
     }
     if (action && ['accept-file', 'reject-file', 'cancel-file', 'retry-file', 'close-file'].includes(action)) actOnFile(action, target);
   }, { signal });

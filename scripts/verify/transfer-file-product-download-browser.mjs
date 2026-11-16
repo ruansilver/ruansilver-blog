@@ -1,3 +1,4 @@
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -188,7 +189,7 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
         new Promise(resolve => setTimeout(() => resolve(false), 1000))]) }));
     await source.getByRole('button', { name: '创建房间', exact: true }).click();
     await source.waitForSelector('#transfer-app[data-screen=chat]');
-    const roomCode = await source.locator('[data-action=copy-code]').textContent();
+    const roomCode = await readTransferRoomCode(source);
     await receiver.bringToFront();
     await receiver.getByLabel('房间码', { exact: true }).fill(roomCode);
     await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
@@ -267,9 +268,9 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
     }
     check(mode + '-bidirectional-text-after-download');
     await source.bringToFront();
-    await source.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(source);
     await receiver.bringToFront();
-    await receiver.getByRole('button', { name: '退出房间', exact: true }).click();
+    await exitTransferRoom(receiver);
   } catch (error) {
     report.failureSnapshots = await Promise.all(productPages.map(page => bounded(page.evaluate(() => ({
       visibility: document.visibilityState, text: document.body.innerText,
@@ -314,7 +315,7 @@ async function verifyMixedProduct({ base, signed }) {
     }
     await pages[0].getByRole('button', { name: '创建房间', exact: true }).click();
     await pages[0].waitForSelector('#transfer-app[data-screen=chat]');
-    const code = await pages[0].locator('[data-action=copy-code]').textContent();
+    const code = await readTransferRoomCode(pages[0]);
     await pages[1].getByLabel('房间码', { exact: true }).fill(code);
     // The exact historical v2 controller still requires an explicit form submit.
     await pages[1].getByLabel('房间码', { exact: true }).press('Enter');
@@ -336,7 +337,7 @@ async function verifyMixedProduct({ base, signed }) {
     report.mixedProduct = { revision, inputs, fileUnavailableHint: hint, textAcknowledgedBothDirections: true,
       downloadsStarted: 0, scope: 'Exact historical v2 product module graph on one page; current v3 on the other. Real local Pages/DO and native RTC.' };
     check('mixed-v2-v3-product-refresh-hint-and-bidirectional-text');
-    for (const page of pages) await page.getByRole('button', { name: '退出房间', exact: true }).click();
+    for (const page of pages) await exitTransferRoom(page);
   } finally {
     for (const context of contexts) await context.close().catch(() => {});
     await browser?.close();

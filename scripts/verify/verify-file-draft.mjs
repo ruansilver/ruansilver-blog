@@ -78,7 +78,7 @@ try {
       const data = new DataTransfer();
       files.forEach((file) => data.items.add(file));
       if (kind === 'change') {
-        const input = root.querySelector('input[type="file"]'); input.files = data.files;
+        const input = root.querySelector('[data-file-input="file"]'); input.files = data.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       } else if (kind === 'paste') root.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
       else {
@@ -121,7 +121,7 @@ try {
     assert.equal(await page.evaluate(() => {
       reset(); const file = new File([new Uint8Array(4)], 'same.bin');
       select([file]); select([file]);
-      const entries = draft.entries(), input = root.querySelector('input[type="file"]');
+      const entries = draft.entries(), input = root.querySelector('[data-file-input="file"]');
       return entries.length === 2 && entries.every((source) => source.file === file)
         && entries[0].sourceId !== entries[1].sourceId && input.value === '' && input.files.length === 0;
     }), true);
@@ -129,9 +129,9 @@ try {
   });
   await check('playwright-file-input-keeps-file-after-reset', async () => {
     await page.evaluate(() => reset());
-    await page.locator('input[type="file"]').setInputFiles({ name: 'fixture.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([1, 2, 3]) });
+    await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'fixture.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([1, 2, 3]) });
     assert.equal(await page.evaluate(() => draft.size === 1 && draft.entries()[0].file instanceof File
-      && draft.entries()[0].file.size === 3 && root.querySelector('input[type="file"]').files.length === 0), true);
+      && draft.entries()[0].file.size === 3 && root.querySelector('[data-file-input="file"]').files.length === 0), true);
   });
   await check('synthetic-paste-drop-share-sources-and-remove-by-stable-id', async () => {
     assert.equal(await page.evaluate(() => {
@@ -145,7 +145,7 @@ try {
       if (draft.entries()[0].file !== b || remaining.dataset.removeFile !== second.sourceId) return false;
       remaining.click();
       return draft.size === 0 && !root.querySelector('[data-pending-files] li') && !root.querySelector('[data-drop-overlay]')
-        && !root.querySelector('[data-action="send"]');
+        && root.querySelector('[data-action="send"]')?.disabled === true;
     }), true);
   });
   await check('no-ready-file-recipient-preserves-original-source-and-unsent-text', async () => {
@@ -157,8 +157,12 @@ try {
     for (const text of ['', 'fixture']) {
       await page.locator('textarea').fill(text);
       await page.locator('[data-action="send"]').click();
-      assert.equal(await page.locator('[data-compose-notice]').textContent(),
-        `${text ? '暂时无法发送，请稍后重试；' : ''}正在确认文件传输能力，请稍后重试`);
+      const fileNotice = page.locator('[data-notice-source="file-submit"]');
+      assert.equal(await fileNotice.textContent(), '正在确认文件传输能力，请稍后重试');
+      assert.equal(await fileNotice.getAttribute('role'), 'status');
+      const textNotice = page.locator('[data-notice-source="text-submit"]');
+      if (text) assert.equal(await textNotice.textContent(), '暂时无法发送，请稍后重试');
+      else assert.equal(await textNotice.count(), 0);
       assert.equal(await page.locator('textarea').inputValue(), text);
       assert.deepEqual(await page.evaluate(() => ({
         size: draft.size,
@@ -170,7 +174,7 @@ try {
     }
   });
   await check('exit-clears-real-draft-and-reentry-starts-empty', async () => {
-    assert.equal(await page.locator('.transfer-desktop [data-action="exit"]').isVisible(), false);
+    assert.equal(await page.locator('.transfer-chat-bar [data-action="exit"]').count(), 0);
     await page.locator('[data-action="more"]').click();
     await page.getByRole('dialog', { name: '更多操作' }).locator('[data-action="exit"]').click();
     assert.equal(await page.evaluate(() => draft.size === 0 && draft.entries().length === 0 && root.dataset.screen === 'lobby'), true);
@@ -180,7 +184,7 @@ try {
   await check('cleanup-releases-model-even-when-test-retains-old-owner', async () => {
     assert.equal(await page.evaluate(() => {
       reset(); select([new File([], 'same.bin')]);
-      const old = draft, input = root.querySelector('input[type="file"]');
+      const old = draft, input = root.querySelector('[data-file-input="file"]');
       cleanup();
       const data = new DataTransfer(); data.items.add(new File([], 'late.bin')); input.files = data.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
