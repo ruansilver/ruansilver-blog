@@ -19,7 +19,8 @@ type FileErrorStage = 'source-read' | 'source-transfer' | 'receive-write' | 'rec
 export type FileTransfer = {
   memberId: string; transferId: string; direction: 'send' | 'receive'; state: FileTransferState;
   name: string; sizeBytes: number; mediaType: string; writtenBytes: number; errorName?: string; errorStage?: FileErrorStage;
-  sourceId?: string; requestId?: string | null; requestSequence?: number | null; requestGeneration?: string | null;
+  sourceId?: string; sourceSlot?: number; sourceRevision?: number; sourceGeneration?: string;
+  requestId?: string | null; requestSequence?: number | null; requestGeneration?: string | null;
 };
 export type FileSourceSessionOptions = {
   version: 4; control: (frame: Readonly<FileSourceRequest>) => void; offered: (offer: Readonly<FileSourceOffer>) => boolean;
@@ -92,7 +93,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   function publish(t: Transfer, errorName?: string, errorStage?: FileErrorStage): void {
     if (!disposed) callbacks.transfer({ memberId, transferId: t.offer.transferId, direction: t.direction,
       state: t.state, name: t.offer.name, sizeBytes: t.offer.sizeBytes, mediaType: t.offer.mediaType, writtenBytes: t.writtenBytes,
-      ...(t.offer.version === 4 ? { sourceId: t.offer.sourceId, requestId: t.offer.requestId,
+      ...(t.offer.version === 4 ? { sourceId: t.offer.sourceId, sourceSlot: t.offer.sourceSlot,
+        sourceRevision: t.offer.sourceRevision, sourceGeneration: t.offer.sourceGeneration, requestId: t.offer.requestId,
         requestSequence: t.offer.requestSequence, requestGeneration: t.offer.requestGeneration } : {}),
       ...(errorName ? { errorName } : {}), ...(errorStage ? { errorStage } : {}) });
     t.lastPublishedAtMs = performance.now();
@@ -348,6 +350,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       sizeBytes: file.size, mediaType: file.type, chunkBytes: frameLimit() - FILE_CHUNK_HEADER_BYTES };
     if (version === 4 && !identity) throw invalid();
     const frame: FileOffer = version === 4 ? { ...fields, version: 4, sourceId: identity!.sourceId,
+      sourceSlot: identity!.sourceSlot, sourceRevision: identity!.sourceRevision, sourceGeneration: generation!,
       requestId: identity!.requestId, requestSequence: identity!.requestSequence, requestGeneration: identity!.requestGeneration }
       : { ...fields, version: 3 };
     encodeFileControl(frame);

@@ -72,10 +72,12 @@ function makeSink(abortError) {
 
 function fixture(module = production, label = 'fixture') {
   const f = {
-    label, sent: [], snapshots: [], cleanupErrors: [], transfers: new Map(), openings: [],
+    label, sent: [], snapshots: [], cleanupErrors: [], transfers: new Map(), openings: [], offers: [],
     stats: { accepts: 0, factories: 0, cancellations: 0, controlRevocations: 0 }, faults: {}, onChanged: null,
   };
+  const sourceIdentities = new Map();
   const generations = { local: 'local-generation', remote: 'remote-generation' };
+  f.generations = generations;
   const transferKey = (memberId, transferId) => `${memberId}:${transferId}`;
   const event = (t, state) => ({ ...t.offer, memberId: t.memberId, direction: 'receive', state, writtenBytes: 0 });
   function cancelTransfer(t) {
@@ -107,7 +109,14 @@ function fixture(module = production, label = 'fixture') {
       if (f.faults.noRevoke) return undefined;
       return () => { entry.revoked = true; entry.revocations++; f.stats.controlRevocations++; };
     },
-    offer() { throw new Error('Outbound File ownership is outside this isolated fixture'); },
+    offer(memberId, file, identity) {
+      if (!f.faults.allowOutbound) throw new Error('Outbound File ownership is outside this isolated fixture');
+      const transferId = randomUUID();
+      f.offers.push({ memberId, transferId, identity });
+      f.owner.transfer({ memberId, transferId, direction: 'send', state: 'offered', writtenBytes: 0,
+        name: file.name, sizeBytes: file.size, mediaType: file.type });
+      return transferId;
+    },
     accept(memberId, transferId, factory) {
       f.stats.accepts++;
       const t = f.transfers.get(transferKey(memberId, transferId));
@@ -128,19 +137,31 @@ function fixture(module = production, label = 'fixture') {
     },
     cancel(memberId, transferId) {
       f.stats.cancellations++;
+      if (f.faults.cancelGate?.transferId === transferId) return f.faults.cancelGate.promise;
       const t = f.transfers.get(transferKey(memberId, transferId));
-      return t ? cancelTransfer(t) : Promise.resolve();
+      const cleanup = t ? cancelTransfer(t) : Promise.resolve();
+      f.onCancel?.();
+      return cleanup;
     },
   };
   f.owner = module.createFileRequests(files, {
     changed(snapshot) { f.snapshots.push({ ...snapshot }); f.onChanged?.(snapshot); },
     cleanupError(error) { f.cleanupErrors.push({ ...error }); },
   });
-  f.introduce = (memberId = 'member', sourceId = 'source') => {
+  f.introduce = (memberId = 'member', sourceId = 'source', changes = {}) => {
+    const key = `${memberId}:${sourceId}`;
+    if (!sourceIdentities.has(key)) {
+      const index = Array.from(sourceIdentities.keys()).filter((key) => key.startsWith(`${memberId}:`)).length;
+      sourceIdentities.set(key, { sourceSlot: index % 32, sourceRevision: Math.floor(index / 32) + 1, sourceGeneration: generations.remote });
+    }
     const first = { version: 4, type: 'file-offer', sourceId, transferId: randomUUID(),
+      ...sourceIdentities.get(key),
       requestId: null, requestSequence: null, requestGeneration: null,
-      name: 'source.bin', sizeBytes: 1, mediaType: 'application/octet-stream' };
-    assert.equal(f.owner.offered(memberId, first), true);
+      name: 'source.bin', sizeBytes: 1, mediaType: 'application/octet-stream', ...changes };
+    f.lastAdmission = f.owner.offered(memberId, first);
+    if (f.lastAdmission) f.transfers.set(transferKey(memberId, first.transferId), {
+      memberId, offer: first, live: true, opening: null, cleanup: null, lifetime: new AbortController(),
+    });
     return first;
   };
   f.prepareDeferred = (sink = makeSink()) => {
@@ -150,6 +171,7 @@ function fixture(module = production, label = 'fixture') {
   };
   f.reply = (memberId, request, changes = {}) => {
     const offer = { version: 4, type: 'file-offer', transferId: randomUUID(),
+      ...sourceIdentities.get(`${memberId}:${request.sourceId}`),
       sourceId: request.sourceId, requestId: request.requestId,
       requestSequence: request.requestSequence, requestGeneration: request.requestGeneration,
       name: 'source.bin', sizeBytes: 1, mediaType: 'application/octet-stream', ...changes };
@@ -227,6 +249,130 @@ async function disposalOutcome(module, label) {
 
 let failure;
 try {
+  await check('close-received-source-revokes-before-late-opening-and-root-waits', async () => {
+    const f = fixture(production, 'record-close-late-opening');
+    const opening = f.prepareDeferred();
+    const request = f.start(opening.prepare);
+    const cleanup = f.owner.closeReceivedSource('member', 'source');
+    assert.equal(f.owner.closeReceivedSource('member', 'source'), cleanup);
+    assert.equal(f.owner.records().length, 0);
+    assert.equal(f.owner.getRequest('member').state, 'cancelled');
+    assert.equal(f.reply('member', request).admitted, false);
+    assert.throws(() => f.owner.request('member', 'source'), { name: 'InvalidStateError' });
+    let settled = false;
+    const disposal = f.owner.dispose().then(() => { settled = true; });
+    await drain();
+    assert.equal(settled, false);
+    opening.resolve(opening.sink.value);
+    await Promise.all([cleanup, disposal]);
+    assert.equal(opening.sink.stats.abortCalls, 1);
+  });
+  await check('closing-record-holds-32-capacity-until-current-first-transfer-cleans', async () => {
+    const f = fixture(production, 'record-capacity');
+    const offers = Array.from({ length: 32 }, (_, index) => f.introduce('member', `source-${index}`));
+    assert.equal(f.owner.records().length, 32);
+    const extra = f.introduce('member', 'extra');
+    assert.equal(f.lastAdmission, false);
+    const gate = deferred();
+    f.faults.cancelGate = { ...gate, transferId: offers[0].transferId };
+    const closing = f.owner.closeReceivedSource('member', 'source-0');
+    assert.equal(f.owner.records().length, 31);
+    assert.equal(f.owner.offered('member', { ...extra, transferId: randomUUID() }), false);
+    gate.resolve();
+    await closing;
+    assert.equal(f.owner.offered('member', { ...extra, transferId: randomUUID() }), true);
+    assert.equal(f.owner.records().length, 32);
+    assert.equal(f.owner.offered('member', { ...offers[0], transferId: randomUUID() }), false);
+  });
+  await check('record-close-captures-old-request-before-synchronous-peer-replacement', async () => {
+    const f = fixture(production, 'close-reentrant-replacement');
+    const opening = f.prepareDeferred();
+    f.start(opening.prepare);
+    let replacement;
+    f.onCancel = () => {
+      f.onCancel = null;
+      void f.owner.removeMember('member');
+      f.generations.local = 'new-local-generation';
+      f.generations.remote = 'new-remote-generation';
+      f.introduce('member', 'source', { sourceGeneration: f.generations.remote });
+      assert.equal(f.lastAdmission, true);
+      replacement = f.owner.request('member', 'source');
+    };
+    const cleanup = f.owner.closeReceivedSource('member', 'source');
+    assert.ok(replacement);
+    assert.equal(f.owner.getRequest('member').requestId, replacement.requestId);
+    assert.equal(f.owner.getRequest('member').state, 'waiting');
+    let settled = false;
+    void cleanup.then(() => { settled = true; });
+    await drain();
+    assert.equal(settled, false);
+    opening.resolve(opening.sink.value);
+    await cleanup;
+    assert.equal(opening.sink.stats.abortCalls, 1);
+    assert.equal(f.owner.getRequest('member').state, 'waiting');
+    assert.equal(f.owner.records().length, 1);
+  });
+  await check('33-sequential-records-close-with-bounded-slot-replay-protection', async () => {
+    const f = fixture(production, '33-record-turnover');
+    const old = [];
+    for (let index = 0; index < 40; index++) {
+      const first = f.introduce('member', `source-${index}`);
+      assert.equal(f.lastAdmission, true);
+      old.push(first);
+      assert.equal(f.owner.records().length, 1);
+      await f.owner.closeReceivedSource('member', first.sourceId);
+      assert.equal(f.owner.records().length, 0);
+    }
+    for (const first of old) {
+      assert.equal(f.owner.offered('member', first), false);
+      assert.equal(f.owner.offered('member', { ...first, transferId: randomUUID() }), false);
+    }
+  });
+  await check('closing-old-slot-version-does-not-close-the-new-source', async () => {
+    const f = fixture(production, 'old-slot-close');
+    const old = f.introduce();
+    const next = f.introduce('member', 'replacement', { sourceSlot: old.sourceSlot, sourceRevision: old.sourceRevision + 1 });
+    assert.equal(f.lastAdmission, true);
+    await f.owner.closeReceivedSource('member', old.sourceId);
+    assert.equal(f.owner.offered('member', { ...next, transferId: randomUUID() }), true);
+    assert.equal(f.owner.offered('member', { ...old, transferId: randomUUID() }), false);
+    assert.equal(f.owner.offered('member', { ...next, sourceGeneration: randomUUID(), transferId: randomUUID() }), false);
+  });
+  await check('record-close-captures-current-ordinary-retry-transfer', async () => {
+    const f = fixture(production, 'current-retry-close');
+    const first = f.introduce();
+    const retry = { ...first, transferId: randomUUID() };
+    assert.equal(f.owner.offered('member', retry), true);
+    const gate = deferred();
+    f.faults.cancelGate = { ...gate, transferId: retry.transferId };
+    const closing = f.owner.closeReceivedSource('member', first.sourceId);
+    let settled = false;
+    void closing.then(() => { settled = true; });
+    await drain();
+    assert.equal(settled, false);
+    gate.resolve();
+    await closing;
+  });
+  await check('record-cleanup-failure-seals-admission-and-root-retains-error', async () => {
+    const f = fixture(production, 'record-close-failure');
+    f.faults.allowOutbound = true;
+    f.owner.submit([{ sourceId: 'outbound', file: new File(['a'], 'outbound.bin') }], ['member']);
+    const outbound = f.offers[0];
+    f.owner.transfer({ memberId: 'member', transferId: outbound.transferId, direction: 'send', state: 'failed',
+      writtenBytes: 0, name: 'outbound.bin', sizeBytes: 1, mediaType: '' });
+    await drain();
+    const first = f.introduce();
+    const failure = domError('AbortCleanupError');
+    f.faults.cancelGate = { transferId: first.transferId, promise: Promise.reject(failure) };
+    await assert.rejects(f.owner.closeReceivedSource('member', first.sourceId), error => error === failure);
+    assert.equal(f.owner.records().length, 0);
+    assert.equal(f.cleanupErrors[0].name, 'AbortCleanupError');
+    assert.equal(f.owner.offered('member', { ...first, transferId: randomUUID() }), false);
+    assert.throws(() => f.owner.submit([{ sourceId: 'blocked', file: new File(['a'], 'blocked.bin') }], ['member']), { name: 'InvalidStateError' });
+    f.owner.dispatch.retry('outbound', 'member');
+    assert.equal(f.offers.length, 1);
+    await assert.rejects(f.owner.dispose(), error => error === failure);
+  });
   await check('prepared-factory-starts-before-request-and-hands-off-once', async () => {
     const f = fixture(production, 'one-handoff');
     const sink = makeSink();
@@ -560,6 +706,18 @@ try {
     assert.equal(f.stats.factories, 1);
     await f.owner.cancelRequest('member', request.requestId);
     assert.equal(sink.stats.abortCalls, 1);
+  });
+  await check('controlled-delete-only-variant-reproduces-closed-source-revival', async () => {
+    const condition = 'slot.sourceId !== offer.sourceId || slot.closed';
+    assert.ok(source.includes(condition), 'Closed-slot diagnosis anchor changed');
+    const oldSource = source.replace(condition, 'slot.sourceId !== offer.sourceId || false');
+    const old = await compile(oldSource, 'delete-only-record-close');
+    const f = fixture(old, 'delete-only-record-close');
+    const first = f.introduce();
+    await f.owner.closeReceivedSource('member', first.sourceId);
+    const replayAdmitted = f.owner.offered('member', { ...first, transferId: randomUUID() });
+    assert.equal(replayAdmitted, true);
+    report.variants.push({ name: 'delete-only-record-close', sha256: hash(oldSource), result: { replayAdmitted } });
   });
   await check('cleanup-capacity-gate-permits-existing-matching-offer-and-reject', async () => {
     assert.deepEqual(await gateOutcome(production, 'cleanup-capacity-fixed'), { offerAdmitted: true, rejectProcessed: true });

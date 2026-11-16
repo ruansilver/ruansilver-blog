@@ -11,6 +11,7 @@ export const FILE_WINDOW_BYTES_MIN = 4 * 1024 * 1024;
 export const FILE_WINDOW_BYTES_MAX = 32 * 1024 * 1024;
 export const FILE_INTEGRITY_BYTES_MAX = 1024 * 1024;
 export const FILE_INTEGRITY_STATE_BYTES = 128 * 1024;
+export const FILE_SOURCE_SLOTS_MAX = 32;
 const CHUNK_MAGIC = 0x52534631; // RSF1: version, UUID bytes, uint64 byte offset.
 const encoder = new TextEncoder();
 const transferIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -19,10 +20,11 @@ const unicodePattern = /^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/;
 
 type FileEnvelope = { version: 3 | 4; transferId: string };
 export type FileSourceIdentity = {
-  sourceId: string; requestId: string | null; requestSequence: number | null; requestGeneration: string | null;
+  sourceId: string; sourceSlot: number; sourceRevision: number;
+  requestId: string | null; requestSequence: number | null; requestGeneration: string | null;
 };
 type FileOfferFields = { type: 'file-offer'; name: string; sizeBytes: number; mediaType: string; chunkBytes: number };
-export type FileSourceOffer = { version: 4; transferId: string } & FileOfferFields & FileSourceIdentity;
+export type FileSourceOffer = { version: 4; transferId: string; sourceGeneration: string } & FileOfferFields & FileSourceIdentity;
 export type FileOffer = ({ version: 3; transferId: string } & FileOfferFields) | FileSourceOffer;
 export type FileSourceRequest = { version: 4; sourceId: string; requestId: string; requestSequence: number; requestGeneration: string }
   & ({ type: 'file-source-request' } | { type: 'file-source-reject'; reason: 'unavailable' | 'busy' | 'metadata' });
@@ -80,8 +82,10 @@ function validateControl(value: unknown, version: 3 | 4): asserts value is FileC
       fields = ['chunkBytes', 'mediaType', 'name', 'sizeBytes'];
       valid = validOfferFields(frame, FILE_CHUNK_BYTES_MIN);
       if (version === 4) {
-        fields.push('sourceId', 'requestId', 'requestSequence', 'requestGeneration');
-        valid = valid && validId(frame.sourceId) && (validRequest(frame)
+        fields.push('sourceId', 'sourceSlot', 'sourceRevision', 'sourceGeneration', 'requestId', 'requestSequence', 'requestGeneration');
+        valid = valid && validId(frame.sourceId) && validId(frame.sourceGeneration)
+          && safeSize(frame.sourceSlot) && frame.sourceSlot < FILE_SOURCE_SLOTS_MAX
+          && safeSize(frame.sourceRevision) && frame.sourceRevision > 0 && (validRequest(frame)
           || (frame.requestId === null && frame.requestSequence === null && frame.requestGeneration === null));
       }
       break;

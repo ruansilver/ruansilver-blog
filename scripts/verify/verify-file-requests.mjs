@@ -162,6 +162,17 @@ async function again(sourceIndex, targetIndex, sourceId, sizeBytes = 262145, see
   await verifyDelivered(sourceIndex, targetIndex, offered.transferId, sizeBytes, seed, sourceId, pending.requestId);
   return offered;
 }
+async function retryFirst(sourceId, sizeBytes, seed) {
+  const transferId = await pages[0].evaluate(({ sourceId, memberId }) => {
+    const s = window.fixture;
+    if (!s.owner.dispatch.retry(sourceId, memberId)) throw new Error('Ordinary sender retry was refused');
+    return s.owner.dispatch.get(sourceId).targets.find(target => target.memberId === memberId).transferId;
+  }, { sourceId, memberId: ids[1] });
+  await waitEvent(1, transferId, ['offered']);
+  await pages[1].evaluate(({ memberId, transferId }) => window.fixture.acceptFirst(memberId, transferId), { memberId: ids[0], transferId });
+  await verifyDelivered(0, 1, transferId, sizeBytes, seed, sourceId);
+  return transferId;
+}
 async function textBothDirections() {
   for (const sourceIndex of [0, 1]) {
     const result = await pages[sourceIndex].evaluate(() => window.fixture.rtc.sendText('mixed-version file isolation'));
@@ -208,22 +219,35 @@ try {
     report.protocol = await pages[0].evaluate(() => {
       const { encodeFileControl, decodeFileControl, FILE_CHUNK_BYTES_MAX } = window.module;
       const sourceId = crypto.randomUUID(), transferId = crypto.randomUUID(), requestId = crypto.randomUUID(), generation = crypto.randomUUID();
-      const first = { version: 4, type: 'file-offer', transferId, sourceId, requestId: null,
+      const first = { version: 4, type: 'file-offer', transferId, sourceId, sourceSlot: 0, sourceRevision: 1,
+        sourceGeneration: generation, requestId: null,
         requestSequence: null, requestGeneration: null, name: 'strict.bin', sizeBytes: 1,
         mediaType: 'application/octet-stream', chunkBytes: FILE_CHUNK_BYTES_MAX };
       const request = { version: 4, type: 'file-source-request', sourceId, requestId, requestSequence: 1, requestGeneration: generation };
       const offer = { ...first, requestId, requestSequence: 1, requestGeneration: generation };
-      const frames = [{ version: 4, type: 'file-hello', generation }, first, request, offer,
+      const frames = [{ version: 4, type: 'file-hello', generation }, first,
+        { ...first, sourceSlot: 31, sourceRevision: Number.MAX_SAFE_INTEGER }, request, offer,
         ...['unavailable', 'busy', 'metadata'].map((reason) => ({ ...request, type: 'file-source-reject', reason }))];
       for (const frame of frames) {
         if (JSON.stringify(decodeFileControl(encodeFileControl(frame), 4)) !== JSON.stringify(frame)) throw new Error('v4 roundtrip differs');
       }
-      const malformed = [{ ...first, requestId }, { ...first, requestSequence: 1 }, { ...offer, requestSequence: 0 },
+      const missingSourceFields = ['sourceSlot', 'sourceRevision', 'sourceGeneration'].map(field => {
+        const frame = { ...first }; delete frame[field]; return frame;
+      });
+      const oldPrototype = { ...first };
+      for (const field of ['sourceSlot', 'sourceRevision', 'sourceGeneration']) delete oldPrototype[field];
+      const malformed = [oldPrototype, ...missingSourceFields, { ...first, requestId }, { ...first, requestSequence: 1 }, { ...offer, requestSequence: 0 },
         { ...offer, requestGeneration: null }, { ...request, extra: true }, { ...request, requestSequence: Number.MAX_SAFE_INTEGER + 1 },
         { ...request, type: 'file-source-reject', reason: 'unknown' }, { version: 4, type: 'file-hello' },
-        { ...first, sourceId: 'invalid' }, { ...offer, name: '../invalid' }, { ...offer, mediaType: '\n' }, { ...offer, sizeBytes: -1 }];
+        { ...first, sourceId: 'invalid' }, { ...offer, name: '../invalid' }, { ...offer, mediaType: '\n' }, { ...offer, sizeBytes: -1 },
+        ...[-1, 32, 0.5].map(sourceSlot => ({ ...first, sourceSlot })),
+        ...[0, -1, Number.MAX_SAFE_INTEGER + 1].map(sourceRevision => ({ ...first, sourceRevision })),
+        { ...first, sourceGeneration: null }];
       let rejected = 0;
       for (const frame of malformed) {
+        let encodingRejected = false;
+        try { encodeFileControl(frame); } catch (error) { if (error.name === 'DataError') encodingRejected = true; else throw error; }
+        if (!encodingRejected) throw new Error('Invalid v4 frame encoded');
         try { decodeFileControl(JSON.stringify(frame), 4); } catch (error) { if (error.name === 'DataError') { rejected++; continue; } throw error; }
         throw new Error('Invalid v4 frame accepted');
       }
@@ -233,7 +257,7 @@ try {
       }
       return { roundtrips: frames.length, rejected, defaultVersion: 3, explicitPrototypeVersion: 4 };
     });
-    assert.equal(report.protocol.rejected, 15);
+    assert.equal(report.protocol.rejected, 26);
   });
   await check('stable-source-fresh-request-and-transfer-identities-real-bytes', async () => {
     await group();
@@ -366,7 +390,7 @@ try {
     assert.equal(await pages[2].evaluate(() => window.fixture.events.length), otherCount);
     await again(0, 2, sourceId, 524289, 29);
   });
-  for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration', 'name', 'sizeBytes', 'mediaType']) {
+  for (const field of ['sourceId', 'sourceSlot', 'sourceRevision', 'sourceGeneration', 'requestId', 'requestSequence', 'requestGeneration', 'name', 'sizeBytes', 'mediaType']) {
     await check(`mismatched-reply-${field}-never-opens-sink`, async () => {
       await group();
       const sourceId = randomUUID(); await first(0, 1, sourceId, 32769, 3);
@@ -374,14 +398,18 @@ try {
       const pending = await beginRequest(0, 1, sourceId);
       await pages[0].waitForFunction(() => window.fixture.heldOffers.length === 1);
       const original = await pages[0].evaluate(() => window.fixture.heldOffers[0].frame);
-      const changed = { ...original, [field]: field === 'sizeBytes' ? original.sizeBytes + 1 : field === 'requestSequence' ? original.requestSequence + 1 : ['sourceId', 'requestId', 'requestGeneration'].includes(field) ? randomUUID() : field === 'name' ? 'different.bin' : 'text/plain' };
+      const changes = { sourceId: randomUUID(), sourceSlot: (original.sourceSlot + 1) % 32,
+        sourceRevision: original.sourceRevision + 1, sourceGeneration: randomUUID(), requestId: randomUUID(),
+        requestSequence: original.requestSequence + 1, requestGeneration: randomUUID(),
+        name: 'different.bin', sizeBytes: original.sizeBytes + 1, mediaType: 'text/plain' };
+      const changed = { ...original, [field]: changes[field] };
       const factoryCalls = await pages[1].evaluate(() => window.fixture.factoryCalls);
       await pages[0].evaluate(({ memberId, frame }) => window.fixture.rawSend(memberId, frame), { memberId: ids[1], frame: changed });
       await pages[1].waitForFunction((transferId) => window.fixture.controls.some(({ direction, frame }) => direction === 'receive' && frame.type === 'file-offer' && frame.transferId === transferId), original.transferId);
       const current = await pages[1].evaluate((memberId) => window.fixture.owner.getRequest(memberId), ids[0]);
       assert.equal(current.requestId, pending.requestId);
       assert.equal(current.transferId, undefined);
-      assert.equal(current.state, ['name', 'sizeBytes', 'mediaType'].includes(field) ? 'failed' : 'waiting');
+      assert.equal(current.state, ['sourceSlot', 'sourceRevision', 'name', 'sizeBytes', 'mediaType'].includes(field) ? 'failed' : 'waiting');
       assert.equal(await pages[1].evaluate(() => window.fixture.factoryCalls), factoryCalls);
       await pages[1].evaluate(({ memberId, requestId }) => window.fixture.owner.cancelRequest(memberId, requestId), { memberId: ids[0], requestId: pending.requestId });
     });
@@ -431,6 +459,124 @@ try {
     assert.equal(await pages[0].evaluate(() => window.fixture.owner.dispatch.size), 32);
     assert.equal(await pages[0].evaluate(() => window.fixture.controls.filter(({ direction, frame }) => direction === 'send' && frame.type === 'file-offer').length), 1);
     assert.equal(await pages[0].evaluate(() => window.fixture.stats.reads), 0);
+  });
+  await check('33-real-sources-close-and-old-first-retry-reply-request-stay-revoked', async () => {
+    await group();
+    const sourceId = randomUUID();
+    await first(0, 1, sourceId, 32769, 91);
+    await again(0, 1, sourceId, 32769, 91);
+    const oldOffers = await pages[0].evaluate(() => window.fixture.controls
+      .filter(({ direction, frame }) => direction === 'send' && frame.type === 'file-offer').map(({ frame }) => frame));
+    const oldRequest = await pages[1].evaluate(() => window.fixture.controls
+      .find(({ direction, frame }) => direction === 'send' && frame.type === 'file-source-request').frame);
+    const history = [];
+    for (let index = 0; index < 33; index++) {
+      const currentId = index === 0 ? sourceId : randomUUID();
+      if (index) await first(0, 1, currentId, 32769, 91 + index);
+      await pages[1].evaluate(({ memberId, sourceId }) => window.fixture.owner.closeReceivedSource(memberId, sourceId), { memberId: ids[0], sourceId: currentId });
+      await pages[0].evaluate(sourceId => window.fixture.owner.closeSource(sourceId), currentId);
+      const sizes = await Promise.all(pages.map(page => page.evaluate(() => ({ records: window.fixture.owner.records().length, sources: window.fixture.owner.dispatch.size }))));
+      assert.ok(sizes.every(size => size.records === 0 && size.sources === 0));
+      history.push({ index, sourceId: currentId, sizes });
+    }
+    const offeredBefore = await pages[1].evaluate(() => window.fixture.events.filter(event => event.state === 'offered').length);
+    const replays = [oldOffers[0], { ...oldOffers[0], transferId: randomUUID() }, oldOffers[1],
+      { ...oldOffers[0], transferId: randomUUID(), sourceGeneration: randomUUID() }];
+    for (const frame of replays) {
+      await pages[0].evaluate(({ memberId, frame }) => window.fixture.rawSend(memberId, frame), { memberId: ids[1], frame });
+      await pages[1].waitForFunction(transferId => window.fixture.controls.some(({ direction, frame }) =>
+        direction === 'send' && frame.type === 'file-reject' && frame.transferId === transferId && frame.reason === 'declined'), frame.transferId);
+    }
+    const offerCount = await pages[0].evaluate(() => window.fixture.controls.filter(({ direction, frame }) => direction === 'send' && frame.type === 'file-offer').length);
+    const requestCount = await pages[0].evaluate(requestId => window.fixture.controls.filter(({ direction, frame }) => direction === 'receive' && frame.requestId === requestId).length, oldRequest.requestId);
+    await pages[1].evaluate(({ memberId, frame }) => window.fixture.rawSend(memberId, frame), { memberId: ids[0], frame: oldRequest });
+    await pages[0].waitForFunction(({ requestId, count }) => window.fixture.controls.filter(({ direction, frame }) => direction === 'receive' && frame.requestId === requestId).length > count,
+      { requestId: oldRequest.requestId, count: requestCount });
+    assert.equal(await pages[0].evaluate(() => window.fixture.controls.filter(({ direction, frame }) => direction === 'send' && frame.type === 'file-offer').length), offerCount);
+    assert.equal(await pages[1].evaluate(() => window.fixture.events.filter(event => event.state === 'offered').length), offeredBefore);
+    report.recordTurnover = { history, replays, oldRequest, offeredBefore };
+  });
+  await check('32-live-records-reject-33rd-and-same-slot-retry-recovers-after-close', async () => {
+    await group();
+    const retained = [];
+    for (let index = 0; index < 32; index++) {
+      const sourceId = randomUUID();
+      await first(0, 1, sourceId, 1025, index);
+      await pages[0].evaluate(sourceId => window.fixture.owner.closeSource(sourceId), sourceId);
+      retained.push(sourceId);
+    }
+    assert.equal(await pages[1].evaluate(() => window.fixture.owner.records().length), 32);
+    const extra = randomUUID();
+    await pages[0].evaluate(input => window.fixture.submit(input), { sourceId: extra, targets: [ids[1]], sizeBytes: 32769, seed: 201 });
+    await pages[0].waitForFunction(sourceId => window.fixture.owner.dispatch.get(sourceId)?.targets[0]?.state === 'rejected'
+      && window.fixture.owner.dispatch.get(sourceId).targets[0].cleanup === 'complete', extra);
+    assert.equal(await pages[1].evaluate(sourceId => window.fixture.owner.records().some(record => record.sourceId === sourceId), extra), false);
+    const firstOffer = await pages[0].evaluate(sourceId => window.fixture.controls.find(({ direction, frame }) => direction === 'send' && frame.type === 'file-offer' && frame.sourceId === sourceId).frame, extra);
+    await pages[1].evaluate(({ memberId, sourceId }) => window.fixture.owner.closeReceivedSource(memberId, sourceId), { memberId: ids[0], sourceId: retained[0] });
+    const retryId = await retryFirst(extra, 32769, 201);
+    const retryOffer = await pages[0].evaluate(transferId => window.fixture.controls.find(({ direction, frame }) => direction === 'send' && frame.transferId === transferId).frame, retryId);
+    assert.equal(retryOffer.sourceSlot, firstOffer.sourceSlot);
+    assert.equal(retryOffer.sourceRevision, firstOffer.sourceRevision);
+    assert.equal(retryOffer.sourceGeneration, firstOffer.sourceGeneration);
+    assert.equal(await pages[1].evaluate(() => window.fixture.owner.records().length), 32);
+    report.recordCapacity = { firstOffer, retryOffer, retained };
+  });
+  for (const refusal of ['busy', 'budget']) {
+    await check(`first-${refusal}-before-registration-retries-after-newer-source`, async () => {
+      await group();
+      let blocker;
+      if (refusal === 'busy') {
+        const generation = await pages[0].evaluate(memberId => window.fixture.rtc.files.generations(memberId).local, ids[1]);
+        blocker = { version: 4, type: 'file-offer', sourceId: randomUUID(), transferId: randomUUID(),
+          sourceSlot: 31, sourceRevision: 1, sourceGeneration: generation, requestId: null, requestSequence: null, requestGeneration: null,
+          name: 'held-first.bin', sizeBytes: 1, mediaType: '', chunkBytes: 16356 };
+        await pages[0].evaluate(({ memberId, frame }) => window.fixture.rawSend(memberId, frame), { memberId: ids[1], frame: blocker });
+        await waitEvent(1, blocker.transferId, ['offered']);
+      } else {
+        await pages[1].evaluate(() => { const resources = window.module.fileResources; window.fixture.budgetHold = resources.reserve(128 * 1024 * 1024 - resources.usedBytes); });
+      }
+      const sourceId = randomUUID();
+      await pages[0].evaluate(input => window.fixture.submit(input), { sourceId, targets: [ids[1]], sizeBytes: 32769, seed: 211 });
+      await pages[0].waitForFunction(sourceId => window.fixture.owner.dispatch.get(sourceId)?.targets[0]?.state === 'rejected'
+        && window.fixture.owner.dispatch.get(sourceId).targets[0].cleanup === 'complete', sourceId);
+      assert.equal(await pages[1].evaluate(sourceId => window.fixture.owner.records().some(record => record.sourceId === sourceId), sourceId), false);
+      if (blocker) await pages[1].evaluate(({ memberId, transferId }) => window.fixture.rtc.files.cancel(memberId, transferId), { memberId: ids[0], transferId: blocker.transferId });
+      else await pages[1].evaluate(() => window.fixture.budgetHold.release());
+      await first(0, 1, randomUUID(), 32769, 212);
+      await retryFirst(sourceId, 32769, 211);
+    });
+  }
+  await check('record-close-awaits-real-first-opening-and-root-disposal', async () => {
+    await group();
+    const sourceId = randomUUID();
+    const [transferId] = await submit(0, [1], sourceId);
+    await pages[1].evaluate(({ memberId, transferId, sourceId }) => {
+      const s = window.fixture;
+      s.lateStats = { aborts: 0, writes: 0, closes: 0, closeSettled: false, rootSettled: false };
+      void s.rtc.files.accept(memberId, transferId, () => new Promise(resolve => { s.releaseRecordOpening = resolve; })).catch(error => { s.lateStats.acceptError = error.name; });
+      s.recordClose = s.owner.closeReceivedSource(memberId, sourceId);
+      s.lateStats.sameClose = s.recordClose === s.owner.closeReceivedSource(memberId, sourceId);
+      void s.recordClose.then(() => { s.lateStats.closeSettled = true; });
+      s.recordRoot = Promise.allSettled([s.owner.dispose(), s.rtc.dispose()]).then(results => { s.lateStats.rootSettled = true; s.lateStats.rootResults = results.map(result => result.status); });
+    }, { memberId: ids[0], transferId, sourceId });
+    const held = await pages[1].evaluate(() => ({ stats: window.fixture.lateStats, records: window.fixture.owner.records(), usedBytes: window.module.fileResources.usedBytes }));
+    assert.equal(held.stats.sameClose, true);
+    assert.equal(held.stats.closeSettled, false);
+    assert.equal(held.stats.rootSettled, false);
+    assert.equal(held.records.length, 0);
+    assert.ok(held.usedBytes > 0);
+    await pages[1].evaluate(async () => {
+      const s = window.fixture;
+      s.releaseRecordOpening({ writtenBytes: 0, async write() { s.lateStats.writes++; }, async close() { s.lateStats.closes++; return { sizeBytes: 0 }; }, async abort() { s.lateStats.aborts++; } });
+      await Promise.all([s.recordClose, s.recordRoot]);
+    });
+    const done = await pages[1].evaluate(() => ({ stats: window.fixture.lateStats, usedBytes: window.module.fileResources.usedBytes }));
+    assert.equal(done.stats.aborts, 1);
+    assert.equal(done.stats.writes, 0);
+    assert.equal(done.stats.closes, 0);
+    assert.deepEqual(done.stats.rootResults, ['fulfilled', 'fulfilled']);
+    assert.equal(done.usedBytes, 0);
+    report.recordLateOpening = { held, done };
   });
   for (const fault of ['throw', 'dispose', 'decline']) {
     await check(`offer-callback-${fault}-releases-unadmitted-reservation`, async () => {

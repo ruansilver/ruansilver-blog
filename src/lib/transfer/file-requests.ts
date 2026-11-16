@@ -8,6 +8,7 @@ import type { createRtcSession } from './rtc-session';
 export const FILE_SOURCE_REQUEST_TIMEOUT_MS = 15_000;
 export type ReceivedFileSource = {
   memberId: string; sourceId: string; name: string; sizeBytes: number; mediaType: string; firstTransferId: string;
+  sourceSlot: number; sourceRevision: number; sourceGeneration: string;
 };
 export type FileRequestSnapshot = {
   memberId: string; sourceId: string; requestId: string; requestSequence: number; requestGeneration: string;
@@ -19,7 +20,10 @@ type Request = {
   lifetime: AbortController; opening: Promise<FileSink> | null; handed: boolean;
   cleanup: Promise<void> | null; cleaning: boolean; revokeControl: (() => void) | null;
 };
-type Peer = { localGeneration: string; remoteGeneration: string; sequence: number; receivedSequence: number; request: Request | null };
+type ReceivedSource = { snapshot: ReceivedFileSource; transferId: string; closing: boolean; cleanup: Promise<void> | null };
+type SourceSlot = { sourceId: string; revision: number; closed: boolean };
+type Peer = { localGeneration: string; remoteGeneration: string; sequence: number; receivedSequence: number; request: Request | null;
+  sourceSlots: (SourceSlot | undefined)[] };
 const terminal = (state: FileRequestSnapshot['state']) => ['delivered', 'rejected', 'cancelled', 'failed'].includes(state);
 const unavailable = () => new DOMException('File source is unavailable', 'InvalidStateError');
 
@@ -32,12 +36,18 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
   sourceChanged?: Parameters<typeof createFileDispatch>[1]['changed'];
 }) {
   const peers = new Map<string, Peer>();
-  const received = new Map<string, Map<string, ReceivedFileSource>>();
+  const received = new Map<string, Map<string, ReceivedSource>>();
   const cleanups = new Set<Promise<void>>();
   let disposed = false;
   let cleanupFailure: Promise<void> | null = null;
   let disposal: Promise<void> | null = null;
-  const dispatch = createFileDispatch(files, {
+  const dispatch = createFileDispatch({
+    offer(memberId, file, identity) {
+      if (disposed || cleanupFailure) throw unavailable();
+      return files.offer(memberId, file, identity);
+    },
+    cancel: (memberId, transferId) => files.cancel(memberId, transferId),
+  }, {
     changed: (source) => callbacks.sourceChanged?.(source),
     cleanupError: (error) => callbacks.cleanupError(error),
   });
@@ -95,7 +105,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     }
     if (peers.size >= FILE_DISPATCH_PEERS_MAX) throw unavailable();
     const created: Peer = { localGeneration: generations.local, remoteGeneration: generations.remote,
-      sequence: 0, receivedSequence: 0, request: null };
+      sequence: 0, receivedSequence: 0, request: null, sourceSlots: Array(FILE_DISPATCH_SOURCES_MAX) };
     peers.set(memberId, created);
     return created;
   }
@@ -131,27 +141,44 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
   }
   function offered(memberId: string, offer: FileSourceOffer): boolean {
     if (disposed) return false;
-    try { peer(memberId); } catch { return false; }
+    let owner: Peer;
+    try { owner = peer(memberId); } catch { return false; }
+    if (offer.sourceGeneration !== owner.remoteGeneration) return false;
     const records = received.get(memberId);
-    const known = records?.get(offer.sourceId);
-    const request = peers.get(memberId)?.request;
+    const record = records?.get(offer.sourceId);
+    const known = record?.snapshot;
+    const request = owner.request;
+    if (record?.closing) return false;
     if (offer.requestId !== null && (!matches(request, offer) || request.snapshot.state !== 'waiting')) return false;
-    if (known && (known.name !== offer.name || known.sizeBytes !== offer.sizeBytes || known.mediaType !== offer.mediaType)) {
+    if (known && (known.name !== offer.name || known.sizeBytes !== offer.sizeBytes || known.mediaType !== offer.mediaType
+      || known.sourceSlot !== offer.sourceSlot || known.sourceRevision !== offer.sourceRevision
+      || known.sourceGeneration !== offer.sourceGeneration)) {
       if (matches(request, offer) && request.snapshot.state === 'waiting') fail(request, 'DataError', 'metadata');
       return false;
     }
+    const slot = owner.sourceSlots[offer.sourceSlot];
+    if (slot && (offer.sourceRevision < slot.revision || (offer.sourceRevision === slot.revision
+      && (slot.sourceId !== offer.sourceId || slot.closed)))) return false;
     if (offer.requestId === null) {
       if (known?.firstTransferId === offer.transferId) return false;
+      if (!slot || offer.sourceRevision > slot.revision) {
+        // Remember the current incarnation even at capacity. A retry of an
+        // unadmitted source stays valid until its sender releases that slot.
+        owner.sourceSlots[offer.sourceSlot] = { sourceId: offer.sourceId, revision: offer.sourceRevision, closed: false };
+      }
       if (!known && (records?.size ?? 0) >= FILE_DISPATCH_SOURCES_MAX) return false;
       if (!known) {
-        const sources = records ?? new Map<string, ReceivedFileSource>();
-        sources.set(offer.sourceId, { memberId, sourceId: offer.sourceId, name: offer.name, sizeBytes: offer.sizeBytes,
-          mediaType: offer.mediaType, firstTransferId: offer.transferId });
+        const sources = records ?? new Map<string, ReceivedSource>();
+        sources.set(offer.sourceId, { snapshot: { memberId, sourceId: offer.sourceId, name: offer.name, sizeBytes: offer.sizeBytes,
+          mediaType: offer.mediaType, firstTransferId: offer.transferId, sourceSlot: offer.sourceSlot,
+          sourceRevision: offer.sourceRevision, sourceGeneration: offer.sourceGeneration },
+          transferId: offer.transferId, closing: false, cleanup: null });
         received.set(memberId, sources);
-      }
+      } else record!.transferId = offer.transferId;
       return true;
     }
-    if (!known || !request) return false;
+    if (!record || !request) return false;
+    record.transferId = offer.transferId;
     clearTimer(request);
     const revokeControl = request.revokeControl; request.revokeControl = null;
     revokeControl?.();
@@ -162,8 +189,9 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
   }
   function request(memberId: string, sourceId: string, prepare?: FileRequestSinkFactory): FileRequestSnapshot {
     const owner = peer(memberId, true);
-    const source = received.get(memberId)?.get(sourceId);
-    if (!source) throw unavailable();
+    const record = received.get(memberId)?.get(sourceId);
+    if (!record || record.closing) throw unavailable();
+    const source = record.snapshot;
     if (owner.request && (owner.request.cleaning || !terminal(owner.request.snapshot.state))) {
       throw new DOMException('File request is in use', 'InvalidStateError');
     }
@@ -251,6 +279,47 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     publish(request);
     return operation;
   }
+  function closeReceivedSource(memberId: string, sourceId: string): Promise<void> {
+    const records = received.get(memberId);
+    const record = records?.get(sourceId);
+    if (!record) return Promise.resolve();
+    if (record.cleanup) return record.cleanup;
+    record.closing = true;
+    const source = record.snapshot;
+    const slot = peers.get(memberId)?.sourceSlots[source.sourceSlot];
+    if (slot?.sourceId === sourceId && slot.revision === source.sourceRevision) slot.closed = true;
+    let resolve!: () => void, reject!: (error: unknown) => void;
+    const operation = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    record.cleanup = operation;
+    cleanups.add(operation);
+    const currentRequest = peers.get(memberId)?.request;
+    const request = currentRequest?.snapshot.sourceId === sourceId ? currentRequest : null;
+    if (request) {
+      clearTimer(request);
+      request.snapshot.state = 'cancelled';
+    }
+    // Install ownership and revoke visibility before cancellation callbacks can
+    // reenter close/dispose. Capture the current ordinary retry as well.
+    const requestCleanup = request ? cleanupRequest(request) : Promise.resolve();
+    let transferCleanup: Promise<void>;
+    try { transferCleanup = request?.snapshot.transferId === record.transferId
+      ? requestCleanup : files.cancel(memberId, record.transferId); }
+    catch (error) { transferCleanup = Promise.reject(error); }
+    void Promise.allSettled([requestCleanup, transferCleanup]).then((results) => {
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    }).then(resolve, reject);
+    void operation.then(() => {
+      cleanups.delete(operation);
+      if (records?.get(sourceId) === record) records.delete(sourceId);
+    }, (error) => {
+      cleanups.delete(operation);
+      cleanupFailure ??= operation;
+      callbacks.cleanupError({ memberId, sourceId, transferId: record.transferId,
+        name: error instanceof Error ? error.name : 'Error' });
+    });
+    if (request && peers.get(memberId)?.request === request) publish(request);
+    return operation;
+  }
   function removeMember(memberId: string): Promise<void> {
     const request = peers.get(memberId)?.request;
     const cleanup = request ? cancelRequest(memberId, request.snapshot.requestId) : Promise.resolve();
@@ -271,7 +340,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     }).then(resolve, reject);
     return disposal;
   }
-  return { dispatch, control, offered, request, transfer, accept, cancelRequest, removeMember, dispose,
+  return { dispatch, control, offered, request, transfer, accept, cancelRequest, closeReceivedSource, removeMember, dispose,
     submit(entries: readonly FileSource[], memberIds: readonly string[]) {
       if (disposed || cleanupFailure) throw unavailable();
       for (const memberId of memberIds) peer(memberId, true);
@@ -282,6 +351,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
       const snapshot = peers.get(memberId)?.request?.snapshot;
       return snapshot && { ...snapshot };
     },
-    records(): ReceivedFileSource[] { return Array.from(received.values()).flatMap((sources) => Array.from(sources.values(), (source) => ({ ...source }))); },
+    records(): ReceivedFileSource[] { return Array.from(received.values()).flatMap((sources) => Array.from(sources.values())
+      .filter((record) => !record.closing).map((record) => ({ ...record.snapshot }))); },
   };
 }

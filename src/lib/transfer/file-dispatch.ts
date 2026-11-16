@@ -1,8 +1,8 @@
 import type { FileSource } from './file-draft';
 import type { FileTransfer, FileTransferState } from './file-session';
-import type { FileSourceIdentity } from './file-protocol';
+import { FILE_SOURCE_SLOTS_MAX, type FileSourceIdentity } from './file-protocol';
 
-export const FILE_DISPATCH_SOURCES_MAX = 32;
+export const FILE_DISPATCH_SOURCES_MAX = FILE_SOURCE_SLOTS_MAX;
 export const FILE_DISPATCH_PEERS_MAX = 5;
 export type FileDispatchTarget = {
   memberId: string; transferId?: string; state: FileTransferState | 'queued' | 'unavailable';
@@ -13,8 +13,9 @@ export type FileDispatchSnapshot = {
 };
 type Files = { offer(memberId: string, file: File, identity?: FileSourceIdentity): string; cancel(memberId: string, transferId: string): Promise<void> };
 type Cleanup = { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void; captured: boolean };
-type Source = { sourceId: string; file: File | null; submitted: boolean; attempts: Attempt[] };
-type Attempt = { source: Source; target: FileDispatchTarget; starting: boolean; cleanup: Cleanup | null; identity?: FileSourceIdentity };
+type Source = { sourceId: string; sourceSlot: number; sourceRevision: number; file: File | null; submitted: boolean; attempts: Attempt[] };
+type RequestIdentity = Pick<FileSourceIdentity, 'requestId' | 'requestSequence' | 'requestGeneration'>;
+type Attempt = { source: Source; target: FileDispatchTarget; starting: boolean; cleanup: Cleanup | null; identity?: RequestIdentity };
 const terminal = (state: FileDispatchTarget['state']) => ['delivered', 'rejected', 'cancelled', 'failed', 'unavailable'].includes(state);
 const errorName = (error: unknown) => error instanceof Error ? error.name : 'Error';
 async function waitForCleanups(promises: (Promise<void> | null)[]): Promise<void> {
@@ -30,6 +31,9 @@ export function createFileDispatch(files: Files, callbacks: {
   cleanupError: (error: { sourceId: string; memberId: string; transferId?: string; name: string }) => void;
 }) {
   const sources = new Map<string, Source>();
+  // A File owns its slot until close. Versions survive reuse, independently of
+  // offer delivery, receiver capacity, and the order in which peers retry.
+  const sourceRevisions = Array<number>(FILE_DISPATCH_SOURCES_MAX).fill(0);
   const active = new Map<string, Attempt>();
   let disposed = false;
   let pumping = false;
@@ -107,8 +111,9 @@ export function createFileDispatch(files: Files, callbacks: {
     attempt.starting = true;
     active.set(attempt.target.memberId, attempt); // Before offer's synchronous callbacks.
     try {
-      const id = files.offer(attempt.target.memberId, file, attempt.identity ?? {
-        sourceId: source.sourceId, requestId: null, requestSequence: null, requestGeneration: null,
+      const id = files.offer(attempt.target.memberId, file, {
+        sourceId: source.sourceId, sourceSlot: source.sourceSlot, sourceRevision: source.sourceRevision,
+        ...(attempt.identity ?? { requestId: null, requestSequence: null, requestGeneration: null }),
       });
       attempt.target.transferId ??= id;
       source.submitted = true;
@@ -147,7 +152,10 @@ export function createFileDispatch(files: Files, callbacks: {
         || Array.from(active.values()).some((a) => a.source.sourceId === sourceId)) {
         retained.push(sourceId); continue;
       }
-      const source: Source = { sourceId, file, submitted: false, attempts: [] };
+      const sourceSlot = sourceRevisions.findIndex((revision, slot) => revision < Number.MAX_SAFE_INTEGER
+        && !Array.from(sources.values()).some((source) => source.sourceSlot === slot));
+      if (sourceSlot < 0) { retained.push(sourceId); continue; }
+      const source: Source = { sourceId, sourceSlot, sourceRevision: ++sourceRevisions[sourceSlot], file, submitted: false, attempts: [] };
       source.attempts = ids.map((memberId) => ({ source, starting: false, cleanup: null,
         target: { memberId, state: 'queued', writtenBytes: 0, cleanup: 'none' } }));
       sources.set(sourceId, source); admitted.push(sourceId);
@@ -184,7 +192,7 @@ export function createFileDispatch(files: Files, callbacks: {
     pump();
     return true;
   }
-  function request(sourceId: string, memberId: string, identity: FileSourceIdentity): 'offered' | 'unavailable' | 'busy' {
+  function request(sourceId: string, memberId: string, identity: RequestIdentity): 'offered' | 'unavailable' | 'busy' {
     const source = sources.get(sourceId);
     const attempt = source?.attempts.find((value) => value.target.memberId === memberId);
     if (disposed || !source?.file || !source.submitted || !attempt) return 'unavailable';
@@ -192,7 +200,7 @@ export function createFileDispatch(files: Files, callbacks: {
       || !terminal(attempt.target.state)) return 'busy';
     attempt.target = { memberId, state: 'queued', writtenBytes: 0, cleanup: 'none' };
     attempt.cleanup = null;
-    attempt.identity = identity;
+    attempt.identity = { requestId: identity.requestId, requestSequence: identity.requestSequence, requestGeneration: identity.requestGeneration };
     pump();
     return attempt.target.transferId ? 'offered' : 'busy';
   }
