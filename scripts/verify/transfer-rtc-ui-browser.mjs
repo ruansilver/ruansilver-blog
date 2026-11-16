@@ -290,7 +290,12 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
         assert.equal(await watcher.getByLabel('输入消息').evaluate((el) => getComputedStyle(el).fontSize), '16px');
         await broadcast(sender, group, 'actual original during simulated viewport');
         for (const selector of ['.transfer-chat', '.transfer-member-dialog']) {
-          if (selector.includes('dialog')) await watcher.getByRole('button', { name: /^成员，/ }).click();
+          if (selector.includes('dialog')) {
+            await watcher.getByRole('button', { name: /^成员，/ }).click();
+            await watcher.locator(selector).evaluate(async element => {
+              await Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {})));
+            });
+          }
           const bounds = await watcher.locator(selector).evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; });
           report.layouts.push({ kind: 'simulated-keyboard', offset, selector, bounds });
           assert.ok(bounds.top >= offset - 1 && bounds.bottom <= offset + 481);

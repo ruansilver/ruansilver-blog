@@ -333,7 +333,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     document.documentElement.classList.remove('rs-lock');
     const focusTarget = dialogTrigger?.isConnected && dialogTrigger.checkVisibility()
       ? dialogTrigger : root.querySelector<HTMLElement>('.transfer-chat-bar [data-action="more"]');
-    focusTarget?.focus({ preventScroll: true });
+    if (!signal.aborted) focusTarget?.focus({ preventScroll: true });
     dialogTrigger = null;
   }
   function openDialog(next: HTMLDialogElement, trigger: HTMLElement): void {
@@ -342,9 +342,64 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     dialog = next;
     dialogLifetime = new AbortController();
     dialogTrigger = returnFocus;
+    const dialogSignal = dialogLifetime.signal;
+    const grip = document.createElement('div');
+    grip.className = 'transfer-dialog-grip';
+    grip.setAttribute('aria-hidden', 'true');
+    grip.append(document.createElement('span'));
+    next.prepend(grip);
     root.append(dialog);
-    dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(); }, { signal: dialogLifetime.signal });
-    dialog.addEventListener('click', (event) => { if (event.target === dialog) closeDialog(); }, { signal: dialogLifetime.signal });
+    const outsidePanel = (event: MouseEvent) => {
+      const bounds = next.getBoundingClientRect();
+      return event.clientX < bounds.left || event.clientX > bounds.right
+        || event.clientY < bounds.top || event.clientY > bounds.bottom;
+    };
+    let backdropPointer: number | null = null;
+    let backdropClick = false;
+    next.addEventListener('pointerdown', (event) => {
+      if (!event.isPrimary) resetDrag();
+      backdropClick = false;
+      backdropPointer = event.isPrimary && event.button === 0 && event.target === next && outsidePanel(event)
+        ? event.pointerId : null;
+    }, { signal: dialogSignal });
+    next.addEventListener('pointerup', (event) => {
+      backdropClick = event.pointerId === backdropPointer && event.target === next && outsidePanel(event);
+      backdropPointer = null;
+    }, { signal: dialogSignal });
+    next.addEventListener('pointercancel', () => { backdropPointer = null; backdropClick = false; }, { signal: dialogSignal });
+    next.addEventListener('click', (event) => {
+      if (backdropClick && event.target === next && outsidePanel(event)) closeDialog();
+      backdropClick = false;
+    }, { signal: dialogSignal });
+    let drag: { pointerId: number; x: number; y: number } | null = null;
+    const resetDrag = () => {
+      drag = null;
+      delete next.dataset.dragging;
+      next.style.removeProperty('--transfer-dialog-drag');
+    };
+    grip.addEventListener('pointerdown', (event) => {
+      if (!mobileLayout.matches || !event.isPrimary || event.button !== 0) return;
+      drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+      next.dataset.dragging = '';
+      grip.setPointerCapture(event.pointerId);
+    }, { signal: dialogSignal });
+    grip.addEventListener('pointermove', (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (!mobileLayout.matches) { resetDrag(); return; }
+      next.style.setProperty('--transfer-dialog-drag', `${Math.max(0, event.clientY - drag.y)}px`);
+    }, { signal: dialogSignal });
+    grip.addEventListener('pointerup', (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      resetDrag();
+      // Match the site's image viewer dismissal distance and direction bias.
+      if (mobileLayout.matches && dy > 80 && dy > Math.abs(dx) * 1.4) closeDialog();
+    }, { signal: dialogSignal });
+    grip.addEventListener('pointercancel', resetDrag, { signal: dialogSignal });
+    grip.addEventListener('lostpointercapture', resetDrag, { signal: dialogSignal });
+    mobileLayout.addEventListener('change', resetDrag, { signal: dialogSignal });
+    next.addEventListener('close', closeDialog, { signal: dialogSignal });
+    next.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(); }, { signal: dialogSignal });
     dialog.addEventListener('keydown', (event) => {
       if (event.key !== 'Tab') return;
       const controls = Array.from(next.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], [tabindex]'))
@@ -357,7 +412,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         event.preventDefault();
         first?.focus();
       }
-    }, { signal: dialogLifetime.signal });
+    }, { signal: dialogSignal });
     document.documentElement.classList.add('rs-lock');
     dialog.showModal();
   }

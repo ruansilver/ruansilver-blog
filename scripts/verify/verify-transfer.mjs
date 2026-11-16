@@ -12,6 +12,7 @@ import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
 import { verifyTransferShare } from './transfer-share-ui.mjs';
 import { verifyTransferHeader } from './transfer-header-ui.mjs';
+import { verifyTransferPanels } from './transfer-panels-ui.mjs';
 import { messageVisibleText } from './message-markdown-text.mjs';
 
 const DIST = resolve('dist');
@@ -113,6 +114,7 @@ try {
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
+  await verifyTransferPanels({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferComposer({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferReading({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   await verifyTransferShare({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
@@ -441,6 +443,7 @@ try {
       }
       await page.getByRole('button', { name: '成员，3/6', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: '成员' });
+      await dialog.evaluate(async element => { await Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {}))); });
       assert.ok(await dialog.evaluate(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight + 1; }));
       await page.keyboard.press('Escape');
       assert.equal(await page.getByRole('button', { name: '成员，3/6', exact: true }).evaluate(el => el === document.activeElement), true);
@@ -869,6 +872,7 @@ try {
       return rect.top >= header.bottom && rect.bottom <= offset + 480 && textarea.top >= offset && textarea.bottom <= offset + 480;
     }, offset), 'pending files and a multiline draft must fit above the simulated keyboard');
     await keyboardPage.getByRole('button', { name: '成员，3/6', exact: true }).click();
+    await keyboardPage.getByRole('dialog', { name: '成员' }).evaluate(async element => { await Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {}))); });
     const dialogBounds = await keyboardPage.getByRole('dialog', { name: '成员' }).evaluate((el) => { const rect = el.getBoundingClientRect(); return { top: rect.top, bottom: rect.bottom }; });
     assert.ok(dialogBounds.top >= offset && dialogBounds.bottom <= offset + 481, JSON.stringify(dialogBounds));
     await keyboardPage.keyboard.press('Escape');

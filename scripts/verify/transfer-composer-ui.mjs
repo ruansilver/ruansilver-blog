@@ -145,6 +145,7 @@ export async function verifyTransferComposer({ browser, baseUrl, fixture, chatFi
         assert.ok(available.context > 0 && available.timeline >= 48, JSON.stringify(available));
       }
       await page.getByRole('button', { name: '添加附件', exact: true }).click();
+      await dialog.evaluate(async element => { await Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {}))); });
       const bounds = await dialog.evaluate(element => element.getBoundingClientRect().toJSON());
       assert.ok(bounds.top >= 0 && bounds.bottom <= height + 1 && bounds.left >= 0 && bounds.right <= width + 1, JSON.stringify(bounds));
       if (width <= 640) assert.equal(bounds.width, width);

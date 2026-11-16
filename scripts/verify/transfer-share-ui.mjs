@@ -195,6 +195,7 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
       assert.equal(await controls.first().evaluate(element => element === document.activeElement), true);
       await page.keyboard.press('Shift+Tab');
       assert.equal(await controls.last().evaluate(element => element === document.activeElement), true);
+      await dialog.evaluate(async element => { await Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {}))); });
       const bounds = await dialog.evaluate(element => element.getBoundingClientRect().toJSON());
       assert.ok(bounds.left >= 0 && bounds.right <= width + 1 && bounds.top >= 0 && bounds.bottom <= height + 1, JSON.stringify(bounds));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

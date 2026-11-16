@@ -224,10 +224,10 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-notice-panel>button{font-size:13px;display:block;margin-left:auto;text-decoration:underline;text-underline-offset:3px}
 .transfer-latest{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);white-space:nowrap;background:var(--bg);font-size:14px!important}
 .transfer-dialog{position:fixed;inset:auto;top:calc(var(--transfer-viewport-top,0px) + var(--transfer-viewport-height,100dvh) / 2);left:50%;transform:translate(-50%,-50%);width:min(420px,calc(100% - 32px));margin:0;padding:20px;border:1px solid var(--transfer-border);border-radius:8px;background:var(--bg);color:var(--ink);max-height:calc(var(--transfer-viewport-height,100dvh) - 24px);overflow:auto}
-.transfer-attachment-dialog::before{content:'';display:none}
-.transfer-dialog::backdrop{background:color-mix(in srgb,var(--bg) 78%,transparent)}
-.transfer-attachment-dialog::backdrop{background:rgb(0 0 0 / .4)}
+.transfer-dialog-grip{display:none}
+.transfer-dialog::backdrop{background:rgb(0 0 0 / .4)}
 .transfer-dialog header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.transfer-dialog input{min-height:44px}
 .transfer-dialog ul{list-style:none}
 .transfer-dialog li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;padding:12px 0}
 .transfer-member-identity{min-width:0;overflow-wrap:anywhere}
@@ -286,14 +286,17 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
   .transfer-composer{padding-block:12px;padding-bottom:max(12px,env(safe-area-inset-bottom))}
   .transfer-notice-lines{max-height:41.6px;overflow:hidden;gap:0}
   .transfer-notice-panel[data-expanded="true"] .transfer-notice-lines{max-height:none;overflow:visible}
-  .transfer-attachment-dialog{max-width:none;left:0;top:calc(var(--transfer-viewport-top,0px) + var(--transfer-viewport-height,100dvh));transform:translateY(-100%);width:100%;margin:0;border-radius:20px 20px 0 0;padding-bottom:max(20px,env(safe-area-inset-bottom))}
-  .transfer-attachment-dialog::before{display:block;width:36px;height:4px;margin:0 auto 16px;border-radius:2px;background:var(--transfer-muted)}
-  .transfer-member-dialog{left:0;top:calc(var(--transfer-viewport-top,0px) + var(--transfer-viewport-height,100dvh));transform:translateY(-100%);width:100%;margin:0;border-radius:8px 8px 0 0;padding-bottom:max(20px,env(safe-area-inset-bottom))}
+  .transfer-dialog{max-width:none;left:0;top:calc(var(--transfer-viewport-top,0px) + var(--transfer-viewport-height,100dvh));transform:translateY(-100%);translate:0 var(--transfer-dialog-drag,0px);width:100%;margin:0;border-radius:20px 20px 0 0;padding-left:max(20px,env(safe-area-inset-left));padding-right:max(20px,env(safe-area-inset-right));padding-bottom:max(20px,env(safe-area-inset-bottom));overscroll-behavior:contain;transition:translate .2s ease-out;animation:transfer-sheet-enter .2s ease-out}
+  .transfer-dialog[data-dragging]{transition:none;animation:none}
+  .transfer-dialog-grip{display:flex;justify-content:center;margin:-8px 0 8px;padding:20px 0;touch-action:none;user-select:none}
+  .transfer-dialog-grip>span{width:36px;height:4px;border-radius:2px;background:var(--transfer-muted)}
   .transfer-compose-field{border-radius:22px}
   .transfer-page input,.transfer-page textarea{font-size:16px}
   .transfer-file-content{padding:12px}
   .transfer-file-line{grid-template-areas:"identity identity" "meter actions"}
 }
+@keyframes transfer-sheet-enter{from{translate:0 100%}to{translate:0 0}}
+@media(prefers-reduced-motion:reduce){.transfer-dialog{animation:none;transition:none}}
 @media(height < 520px) and (orientation:landscape){
   .transfer-code-keypad{gap:6px}
   .transfer-code-keypad .transfer-button{min-height:44px}
