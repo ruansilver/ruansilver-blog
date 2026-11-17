@@ -6,7 +6,7 @@ export const FILE_DISPATCH_SOURCES_MAX = FILE_SOURCE_SLOTS_MAX;
 export const FILE_DISPATCH_PEERS_MAX = 5;
 export type FileDispatchTarget = {
   memberId: string; transferId?: string; state: FileTransferState | 'queued' | 'unavailable';
-  writtenBytes: number; cleanup: 'none' | 'pending' | 'complete' | 'failed'; errorName?: string;
+  writtenBytes: number; cleanup: 'none' | 'pending' | 'complete' | 'failed'; errorName?: string; errorStage?: FileTransfer['errorStage'];
 };
 export type FileDispatchSnapshot = {
   sourceId: string; submitted: boolean; hasSource: boolean; targets: FileDispatchTarget[];
@@ -99,6 +99,7 @@ export function createFileDispatch(files: Files, callbacks: {
     if (!attempt.cleanup) target.state = event.state;
     target.writtenBytes = event.writtenBytes;
     if (event.errorName) target.errorName = event.errorName;
+    if (event.errorStage) target.errorStage = event.errorStage;
     if (event.state === 'offered') attempt.source.submitted = true;
     if (terminal(event.state)) capture(attempt);
     else if (attempt.cleanup) capture(attempt); // close/dispose reentered before the first ID.

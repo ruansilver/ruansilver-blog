@@ -65,6 +65,29 @@ try {
     assert.equal(s.cancellations[0].transferId, s.offers[0].transferId);
     assert.equal(s.changes.at(-1).hasSource, false);
   });
+  await check('local-source-read-stage-survives-cleanup-and-retry-clears-old-failure', async () => {
+    const gate = deferred(), a = source(), s = setup({ cancel() { return gate.promise; } });
+    s.dispatch.submit([a], ['peer']);
+    const first = s.offers[0].transferId;
+    s.emit('peer', first, 'failed', { errorName: 'NotReadableError', errorStage: 'source-read' });
+    const failed = s.dispatch.get(a.sourceId);
+    assert.equal(failed.hasSource, true);
+    assert.equal(failed.targets[0].errorStage, 'source-read');
+    assert.equal(failed.targets[0].errorName, 'NotReadableError');
+    assert.equal(failed.targets[0].cleanup, 'pending');
+    assert.equal(s.dispatch.retry(a.sourceId, 'peer'), false);
+    gate.resolve(); await flush();
+    assert.equal(s.dispatch.get(a.sourceId).targets[0].errorStage, 'source-read');
+    assert.equal(s.dispatch.retry(a.sourceId, 'peer'), true);
+    const retried = s.dispatch.get(a.sourceId).targets[0];
+    assert.notEqual(retried.transferId, first); assert.equal(s.offers.at(-1).file, a.file);
+    assert.equal(retried.errorStage, undefined); assert.equal(retried.errorName, undefined);
+    s.emit('peer', first, 'failed', { errorName: 'NotReadableError', errorStage: 'source-read' });
+    assert.deepEqual(s.dispatch.get(a.sourceId).targets[0], retried);
+    s.emit('peer', retried.transferId, 'delivered', { writtenBytes: 3 }); await flush();
+    assert.equal(s.dispatch.get(a.sourceId).targets[0].state, 'delivered');
+    await s.dispatch.dispose();
+  });
   await check('failure-before-ID-and-no-target-retain-input', async () => {
     const a = source(), s = setup({ offer() { throw new DOMException('fixture', 'InvalidStateError'); } });
     assert.deepEqual(s.dispatch.submit([a], []).retained, [a.sourceId]); assert.equal(s.dispatch.size, 0);

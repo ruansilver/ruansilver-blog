@@ -13,6 +13,7 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { verifyFileActivityBrowser } from './transfer-file-activity-browser.mjs';
 import { verifyFileGenerationRecovery } from './transfer-file-generation-recovery-browser.mjs';
+import { verifyFileSourceReadRecovery } from './transfer-file-source-read-recovery-browser.mjs';
 
 const exec = promisify(execFile);
 const run = path.resolve('output/transfer-rooms', 'run-' + process.pid);
@@ -475,7 +476,9 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
     scope: 'Production sender close and receiver redownload produce a real unavailable round trip. Passive SW observation forwards every call. Reselect uses a new source and ordinary offer on the same RTC session; old row stays sealed.' };
   report.downloads.push({ mode: 'default-reselected-source', source: sourceHash, target, browserItem, offer, receiveAction: acceptance });
   check('product-reselected-source-new-row-system-sha256-and-old-row-stays-sealed', { offer, messageId, target, acceptance, sealed });
-  await verifyFileGenerationRecovery({ source, receiver, offer, messageId, sourcePath, sourceHash,
+  const current = await verifyFileGenerationRecovery({ source, receiver, offer, messageId, sourcePath, sourceHash,
+    downloads, items, requests, report, stage, check, until, hashFile });
+  await verifyFileSourceReadRecovery({ source, receiver, current, sourceHash,
     downloads, items, requests, report, stage, check, until, hashFile });
 }
 

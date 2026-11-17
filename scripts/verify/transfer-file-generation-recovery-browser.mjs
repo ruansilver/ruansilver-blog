@@ -233,4 +233,5 @@ export async function verifyFileGenerationRecovery({ source, receiver, offer, me
   assert.notEqual(rejoined.messageId, resumed.messageId);
   Object.assign(exitScene, { newMemberId, rejoinedMembers, receiverMembers, rejoinedHello, recovery: rejoined });
   check('product-rejoin-new-member-new-hellos-first-and-redownload-system-sha256', rejoined);
+  return { ...rejoined, memberId: newMemberId, hello: rejoinedHello };
 }

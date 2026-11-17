@@ -699,7 +699,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       'receive-transfer', 'file-cleanup', 'receive-cleanup', 'dispatch-dispose', 'rtc-dispose',
       'member-remove', 'source-close', 'source-cancel', 'receive-accept', 'receive-reject', 'receive-cancel', 'receive-request', 'draft-remove'].includes(stage) ? stage : 'file-transfer';
     const name = ['AbortError', 'NotSupportedError', 'InvalidStateError', 'DataError', 'NotAllowedError',
-      'QuotaExceededError', 'NotFoundError', 'SecurityError', 'AggregateError', 'TypeError', 'Error'].includes(errorName) ? errorName : 'Error';
+      'QuotaExceededError', 'NotFoundError', 'NotReadableError', 'OperationError', 'SecurityError', 'AggregateError', 'TypeError', 'Error'].includes(errorName) ? errorName : 'Error';
     console.error('Transfer file operation failed', { stage, name });
   }
   function observeFileWork(stage: string, work: () => Promise<unknown>, failed?: (error: unknown) => void): void {
@@ -737,6 +737,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       : delivered === targets.length ? 'delivered' : targets.every(({ state }) => state === 'rejected') ? 'rejected'
         : targets.every(({ state }) => state === 'cancelled') ? 'cancelled' : 'failed';
     const saveWarnings = [
+      targets.some(({ state, errorStage }) => state === 'failed' && errorStage === 'source-read')
+        ? '源文件读取失败，请重试；若仍失败，请重新选择文件发送' : '',
       targets.some(({ memberId, state }) => state !== 'delivered' && peerStates.get(memberId) === 'failed')
         ? '有接收方连接失败，请对方退出房间后重新加入，再重新发送文件' : '',
       targets.some(({ memberId, state }) => state !== 'delivered' && fileCapabilities.get(memberId) === false)
