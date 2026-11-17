@@ -68,7 +68,7 @@ export function observeProduct() {
   };
   document.addEventListener('click', event => {
     const button = event.target instanceof Element && event.target.closest('#transfer-app [data-action]');
-    if (button && ['accept-file', 'redownload-file', 'retry-file'].includes(button.dataset.action)) {
+    if (button && ['accept-file', 'redownload-file', 'retry-file', 'cancel-file'].includes(button.dataset.action)) {
       probe.clicks.push({ action: button.dataset.action, trusted: event.isTrusted,
         active: navigator.userActivation.isActive, atMs: Date.now() });
     }
@@ -344,6 +344,133 @@ async function verifyReceiveActions({ source, receiver, receiverId, sourceDirect
     failedRequest, failedTransferId, request: recoveredRequest, transferId: recoveredTransferId,
     receiveAction: recoveredGesture, stable: recoveredStable, target: recoveredHash, controlledBoundary: writeFailure.injection });
   await verifyRequestTimeouts({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items });
+  await verifyWaitingCancellation({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items, requests });
+}
+
+async function verifyWaitingCancellation({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items, requests }) {
+  const previousTransferId = await row.getAttribute('data-transfer-id');
+  const completedBefore = new Set((await items()).filter(item => item.state === 2).map(item => item.filePath));
+  const cancelled = [];
+  for (const action of ['redownload-file', 'retry-file']) {
+    stage('default:waiting-cancel-' + action);
+    const requestsBefore = requests.filter(url => !url.endsWith('/worker.js')).length;
+    await receiver.evaluate(() => {
+      const probe = window.__downloadProbe;
+      const fault = probe.waitingFault = { calls: 0, binaryBytesBefore: probe.binaryBytes, workerMessages: [] };
+      const channel = probe.channels.find(channel => channel.label === 'transfer-file-v1' && channel.readyState === 'open');
+      const send = channel.send;
+      channel.send = function(data) {
+        if (typeof data === 'string' && JSON.parse(data).type === 'file-source-request') {
+          channel.send = send;
+          fault.calls++; fault.sendRestored = true; fault.request = JSON.parse(data);
+          return; // One missing source request keeps the actual prepared SW sink waiting.
+        }
+        return Reflect.apply(send, this, [data]);
+      };
+      const prototype = ServiceWorker.prototype, postMessage = prototype.postMessage;
+      prototype.postMessage = function(message, ...args) {
+        const result = Reflect.apply(postMessage, this, [message, ...args]);
+        if (message?.version === 1 && ['register', 'remove'].includes(message.type)) {
+          fault.workerMessages.push({ type: message.type, token: message.token, atMs: Date.now() });
+          if (message.type === 'register') fault.token = message.token;
+          if (message.type === 'remove' && message.token === fault.token) {
+            prototype.postMessage = postMessage; fault.workerObserverRestored = true;
+          }
+        }
+        return result;
+      };
+    });
+    await receiver.bringToFront();
+    await row.locator('[data-action=' + action + ']').click();
+    await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'waiting', receiverId);
+    await until(() => requests.filter(url => !url.endsWith('/worker.js')).length === requestsBefore + 1);
+    const waiting = await row.evaluate(element => ({ phase: element.dataset.filePhase, transferId: element.dataset.transferId,
+      fault: window.__downloadProbe.waitingFault, click: window.__downloadProbe.clicks.at(-1),
+      protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) }));
+    assert.equal(waiting.phase, 'waiting'); assert.equal(waiting.transferId, undefined); assert.equal(waiting.protected, true);
+    assert.equal(waiting.fault.calls, 1); assert.equal(waiting.fault.sendRestored, true);
+    assert.deepEqual({ action: waiting.click.action, trusted: waiting.click.trusted, active: waiting.click.active },
+      { action, trusted: true, active: true });
+    assert.deepEqual(waiting.fault.workerMessages.map(message => message.type), ['register']);
+    assert.ok(requests.some(url => url.endsWith('/' + waiting.fault.token)));
+    const cancel = row.getByRole('button', { name: '取消传输', exact: true });
+    if (action === 'redownload-file') await cancel.click();
+    else { await cancel.focus(); await cancel.press('Enter'); }
+    await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'cancelled', receiverId);
+    await row.getByText('已取消', { exact: true }).waitFor();
+    const retry = row.getByRole('button', { name: '重试文件', exact: true });
+    await retry.waitFor(); await until(() => retry.isEnabled());
+    await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    const stopped = await row.evaluate(element => {
+      const probe = window.__downloadProbe, fault = probe.waitingFault;
+      return { fault, phase: element.dataset.filePhase, transferId: element.dataset.transferId,
+        binaryBytes: probe.binaryBytes, click: probe.clicks.at(-1),
+        offers: probe.frames.filter(frame => frame.type === 'file-offer' && frame.requestId === fault.request.requestId),
+        stableRow: element === probe.originalRow, stableTime: element.querySelector('time')?.dateTime === probe.originalTime,
+        otherRow: probe.retryRow.isConnected, otherTransferId: probe.retryRow.dataset.transferId,
+        hint: element.querySelector('[data-file-hint]')?.textContent,
+        frameCount: document.querySelectorAll('[data-transfer-download]').length };
+    });
+    assert.equal(stopped.phase, 'cancelled'); assert.equal(stopped.transferId, undefined);
+    assert.equal(stopped.binaryBytes, waiting.fault.binaryBytesBefore); assert.deepEqual(stopped.offers, []);
+    assert.equal(stopped.stableRow && stopped.stableTime && stopped.otherRow, true);
+    assert.equal(stopped.fault.workerObserverRestored, true);
+    assert.deepEqual(stopped.fault.workerMessages.map(message => ({ type: message.type, token: message.token })),
+      [{ type: 'register', token: waiting.fault.token }, { type: 'remove', token: waiting.fault.token }]);
+    assert.deepEqual({ action: stopped.click.action, trusted: stopped.click.trusted, active: stopped.click.active },
+      { action: 'cancel-file', trusted: true, active: true });
+    assert.doesNotMatch(stopped.hint, /清理|超时/); assert.equal(stopped.frameCount, 1);
+    const remote = await source.evaluate(requestId => window.__downloadProbe.frames.filter(frame => frame.requestId === requestId), waiting.fault.request.requestId);
+    assert.deepEqual(remote, [], 'The one-shot missing request must not reach the source');
+    const browserItems = await items();
+    assert.deepEqual(new Set(browserItems.filter(item => item.state === 2).map(item => item.filePath)), completedBefore);
+    if (cancelled.length) {
+      assert.notEqual(waiting.fault.request.requestId, cancelled[0].waiting.fault.request.requestId);
+      assert.equal(waiting.fault.request.requestGeneration, cancelled[0].waiting.fault.request.requestGeneration);
+      assert.ok(waiting.fault.request.requestSequence > cancelled[0].waiting.fault.request.requestSequence);
+      assert.equal(stopped.otherTransferId, cancelled[0].stopped.otherTransferId);
+    }
+    cancelled.push({ action, waiting, stopped, browserItems });
+  }
+  stage('default:waiting-cancel-retry-recovery');
+  const retry = row.getByRole('button', { name: '重试文件', exact: true });
+  await receiver.bringToFront(); await retry.focus(); await retry.press('Enter');
+  await receiver.waitForFunction(({ id, previous }) => {
+    const element = document.querySelector('[data-message-id="' + id + '"]');
+    return element?.dataset.filePhase === 'delivered' && element.dataset.transferId !== previous;
+  }, { id: receiverId, previous: previousTransferId }, { polling: 100 });
+  const recovered = await row.evaluate(element => {
+    const probe = window.__downloadProbe;
+    const offer = probe.frames.find(frame => frame.type === 'file-offer' && frame.direction === 'received'
+      && frame.transferId === element.dataset.transferId);
+    return { offer, request: probe.frames.find(frame => frame.type === 'file-source-request' && frame.direction === 'sent'
+      && frame.requestId === offer.requestId), click: probe.clicks.at(-1),
+      stableRow: element === probe.originalRow, stableTime: element.querySelector('time')?.dateTime === probe.originalTime,
+      otherRow: probe.retryRow.isConnected, otherTransferId: probe.retryRow.dataset.transferId,
+      binaryBytes: probe.binaryBytes, frameCount: document.querySelectorAll('[data-transfer-download]').length };
+  });
+  for (const attempt of cancelled) {
+    assert.notEqual(recovered.request.requestId, attempt.waiting.fault.request.requestId);
+    assert.equal(recovered.request.requestGeneration, attempt.waiting.fault.request.requestGeneration);
+    assert.ok(recovered.request.requestSequence > attempt.waiting.fault.request.requestSequence);
+    assert.equal(recovered.otherTransferId, attempt.stopped.otherTransferId);
+  }
+  for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(recovered.request[field], recovered.offer[field]);
+  for (const field of ['sourceId', 'sourceGeneration', 'sourceSlot', 'sourceRevision', 'name', 'sizeBytes']) assert.equal(recovered.offer[field], firstOffer[field]);
+  assert.notEqual(recovered.offer.transferId, previousTransferId);
+  assert.equal(recovered.stableRow && recovered.stableTime && recovered.otherRow, true);
+  assert.equal(recovered.binaryBytes, cancelled[0].waiting.fault.binaryBytesBefore + sourceHash.sizeBytes);
+  assert.equal(recovered.frameCount, 1);
+  assert.deepEqual({ action: recovered.click.action, trusted: recovered.click.trusted, active: recovered.click.active },
+    { action: 'retry-file', trusted: true, active: true });
+  const browserItem = await until(async () => (await items()).find(item => item.state === 2 && !completedBefore.has(item.filePath)), 60000);
+  assert.equal(path.dirname(browserItem.filePath), downloads);
+  const target = await hashFile(browserItem.filePath); assert.deepEqual(target, sourceHash);
+  report.waitingCancellation = { cancelled, recovered,
+    scope: 'Two one-shot dropped source-request sends, restored immediately. Real production buttons, controller, owner, native RTC, SW registration/GET/removal and canonical cleanup. No timer or sink replacement. Late offers and delayed cleanup are covered separately.' };
+  report.downloads.push({ mode: 'default-waiting-cancel-retry', source: sourceHash, target, browserItem,
+    request: recovered.request, offer: recovered.offer, receiveAction: recovered.click });
+  check('product-redownload-and-retry-waiting-cancel-cleanup-and-system-file-recovery', { cancelled, recovered, target });
 }
 
 async function verifyRequestTimeouts({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items }) {
