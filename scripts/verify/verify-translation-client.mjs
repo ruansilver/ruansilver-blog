@@ -21,10 +21,45 @@ async function check(name, work) {
 function fixture(fetcher, options = {}) {
   const events = [];
   const calls = [];
-  const client = createTranslationClient({ ...options, update: (id, display) => events.push({ id, ...display }),
+  const updates = [];
+  const { onUpdate, ...clientOptions } = options;
+  const client = createTranslationClient({ ...clientOptions, update: (id, display, task) => {
+    events.push({ id, ...display });
+    updates.push({ id, display, task });
+    onUpdate?.(id, display, task);
+  },
     fetcher: async (url, options) => { calls.push({ url, options }); return await fetcher(url, options); } });
-  return { client, events, calls };
+  return { client, events, calls, updates };
 }
+
+// These requests deliberately ignore AbortSignal. Count their physical lifetime
+// separately from client task admission, and settle every held promise in cleanup.
+function controlledFetch() {
+  const requests = [];
+  let unsettled = 0, peakUnsettled = 0;
+  const fetcher = (url, options) => new Promise((resolve, reject) => {
+    unsettled++;
+    peakUnsettled = Math.max(peakUnsettled, unsettled);
+    const request = { url, options, body: options.body && JSON.parse(options.body), settled: false,
+      resolve(response = standardResponse(url, options)) {
+        assert.equal(request.settled, false);
+        request.settled = true;
+        unsettled--;
+        resolve(response);
+      },
+      reject() {
+        assert.equal(request.settled, false);
+        request.settled = true;
+        unsettled--;
+        reject(new Error('Held fetch rejected'));
+      },
+    };
+    requests.push(request);
+  });
+  return { fetcher, requests, get unsettled() { return unsettled; }, get peakUnsettled() { return peakUnsettled; },
+    settle() { for (const request of requests) if (!request.settled) request.resolve(); } };
+}
+const observations = [];
 const terminal = (events) => events.filter((event) => event.state !== 'pending');
 const message = (id) => ({ id: String(id), text: '你好，hello world' });
 const standardResponse = (url, options, revision = 1) => url.endsWith('/translation')
@@ -450,5 +485,362 @@ for (const lifecycle of ['language', 'reset', 'dispose']) {
   });
 }
 
-await writeFile(`${out}/report.json`, `${JSON.stringify({ method: 'production-client-bundle-injected-fetch-fixtures', results }, null, 2)}\n`);
+await check('cancelled error-body callbacks cannot invalidate a current cached configuration', async () => {
+  let f, denied = false;
+  f = fixture((url, options) => {
+    if (denied && url.endsWith('/translate')) {
+      return new Response(new ReadableStream({ cancel() { f.client.cancelMessage('denied'); } }), { status: 409 });
+    }
+    return standardResponse(url, options);
+  });
+  try {
+    f.client.enqueue(message('cached-body'), 'en');
+    await until(() => terminal(f.events).length === 1);
+    denied = true;
+    f.client.enqueue(message('denied'), 'zh');
+    await until(() => f.calls.length === 4);
+    await tick(); await tick();
+    denied = false;
+    f.client.enqueue(message('cached-body'), 'en');
+    await until(() => terminal(f.events).length === 2);
+    assert.equal(f.calls.filter(({ url }) => url.endsWith('/translate')).length, 2, 'cancelled 409 must retain prior cache');
+  } finally { f.client.dispose(); }
+});
+await check('replacement snapshots caller text before synchronous abort callbacks mutate it', async () => {
+  const held = controlledFetch();
+  const replacement = message('mutable');
+  const expectedText = replacement.text;
+  const f = fixture((url, options) => {
+    if (!held.requests.length) options.signal.addEventListener('abort', () => { replacement.text = '同步回调篡改了原文'; }, { once: true });
+    return held.fetcher(url, options);
+  });
+  try {
+    f.client.enqueue(message('mutable'), 'zh');
+    f.client.enqueue(replacement, 'en');
+    assert.equal(held.requests.length, 2);
+    held.requests[1].resolve();
+    await until(() => held.requests.length === 3);
+    assert.equal(held.requests[2].body.text, expectedText);
+    held.requests[2].resolve();
+    await until(() => terminal(f.events).length === 1);
+  } finally { f.client.dispose(); held.settle(); await tick(); }
+});
+
+await check('original mode supports independent self EN and peer Chinese task snapshots', async () => {
+  const held = controlledFetch();
+  const f = fixture(held.fetcher);
+  try {
+    const self = { id: 'self', text: '这是本人原文' };
+    const peer = { id: 'peer', text: 'This is peer prose' };
+    const selfTask = f.client.enqueue(self, 'en');
+    const peerTask = f.client.enqueue(peer, 'zh');
+    assert.equal(held.requests.length, 2);
+    assert.equal(Object.isFrozen(selfTask), true);
+    assert.equal(Object.isFrozen(peerTask), true);
+    assert.equal(f.client.enqueue(message('global-original')), undefined);
+    held.settle();
+    await until(() => held.requests.length === 4);
+    assert.deepEqual(held.requests.slice(2).map(({ body }) => body), [
+      { revision: 1, targetLanguage: 'en', text: self.text },
+      { revision: 1, targetLanguage: 'zh', text: peer.text },
+    ]);
+    held.settle();
+    await until(() => terminal(f.events).length === 2);
+    assert.deepEqual(f.updates.map(({ task }) => task), [selfTask, peerTask, selfTask, peerTask]);
+    assert.equal(f.client.enqueue(message('still-original')), undefined);
+    assert.equal(held.requests.length, 4);
+  } finally { f.client.dispose(); held.settle(); await tick(); }
+});
+for (const stage of ['metadata', 'post']) {
+  for (const late of ['success', 'failure', '409', 'rejection']) {
+    await check(`replacing active ${stage} isolates late ${late}, finally and same-target deduplication`, async () => {
+      const held = controlledFetch();
+      const f = fixture(held.fetcher);
+      try {
+        f.client.enqueue(message('changed'), 'zh');
+        f.client.enqueue(message('untouched'), 'zh');
+        let old = held.requests[0];
+        if (stage === 'post') {
+          old.resolve();
+          await until(() => held.requests.length === 3);
+          old = held.requests[2];
+        }
+        const replacement = f.client.enqueue(message('changed'), 'en');
+        const newMetadata = held.requests.at(-1);
+        assert.notEqual(newMetadata, old);
+        assert.equal(old.options.signal.aborted, true);
+        assert.equal(held.requests[1].options.signal.aborted, false);
+        let bodyCancelled = false;
+        if (late === 'rejection') old.reject();
+        else old.resolve(new Response(new ReadableStream({ cancel() { bodyCancelled = true; } }), {
+          status: late === 'failure' ? 502 : late === '409' ? 409 : 200,
+        }));
+        await tick(); await tick();
+        if (late !== 'rejection') assert.equal(bodyCancelled, true);
+        const callCount = held.requests.length;
+        assert.equal(f.client.enqueue(message('changed'), 'en'), replacement);
+        assert.equal(held.requests.length, callCount, 'old finally must retain new pending identity');
+        held.requests[1].resolve();
+        newMetadata.resolve();
+        await until(() => held.requests.length === callCount + 2);
+        assert.deepEqual(held.requests.slice(-2).map(({ body }) => [body.text, body.targetLanguage]), [
+          [message('untouched').text, 'zh'], [message('changed').text, 'en'],
+        ]);
+        held.settle();
+        await until(() => terminal(f.events).length === 2);
+        assert.deepEqual(terminal(f.events), [
+          { id: 'untouched', state: 'translated', text: '你好，世界' },
+          { id: 'changed', state: 'translated', text: 'Hello, world' },
+        ]);
+      } finally { f.client.dispose(); held.settle(); await tick(); }
+    });
+  }
+}
+await check('queued replacement, queued cancellation and immutable source snapshots preserve other tasks', async () => {
+  const held = controlledFetch();
+  const f = fixture(held.fetcher);
+  try {
+    f.client.enqueue(message('active-a'), 'zh');
+    f.client.enqueue(message('active-b'), 'zh');
+    const source = { id: 'queued', text: '排队时的准确原文' };
+    f.client.enqueue(source, 'zh');
+    const task = f.client.enqueue(source, 'en');
+    source.text = '入队后调用者修改';
+    f.client.enqueue(message('cancelled-queue'), 'en');
+    f.client.cancelMessage('cancelled-queue');
+    assert.equal(held.requests.length, 2);
+    await until(() => { held.settle(); return terminal(f.events).length === 3; });
+    assert.equal(held.requests.length, 6);
+    assert.deepEqual(held.requests.filter(({ body }) => body).at(-1).body,
+      { revision: 1, targetLanguage: 'en', text: task.text });
+    assert.equal(task.text, '排队时的准确原文');
+    assert.equal(f.events.some(({ id, state }) => id === 'cancelled-queue' && state !== 'pending'), false);
+    assert.equal(held.requests.every(({ options }) => !options.signal.aborted), true);
+  } finally { f.client.dispose(); held.settle(); await tick(); }
+});
+for (const stage of ['active', 'queued']) {
+  for (const next of ['original', 'same-language', 'protected-only']) {
+    await check(`${next} selection revokes an older ${stage} translation without inventing a result`, async () => {
+      const held = controlledFetch();
+      const f = fixture(held.fetcher);
+      try {
+        if (stage === 'queued') {
+          f.client.enqueue(message('block-a'), 'zh');
+          f.client.enqueue(message('block-b'), 'zh');
+        }
+        const source = { id: 'skip', text: '纯中文原文' };
+        f.client.enqueue(source, 'en');
+        const old = stage === 'active' ? held.requests[0] : null;
+        const skipped = f.client.enqueue(next === 'protected-only'
+          ? { id: 'skip', text: '```js\nconst value = "中文";\n```' } : source, next === 'original' ? 'original' : next === 'same-language' ? 'zh' : 'en');
+        assert.equal(skipped, undefined);
+        if (old) assert.equal(old.options.signal.aborted, true);
+        await until(() => { held.settle(); return stage === 'active' || terminal(f.events).length === 2; });
+        await tick(); await tick();
+        assert.equal(f.events.some(({ id, state }) => id === 'skip' && state !== 'pending'), false);
+        assert.equal(held.requests.some(({ body }) => body?.text === source.text), false);
+        assert.equal(held.requests.length, stage === 'active' ? 1 : 4);
+      } finally { f.client.dispose(); held.settle(); await tick(); }
+    });
+  }
+}
+await check('full-queue active replacement frees a logical slot while ignored aborts remain physically pending', async () => {
+  const held = controlledFetch();
+  const f = fixture(held.fetcher);
+  try {
+    f.client.setLanguage('zh', Array.from({ length: 102 }, (_, index) => message(index)));
+    assert.equal(held.unsettled, 2);
+    f.client.enqueue(message(0), 'en');
+    assert.equal(held.requests[0].options.signal.aborted, true);
+    assert.equal(held.unsettled, 3, 'abort-ignoring fetch is still physically unresolved');
+    assert.equal(terminal(f.events).length, 0, 'replacement must use the released active capacity');
+    f.client.enqueue(message('overflow'), 'en');
+    assert.deepEqual(terminal(f.events), [{ id: 'overflow', state: 'failed' }]);
+    f.client.cancelMessage('1');
+    assert.equal(held.unsettled, 4);
+    const snapshot = { logicalActiveLimit: 2, physicalUnsettledAfterTwoCancellations: held.unsettled };
+    await until(() => { held.settle(); return terminal(f.events).length === 102; });
+    assert.equal(terminal(f.events).filter(({ state }) => state === 'translated').length, 101);
+    f.client.enqueue(message('overflow'), 'en');
+    await until(() => { held.settle(); return terminal(f.events).length === 103; });
+    await tick();
+    assert.equal(held.unsettled, 0);
+    observations.push({ name: 'logical-versus-physical-cancellation', ...snapshot,
+      physicalPeakIncludingLateOldFetches: held.peakUnsettled, physicalUnsettledAfterCleanup: held.unsettled });
+  } finally { f.client.dispose(); held.settle(); await tick(); }
+});
+await check('same id with new original uses a separate bounded cache candidate', async () => {
+  const f = fixture(standardResponse);
+  try {
+    const source = { id: 'content-cache', text: '第一版原文' };
+    f.client.enqueue(source, 'en');
+    await until(() => terminal(f.events).length === 1);
+    f.client.enqueue({ ...source, text: '第二版原文' }, 'en');
+    await until(() => terminal(f.events).length === 2);
+    assert.equal(f.calls.length, 4);
+    f.client.enqueue(source, 'en');
+    await until(() => terminal(f.events).length === 3);
+    assert.equal(f.calls.length, 5, 'exact original may reuse its own cache after fresh metadata');
+    assert.equal(f.calls[3].options.body.includes('第二版原文'), true);
+    for (let index = 0; index < 101; index++) {
+      f.client.enqueue({ id: source.id, text: `独立原文第${index}版` }, 'en');
+      await until(() => terminal(f.events).length === index + 4);
+    }
+    const posts = f.calls.filter(({ url }) => url.endsWith('/translate')).length;
+    f.client.enqueue(source, 'en');
+    await until(() => terminal(f.events).length === 105);
+    assert.equal(f.calls.filter(({ url }) => url.endsWith('/translate')).length, posts + 1, 'one id cannot retain unlimited original variants');
+  } finally { f.client.dispose(); }
+});
+for (const stage of ['metadata', 'post']) {
+  await check(`cancelling held ${stage} JSON releases its task and cancels the obtained body`, async () => {
+    let releaseJson, bodyCancelled = false;
+    const f = fixture((url, options) => {
+      if (!releaseJson && url.endsWith(stage === 'metadata' ? '/translation' : '/translate')) {
+        return { ok: true, body: new ReadableStream({ cancel() { bodyCancelled = true; } }),
+          json: () => new Promise((resolve) => { releaseJson = resolve; }) };
+      }
+      return standardResponse(url, options);
+    });
+    try {
+      f.client.enqueue(message('json'), 'zh');
+      await until(() => Boolean(releaseJson));
+      f.client.enqueue(message('json'), 'en');
+      await until(() => terminal(f.events).length === 1);
+      assert.equal(bodyCancelled, true);
+      const snapshot = structuredClone(f.events);
+      releaseJson(stage === 'metadata' ? { available: true, revision: 99 } : { revision: 1, text: 'late old JSON' });
+      await tick(); await tick();
+      assert.deepEqual(f.events, snapshot);
+      const calls = f.calls.length;
+      f.client.enqueue(message('json'), 'en');
+      await until(() => terminal(f.events).length === 2);
+      assert.equal(f.calls.length, calls + 1, 'late metadata must not poison the current revision cache');
+    } finally { f.client.dispose(); releaseJson?.({ revision: 1, available: true, text: 'cleanup' }); }
+  });
+}
+for (const lifecycle of ['language', 'reset', 'dispose']) {
+  await check(`synchronous pending update ${lifecycle} stops the older global batch`, async () => {
+    let f, redirected = false;
+    f = fixture(standardResponse, { onUpdate(id, display) {
+      if (id !== 'old-first' || display.state !== 'pending' || redirected) return;
+      redirected = true;
+      if (lifecycle === 'language') f.client.setLanguage('en', [message('new-choice')]);
+      else f.client[lifecycle]();
+    } });
+    try {
+      f.client.setLanguage('zh', [message('old-first'), message('old-second')]);
+      if (lifecycle === 'language') await until(() => terminal(f.events).length === 1);
+      await tick(); await tick();
+      assert.equal(f.events.some(({ id }) => id === 'old-second'), false);
+      assert.equal(f.calls.length, lifecycle === 'language' ? 2 : 0);
+      assert.equal(terminal(f.events).some(({ id }) => id === 'old-first'), false);
+    } finally { f.client.dispose(); }
+  });
+}
+for (const terminalState of ['translated', 'failed', 'timeout']) {
+  await check(`synchronous ${terminalState} update may start a fresh same-target retry`, async () => {
+    let f, posts = 0, retried = false, releaseTimeout;
+    f = fixture((url, options) => {
+      if (url.endsWith('/translate') && ++posts === 1 && terminalState !== 'translated') {
+        return terminalState === 'timeout' ? new Promise((resolve) => { releaseTimeout = resolve; }) : Response.json({}, { status: 502 });
+      }
+      return standardResponse(url, options);
+    }, { timeoutMs: terminalState === 'timeout' ? 20 : 30000, onUpdate(id, display) {
+      if (display.state !== 'pending' && !retried) {
+        retried = true;
+        f.client.enqueue(message(id), 'en');
+      }
+    } });
+    try {
+      f.client.enqueue(message('reentrant-terminal'), 'en');
+      await until(() => terminal(f.events).length === 2);
+      assert.equal(terminal(f.events).at(-1).state, 'translated');
+      assert.equal(posts, terminalState === 'translated' ? 1 : 2);
+      assert.deepEqual(f.events.map(({ state }) => state), ['pending', terminalState === 'translated' ? 'translated' : 'failed', 'pending', 'translated']);
+    } finally { f.client.dispose(); releaseTimeout?.(Response.json({ revision: 1, text: 'late timeout cleanup' })); await tick(); }
+  });
+}
+await check('an abort callback supersedes an outer global language change and its batch', async () => {
+  const held = controlledFetch();
+  let f, redirected = false;
+  f = fixture((url, options) => {
+    if (!redirected) options.signal.addEventListener('abort', () => {
+      if (redirected) return;
+      redirected = true;
+      f.client.setLanguage('en', [message('abort-new')]);
+    }, { once: true });
+    return held.fetcher(url, options);
+  });
+  try {
+    f.client.enqueue(message('abort-old'), 'zh');
+    f.client.setLanguage('zh', [message('outer-stale')]);
+    assert.equal(f.events.some(({ id }) => id === 'outer-stale'), false);
+    f.client.enqueue(message('implicit-new'));
+    await until(() => { held.settle(); return terminal(f.events).length === 2; });
+    assert.equal(held.requests.filter(({ body }) => body).every(({ body }) => body.targetLanguage === 'en'), true);
+  } finally { f.client.dispose(); held.settle(); await tick(); }
+});
+await check('per-message cancel lets its abort callback install a replacement without disturbing peers', async () => {
+  const held = controlledFetch();
+  let f;
+  f = fixture((url, options) => {
+    if (!held.requests.length) options.signal.addEventListener('abort', () => f.client.enqueue(message('abort-one'), 'en'), { once: true });
+    return held.fetcher(url, options);
+  });
+  try {
+    f.client.enqueue(message('abort-one'), 'zh');
+    f.client.enqueue(message('peer-kept'), 'zh');
+    f.client.cancelMessage('abort-one');
+    assert.equal(held.requests[1].options.signal.aborted, false);
+    assert.equal(held.requests.length, 3);
+    await until(() => { held.settle(); return terminal(f.events).length === 2; });
+    assert.equal(f.updates.filter(({ id, display }) => id === 'abort-one' && display.state === 'translated')[0].task.targetLanguage, 'en');
+  } finally { f.client.dispose(); held.settle(); await tick(); }
+});
+
+for (const lifecycle of ['reset', 'dispose']) {
+  await check(`explicit original-mode tasks and their queue cannot cross ${lifecycle}`, async () => {
+    const held = controlledFetch();
+    const f = fixture(held.fetcher);
+    try {
+      f.client.enqueue(message('one'), 'en');
+      f.client.enqueue(message('two'), 'zh');
+      f.client.enqueue(message('queued'), 'en');
+      f.client[lifecycle]();
+      assert.equal(held.requests.every(({ options }) => options.signal.aborted), true);
+      if (lifecycle === 'reset') f.client.enqueue({ id: 'one', text: '重入后的新原文' }, 'en');
+      else f.client.enqueue(message('after-dispose'), 'en');
+      await until(() => { held.settle(); return lifecycle === 'dispose' || terminal(f.events).length === 1; });
+      await tick(); await tick();
+      assert.equal(terminal(f.events).length, lifecycle === 'reset' ? 1 : 0);
+      assert.equal(held.requests.length, lifecycle === 'reset' ? 4 : 2);
+      assert.equal(held.unsettled, 0);
+      assert.equal(f.events.some(({ id, state }) => id === 'queued' && state !== 'pending'), false);
+    } finally { f.client.dispose(); held.settle(); await tick(); }
+  });
+}
+await check('a synchronous fetch callback may cancel its current task and immediately fill the released slot', async () => {
+  let f, cancelled = false;
+  const held = controlledFetch();
+  f = fixture((url, options) => {
+    const response = held.fetcher(url, options);
+    if (!cancelled) {
+      cancelled = true;
+      f.client.cancelMessage('fetch-old');
+      f.client.enqueue(message('fetch-new'), 'en');
+    }
+    return response;
+  });
+  try {
+    f.client.enqueue(message('fetch-old'), 'zh');
+    assert.equal(held.requests.length, 2);
+    assert.equal(held.requests[0].options.signal.aborted, true);
+    await until(() => { held.settle(); return terminal(f.events).length === 1; });
+    assert.equal(terminal(f.events)[0].id, 'fetch-new');
+    assert.equal(held.unsettled, 0);
+  } finally { f.client.dispose(); held.settle(); await tick(); }
+});
+
+await writeFile(`${out}/report.json`, `${JSON.stringify({ method: 'production-client-bundle-injected-fetch-fixtures', results, observations }, null, 2)}\n`);
 console.log(`TRANSLATION_CLIENT_RESULT ${JSON.stringify({ outputRoot: out, checks: results.length, passed: results.filter(({ passed }) => passed).length })}`);
