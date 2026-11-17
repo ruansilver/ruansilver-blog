@@ -61,7 +61,7 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
         'source-close', 'source-cancel', 'receive-cancel', 'receive-reject'];
       assert.deepEqual(value.failures.filter(failure => cleanupStages.includes(failure.stage)), []);
       assert.ok(value.iframes <= 6); assert.equal(value.pickerCalls, 0);
-      assert.ok(value.frames.every(frame => frame.version === 3));
+      assert.ok(value.frames.every(frame => frame.version === 4));
       assert.ok(value.clicks.every(click => click.trusted && click.active));
     }
   }
@@ -178,12 +178,17 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
       focused: document.activeElement === window.__kept.summary,
       attachment: document.querySelector('[data-remove-file]')?.dataset.removeFile === window.__kept.attachment }), draft);
     assert.ok(Object.values(kept).every(Boolean)); scene.keptDuringPartial = kept;
+    await second.evaluate(id => { window.__receiveIdentity = { row: document.querySelector('[data-message-id="' + id + '"]'),
+      time: document.querySelector('[data-message-id="' + id + '"]')?.querySelector('time')?.dateTime }; }, targets[1].id);
     const firstRequests = endpoints[1].requests.length;
     const firstBefore = await snapshot(first), firstItems = await items(endpoints[1]), secondBefore = (await items(endpoints[2])).map(item => item.id);
     await source.bringToFront(); await sourceRow.getByRole('button', { name: '重试文件', exact: true }).click();
     const retried = second.locator('[data-direction=receive][data-file-phase=offered]').last(); await retried.waitFor();
     const retryId = await retried.getAttribute('data-message-id'), retryTransferId = await retried.getAttribute('data-transfer-id');
     assert.notEqual(retryTransferId, targets[1].transferId);
+    assert.equal(retryId, targets[1].id, 'Sender retry keeps the stable source row');
+    assert.equal(await second.evaluate(id => window.__receiveIdentity.row === document.querySelector('[data-message-id="' + id + '"]')
+      && window.__receiveIdentity.time === document.querySelector('[data-message-id="' + id + '"]')?.querySelector('time')?.dateTime, retryId), true);
     await accept(second, retryId); await phase(second, retryId, ['delivered']); await phase(source, sourceId, ['delivered']);
     scene.saved = [firstSaved, await completedSince(endpoints[2], secondBefore, fixture.expected)];
     const firstAfter = await snapshot(first);
@@ -191,7 +196,7 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
     assert.deepEqual(firstAfter.transfers, firstBefore.transfers); assert.equal(endpoints[1].requests.length, firstRequests); assert.deepEqual(await items(endpoints[1]), firstItems);
     assert.equal(firstAfter.transfers[targets[0].transferId].receivedBytes, fixture.expected.sizeBytes);
     assert.equal((await snapshot(second)).transfers[retryTransferId].receivedBytes, fixture.expected.sizeBytes);
-    scene.retry = { sourceId, targets, retryTransferId, deliveredEndpointUnchanged: true };
+    scene.retry = { sourceId, targets, retryTransferId, retryId, stableRow: true, deliveredEndpointUnchanged: true };
     await source.bringToFront(); await source.getByLabel('输入消息', { exact: true }).fill('');
     await source.getByRole('button', { name: '移除 kept.bin', exact: true }).click();
     await textRoundTrip(pages, 'mesh'); await cleanActivity(pages);

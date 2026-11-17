@@ -12,6 +12,8 @@ export interface FileView {
   // complete is retained for older isolated display fixtures; transport uses delivered.
   phase: 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering' | 'delivered' | 'rejected' | 'failed' | 'complete' | 'cancelled';
   memberId?: string; transferId?: string; direction?: 'send' | 'receive';
+  sourceId?: string; sourceGeneration?: string; sourceSlot?: number; sourceRevision?: number;
+  requestId?: string | null; requestSequence?: number | null; requestGeneration?: string | null;
   retryable?: boolean; cleanup?: 'pending' | 'failed';
   receivers?: { id?: string; transferId?: string; name: string; progress: number; complete: boolean;
     phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed' }[];

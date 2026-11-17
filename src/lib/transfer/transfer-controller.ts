@@ -8,7 +8,8 @@ import { hasMessageContent } from './message-markdown-parser.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
 import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
-import { createFileDispatch, FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
+import { FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
+import { createFileRequests } from './file-requests';
 import type { FileTransfer } from './file-session';
 import type { ConnectionPath, ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
@@ -67,7 +68,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let rtcSession: ReturnType<typeof createRtcSession> | null = null;
   const notices = createComposerNotices(root);
   let fileSubmitFeedback: 'none' | 'capability' | 'pending' = 'none';
-  let fileDispatch: ReturnType<typeof createFileDispatch> | null = null;
+  let fileRequests: ReturnType<typeof createFileRequests> | null = null;
+  let fileDispatch: ReturnType<typeof createFileRequests>['dispatch'] | null = null;
   const fileSources = new Map<string, { name: string; size: number; snapshot?: FileDispatchSnapshot }>();
   const incomingCleanups = new Map<string, Promise<void>>();
   let peerStates = new Map<string, ConnectionState>();
@@ -96,7 +98,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       if (!signal.aborted && operationGeneration === generation && view.screen === 'chat') renderMessages(root, view);
     });
   } });
-  const fileActivity = new Map<string, { state: FileTransfer['state']; cleanup?: Promise<void> }>();
+  const fileActivity = new Map<string, FileTransfer & { cleanup?: Promise<void> }>();
   const wakeLock = new ScreenWakeLockController(null, null);
   let wakeDesired = false;
   let hasTrustedGesture = false;
@@ -120,7 +122,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (hasTrustedGesture || !desired) wakeLock.setDesired(desired);
     else wakeLock.restoreDesired(true);
   }
-  function trackFileActivity(event: FileTransfer): void {
+  function trackFileActivity(event: FileTransfer,
+    files: ReturnType<typeof createRtcSession>['files']): void {
     const key = `${event.direction}:${event.memberId}:${event.transferId}`;
     let activity = fileActivity.get(key);
     if (terminalFile(event.state)) {
@@ -128,7 +131,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       activity.state = event.state;
       // Capture the original owner before RTC removes this peer. Closed rows
       // still protect started I/O until its existing cleanup barrier settles.
-      activity.cleanup = rtcSession!.files.cancel(event.memberId, event.transferId);
+      activity.cleanup = files.cancel(event.memberId, event.transferId);
       const owned = activity;
       const settled = () => {
         if (fileActivity.get(key) !== owned) return;
@@ -140,8 +143,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         // Wake Lock, while fileCleanupError keeps the failure observable.
       });
     } else {
-      if (!activity) { activity = { state: event.state }; fileActivity.set(key, activity); }
-      if (!activity.cleanup) activity.state = event.state;
+      if (!activity) {
+        activity = { ...event };
+        fileActivity.set(key, activity);
+      }
+      if (!activity.cleanup) Object.assign(activity, event);
     }
     updateFileActivity();
   }
@@ -635,7 +641,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const terminalFile = (state: string) => ['delivered', 'rejected', 'cancelled', 'failed', 'unavailable'].includes(state);
   const fileProgress = (written: number, size: number, delivered: boolean) => delivered ? 100 : size ? written / size * 100 : 0;
   const sourceMessageId = (sourceId: string) => `file-source:${sourceId}`;
-  const incomingMessageId = (event: Pick<FileTransfer, 'memberId' | 'transferId'>) => `file-receive:${event.memberId}:${event.transferId}`;
+  const incomingMessageId = (event: FileTransfer) => `file-receive:${event.memberId}:${event.sourceGeneration}:${event.sourceId}`;
   function reportFileFailure(stage: string, errorName: string): void {
     // Both fields are closed categories, never messages, filenames or payloads.
     stage = ['source-read', 'source-transfer', 'receive-write', 'receive-verify', 'receive-close',
@@ -708,31 +714,39 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   function receiveFile(event: FileTransfer): void {
     if (view.screen !== 'chat') return;
     if (event.errorStage && event.errorName) reportFileFailure(event.errorStage, event.errorName);
-    if (event.direction === 'send') { fileDispatch?.transfer(event); return; }
+    if (event.direction === 'send' || !event.sourceId || !event.sourceGeneration) return;
     const id = incomingMessageId(event);
     let message = view.messages.find((message) => message.id === id);
     const isNew = !message;
     if (message && !message.file) return; // A mixed row may retain text after its file is closed.
+    // Only an admitted offer can replace this source's current attempt.
+    if (message?.file && event.transferId !== message.file.transferId && event.state !== 'offered') return;
     if (!message) {
       if (event.state !== 'offered' || !view.members.some(({ id }) => id === event.memberId)) return;
       message = { id, senderId: event.memberId, senderName: fileMemberLabel(event.memberId), displayedAtMs: Date.now() };
       view.messages.push(message);
     }
-    message.file = { ...message.file, name: event.name, size: event.sizeBytes, memberId: event.memberId,
+    const sameAttempt = message.file?.transferId === event.transferId;
+    message.file = { ...(sameAttempt ? message.file : {}), name: event.name, size: event.sizeBytes, memberId: event.memberId,
+      sourceId: event.sourceId, sourceGeneration: event.sourceGeneration,
+      sourceSlot: event.sourceSlot, sourceRevision: event.sourceRevision,
+      requestId: event.requestId, requestSequence: event.requestSequence, requestGeneration: event.requestGeneration,
       transferId: event.transferId, direction: 'receive', phase: event.state,
       progress: fileProgress(event.writtenBytes, event.sizeBytes, event.state === 'delivered'),
-      saveWarning: FILE_DOWNLOAD_FAILURE_HINTS.get(event.errorName ?? '') ?? message.file?.saveWarning };
-    if (terminalFile(event.state) && !incomingCleanups.has(id)) {
+      saveWarning: FILE_DOWNLOAD_FAILURE_HINTS.get(event.errorName ?? '') ?? (sameAttempt ? message.file?.saveWarning : undefined) };
+    const cleanupKey = `${event.memberId}:${event.transferId}`;
+    if (terminalFile(event.state) && !incomingCleanups.has(cleanupKey)) {
       const generation = operationGeneration;
       const currentMessage = message;
       message.file.cleanup = 'pending';
       // Capture in the terminal callback, before RTC removes this peer.
       const cleanup = rtcSession!.files.cancel(event.memberId, event.transferId);
-      incomingCleanups.set(id, cleanup);
+      incomingCleanups.set(cleanupKey, cleanup);
       const settled = (failed: boolean) => {
         if (generation !== operationGeneration || signal.aborted) return;
-        incomingCleanups.delete(id);
-        if (view.screen !== 'chat' || !view.messages.includes(currentMessage) || !currentMessage.file) return;
+        if (incomingCleanups.get(cleanupKey) === cleanup) incomingCleanups.delete(cleanupKey);
+        if (view.screen !== 'chat' || !view.messages.includes(currentMessage)
+          || currentMessage.file?.transferId !== event.transferId) return;
         currentMessage.file!.cleanup = failed ? 'failed' : undefined;
         updateFileMessage(root, currentMessage);
       };
@@ -748,8 +762,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     currentLanguage = 'original';
     fileActivity.clear();
     updateFileActivity();
-    const dispatch = fileDispatch, rtc = rtcSession, room = roomSession;
-    fileDispatch = null; rtcSession = null; roomSession = null;
+    const requests = fileRequests, rtc = rtcSession, room = roomSession;
+    fileRequests = null; fileDispatch = null; rtcSession = null; roomSession = null;
     fileSources.clear(); incomingCleanups.clear();
     fileDraft.clear();
     peerStates.clear();
@@ -757,7 +771,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     fileCapabilities.clear();
     // Revoke callbacks first, capture outbound cancellation while peers exist,
     // then observe the root barrier including retired incoming owners.
-    if (dispatch) observeFileWork('dispatch-dispose', () => dispatch.dispose());
+    if (requests) observeFileWork('dispatch-dispose', () => requests.dispose());
     if (rtc) observeFileWork('rtc-dispose', () => rtc.dispose());
     room?.dispose(preserveResume);
     delete root.dataset.signaling;
@@ -786,7 +800,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         }
         changeView({ screen: 'chat', roomCode: room.roomCode, selfId: room.memberId,
           connection: 'joined', members: memberViews(room.members), messages: [] });
-        rtcSession = createRtcSession(room.memberId, (id, payload) => current() && Boolean(roomSession?.sendSignal(id, payload)), {
+        // Each RTC mount retains its own coordinator through retired cleanup.
+        // Its callbacks must never resolve an owner from a later room mount.
+        let owner: ReturnType<typeof createFileRequests>;
+        const rtc = createRtcSession(room.memberId, (id, payload) => current() && Boolean(roomSession?.sendSignal(id, payload)), {
           turnSource: (credentialSignal) => fetchTurnCredentials({ roomCode: room.roomCode, memberId: room.memberId,
             rtcGeneration: room.members.find(member => member.memberId === room.memberId)?.rtcGeneration }, credentialSignal),
           turn: (state) => {
@@ -843,8 +860,33 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             item.delivery = deliveryText(message, view);
             updateMessageDelivery(root, message.id, item.delivery);
           },
-          file: (event) => { if (current()) { trackFileActivity(event); receiveFile(event); } },
-          fileStopped: (memberId) => fileDispatch?.removeMember(memberId) ?? Promise.resolve(),
+          file: (event) => {
+            if (!current()) return;
+            trackFileActivity(event, rtc.files);
+            receiveFile(event);
+            // transfer() can accept a prepared request and synchronously reenter.
+            owner.transfer(event);
+          },
+          fileStopped: (memberId) => {
+            // Channel shutdown can dispose native callbacks before their final
+            // event is published. Capture each old activity's actual cleanup
+            // now, while its session is still addressable by transfer ID.
+            const stopping = current() ? Array.from(fileActivity.values()).filter((activity) => activity.memberId === memberId) : [];
+            for (const activity of stopping) {
+              if (!current()) break;
+              const stopped = { ...activity, state: 'cancelled' as const };
+              trackFileActivity(stopped, rtc.files);
+              if (!current() || view.screen !== 'chat') continue;
+              const message = view.messages.find(({ file }) => file?.direction === 'receive'
+                && file.memberId === memberId && file.transferId === activity.transferId);
+              if (message?.file && !terminalFile(message.file.phase)) receiveFile(stopped);
+            }
+            return owner?.removeMember(memberId) ?? Promise.resolve();
+          },
+          sourceRequests: {
+            control: (memberId, frame) => owner.control(memberId, frame),
+            offered: (memberId, offer) => owner.offered(memberId, offer),
+          },
           fileCapability: ({ memberId, ready }) => {
             if (!current() || view.screen !== 'chat') return;
             fileCapabilities.set(memberId, ready);
@@ -855,15 +897,20 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             if (!current() || view.screen !== 'chat') return;
             reportFileFailure('file-cleanup', event.name);
             notices.set('file-cleanup', '传输资源清理失败，请退出房间后重试', 'error');
-            const message = view.messages.find((message) => message.id === incomingMessageId(event));
+            const message = view.messages.find(({ file }) => file?.direction === 'receive'
+              && file.memberId === event.memberId && file.transferId === event.transferId);
             if (message?.file) { message.file.cleanup = 'failed'; updateFileMessage(root, message); }
           },
         }, room.members.find(member => member.memberId === room.memberId)?.rtcGeneration);
-        fileDispatch = createFileDispatch(rtcSession.files, {
-          changed: (snapshot) => { if (current()) updateSource(snapshot); },
+        rtcSession = rtc;
+        owner = createFileRequests(rtc.files, {
+          changed: () => {},
+          sourceChanged: (snapshot) => { if (current()) updateSource(snapshot); },
           cleanupError: () => { if (current()) notices.set('file-cleanup', '传输资源清理失败，请退出房间后重试', 'error'); },
         });
-        rtcSession.members(room.members);
+        fileRequests = owner;
+        fileDispatch = owner.dispatch;
+        rtc.members(room.members);
       },
       members: (members) => {
         if (!current() || view.screen !== 'chat') return;
@@ -981,8 +1028,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         fileSources.delete(sourceId);
         fileDraft.remove(sourceId);
         if (fileDispatch) observeFileWork('source-close', () => fileDispatch!.close(sourceId));
-      } else if (file.memberId && file.transferId && rtcSession) {
-        observeFileWork('receive-close', () => rtcSession!.files.cancel(file.memberId!, file.transferId!));
+      } else if (file.memberId && file.sourceId && fileRequests) {
+        const owner = fileRequests;
+        // A historical row may outlive this member's file-channel generation.
+        // Closing it must not revoke a newer record with the same source ID.
+        if (owner.records().some((source) => source.memberId === file.memberId && source.sourceId === file.sourceId
+          && source.sourceGeneration === file.sourceGeneration && source.sourceSlot === file.sourceSlot
+          && source.sourceRevision === file.sourceRevision)) {
+          observeFileWork('receive-close', () => owner.closeReceivedSource(file.memberId!, file.sourceId!));
+        }
       }
       renderMessages(root, view);
       if (hadFocus) root.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });

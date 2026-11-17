@@ -19,6 +19,38 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
       resolveDir: path.resolve('src/pages'), sourcefile: 'transfer-entry.ts', loader: 'ts' },
     bundle: true, write: false, platform: 'browser', format: 'esm',
     plugins: [{ name: 'controlled-file-sink', setup(builder) {
+      builder.onLoad({ filter: /\/transfer-controller\.ts$/ }, async args => ({
+        contents: (await readFile(args.path, 'utf8'))
+          .replace('function receiveFile(event: FileTransfer): void {', `function receiveFile(event: FileTransfer): void {
+            window.fileActivityFixture.events ??= [];
+            window.fileActivityFixture.events.push({ ...event });
+            window.fileActivityFixture.replay = receiveFile;
+            window.fileActivityFixture.addHistoricalRow = (id) => {
+              const message = view.messages.find(message => message.id === id);
+              const previous = structuredClone(message);
+              previous.id += ':historical'; previous.file.sourceGeneration = crypto.randomUUID();
+              previous.file.phase = 'rejected'; previous.file.cleanup = undefined;
+              view.messages.push(previous); renderMessages(root, view); return previous.id;
+            };`)
+          .replace('const cleanup = rtcSession!.files.cancel(event.memberId, event.transferId);',
+            `const nativeCleanup = rtcSession!.files.cancel(event.memberId, event.transferId);
+            const fixture = window.fileActivityFixture;
+            const cleanup = fixture.mode === 'retry' && fixture.holdCleanup
+              ? nativeCleanup.then(() => new Promise<void>((_resolve, reject) => {
+                  fixture.rejectCleanup = () => reject(new DOMException('Injected late observer settlement', 'SecurityError'));
+                })) : nativeCleanup;`), loader: 'ts',
+      }));
+      builder.onLoad({ filter: /\/rtc-session\.ts$/ }, async args => ({
+        contents: (await readFile(args.path, 'utf8')).replace(
+          'transfer: (event) => { if (!disposed && alive(peer)) callbacks.file?.(event); },',
+          `transfer: (event) => {
+            if (window.fileActivityFixture.mode === 'stopped' && ['failed','cancelled','rejected','delivered'].includes(event.state)) {
+              window.fileActivityFixture.suppressedTerminals = (window.fileActivityFixture.suppressedTerminals ?? 0) + 1;
+              return;
+            }
+            if (!disposed && alive(peer)) callbacks.file?.(event);
+          },`), loader: 'ts',
+      }));
       builder.onLoad({ filter: /\/file-draft\.ts$/ }, async args => ({
         contents: (await readFile(args.path, 'utf8')).replace('const sources = new Map<string, File>();',
           'const sources = new Map<string, File>(); window.__readExitDraftReferences = () => Array.from(sources.values());'), loader: 'ts',
@@ -36,7 +68,7 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
             async write(_offset, bytes) {
               sink.writes++;
               if (s.mode === 'failed') throw new DOMException('Injected write failure', 'QuotaExceededError');
-              if (s.mode === 'held' || s.mode === 'settled') await new Promise(resolve => { s.releaseWrite = resolve; });
+              if (s.mode === 'held' || s.mode === 'settled' || s.mode === 'stopped') await new Promise(resolve => { s.releaseWrite = resolve; });
               sink.bytes += bytes.length;
             },
             async close() { sink.closes++; return { sizeBytes: sink.bytes }; },
@@ -51,7 +83,7 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
     args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
   const blocked = page => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   try {
-    for (const mode of ['held', 'failed', 'settled', 'link', 'traverse', 'reload']) {
+    for (const mode of ['retry', 'closed', 'stopped', 'held', 'failed', 'settled', 'link', 'traverse', 'reload']) {
       const contexts = [], pages = [];
       try {
         for (const role of ['source', 'receiver']) {
@@ -120,6 +152,59 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
         });
         await source.getByRole('button', { name: '发送', exact: true }).click();
         await receiver.getByRole('button', { name: '接收文件', exact: true }).waitFor();
+        if (mode === 'retry' || mode === 'closed') {
+          const row = receiver.locator('[data-direction=receive]').last();
+          const id = await row.getAttribute('data-message-id');
+          const sourceRow = source.locator('[data-direction=send]').last();
+          await row.evaluate(row => { window.fileActivityFixture.identity = { row, time: row.querySelector('time').dateTime }; });
+          if (mode === 'retry') await receiver.evaluate(() => { window.fileActivityFixture.holdCleanup = true; });
+          await row.getByRole('button', { name: '拒绝文件', exact: true }).click();
+          await sourceRow.getByRole('button', { name: '重试文件', exact: true }).waitFor();
+          await source.waitForFunction(() => !document.querySelector('[data-action=retry-file]')?.disabled);
+          const previous = await receiver.evaluate(() => window.fileActivityFixture.events.find(e => e.direction === 'receive' && e.state === 'rejected'));
+          assert.ok(previous?.transferId);
+          if (mode === 'closed') {
+            await row.getByRole('button', { name: '关闭文件', exact: true }).click();
+            assert.equal(await receiver.locator('[data-message-id="' + id + '"]').count(), 0);
+          } else await receiver.waitForFunction(() => typeof window.fileActivityFixture.rejectCleanup === 'function');
+          await sourceRow.getByRole('button', { name: '重试文件', exact: true }).click();
+          if (mode === 'retry') {
+            await receiver.locator('[data-message-id="' + id + '"][data-file-phase=offered]').waitFor();
+            const transferId = await row.getAttribute('data-transfer-id');
+            assert.notEqual(transferId, previous.transferId);
+            assert.equal(await receiver.locator('[data-direction=receive]').count(), 1);
+            assert.equal(await row.evaluate(row => row === window.fileActivityFixture.identity.row
+              && row.querySelector('time').dateTime === window.fileActivityFixture.identity.time), true);
+            await receiver.evaluate(previous => {
+              const fixture = window.fileActivityFixture;
+              fixture.holdCleanup = false; fixture.rejectCleanup();
+              // Replay a prior attempt after the admitted offer; this is a controlled callback boundary.
+              fixture.replay({ ...previous, state: 'failed', errorName: 'QuotaExceededError' });
+            }, previous);
+            await receiver.waitForFunction(() => window.fileActivityFixture.failures.some(e => e.stage === 'receive-cleanup'));
+            assert.equal(await row.getAttribute('data-file-phase'), 'offered');
+            assert.equal(await row.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), true);
+            assert.doesNotMatch(await row.textContent(), /清理失败|空间或存储/);
+            // Only display metadata is synthesized: the coordinator's live source stays real.
+            const historicalId = await receiver.evaluate(id => window.fileActivityFixture.addHistoricalRow(id), id);
+            await receiver.locator('[data-message-id="' + historicalId + '"]').getByRole('button', { name: '关闭文件', exact: true }).click();
+            assert.equal(await row.getAttribute('data-file-phase'), 'offered');
+            await row.getByRole('button', { name: '接收文件', exact: true }).click();
+            await receiver.locator('[data-message-id="' + id + '"][data-file-phase=delivered]').waitFor();
+            report.scenarios.push({ mode, id, previousTransferId: previous.transferId, transferId,
+              stableRowAndTime: true, lateObserverFailureAndTerminalIgnored: true, historicalGenerationCloseIsolated: true,
+              scope: 'Native RTC and production owner/controller; controlled sink, delayed UI cleanup observer rejection and synthesized historical display row with changed sourceGeneration. No RTC generation rebuild or native cleanup failure.' });
+            report.checks.push('stable-source-retry-keeps-row-time-and-ignores-old-cleanup-and-terminal');
+          } else {
+            await source.waitForFunction(previous => window.fileActivityFixture.events.some(e => e.direction === 'send'
+              && e.transferId !== previous && e.state === 'rejected'), previous.transferId);
+            assert.equal(await receiver.locator('[data-direction=receive]').count(), 0);
+            report.scenarios.push({ mode, id, closedSource: previous.sourceId, oldGeneration: previous.sourceGeneration,
+              noRevival: true, sourceEvents: await source.evaluate(() => window.fileActivityFixture.events) });
+            report.checks.push('closed-received-source-rejects-new-ordinary-retry-without-revival');
+          }
+          continue;
+        }
         if (['link', 'traverse', 'reload'].includes(mode)) {
           const navigation = await verifyNativeExitNavigation(receiver, base, mode);
           report.scenarios.push({ mode, navigation });
@@ -133,6 +218,20 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
           await receiver.evaluate(() => { window.fileActivityFixture.holdOpen = true; });
         }
         await receiver.getByRole('button', { name: '接收文件', exact: true }).click();
+        if (mode === 'stopped') {
+          await receiver.waitForFunction(() => typeof window.fileActivityFixture.releaseWrite === 'function');
+          await receiver.evaluate(() => window.__mesh.pairs[0].fileChannel.close());
+          await receiver.locator('[data-direction=receive][data-file-phase=cancelled]').waitFor();
+          assert.equal(await blocked(receiver), true);
+          await receiver.waitForFunction(() => window.fileActivityFixture.suppressedTerminals > 0);
+          await receiver.evaluate(() => window.fileActivityFixture.releaseWrite());
+          await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+          assert.doesNotMatch(await receiver.locator('[data-direction=receive]').textContent(), /正在清理|清理失败/);
+          report.scenarios.push({ mode, suppressedTerminals: await receiver.evaluate(() => window.fileActivityFixture.suppressedTerminals),
+            scope: 'Native file channel close and held sink write; terminal RTC callbacks deliberately suppressed to exercise fileStopped fallback. Cleanup releases only after actual held write settles.' });
+          report.checks.push('file-stopped-without-terminal-callback-updates-row-and-retains-native-cleanup-barrier');
+          continue;
+        }
         if (mode === 'held' || mode === 'settled') {
           if (mode === 'held') {
             await receiver.waitForFunction(() => typeof window.fileActivityFixture.releaseOpen === 'function');

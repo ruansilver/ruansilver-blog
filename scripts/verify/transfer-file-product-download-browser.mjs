@@ -227,7 +227,7 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
       binaryBytes: window.__downloadProbe.binaryBytes, pickerCalls: window.__downloadProbe.pickerCalls }))));
     for (const observation of observations) {
       assert.equal(observation.pickerCalls, 0);
-      assert.ok(observation.frames.every(frame => frame.version === 3));
+      assert.ok(observation.frames.every(frame => frame.version === 4));
       assert.equal(observation.frames.filter(frame => frame.type === 'file-delivered').length, 1);
     }
     assert.equal(observations[1].binaryBytes, sizeBytes);
@@ -284,9 +284,11 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
   }
 }
 
-async function verifyMixedProduct({ base, signed }) {
-  stage('mixed-v2-v3-product');
-  const revision = '19a17d87f667a1aa4c7a27ede02ff0063c14ddd2', directory = path.join(out, 'historical-v2');
+async function verifyMixedProduct({ base, signed }, historicalVersion) {
+  stage('mixed-v' + historicalVersion + '-v4-product');
+  const revision = historicalVersion === 2 ? '19a17d87f667a1aa4c7a27ede02ff0063c14ddd2'
+    : '37deb5688d2230e8b8013e7a47b1631b154c370d';
+  const directory = path.join(out, 'historical-v' + historicalVersion);
   const { stdout: paths } = await exec('git', ['ls-tree', '-r', '--name-only', revision, 'src/lib/transfer']);
   const inputs = [];
   for (const file of [...paths.trim().split('\n'), 'src/lib/immersive-pages/screen-wake-lock.ts', 'src/pages/transfer.astro']) {
@@ -302,11 +304,11 @@ async function verifyMixedProduct({ base, signed }) {
   const contexts = [], pages = [], requests = [];
   try {
     browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
-    for (const version of [3, 2]) {
-      const context = await browser.newContext({ extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: 'mixed-product-' + version }) } });
+    for (const version of [4, historicalVersion]) {
+      const context = await browser.newContext({ extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: 'mixed-product-' + historicalVersion + '-' + version }) } });
       contexts.push(context); await context.addInitScript(observeProduct);
       context.on('request', request => { if (request.url().includes('/transfer/download/')) requests.push(request.url()); });
-      if (version === 2) await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route =>
+      if (version === historicalVersion) await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route =>
         route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text }));
       const page = await context.newPage(); pages.push(page); page.setDefaultTimeout(20000);
       await page.goto(base + '/transfer/'); await page.waitForSelector('#transfer-app[data-controller-ready=true]');
@@ -316,7 +318,7 @@ async function verifyMixedProduct({ base, signed }) {
     const code = await readTransferRoomCode(pages[0]);
     await pages[1].getByLabel('房间码', { exact: true }).fill(code);
     // The exact historical v2 controller still requires an explicit form submit.
-    await pages[1].getByLabel('房间码', { exact: true }).press('Enter');
+    if (historicalVersion === 2) await pages[1].getByLabel('房间码', { exact: true }).press('Enter');
     await Promise.all(pages.map(page => page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
       && window.__downloadProbe.channels.find(channel => channel.label === 'transfer-file-v1')?.readyState === 'closed', null, { polling: 100 })));
     const hint = '文件协议不兼容或不可用，请双方刷新后重试';
@@ -332,9 +334,9 @@ async function verifyMixedProduct({ base, signed }) {
       assert.equal(await page.evaluate(() => window.__downloadProbe.pickerCalls), 0);
     }
     assert.deepEqual(requests, []);
-    report.mixedProduct = { revision, inputs, fileUnavailableHint: hint, textAcknowledgedBothDirections: true,
-      downloadsStarted: 0, scope: 'Exact historical v2 product module graph on one page; current v3 on the other. Real local Pages/DO and native RTC.' };
-    check('mixed-v2-v3-product-refresh-hint-and-bidirectional-text');
+    (report.mixedProducts ??= []).push({ revision, historicalVersion, inputs, fileUnavailableHint: hint, textAcknowledgedBothDirections: true,
+      downloadsStarted: 0, scope: 'Exact historical product module graph versus current v4. Real local Pages/DO and native RTC.' });
+    check('mixed-v' + historicalVersion + '-v4-product-refresh-hint-and-bidirectional-text');
     for (const page of pages) await exitTransferRoom(page);
   } finally {
     for (const context of contexts) await context.close().catch(() => {});
@@ -354,7 +356,7 @@ export async function verifyFileProductDownloadBrowser({ base, signed }) {
     await runPolicy({ base, signed, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
     await runPolicy({ base, signed, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
     await runPolicy({ base, signed, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
-    await verifyMixedProduct({ base, signed });
+    for (const version of [2, 3]) await verifyMixedProduct({ base, signed }, version);
     report.stage = 'file-activity';
     report.fileActivity = await verifyFileActivityBrowser({ base, signed, out });
     report.passed = true;
