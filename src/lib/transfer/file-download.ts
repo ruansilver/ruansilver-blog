@@ -129,6 +129,9 @@ export async function openFileDownload(suggestedName: string, sizeBytes: number,
   function cleanup(): Promise<void> {
     if (!cleaning) {
       detach();
+      // Revoke the cancelled navigation before reusing its slot. Otherwise a
+      // late response can spend the next trusted click's download allowance.
+      slot.frame.src = 'about:blank';
       const started = pending;
       cleaning = (async () => {
         try {

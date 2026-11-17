@@ -16,7 +16,9 @@ import { verifyFileGenerationRecovery } from './transfer-file-generation-recover
 import { verifyFileSourceReadRecovery } from './transfer-file-source-read-recovery-browser.mjs';
 import { verifyFileReceiveRecovery } from './transfer-file-receive-recovery-browser.mjs';
 import { verifyFileDeliveryRecovery } from './transfer-file-delivery-recovery-browser.mjs';
+import { holdCancelledDownloadNavigation } from './transfer-file-cancelled-navigation-browser.mjs';
 
+const navigationCleanups = [];
 const exec = promisify(execFile);
 const run = path.resolve('output/transfer-rooms', 'run-' + process.pid);
 const out = path.join(run, 'file-product-download');
@@ -402,6 +404,8 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
   assert.deepEqual(afterClose, { phase: 'delivered', transferId: before.transferId, stableRow: true, stableTime: true });
   assert.equal(await row.getByRole('button', { name: '再次下载文件', exact: true }).isEnabled(), true);
 
+  const navigation = round === 13 ? await holdCancelledDownloadNavigation({ source, receiver, until,
+    registerCleanup: cleanup => navigationCleanups.push(cleanup) }) : null;
   // Observe the real prepared sink; forward every message to the original worker.
   await receiver.evaluate(() => {
     const probe = window.__downloadProbe;
@@ -422,6 +426,7 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
   stage('default:source-closed-request');
   await receiver.bringToFront();
   await row.getByRole('button', { name: '再次下载文件', exact: true }).click();
+  await navigation?.releaseRejection();
   const hint = '文件源不可用，请原发送者重新发送';
   await row.getByText(hint, { exact: true }).waitFor();
   await receiver.waitForFunction(() => window.__downloadProbe.sourceClosure.restored
@@ -468,6 +473,7 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
   assert.deepEqual(await completed(), completedBefore);
   check('product-closed-source-real-unavailable-seals-old-row-without-delivery', { round, before, closeClick, afterClose, sealed, failed, remote });
 
+  await navigation?.afterCleanup();
   stage('default:source-reselect');
   const reselect = { round, startedAtMs: Date.now(), itemsBefore: await items(), physicalBefore };
   (report.sourceReselectObservations ??= []).push(reselect);
@@ -492,6 +498,7 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
   await receiver.bringToFront();
   await incoming.getByRole('button', { name: '接收文件', exact: true }).click();
   Object.assign(reselect, { offer, messageId, acceptedAtMs: Date.now() });
+  const navigationTiming = await navigation?.afterAccept();
   for (const element of [incoming, newSourceRow]) await until(async () => await element.getAttribute('data-file-phase') === 'delivered');
   Object.assign(reselect, { deliveredAtMs: Date.now(), itemsAtDelivery: await items() });
   const registrations = await receiver.evaluate(start => window.__downloadProbe.downloads.slice(start)
@@ -517,6 +524,11 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
   (report.sourceClosures ??= []).push(closure); report.sourceClosure ??= closure;
   report.downloads.push({ mode: 'default-reselected-source', source: sourceHash, target, browserItem, offer, receiveAction: acceptance });
   check('product-reselected-source-new-row-system-sha256-and-old-row-stays-sealed', { round, offer, messageId, target, acceptance, sealed });
+  if (navigation) {
+    assert.equal((await items()).some(item => item.url === navigationTiming.response.url), false);
+    check('product-cancelled-navigation-cannot-spend-next-click-download-allowance', { ...navigationTiming, browserItem, target });
+    await navigation.dispose();
+  }
   if (round < 13) return verifySourceClosure({ source, receiver, row: incoming, receiverId: messageId,
     previousOffer: offer, sourcePath, sourceHash, downloads, items, requests, round: round + 1 });
   const current = await verifyFileGenerationRecovery({ source, receiver, offer, messageId, sourcePath, sourceHash,
@@ -1067,6 +1079,7 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
     })), 3000).catch(failure => ({ error: failure.message }))));
     throw error;
   } finally {
+    for (const cleanup of navigationCleanups) await cleanup();
     for (const context of contexts) await bounded(context.close(), 5000).catch(() => {});
     const cleanup = { mode, ...await owned.close() };
     await rm(sourceDirectory, { recursive: true }); await rm(downloads, { recursive: true });
