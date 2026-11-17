@@ -70,9 +70,9 @@ function makeSink(abortError) {
   };
 }
 
-function fixture(module = production, label = 'fixture') {
+function fixture(module = production, label = 'fixture', observeRequests = false) {
   const f = {
-    label, sent: [], snapshots: [], cleanupErrors: [], transfers: new Map(), openings: [], offers: [],
+    label, sent: [], snapshots: [], activities: [], cleanupErrors: [], transfers: new Map(), openings: [], offers: [],
     stats: { accepts: 0, factories: 0, cancellations: 0, controlRevocations: 0 }, faults: {}, onChanged: null,
   };
   const sourceIdentities = new Map();
@@ -146,6 +146,10 @@ function fixture(module = production, label = 'fixture') {
   };
   f.owner = module.createFileRequests(files, {
     changed(snapshot) { f.snapshots.push({ ...snapshot }); f.onChanged?.(snapshot); },
+    requestActivity: observeRequests ? (snapshot, cleanup) => {
+      f.activities.push({ snapshot: { ...snapshot }, cleanup });
+      f.onActivity?.(snapshot, cleanup);
+    } : undefined,
     cleanupError(error) { f.cleanupErrors.push({ ...error }); },
   });
   f.introduce = (memberId = 'member', sourceId = 'source', changes = {}) => {
@@ -198,6 +202,7 @@ function fixture(module = production, label = 'fixture') {
     const sessionResults = await Promise.allSettled([...f.transfers.values()].map(cancelTransfer));
     if (!f.faults.noRevoke) for (const control of f.sent) assert.equal(control.revocations, 1, `${label} control must be revoked once`);
     report.fixtures.push({ label, stats: f.stats, snapshots: f.snapshots, cleanupErrors: f.cleanupErrors,
+      activities: f.activities.map(({ snapshot, cleanup }) => ({ ...snapshot, hasCleanupBarrier: cleanup !== null })),
       controls: f.sent, cleanupError, rejectedSessionCleanups: sessionResults.filter((result) => result.status === 'rejected').length });
   };
   fixtures.push(f);
@@ -249,6 +254,211 @@ async function disposalOutcome(module, label) {
 
 let failure;
 try {
+  await check('request-activity-starts-before-prepare-and-send-with-independent-snapshot', async () => {
+    const f = fixture(production, 'activity-before-resources', true);
+    const sink = makeSink();
+    f.onActivity = (snapshot, cleanup) => {
+      assert.equal(snapshot.transferId, undefined);
+      assert.equal(cleanup, null);
+      // Observation receives a copy; accidental mutation cannot revoke an owner.
+      snapshot.state = 'failed';
+    };
+    const request = f.start(() => {
+      assert.equal(f.activities.length, 1);
+      assert.equal(f.activities[0].snapshot.state, 'waiting');
+      assert.equal(f.sent.length, 0);
+      assert.equal(f.owner.getRequest('member').state, 'waiting');
+      f.onActivity = null;
+      return Promise.resolve(sink.value);
+    });
+    assert.equal(request.state, 'waiting');
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.activities[0].snapshot.requestId, request.requestId);
+    assert.equal(f.activities[0].snapshot.requestGeneration, request.requestGeneration);
+    assert.equal(f.activities[0].snapshot.requestSequence, request.requestSequence);
+    await f.owner.cancelRequest('member', request.requestId);
+  });
+  for (const revoke of ['cancel', 'remove', 'dispose']) {
+    await check(`initial-activity-${revoke}-reentry-starts-no-resource-or-control`, async () => {
+      const f = fixture(production, `activity-initial-${revoke}`, true);
+      let operation, preparations = 0;
+      f.onActivity = (snapshot) => {
+        f.onActivity = null;
+        operation = revoke === 'cancel' ? f.owner.cancelRequest(snapshot.memberId, snapshot.requestId)
+          : revoke === 'remove' ? f.owner.removeMember(snapshot.memberId) : f.owner.dispose();
+      };
+      const request = f.start(() => { preparations++; return Promise.resolve(makeSink().value); });
+      assert.equal(request.state, 'cancelled');
+      assert.equal(preparations, 0);
+      assert.equal(f.sent.length, 0);
+      assert.equal(timers.size, 0);
+      const terminal = f.activities.at(-1);
+      assert.equal(terminal.snapshot.requestId, request.requestId);
+      assert.equal(terminal.snapshot.state, 'cancelled');
+      assert.ok(terminal.cleanup instanceof Promise);
+      if (revoke === 'cancel') assert.equal(terminal.cleanup, operation);
+      if (revoke === 'dispose') assert.equal(f.snapshots.length, 0, 'Display changed stays suppressed during dispose');
+      await Promise.all([operation, terminal.cleanup]);
+    });
+  }
+  for (const revoke of ['cancel', 'dispose']) {
+    await check(`activity-observes-prepare-${revoke}-with-original-late-sink-barrier`, async () => {
+      const f = fixture(production, `activity-prepare-${revoke}`, true);
+      const opening = f.prepareDeferred();
+      let operation;
+      const request = f.start(() => {
+        const current = f.activities[0].snapshot;
+        operation = revoke === 'cancel' ? f.owner.cancelRequest('member', current.requestId) : f.owner.dispose();
+        return opening.promise;
+      });
+      const activity = f.activities.at(-1);
+      assert.equal(activity.snapshot.requestId, request.requestId);
+      assert.equal(activity.snapshot.state, 'cancelled');
+      assert.equal(f.sent.length, 0);
+      let settled = false;
+      void activity.cleanup.then(() => { settled = true; });
+      await drain();
+      assert.equal(settled, false);
+      opening.resolve(opening.sink.value);
+      await Promise.all([operation, activity.cleanup]);
+      assert.equal(settled, true);
+      assert.equal(opening.sink.stats.abortCalls, 1);
+    });
+  }
+  for (const state of ['offered', 'opening']) {
+    for (const revoke of ['cancel', 'remove', 'dispose']) {
+      await check(`activity-${state}-${revoke}-reentry-keeps-single-sink-owner`, async () => {
+        const f = fixture(production, `activity-${state}-${revoke}`, true);
+        const opening = f.prepareDeferred();
+        let operation;
+        f.onActivity = (snapshot) => {
+          if (snapshot.state !== state) return;
+          f.onActivity = null;
+          operation = revoke === 'cancel' ? f.owner.cancelRequest(snapshot.memberId, snapshot.requestId)
+            : revoke === 'remove' ? f.owner.removeMember(snapshot.memberId) : f.owner.dispose();
+        };
+        const request = f.start(opening.prepare);
+        assert.equal(f.reply('member', request).admitted, true);
+        const activity = f.activities.at(-1);
+        assert.equal(activity.snapshot.state, 'cancelled');
+        assert.equal(activity.snapshot.requestId, request.requestId);
+        assert.ok(activity.cleanup instanceof Promise);
+        assert.equal(f.stats.factories, state === 'offered' ? 0 : 1);
+        // The display callback must observe reentrant cancellation, not the old phase.
+        assert.equal(f.snapshots.some(snapshot => snapshot.state === state), false);
+        let settled = false;
+        void activity.cleanup.then(() => { settled = true; });
+        await drain();
+        assert.equal(settled, false);
+        opening.resolve(opening.sink.value);
+        await Promise.all([operation, activity.cleanup]);
+        assert.equal(opening.sink.stats.abortCalls, 1);
+        assert.equal(f.activities.at(-1).snapshot.state, 'cancelled');
+      });
+    }
+  }
+  for (const outcome of ['busy', 'unavailable', 'metadata', 'timeout', 'prepare-reject', 'prepare-throw', 'send-error']) {
+    await check(`activity-${outcome}-exposes-cleanup-before-late-sink-settles`, async () => {
+      const f = fixture(production, `activity-${outcome}`, true);
+      const opening = f.prepareDeferred();
+      if (outcome === 'send-error') f.faults.sendError = domError('NetworkError');
+      const request = f.start(outcome === 'prepare-throw'
+        ? () => { throw domError('NotAllowedError'); } : opening.prepare);
+      if (outcome === 'busy' || outcome === 'unavailable') f.reject('member', request, outcome);
+      if (outcome === 'metadata') assert.equal(f.reply('member', request, { sizeBytes: 2 }).admitted, false);
+      if (outcome === 'timeout') {
+        const deadline = [...timers][0];
+        assert.equal(deadline.milliseconds, 15_000);
+        timers.delete(deadline); deadline.callback();
+      }
+      if (outcome === 'prepare-reject') opening.reject(domError('NotAllowedError'));
+      await drain();
+      const activity = f.activities.at(-1);
+      assert.equal(activity.snapshot.requestId, request.requestId);
+      assert.equal(activity.snapshot.state, ['busy', 'unavailable'].includes(outcome) ? 'rejected' : 'failed');
+      assert.equal(activity.snapshot.transferId, undefined);
+      assert.ok(activity.cleanup instanceof Promise);
+      let settled = false;
+      void activity.cleanup.then(() => { settled = true; });
+      await drain();
+      if (!outcome.startsWith('prepare-')) {
+        assert.equal(settled, false);
+        opening.resolve(opening.sink.value);
+      }
+      await activity.cleanup;
+      assert.equal(settled, true);
+      assert.equal(f.owner.getRequest('member').state, activity.snapshot.state);
+      if (!outcome.startsWith('prepare-')) assert.equal(opening.sink.stats.abortCalls, 1);
+      if (outcome === 'timeout') assert.equal(activity.snapshot.errorName, 'TimeoutError');
+      if (['busy', 'unavailable', 'metadata'].includes(outcome)) assert.equal(activity.snapshot.reason, outcome);
+    });
+  }
+  await check('delivered-activity-observes-original-native-cleanup-without-state-mutation', async () => {
+    const f = fixture(production, 'activity-delivered', true);
+    const request = f.start(() => Promise.resolve(makeSink().value));
+    const { offer } = f.reply('member', request);
+    await drain();
+    const gate = deferred();
+    f.faults.cancelGate = { transferId: offer.transferId, promise: gate.promise };
+    f.owner.transfer({ ...offer, memberId: 'member', direction: 'receive', state: 'delivered', writtenBytes: 1 });
+    const activity = f.activities.at(-1);
+    assert.equal(activity.snapshot.state, 'delivered');
+    assert.equal(activity.snapshot.transferId, offer.transferId);
+    let settled = false;
+    void activity.cleanup.then(() => { settled = true; });
+    await drain();
+    assert.equal(settled, false);
+    // Duplicate native terminal notifications never replace the original barrier.
+    f.owner.transfer({ ...offer, memberId: 'member', direction: 'receive', state: 'failed', writtenBytes: 1 });
+    assert.equal(f.activities.at(-1), activity);
+    gate.resolve();
+    await activity.cleanup;
+    assert.equal(f.owner.getRequest('member').state, 'delivered');
+    assert.equal(f.snapshots.at(-1).state, 'delivered');
+  });
+  for (const handed of [false, true]) {
+    await check(`activity-cleanup-rejection-${handed ? 'after' : 'before'}-handoff-keeps-original-error-and-seals-admission`, async () => {
+      const f = fixture(production, `activity-cleanup-failure-${handed}`, true);
+      const cleanupError = domError('AbortCleanupError');
+      const sink = makeSink(cleanupError);
+      const request = f.start(() => Promise.resolve(sink.value));
+      if (handed) { assert.equal(f.reply('member', request).admitted, true); await drain(); }
+      const operation = f.owner.cancelRequest('member', request.requestId);
+      const activity = f.activities.at(-1);
+      assert.equal(activity.cleanup, operation);
+      await assert.rejects(activity.cleanup, (error) => error === cleanupError);
+      assert.equal(f.owner.getRequest('member').state, 'cancelled');
+      assert.throws(() => f.owner.request('member', 'source'), { name: 'InvalidStateError' });
+      await assert.rejects(f.owner.dispose(), (error) => error === cleanupError);
+      assert.equal(sink.stats.abortCalls, 1);
+    });
+  }
+  await check('removed-activity-retains-old-barrier-through-same-id-generation-replacement', async () => {
+    const f = fixture(production, 'activity-removed-generation', true);
+    const opening = f.prepareDeferred();
+    const previous = f.start(opening.prepare);
+    const removal = f.owner.removeMember('member');
+    const activity = f.activities.at(-1);
+    assert.equal(f.owner.getRequest('member'), undefined);
+    assert.equal(activity.snapshot.requestId, previous.requestId);
+    assert.equal(activity.snapshot.requestGeneration, previous.requestGeneration);
+    f.generations.local = 'replacement-local'; f.generations.remote = 'replacement-remote';
+    f.introduce('member', 'source', { sourceGeneration: f.generations.remote });
+    assert.equal(f.lastAdmission, true);
+    const current = f.owner.request('member', 'source', () => Promise.resolve(makeSink().value));
+    const before = f.owner.getRequest('member');
+    assert.notEqual(current.requestId, previous.requestId);
+    assert.notEqual(current.requestGeneration, previous.requestGeneration);
+    let settled = false;
+    void activity.cleanup.then(() => { settled = true; });
+    await drain();
+    assert.equal(settled, false);
+    opening.resolve(opening.sink.value);
+    await Promise.all([removal, activity.cleanup]);
+    assert.equal(opening.sink.stats.abortCalls, 1);
+    assert.deepEqual(f.owner.getRequest('member'), before);
+    await f.owner.cancelRequest('member', current.requestId);
+  });
   await check('close-received-source-revokes-before-late-opening-and-root-waits', async () => {
     const f = fixture(production, 'record-close-late-opening');
     const opening = f.prepareDeferred();

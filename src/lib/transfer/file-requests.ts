@@ -32,6 +32,7 @@ const unavailable = () => new DOMException('File source is unavailable', 'Invali
 // A prepared sink belongs to the request until the session invokes its factory.
 export function createFileRequests(files: ReturnType<typeof createRtcSession>['files'], callbacks: {
   changed: (request: FileRequestSnapshot) => void;
+  requestActivity?: (request: Readonly<FileRequestSnapshot>, cleanup: Promise<void> | null) => void;
   cleanupError: (error: { memberId: string; sourceId?: string; transferId?: string; name: string }) => void;
   sourceChanged?: Parameters<typeof createFileDispatch>[1]['changed'];
 }) {
@@ -51,7 +52,15 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     changed: (source) => callbacks.sourceChanged?.(source),
     cleanupError: (error) => callbacks.cleanupError(error),
   });
-  function publish(request: Request): void { if (!disposed) callbacks.changed({ ...request.snapshot }); }
+  function observeActivity(request: Request): void {
+    // Capture the original request's barrier even after its peer is removed.
+    // A terminal snapshot alone does not mean a late sink has been cleaned.
+    callbacks.requestActivity?.({ ...request.snapshot }, request.cleanup);
+  }
+  function publish(request: Request): void {
+    observeActivity(request);
+    if (!disposed) callbacks.changed({ ...request.snapshot });
+  }
   function clearTimer(request: Request): void {
     if (request.timer !== null) clearTimeout(request.timer);
     request.timer = null;
@@ -204,6 +213,10 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     pending.timer = setTimeout(() => {
       if (owner.request === pending && pending.snapshot.state === 'waiting') fail(pending, 'TimeoutError');
     }, FILE_SOURCE_REQUEST_TIMEOUT_MS);
+    // Activity starts before any resource or control frame, still in the same
+    // trusted call. An observer may synchronously revoke this request.
+    observeActivity(pending);
+    if (disposed || terminal(snapshot.state)) return { ...snapshot };
     if (prepare) {
       // Invoke before sending the source request, still inside the trusted action.
       // Install the Promise before user code can synchronously cancel/dispose.
