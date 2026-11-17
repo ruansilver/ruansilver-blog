@@ -10,7 +10,7 @@ export interface MemberView { id: string; name: string; connection: ConnectionSt
 export interface FileView {
   name: string; size: number; progress: number;
   // complete is retained for older isolated display fixtures; transport uses delivered.
-  phase: 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering' | 'delivered' | 'rejected' | 'failed' | 'complete' | 'cancelled';
+  phase: 'waiting' | 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering' | 'delivered' | 'rejected' | 'failed' | 'complete' | 'cancelled';
   memberId?: string; transferId?: string; direction?: 'send' | 'receive';
   sourceId?: string; sourceGeneration?: string; sourceSlot?: number; sourceRevision?: number;
   requestId?: string | null; requestSequence?: number | null; requestGeneration?: string | null;
@@ -147,10 +147,10 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   content.querySelector<HTMLElement>('.transfer-file-meter')!.hidden = file.phase !== 'transferring';
   const status = content.querySelector<HTMLElement>('[data-file-status]')!;
   status.hidden = file.phase === 'transferring' || file.phase === 'delivered';
-  setText(status, { offered: file.direction === 'send' ? '等待对方接收' : '等待接收', opening: '正在准备下载',
+  setText(status, { waiting: '等待原发送者响应', offered: file.direction === 'send' ? '等待对方接收' : '等待接收', opening: '正在准备下载',
     transferring: '传输中', 'waiting-delivered': '等待对端接收确认', delivering: '正在交给浏览器',
     delivered: '', complete: '已完成', rejected: '已拒绝', failed: '传输失败', cancelled: '已取消' }[file.phase]);
-  const active = ['offered', 'opening', 'transferring', 'waiting-delivered', 'delivering'].includes(file.phase);
+  const active = ['waiting', 'offered', 'opening', 'transferring', 'waiting-delivered', 'delivering'].includes(file.phase);
   const receiveOffer = file.phase === 'offered' && file.direction === 'receive';
   for (const button of content.querySelectorAll<HTMLButtonElement>('[data-action]')) {
     const action = button.dataset.action;

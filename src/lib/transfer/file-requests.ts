@@ -169,6 +169,10 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     if (slot && (offer.sourceRevision < slot.revision || (offer.sourceRevision === slot.revision
       && (slot.sourceId !== offer.sourceId || slot.closed)))) return false;
     if (offer.requestId === null) {
+      // One peer owns one request/transfer slot. A competing ordinary retry
+      // must not install an incoming owner while this request is still live
+      // or its prepared sink is still being cleaned.
+      if (request && (request.cleaning || !terminal(request.snapshot.state))) return false;
       if (known?.firstTransferId === offer.transferId) return false;
       if (!slot || offer.sourceRevision > slot.revision) {
         // Remember the current incarnation even at capacity. A retry of an

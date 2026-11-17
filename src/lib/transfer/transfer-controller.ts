@@ -2,7 +2,7 @@ import { createComposerNotices } from './composer-notices';
 import { createMessageCopy } from './message-copy';
 import { createPanelHistory } from './panel-history';
 import { captureMessageScroll, restoreMessageScroll, recordMessageScroll, scrollToLatestMessage, markMessageScrollGesture } from './message-scroll';
-import { createMemberDialog, formatFileSize, memberLabel, renderLanguageSegments, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomConnection, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
+import { createMemberDialog, formatFileSize, memberLabel, renderLanguageSegments, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomConnection, updateRoomMembers, type ChatView, type FileView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
@@ -99,7 +99,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     });
   } });
   const fileActivity = new Map<string, FileTransfer & { cleanup?: Promise<void> }>();
-  const requestActivity = new Map<string, { snapshot: FileRequestSnapshot; source: ReceivedFileSource; cleanup: Promise<void> | null }>();
+  const requestActivity = new Map<string, { snapshot: FileRequestSnapshot; source: ReceivedFileSource;
+    message?: MessageView; attempt?: FileView; cleanup: Promise<void> | null }>();
   const wakeLock = new ScreenWakeLockController(null, null);
   let wakeDesired = false;
   let hasTrustedGesture = false;
@@ -644,6 +645,16 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const fileProgress = (written: number, size: number, delivered: boolean) => delivered ? 100 : size ? written / size * 100 : 0;
   const sourceMessageId = (sourceId: string) => `file-source:${sourceId}`;
   const incomingMessageId = (event: FileTransfer) => `file-receive:${event.memberId}:${event.sourceGeneration}:${event.sourceId}`;
+  function sameFileSource(file: FileView, source: Pick<FileView, 'memberId' | 'sourceId' | 'sourceGeneration' | 'sourceSlot' | 'sourceRevision'>): boolean {
+    return file.memberId === source.memberId && file.sourceId === source.sourceId
+      && file.sourceGeneration === source.sourceGeneration && file.sourceSlot === source.sourceSlot
+      && file.sourceRevision === source.sourceRevision;
+  }
+  function sameFileRequest(file: FileView, request: Pick<FileView, 'requestId' | 'requestSequence' | 'requestGeneration'>): boolean {
+    return (file.requestId ?? null) === (request.requestId ?? null)
+      && (file.requestSequence ?? null) === (request.requestSequence ?? null)
+      && (file.requestGeneration ?? null) === (request.requestGeneration ?? null);
+  }
   function reportFileFailure(stage: string, errorName: string): void {
     // Both fields are closed categories, never messages, filenames or payloads.
     stage = ['source-read', 'source-transfer', 'receive-write', 'receive-verify', 'receive-close',
@@ -721,23 +732,35 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     let message = view.messages.find((message) => message.id === id);
     const isNew = !message;
     if (message && !message.file) return; // A mixed row may retain text after its file is closed.
-    // Only an admitted offer can replace this source's current attempt.
-    if (message?.file && event.transferId !== message.file.transferId && event.state !== 'offered') return;
+    if (message?.file) {
+      const file = message.file;
+      if (!sameFileSource(file, event)) return;
+      if (event.requestId != null) {
+        // Waiting has no transfer yet. Only this request's admitted offer can
+        // attach one; old offers and terminals cannot replace its attempt.
+        if (!sameFileRequest(file, event) || (file.transferId ? file.transferId !== event.transferId : event.state !== 'offered')) return;
+      } else if (file.transferId === event.transferId) {
+        if (!sameFileRequest(file, event)) return;
+      } else if (event.state !== 'offered' || !terminalFile(file.phase)) return;
+    }
     if (!message) {
-      if (event.state !== 'offered' || !view.members.some(({ id }) => id === event.memberId)) return;
+      if (event.state !== 'offered' || event.requestId != null || !view.members.some(({ id }) => id === event.memberId)) return;
       message = { id, senderId: event.memberId, senderName: fileMemberLabel(event.memberId), displayedAtMs: Date.now() };
       view.messages.push(message);
     }
-    const sameAttempt = message.file?.transferId === event.transferId;
-    message.file = { ...(sameAttempt ? message.file : {}), name: event.name, size: event.sizeBytes, memberId: event.memberId,
+    const sameAttempt = message.file && sameFileRequest(message.file, event)
+      && (message.file.transferId === event.transferId || (event.requestId != null && !message.file.transferId));
+    const attempt = sameAttempt ? message.file! : {} as FileView;
+    Object.assign(attempt, { name: event.name, size: event.sizeBytes, memberId: event.memberId,
       sourceId: event.sourceId, sourceGeneration: event.sourceGeneration,
       sourceSlot: event.sourceSlot, sourceRevision: event.sourceRevision,
       requestId: event.requestId, requestSequence: event.requestSequence, requestGeneration: event.requestGeneration,
       transferId: event.transferId, direction: 'receive', phase: event.state,
       progress: fileProgress(event.writtenBytes, event.sizeBytes, event.state === 'delivered'),
-      saveWarning: FILE_DOWNLOAD_FAILURE_HINTS.get(event.errorName ?? '') ?? (sameAttempt ? message.file?.saveWarning : undefined) };
+      saveWarning: FILE_DOWNLOAD_FAILURE_HINTS.get(event.errorName ?? '') ?? attempt.saveWarning });
+    message.file = attempt;
     const cleanupKey = `${event.memberId}:${event.transferId}`;
-    if (terminalFile(event.state) && !incomingCleanups.has(cleanupKey)) {
+    if (event.requestId == null && terminalFile(event.state) && !incomingCleanups.has(cleanupKey)) {
       const generation = operationGeneration;
       const currentMessage = message;
       message.file.cleanup = 'pending';
@@ -748,8 +771,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         if (generation !== operationGeneration || signal.aborted) return;
         if (incomingCleanups.get(cleanupKey) === cleanup) incomingCleanups.delete(cleanupKey);
         if (view.screen !== 'chat' || !view.messages.includes(currentMessage)
-          || currentMessage.file?.transferId !== event.transferId) return;
-        currentMessage.file!.cleanup = failed ? 'failed' : undefined;
+          || currentMessage.file !== attempt) return;
+        attempt.cleanup = failed ? 'failed' : undefined;
         updateFileMessage(root, currentMessage);
       };
       observeFileWork('receive-cleanup', () => cleanup.then(() => settled(false)), () => settled(true));
@@ -919,25 +942,50 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
               const source = owner.records().find(({ memberId, sourceId }) =>
                 memberId === snapshot.memberId && sourceId === snapshot.sourceId);
               if (!source || terminalFile(snapshot.state)) return;
-              activity = { snapshot: { ...snapshot }, source, cleanup: null };
+              const message = view.screen === 'chat' ? view.messages.find(({ file }) =>
+                file?.direction === 'receive' && sameFileSource(file, source)) : undefined;
+              const attempt: FileView | undefined = message?.file ? { name: source.name, size: source.sizeBytes,
+                memberId: source.memberId, sourceId: source.sourceId, sourceGeneration: source.sourceGeneration,
+                sourceSlot: source.sourceSlot, sourceRevision: source.sourceRevision, direction: 'receive',
+                requestId: snapshot.requestId, requestSequence: snapshot.requestSequence,
+                requestGeneration: snapshot.requestGeneration, phase: 'waiting', progress: 0 } : undefined;
+              // Bind before prepare runs, retaining the message and its first
+              // displayed time while revoking every field of the old attempt.
+              if (message && attempt) message.file = attempt;
+              activity = { snapshot: { ...snapshot }, source, message, attempt, cleanup: null };
               requestActivity.set(key, activity);
             }
             if (activity.cleanup) return;
             activity.snapshot = { ...snapshot };
+            const { message, attempt } = activity;
+            const currentAttempt = () => current() && view.screen === 'chat' && message && view.messages.includes(message)
+              && message.file === attempt && attempt && sameFileSource(attempt, activity!.source) && sameFileRequest(attempt, snapshot);
+            if (currentAttempt()) {
+              attempt!.phase = snapshot.state;
+              if (snapshot.transferId) attempt!.transferId = snapshot.transferId;
+              if (snapshot.errorName === 'TimeoutError') attempt!.saveWarning = '原发送者未及时响应，请稍后重试';
+              else if (snapshot.reason) attempt!.saveWarning = snapshot.reason === 'busy' ? '原发送者正在处理其他传输，请稍后重试'
+                : '文件源不可用，请原发送者重新发送';
+              else if (snapshot.errorName) attempt!.saveWarning = FILE_DOWNLOAD_FAILURE_HINTS.get(snapshot.errorName) ?? '此次文件操作未完成，请查看传输状态';
+            }
             if (terminalFile(snapshot.state) && cleanup) {
               // Observe the original request barrier. A terminal snapshot can
               // precede a late prepared sink and must not release protection.
               activity.cleanup = cleanup;
+              if (currentAttempt()) attempt!.cleanup = 'pending';
               const owned = activity;
               void cleanup.then(() => {
                 if (!current() || requestActivity.get(key) !== owned) return;
                 requestActivity.delete(key);
+                if (currentAttempt()) { attempt!.cleanup = undefined; updateFileMessage(root, message!); }
                 updateFileActivity();
               }, () => {
                 // The owner reports the failure and closes admission. Keep
                 // protection until the user confirms leaving this mount.
+                if (currentAttempt()) { attempt!.cleanup = 'failed'; updateFileMessage(root, message!); }
               });
             }
+            if (currentAttempt()) updateFileMessage(root, message!);
             updateFileActivity();
           },
           sourceChanged: (snapshot) => { if (current()) updateSource(snapshot); },
@@ -1099,11 +1147,20 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       }
       return;
     }
+    if (action === 'cancel-file' && file.memberId && file.requestId && fileRequests && !terminalFile(file.phase)) {
+      const owner = fileRequests;
+      const request = owner.getRequest(file.memberId);
+      if (request && sameFileRequest(file, request) && owner.records().some((source) => sameFileSource(file, source))) {
+        observeFileWork('receive-cancel', () => owner.cancelRequest(file.memberId!, file.requestId!));
+      }
+      return;
+    }
     if (!file.memberId || !file.transferId || !rtcSession || !view.members.some(({ id }) => id === file.memberId)) return;
     const rtc = rtcSession, generation = operationGeneration;
     const failed = (error: unknown) => {
-      if (operationGeneration !== generation || signal.aborted || view.screen !== 'chat' || !view.messages.includes(message)) return;
-      message.file!.saveWarning = FILE_DOWNLOAD_FAILURE_HINTS.get(error instanceof Error ? error.name : '')
+      if (operationGeneration !== generation || signal.aborted || view.screen !== 'chat' || !view.messages.includes(message)
+        || message.file !== file) return;
+      file.saveWarning = FILE_DOWNLOAD_FAILURE_HINTS.get(error instanceof Error ? error.name : '')
         ?? '此次文件操作未完成，请查看传输状态';
       updateFileMessage(root, message);
     };

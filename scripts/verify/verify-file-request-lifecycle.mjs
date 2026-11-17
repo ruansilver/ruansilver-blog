@@ -433,6 +433,29 @@ try {
       assert.equal(sink.stats.abortCalls, 1);
     });
   }
+  await check('ordinary-offer-cannot-replace-live-request-or-pending-cleanup', async () => {
+    const f = fixture(production, 'ordinary-offer-admission');
+    const first = f.introduce();
+    const opening = f.prepareDeferred();
+    const request = f.owner.request('member', 'source', opening.prepare);
+    const retry = { ...first, transferId: randomUUID() };
+    assert.equal(f.owner.offered('member', retry), false);
+    assert.equal(f.owner.offered('member', { ...retry, sourceId: 'other', sourceSlot: 1 }), false);
+    const cleanup = f.owner.cancelRequest('member', request.requestId);
+    assert.equal(f.owner.offered('member', retry), false);
+    opening.resolve(opening.sink.value);
+    await cleanup;
+    assert.equal(f.owner.offered('member', retry), true);
+    assert.equal(f.owner.records().length, 1);
+  });
+  await check('ordinary-offer-stays-blocked-after-request-cleanup-failure', async () => {
+    const f = fixture(production, 'ordinary-offer-failed-cleanup');
+    const first = f.introduce();
+    const sink = makeSink(domError('SecurityError'));
+    const request = f.owner.request('member', 'source', () => Promise.resolve(sink.value));
+    await assert.rejects(f.owner.cancelRequest('member', request.requestId), { name: 'SecurityError' });
+    assert.equal(f.owner.offered('member', { ...first, transferId: randomUUID() }), false);
+  });
   await check('removed-activity-retains-old-barrier-through-same-id-generation-replacement', async () => {
     const f = fixture(production, 'activity-removed-generation', true);
     const opening = f.prepareDeferred();

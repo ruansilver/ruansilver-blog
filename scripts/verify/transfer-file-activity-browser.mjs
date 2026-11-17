@@ -45,8 +45,9 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
           .replace('const cleanup = rtcSession!.files.cancel(event.memberId, event.transferId);',
             `const nativeCleanup = rtcSession!.files.cancel(event.memberId, event.transferId);
             const fixture = window.fileActivityFixture;
-            const cleanup = fixture.mode === 'retry' && fixture.holdCleanup
-              ? nativeCleanup.then(() => new Promise<void>((_resolve, reject) => {
+            const cleanup = (fixture.mode === 'retry' || fixture.mode.startsWith('request-old-cleanup')) && fixture.holdCleanup
+              ? nativeCleanup.then(() => new Promise<void>((resolve, reject) => {
+                  fixture.releaseCleanup = resolve;
                   fixture.rejectCleanup = () => reject(new DOMException('Injected late observer settlement', 'SecurityError'));
                 })) : nativeCleanup;`), loader: 'ts',
       }));

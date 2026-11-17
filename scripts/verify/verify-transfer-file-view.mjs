@@ -87,7 +87,7 @@ try {
   if (!baseline) {
     await check('all-states-zero-byte-and-confirmation', async () => {
       assert.equal(await page.evaluate(() => {
-        const phases = ['offered', 'opening', 'transferring', 'waiting-delivered', 'delivering', 'delivered', 'rejected', 'cancelled', 'failed'];
+        const phases = ['waiting', 'offered', 'opening', 'transferring', 'waiting-delivered', 'delivering', 'delivered', 'rejected', 'cancelled', 'failed'];
         reset([fileMessage()]);
         const row = root.querySelector('[data-message-id]');
         for (const phase of phases) {
@@ -168,6 +168,22 @@ try {
         return document.activeElement === root.querySelector('[data-action="close-file"]');
       }), true);
     });
+    await check('waiting-has-only-cancel-and-preserves-focused-action', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage('waiting', { phase: 'waiting', direction: 'receive', transferId: undefined,
+          requestId: 'request-1', requestSequence: 1, requestGeneration: 'generation-1', receivers: [] })]);
+        const row = root.querySelector('[data-message-id]'), cancel = row.querySelector('[data-action="cancel-file"]');
+        cancel.focus();
+        if (row.dataset.transferId || row.querySelector('[data-file-status]').textContent !== '等待原发送者响应'
+          || cancel.hidden || cancel.disabled || row.querySelector('[data-action="close-file"]').hidden === false
+          || !row.querySelector('[data-action="accept-file"]').hidden || !row.querySelector('[data-action="retry-file"]').hidden) return false;
+        chat.messages[0].file.phase = 'opening'; api.updateFileMessage(root, chat.messages[0]);
+        if (document.activeElement !== cancel) return false;
+        Object.assign(chat.messages[0].file, { phase: 'failed', cleanup: 'pending' }); api.updateFileMessage(root, chat.messages[0]);
+        return document.activeElement === row.querySelector('[data-action="close-file"]')
+          && !row.querySelector('[data-action="close-file"]').disabled;
+      }), true);
+    });
     await check('progress-has-no-child-list-mutations', async () => {
       assert.equal(await page.evaluate(() => {
         reset([fileMessage()]);
@@ -213,7 +229,8 @@ try {
       await page.setViewportSize({ width, height: 844 });
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
-        reset([fileMessage('file-1', { name: 'fixture'.repeat(12), phase: 'offered', direction: 'receive' }), fileMessage('file-2', { phase: 'failed', direction: 'send', retryable: true, committed: true })]);
+        reset([fileMessage('waiting', { phase: 'waiting', direction: 'receive', transferId: undefined, receivers: [] }),
+          fileMessage('file-1', { name: 'fixture'.repeat(12), phase: 'offered', direction: 'receive' }), fileMessage('file-2', { phase: 'failed', direction: 'send', retryable: true, committed: true })]);
         root.querySelector('[data-message-stream]').scrollTop = 0;
       }, theme);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth

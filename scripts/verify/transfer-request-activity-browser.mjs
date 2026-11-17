@@ -3,7 +3,8 @@ import { verifyExitCancellation, verifyConfirmedExit } from './transfer-exit-bro
 
 export const requestActivityModes = ['request-cancel', 'request-close', 'request-stop', 'request-remove',
   'request-timeout', 'request-failed', 'request-prepare-failed', 'request-handoff', 'request-replacement',
-  'request-generation', 'request-new-mount', 'request-new-mount-failed'];
+  'request-generation', 'request-new-mount', 'request-new-mount-failed', 'request-old-accept',
+  'request-old-cleanup-success', 'request-old-cleanup-failed'];
 
 // Compiled only into the existing controlled activity fixture. Keep the real
 // owner, controller and native RTC; expose their boundaries, not fake activity.
@@ -11,6 +12,26 @@ export const requestActivityFixture = `
   const fixture = window.fileActivityFixture;
   fixture.owner = owner;
   fixture.rtc = rtc;
+  fixture.pendingIncomingCleanups = () => incomingCleanups.size;
+  if (fixture.mode === 'request-old-accept') {
+    const accept = rtc.files.accept;
+    rtc.files.accept = (...args) => {
+      const operation = accept(...args);
+      if (fixture.heldAccept) return operation;
+      fixture.heldAccept = true;
+      return operation.then(() => new Promise<void>((_resolve, reject) => {
+        fixture.rejectOldAccept = () => reject(new DOMException('Injected late accept result', 'QuotaExceededError'));
+      }));
+    };
+  }
+  fixture.messageState = () => {
+    const source = fixture.selectedSource;
+    const message = view.screen === 'chat' && view.messages.find(({ file }) => file && sameFileSource(file, source));
+    const row = message && root.querySelector('[data-message-id="' + message.id + '"]');
+    return message ? { file: { ...message.file }, stableMessage: message === fixture.originalMessage,
+      stableRow: row === fixture.originalRow, stableTime: row?.querySelector('time')?.dateTime === fixture.originalTime,
+      stableAttempt: message.file === fixture.preparedAttempt } : null;
+  };
   fixture.activitySummary = () => [...requestActivity.values()].map(({ snapshot, source, cleanup }) => ({
     ...snapshot, sourceGeneration: source.sourceGeneration, sourceSlot: source.sourceSlot,
     sourceRevision: source.sourceRevision, hasCleanup: Boolean(cleanup),
@@ -18,7 +39,13 @@ export const requestActivityFixture = `
   fixture.startRequest = (prepareKind = 'held') => {
     const source = owner.records()[0];
     fixture.selectedSource = source;
+    const message = view.screen === 'chat' && view.messages.find(({ file }) => file && sameFileSource(file, source));
+    fixture.originalMessage = message;
+    fixture.originalRow = message && root.querySelector('[data-message-id="' + message.id + '"]');
+    fixture.originalTime = fixture.originalRow?.querySelector('time')?.dateTime;
     return fixture.request = owner.request(source.memberId, source.sourceId, (_source, signal) => {
+      fixture.preparedAttempt = message?.file;
+      fixture.prepareMessage = fixture.messageState();
       fixture.prepareProtected = !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
       fixture.prepareActivity = fixture.activitySummary();
       fixture.requestSignal = signal;
@@ -38,14 +65,17 @@ export const requestActivityFixture = `
 `;
 
 export async function verifyRequestActivity({ source, receiver, mode, report, blocked }) {
-  await receiver.getByRole('button', { name: '拒绝文件', exact: true }).click();
+  if (mode.startsWith('request-old-cleanup')) await receiver.evaluate(() => { window.fileActivityFixture.holdCleanup = true; });
+  await receiver.getByRole('button', { name: mode === 'request-old-accept' ? '接收文件' : '拒绝文件', exact: true }).click();
+  if (mode === 'request-old-accept') await receiver.waitForFunction(() => document.querySelector('[data-file-phase=delivered]'));
   await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   await source.evaluate(() => { window.fileActivityFixture.holdRequests = true; });
   const request = await receiver.evaluate(mode => window.fileActivityFixture.startRequest(
     mode === 'request-prepare-failed' ? 'reject' : 'held'), mode);
   const prepared = await receiver.evaluate(() => {
     const f = window.fileActivityFixture;
-    return { protected: f.prepareProtected, activities: f.prepareActivity, events: f.requestEvents, source: f.selectedSource };
+    return { protected: f.prepareProtected, activities: f.prepareActivity, events: f.requestEvents,
+      source: f.selectedSource, message: f.prepareMessage };
   });
   assert.equal(prepared.protected, true);
   assert.equal(prepared.activities.length, 1);
@@ -54,6 +84,41 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
     assert.equal(prepared.activities[0][field], prepared.source[field]);
   }
   assert.equal(prepared.activities[0].transferId, undefined);
+  assert.equal(prepared.message.stableMessage && prepared.message.stableRow && prepared.message.stableTime, true);
+  assert.equal(prepared.message.file.phase, 'waiting');
+  assert.equal(prepared.message.file.transferId, undefined);
+  for (const field of ['requestId', 'requestSequence', 'requestGeneration']) assert.equal(prepared.message.file[field], request[field]);
+  for (const field of ['sourceGeneration', 'sourceSlot', 'sourceRevision']) assert.equal(prepared.message.file[field], prepared.source[field]);
+  if (mode !== 'request-prepare-failed') {
+    // Old ordinary offers/terminals and mismatched request tuples must not
+    // refill the new waiting attempt or restore its previous transfer ID.
+    const unchanged = await receiver.evaluate(() => {
+      const f = window.fileActivityFixture, before = JSON.stringify(f.messageState());
+      const old = f.events.find(e => e.direction === 'receive' && e.requestId == null);
+      f.replay({ ...old, state: 'offered' });
+      f.replay({ ...old, state: 'failed', errorName: 'QuotaExceededError' });
+      for (const field of ['requestId', 'requestSequence', 'requestGeneration', 'sourceGeneration', 'sourceSlot', 'sourceRevision']) {
+        const bad = { ...old, ...f.request, state: 'offered' };
+        bad[field] = typeof bad[field] === 'number' ? bad[field] + 1 : 'stale-' + bad[field];
+        f.replay(bad);
+      }
+      return before === JSON.stringify(f.messageState());
+    });
+    assert.equal(unchanged, true);
+  }
+  if (mode === 'request-old-accept' || mode.startsWith('request-old-cleanup')) {
+    const before = await receiver.evaluate(() => window.fileActivityFixture.messageState());
+    await receiver.evaluate(mode => {
+      const f = window.fileActivityFixture;
+      if (mode === 'request-old-accept') f.rejectOldAccept();
+      else if (mode === 'request-old-cleanup-failed') f.rejectCleanup();
+      else f.releaseCleanup();
+    }, mode);
+    if (mode === 'request-old-accept' || mode.endsWith('failed')) {
+      await receiver.waitForFunction(() => window.fileActivityFixture.failures.length > 0);
+    } else await receiver.waitForFunction(() => window.fileActivityFixture.pendingIncomingCleanups() === 0);
+    assert.deepEqual(await receiver.evaluate(() => window.fileActivityFixture.messageState()), before);
+  }
   if (mode !== 'request-prepare-failed') {
     assert.equal(await blocked(receiver), true);
     assert.equal(prepared.events.filter(e => e.state === 'waiting').length, 2);
@@ -70,6 +135,7 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
         requestId: request.requestId, requestSequence: request.requestSequence, requestGeneration: request.requestGeneration });
     }, request);
     await receiver.waitForFunction(() => window.fileActivityFixture.requestEvents.some(e => e.state === 'opening'));
+    assert.equal(await receiver.evaluate(() => window.fileActivityFixture.messageState().file.phase), 'opening');
     assert.equal(await blocked(receiver), true);
     await receiver.evaluate(() => window.fileActivityFixture.releaseRequestSink());
     await receiver.waitForFunction(() => window.fileActivityFixture.owner.getRequest(
@@ -77,12 +143,17 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
     // Native retirement calls abort even after close. The held cleanup must
     // keep protection while the observed request remains delivered.
     await receiver.waitForFunction(() => window.fileActivityFixture.requestAborts === 1);
+    const pending = await receiver.evaluate(() => window.fileActivityFixture.messageState());
+    assert.equal(pending.file.phase, 'delivered');
+    assert.equal(pending.file.cleanup, 'pending');
+    assert.equal(pending.stableAttempt, true);
     assert.equal(await blocked(receiver), true);
     await receiver.evaluate(() => window.fileActivityFixture.releaseRequestAbort());
     await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
     assert.equal(await receiver.evaluate(() => window.fileActivityFixture.owner.getRequest(window.fileActivityFixture.request.memberId).state), 'delivered');
     assert.equal(await receiver.evaluate(() => window.fileActivityFixture.requestAborts), 1);
     assert.equal(await receiver.evaluate(() => window.fileActivityFixture.cleanupSubscriptions), 1);
+    assert.equal(await receiver.evaluate(() => window.fileActivityFixture.messageState().file.cleanup), undefined);
   } else {
     if (mode !== 'request-prepare-failed') {
       if (mode === 'request-timeout') {
@@ -102,7 +173,23 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
         await receiver.waitForFunction(() => window.fileActivityFixture.requestSignal.aborted);
         await source.evaluate(() => { window.fileActivityFixture.holdRequests = true; });
       } else {
-        await receiver.evaluate(mode => {
+        if (mode === 'request-cancel' || mode === 'request-close') {
+          const cancel = receiver.getByRole('button', { name: '取消传输', exact: true });
+          await cancel.evaluate(button => button.addEventListener('click', event => {
+            window.fileActivityFixture.cancelInput = { trusted: event.isTrusted, detail: event.detail, pointerType: event.pointerType };
+          }, { once: true }));
+          if (mode === 'request-cancel') await cancel.tap();
+          else { await cancel.focus(); await cancel.press('Enter'); }
+          const gesture = await receiver.evaluate(() => window.fileActivityFixture.cancelInput);
+          assert.equal(gesture.trusted, true);
+          if (mode === 'request-cancel') assert.equal(gesture.pointerType, 'touch');
+          else assert.equal(gesture.detail, 0);
+          assert.equal(await receiver.evaluate(() => window.fileActivityFixture.messageState().file.phase), 'cancelled');
+          if (mode === 'request-close') {
+            await receiver.getByRole('button', { name: '关闭文件', exact: true }).click();
+            assert.equal(await receiver.evaluate(() => window.fileActivityFixture.messageState()), null);
+          }
+        } else await receiver.evaluate(mode => {
           const f = window.fileActivityFixture, r = f.request;
           f.removal = mode === 'request-close' ? f.owner.closeReceivedSource(r.memberId, r.sourceId)
             : mode === 'request-remove' || mode === 'request-replacement' ? f.owner.removeMember(r.memberId)
@@ -154,7 +241,9 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
       }, mode);
     }
     if (mode === 'request-failed') {
-      await receiver.getByText('传输资源清理失败，请退出房间后重试', { exact: true }).waitFor();
+      assert.equal(await receiver.evaluate(() => window.fileActivityFixture.messageState().file.cleanup), 'failed');
+      await receiver.getByRole('status', { name: '错误，传输资源清理失败，请退出房间后重试', exact: true }).waitFor();
+      await receiver.locator('[data-direction=receive] [data-file-hint]').getByText('传输资源清理失败，请退出房间后重试', { exact: true }).waitFor();
       assert.equal(await blocked(receiver), true);
       const admission = await receiver.evaluate(() => {
         try { window.fileActivityFixture.startRequest(); return 'admitted'; } catch (error) { return error.name; }
@@ -163,6 +252,10 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
       await verifyConfirmedExit(receiver);
     } else if (mode === 'request-replacement' || mode === 'request-generation') {
       await receiver.waitForFunction(() => window.fileActivityFixture.activitySummary().length === 1);
+      const currentMessage = await receiver.evaluate(() => window.fileActivityFixture.messageState());
+      assert.equal(currentMessage.file.phase, 'waiting');
+      assert.equal(currentMessage.file.cleanup, undefined);
+      assert.equal(currentMessage.stableMessage && currentMessage.stableRow && currentMessage.stableTime, true);
       const remaining = await receiver.evaluate(() => window.fileActivityFixture.activitySummary()[0]);
       assert.notEqual(remaining.requestId, request.requestId);
       assert.equal(await blocked(receiver), true);
@@ -187,7 +280,7 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
   }
   const state = await receiver.evaluate(() => ({ events: window.fileActivityFixture.requestEvents,
     activities: window.fileActivityFixture.activitySummary(), aborts: window.fileActivityFixture.requestAborts,
-    subscriptions: window.fileActivityFixture.cleanupSubscriptions }));
+    subscriptions: window.fileActivityFixture.cleanupSubscriptions, cancelInput: window.fileActivityFixture.cancelInput }));
   report.checks.push(mode + '-canonical-cleanup-and-mount-isolation');
   report.scenarios.push({ mode, request, prepared, state,
     scope: 'Real product controller/owner/room/RTC. Test seam invokes owner.request directly; source response is held and request sink opening/abort controlled. Not production retry-button or SW file evidence.' });
