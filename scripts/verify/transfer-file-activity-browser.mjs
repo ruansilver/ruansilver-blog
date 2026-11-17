@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 import { verifyProtectedPanelHistory } from './transfer-history-ui.mjs';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { openExitConfirmation, verifyExitCancellation, verifyConfirmedExit, verifyNativeExitNavigation } from './transfer-exit-browser.mjs';
+import { requestActivityFixture, verifyRequestActivity, requestActivityModes } from './transfer-request-activity-browser.mjs';
 
 // The built page, controller, local room and RTC use their normal entry points.
 // Only the download sink and Wake Lock are controlled failure boundaries.
@@ -21,6 +22,15 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
     plugins: [{ name: 'controlled-file-sink', setup(builder) {
       builder.onLoad({ filter: /\/transfer-controller\.ts$/ }, async args => ({
         contents: (await readFile(args.path, 'utf8'))
+          .replace('requestActivity: (snapshot, cleanup) => {', `requestActivity: (snapshot, cleanup) => {
+            window.fileActivityFixture.requestEvents.push({ ...snapshot, hasCleanup: Boolean(cleanup) });`)
+          .replace('void cleanup.then(() => {', `window.fileActivityFixture.cleanupSubscriptions++;
+              void cleanup.then(() => {`)
+          .replace('control: (memberId, frame) => owner.control(memberId, frame),', `control: (memberId, frame) => {
+            if (window.fileActivityFixture.holdRequests && frame.type === 'file-source-request') return;
+            owner.control(memberId, frame);
+          },`)
+          .replace('fileRequests = owner;', 'fileRequests = owner;\n' + requestActivityFixture)
           .replace('function receiveFile(event: FileTransfer): void {', `function receiveFile(event: FileTransfer): void {
             window.fileActivityFixture.events ??= [];
             window.fileActivityFixture.events.push({ ...event });
@@ -83,7 +93,7 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
     args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
   const blocked = page => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   try {
-    for (const mode of ['retry', 'closed', 'stopped', 'held', 'failed', 'settled', 'link', 'traverse', 'reload']) {
+    for (const mode of [...requestActivityModes, 'retry', 'closed', 'stopped', 'held', 'failed', 'settled', 'link', 'traverse', 'reload']) {
       const contexts = [], pages = [];
       try {
         for (const role of ['source', 'receiver']) {
@@ -93,7 +103,8 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
           contexts.push(context);
           await context.addInitScript({ content: meshObserverScript });
           await context.addInitScript(({ mode }) => {
-            const state = window.fileActivityFixture = { mode, sinks: [], failures: [], wakeRequests: 0, wakeReleases: 0, leaves: 0 };
+            const state = window.fileActivityFixture = { mode, sinks: [], failures: [], wakeRequests: 0, wakeReleases: 0, leaves: 0,
+              requestEvents: [], requestAborts: 0, cleanupSubscriptions: 0 };
             const send = WebSocket.prototype.send;
             WebSocket.prototype.send = function(data) {
               if (JSON.parse(data).type === 'leave') state.leaves++;
@@ -152,6 +163,10 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
         });
         await source.getByRole('button', { name: '发送', exact: true }).click();
         await receiver.getByRole('button', { name: '接收文件', exact: true }).waitFor();
+        if (mode.startsWith('request-')) {
+          await verifyRequestActivity({ source, receiver, mode, report, blocked });
+          continue;
+        }
         if (mode === 'retry' || mode === 'closed') {
           const row = receiver.locator('[data-direction=receive]').last();
           const id = await row.getAttribute('data-message-id');
@@ -307,7 +322,10 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
         }).catch(failure => ({ error: failure.message }))));
         throw error;
       } finally {
-        for (const page of pages) await page.evaluate(() => { window.fileActivityFixture?.releaseOpen?.(); window.fileActivityFixture?.releaseWrite?.(); }).catch(() => {});
+        for (const page of pages) await page.evaluate(() => {
+          window.fileActivityFixture?.releaseOpen?.(); window.fileActivityFixture?.releaseWrite?.();
+          window.fileActivityFixture?.releaseRequestSink?.(); window.fileActivityFixture?.releaseRequestAbort?.();
+        }).catch(() => {});
         for (const context of contexts) await context.close();
       }
     }

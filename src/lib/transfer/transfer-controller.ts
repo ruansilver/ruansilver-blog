@@ -9,7 +9,7 @@ import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSes
 import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
 import { FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
-import { createFileRequests } from './file-requests';
+import { createFileRequests, type FileRequestSnapshot, type ReceivedFileSource } from './file-requests';
 import type { FileTransfer } from './file-session';
 import type { ConnectionPath, ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
@@ -99,6 +99,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     });
   } });
   const fileActivity = new Map<string, FileTransfer & { cleanup?: Promise<void> }>();
+  const requestActivity = new Map<string, { snapshot: FileRequestSnapshot; source: ReceivedFileSource; cleanup: Promise<void> | null }>();
   const wakeLock = new ScreenWakeLockController(null, null);
   let wakeDesired = false;
   let hasTrustedGesture = false;
@@ -109,14 +110,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     event.returnValue = '';
   }
   function updateFileActivity(): void {
-    const protecting = fileActivity.size > 0;
+    const protecting = fileActivity.size > 0 || requestActivity.size > 0;
     if (protecting !== protectingLeave) {
       protectingLeave = protecting;
       if (protecting) window.addEventListener('beforeunload', beforeUnload);
       else window.removeEventListener('beforeunload', beforeUnload);
     }
     const desired = Array.from(fileActivity.values()).some(({ state }) =>
-      ['opening', 'transferring', 'waiting-delivered', 'delivering'].includes(state));
+      ['opening', 'transferring', 'waiting-delivered', 'delivering'].includes(state))
+      || Array.from(requestActivity.values()).some(({ snapshot }) => !terminalFile(snapshot.state));
     if (desired === wakeDesired) return;
     wakeDesired = desired;
     if (hasTrustedGesture || !desired) wakeLock.setDesired(desired);
@@ -497,7 +499,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function requestExit(trigger: HTMLElement): void {
     if (view.screen !== 'chat' || dialog?.classList.contains('transfer-exit-dialog')) return;
-    if (!fileActivity.size) { stopRoom(); changeView({ screen: 'lobby' }); return; }
+    if (!protectingLeave) { stopRoom(); changeView({ screen: 'lobby' }); return; }
     const generation = operationGeneration;
     const previous = dialog;
     const previousTrigger = dialogTrigger ?? trigger;
@@ -761,6 +763,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     translationClient.reset();
     currentLanguage = 'original';
     fileActivity.clear();
+    requestActivity.clear();
     updateFileActivity();
     const requests = fileRequests, rtc = rtcSession, room = roomSession;
     fileRequests = null; fileDispatch = null; rtcSession = null; roomSession = null;
@@ -905,6 +908,38 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         rtcSession = rtc;
         owner = createFileRequests(rtc.files, {
           changed: () => {},
+          requestActivity: (snapshot, cleanup) => {
+            if (!current()) return;
+            const key = JSON.stringify([generation, snapshot.memberId, snapshot.sourceId,
+              snapshot.requestGeneration, snapshot.requestSequence, snapshot.requestId]);
+            let activity = requestActivity.get(key);
+            if (!activity) {
+              // Initial waiting is synchronous, before request() returns or
+              // prepares its sink. Retain this source even after peer removal.
+              const source = owner.records().find(({ memberId, sourceId }) =>
+                memberId === snapshot.memberId && sourceId === snapshot.sourceId);
+              if (!source || terminalFile(snapshot.state)) return;
+              activity = { snapshot: { ...snapshot }, source, cleanup: null };
+              requestActivity.set(key, activity);
+            }
+            if (activity.cleanup) return;
+            activity.snapshot = { ...snapshot };
+            if (terminalFile(snapshot.state) && cleanup) {
+              // Observe the original request barrier. A terminal snapshot can
+              // precede a late prepared sink and must not release protection.
+              activity.cleanup = cleanup;
+              const owned = activity;
+              void cleanup.then(() => {
+                if (!current() || requestActivity.get(key) !== owned) return;
+                requestActivity.delete(key);
+                updateFileActivity();
+              }, () => {
+                // The owner reports the failure and closes admission. Keep
+                // protection until the user confirms leaving this mount.
+              });
+            }
+            updateFileActivity();
+          },
           sourceChanged: (snapshot) => { if (current()) updateSource(snapshot); },
           cleanupError: () => { if (current()) notices.set('file-cleanup', '传输资源清理失败，请退出房间后重试', 'error'); },
         });
