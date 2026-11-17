@@ -68,7 +68,7 @@ export function observeProduct() {
   };
   document.addEventListener('click', event => {
     const button = event.target instanceof Element && event.target.closest('#transfer-app [data-action]');
-    if (button && ['accept-file', 'redownload-file', 'retry-file', 'cancel-file'].includes(button.dataset.action)) {
+    if (button && ['accept-file', 'redownload-file', 'retry-file', 'cancel-file', 'close-file'].includes(button.dataset.action)) {
       probe.clicks.push({ action: button.dataset.action, trusted: event.isTrusted,
         active: navigator.userActivation.isActive, atMs: Date.now() });
     }
@@ -346,6 +346,134 @@ async function verifyReceiveActions({ source, receiver, receiverId, sourceDirect
   await verifyRequestTimeouts({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items });
   await verifyWaitingCancellation({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items, requests });
   await verifyRequestAdmission({ source, receiver, row, receiverId, firstOffer, sourceHash, sourceDirectory, downloads, items, requests });
+  await verifySourceClosure({ source, receiver, row: retryRow, receiverId: retryId, previousOffer: retryOffer,
+    sourcePath: retrySourcePath, sourceHash: retrySourceHash, downloads, items, requests });
+}
+
+async function verifySourceClosure({ source, receiver, row, receiverId, previousOffer, sourcePath, sourceHash, downloads, items, requests }) {
+  stage('default:source-close');
+  const completed = async () => (await items()).filter(item => item.state === 2).map(item => item.filePath).sort();
+  const completedBefore = await completed();
+  const before = await row.evaluate(element => {
+    const probe = window.__downloadProbe;
+    probe.closedSourceRow = element; probe.closedSourceTime = element.querySelector('time')?.dateTime;
+    return { phase: element.dataset.filePhase, transferId: element.dataset.transferId,
+      binaryBytes: probe.binaryBytes, frameCount: probe.frames.length };
+  });
+  assert.equal(before.phase, 'delivered'); assert.equal(before.transferId, previousOffer.transferId);
+  const sourceRow = source.locator('[data-message-id="file-source:' + previousOffer.sourceId + '"]');
+  await source.bringToFront();
+  await sourceRow.getByRole('button', { name: '关闭文件', exact: true }).click();
+  await sourceRow.waitFor({ state: 'detached' });
+  await source.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  const closeClick = await source.evaluate(() => window.__downloadProbe.clicks.at(-1));
+  assert.deepEqual({ action: closeClick.action, trusted: closeClick.trusted, active: closeClick.active },
+    { action: 'close-file', trusted: true, active: true });
+  const afterClose = await row.evaluate(element => ({ phase: element.dataset.filePhase, transferId: element.dataset.transferId,
+    stableRow: element === window.__downloadProbe.closedSourceRow,
+    stableTime: element.querySelector('time')?.dateTime === window.__downloadProbe.closedSourceTime }));
+  assert.deepEqual(afterClose, { phase: 'delivered', transferId: before.transferId, stableRow: true, stableTime: true });
+  assert.equal(await row.getByRole('button', { name: '再次下载文件', exact: true }).isEnabled(), true);
+
+  // Observe the real prepared sink; forward every message to the original worker.
+  await receiver.evaluate(() => {
+    const probe = window.__downloadProbe;
+    const observation = probe.sourceClosure = { workerMessages: [] };
+    const prototype = ServiceWorker.prototype, postMessage = prototype.postMessage;
+    prototype.postMessage = function(message, ...args) {
+      if (message?.version === 1 && ['register', 'remove'].includes(message.type)) {
+        observation.workerMessages.push({ type: message.type, token: message.token, atMs: Date.now() });
+        if (message.type === 'register') observation.token = message.token;
+        if (message.type === 'remove' && message.token === observation.token) {
+          prototype.postMessage = postMessage; observation.restored = true;
+        }
+      }
+      return Reflect.apply(postMessage, this, [message, ...args]);
+    };
+  });
+  const requestStart = requests.length;
+  stage('default:source-closed-request');
+  await receiver.bringToFront();
+  await row.getByRole('button', { name: '再次下载文件', exact: true }).click();
+  const hint = '文件源不可用，请原发送者重新发送';
+  await row.getByText(hint, { exact: true }).waitFor();
+  await receiver.waitForFunction(() => window.__downloadProbe.sourceClosure.restored
+    && window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  const sealedState = () => row.evaluate(element => {
+    const probe = window.__downloadProbe;
+    return { phase: element.dataset.filePhase, transferId: element.dataset.transferId,
+      stableRow: element === probe.closedSourceRow, stableTime: element.querySelector('time')?.dateTime === probe.closedSourceTime,
+      hint: element.querySelector('[data-file-hint]')?.textContent,
+      actions: [...element.querySelectorAll('button[data-action]')].filter(button => !button.hidden)
+        .map(button => button.dataset.action) };
+  });
+  const sealed = await sealedState();
+  assert.deepEqual(sealed, { phase: 'rejected', transferId: undefined, stableRow: true, stableTime: true,
+    hint, actions: ['close-file'] });
+  const failed = await receiver.evaluate(frameCount => {
+    const probe = window.__downloadProbe;
+    return { frames: probe.frames.slice(frameCount), binaryBytes: probe.binaryBytes,
+      sink: probe.sourceClosure, click: probe.clicks.at(-1) };
+  }, before.frameCount);
+  const request = failed.frames.find(frame => frame.type === 'file-source-request' && frame.direction === 'sent');
+  const rejected = failed.frames.find(frame => frame.type === 'file-source-reject' && frame.direction === 'received');
+  assert.ok(request && rejected); assert.equal(request.sourceId, previousOffer.sourceId);
+  assert.notEqual(request.requestId, previousOffer.requestId);
+  assert.equal(request.requestGeneration, previousOffer.requestGeneration);
+  assert.ok(request.requestSequence > previousOffer.requestSequence);
+  assert.equal(rejected.reason, 'unavailable'); assert.equal(rejected.trusted, true);
+  for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(request[field], rejected[field]);
+  assert.equal(failed.frames.filter(frame => frame.type === 'file-source-request').length, 1);
+  assert.equal(failed.frames.some(frame => frame.type === 'file-offer'), false);
+  assert.equal(failed.binaryBytes, before.binaryBytes);
+  assert.deepEqual(failed.sink.workerMessages.map(message => message.type), ['register', 'remove']);
+  assert.ok(failed.sink.workerMessages.every(message => message.token === failed.sink.token));
+  assert.deepEqual({ action: failed.click.action, trusted: failed.click.trusted, active: failed.click.active },
+    { action: 'redownload-file', trusted: true, active: true });
+  const remote = await source.evaluate(requestId => window.__downloadProbe.frames.filter(frame => frame.requestId === requestId), request.requestId);
+  assert.equal(remote.length, 2);
+  for (const [index, type] of ['file-source-request', 'file-source-reject'].entries()) {
+    assert.equal(remote[index].type, type); assert.equal(remote[index].direction, index ? 'sent' : 'received');
+    assert.equal(remote[index].trusted, true);
+    for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(remote[index][field], request[field]);
+  }
+  assert.equal(remote[1].reason, 'unavailable');
+  assert.deepEqual(await completed(), completedBefore);
+  check('product-closed-source-real-unavailable-seals-old-row-without-delivery', { before, closeClick, afterClose, sealed, failed, remote });
+
+  stage('default:source-reselect');
+  const frameCount = await receiver.evaluate(() => window.__downloadProbe.frames.length);
+  await source.bringToFront();
+  await source.getByLabel('选择文件', { exact: true }).setInputFiles(sourcePath);
+  await source.getByRole('button', { name: '发送', exact: true }).click();
+  await receiver.waitForFunction(start => window.__downloadProbe.frames.slice(start).some(frame =>
+    frame.type === 'file-offer' && frame.direction === 'received'), frameCount);
+  const offer = await receiver.evaluate(start => window.__downloadProbe.frames.slice(start).find(frame =>
+    frame.type === 'file-offer' && frame.direction === 'received'), frameCount);
+  assert.notEqual(offer.sourceId, previousOffer.sourceId); assert.notEqual(offer.transferId, before.transferId);
+  for (const field of ['requestId', 'requestSequence', 'requestGeneration']) assert.equal(offer[field], null);
+  for (const field of ['name', 'sizeBytes', 'mediaType']) assert.equal(offer[field], previousOffer[field]);
+  const incoming = receiver.locator('[data-direction=receive][data-transfer-id="' + offer.transferId + '"]');
+  await incoming.waitFor();
+  const messageId = await incoming.getAttribute('data-message-id'); assert.notEqual(messageId, receiverId);
+  const newSourceRow = source.locator('[data-message-id="file-source:' + offer.sourceId + '"]');
+  await receiver.bringToFront();
+  await incoming.getByRole('button', { name: '接收文件', exact: true }).click();
+  for (const element of [incoming, newSourceRow]) await until(async () => await element.getAttribute('data-file-phase') === 'delivered');
+  const browserItem = await until(async () => (await items()).find(item => item.state === 2 && !completedBefore.includes(item.filePath)), 60000);
+  assert.equal(path.dirname(browserItem.filePath), downloads);
+  const target = await hashFile(browserItem.filePath); assert.deepEqual(target, sourceHash);
+  assert.deepEqual(await completed(), [...completedBefore, browserItem.filePath].sort());
+  assert.deepEqual(await sealedState(), sealed);
+  assert.equal(await sourceRow.count(), 0);
+  const acceptance = await receiver.evaluate(() => window.__downloadProbe.clicks.at(-1));
+  assert.deepEqual({ action: acceptance.action, trusted: acceptance.trusted, active: acceptance.active },
+    { action: 'accept-file', trusted: true, active: true });
+  report.sourceClosure = { before, closeClick, afterClose, sealed, failed, remote, offer, messageId,
+    completedBefore, completedAfter: await completed(), downloadRequests: requests.slice(requestStart),
+    scope: 'Production sender close and receiver redownload produce a real unavailable round trip. Passive SW observation forwards every call. Reselect uses a new source and ordinary offer on the same RTC session; old row stays sealed.' };
+  report.downloads.push({ mode: 'default-reselected-source', source: sourceHash, target, browserItem, offer, receiveAction: acceptance });
+  check('product-reselected-source-new-row-system-sha256-and-old-row-stays-sealed', { offer, messageId, target, acceptance, sealed });
 }
 
 
