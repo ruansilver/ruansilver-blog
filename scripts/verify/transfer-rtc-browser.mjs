@@ -140,8 +140,23 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       report.fileAdmissionInjection = await blockProductFileOffers(a);
       await a.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('independently blocked actual File') });
       await a.getByLabel('输入消息').fill('keep draft');
-      await a.evaluate(() => { const stream = document.querySelector('[data-message-stream]'); stream.scrollTop = 0;
-        window.__rtc.originalMessageNode = stream.firstElementChild; window.__rtc.scrollTop = stream.scrollTop; });
+      // Establish actual reading after the previous sends and composer layout
+      // settle; a raw scrollTop write can race the pending following restore.
+      await a.evaluate(async () => {
+        await document.fonts.ready;
+        const stream = document.querySelector('[data-message-stream]');
+        await Promise.all(stream.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {})));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      await a.locator('[data-message-stream]').hover(); await a.mouse.wheel(0, -10000);
+      await a.waitForFunction(() => document.querySelector('[data-message-stream]').scrollTop === 0);
+      await a.evaluate(() => { const stream = document.querySelector('[data-message-stream]');
+        window.__rtc.originalMessageNode = stream.firstElementChild; window.__rtc.scrollTop = stream.scrollTop;
+        window.__rtc.renameReading = [];
+        window.__rtc.noteRenameReading = phase => window.__rtc.renameReading.push({ phase, top: stream.scrollTop,
+          height: stream.scrollHeight, viewport: stream.clientHeight, at: performance.now() });
+        window.__rtc.noteRenameReading('captured');
+        stream.addEventListener('scroll', () => window.__rtc.noteRenameReading('scroll'), { passive: true }); });
       await a.getByRole('button', { name: '成员，2/6', exact: true }).click();
       await a.getByRole('button', { name: '修改我的昵称', exact: true }).click();
       await a.getByLabel('我的昵称', { exact: true }).fill('unsubmitted edit');
@@ -150,6 +165,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       await b.getByLabel('我的昵称', { exact: true }).fill('名字🌏');
       await b.getByRole('button', { name: '保存', exact: true }).click();
       await a.waitForFunction(() => document.querySelectorAll('.transfer-message-text')[1]?.closest('article').querySelector('.transfer-sender')?.textContent === '名字🌏');
+      report.renameReading = await a.evaluate(() => { window.__rtc.noteRenameReading('renamed'); return window.__rtc.renameReading; });
       assert.equal(await a.getByLabel('我的昵称', { exact: true }).inputValue(), 'unsubmitted edit');
       assert.equal(await a.getByLabel('我的昵称', { exact: true }).evaluate((input) => input === document.activeElement), true);
       assert.equal(await a.evaluate(() => document.querySelector('[data-message-stream]').firstElementChild === window.__rtc.originalMessageNode), true);
@@ -373,7 +389,13 @@ export async function verifyRtcBrowser({ base, signed, out }) {
     report.traffic = await Promise.all([a, b, c].map((page) => page.evaluate(() => ({ frames: window.__rtc.frames, states: window.__rtc.states, fileAdmissionBlockedOffers: window.__fileOfferFixture?.blockedOffers ?? 0 }))));
     report.passed = true;
     return report;
-  } catch (error) { report.passed = false; report.failure = { stage, name: error.name }; throw new Error(`RTC verification failed (${error.name}); see metadata report`); }
+  } catch (error) {
+    report.passed = false;
+    const location = error.stack?.split('\n').find(line => /transfer-rtc-browser\.mjs:\d+:\d+/.test(line))?.trim();
+    const scalar = value => ['number', 'boolean'].includes(typeof value) ? value : undefined;
+    report.failure = { stage, name: error.name, location, actual: scalar(error.actual), expected: scalar(error.expected) };
+    throw new Error(`RTC verification failed (${error.name}); see metadata report`);
+  }
   finally {
     await Promise.all(contexts.map((context) => context.close())); await browser.close();
     await writeFile(path.join(out, 'rtc-browser-report.json'), JSON.stringify(report, null, 2));

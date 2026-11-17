@@ -256,7 +256,14 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
       copy.dataset.action = 'copy-message'; copy.setAttribute('aria-label', '复制消息');
       const icon = document.createElement('span'); icon.className = 'transfer-code-copy-icon'; icon.setAttribute('aria-hidden', 'true');
       const tooltip = document.createElement('span'); tooltip.className = 'transfer-copy-tooltip'; tooltip.setAttribute('role', 'tooltip'); tooltip.textContent = '复制消息';
-      copy.append(icon, tooltip); actions.append(copy); row.append(actions);
+      copy.append(icon, tooltip);
+      const more = document.createElement('button');
+      more.type = 'button'; more.className = 'transfer-icon-button transfer-message-copy transfer-message-more';
+      more.dataset.action = 'message-more'; more.setAttribute('aria-label', '更多消息操作'); more.setAttribute('aria-haspopup', 'dialog');
+      const moreIcon = document.createElement('span'); moreIcon.className = 'transfer-code-copy-icon'; moreIcon.setAttribute('aria-hidden', 'true');
+      const moreTooltip = document.createElement('span'); moreTooltip.className = 'transfer-copy-tooltip';
+      moreTooltip.setAttribute('role', 'tooltip'); moreTooltip.textContent = '更多消息操作';
+      more.append(moreIcon, moreTooltip); actions.append(copy, more); row.append(actions);
     }
   } else { actions?.remove(); row.removeAttribute('data-message-actions-open'); }
   let delivery = row.querySelector<HTMLElement>('[data-message-delivery]');

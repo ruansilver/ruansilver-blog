@@ -128,7 +128,10 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-message:has(>.transfer-message-actions){padding-bottom:48px}
 .transfer-message-actions{position:absolute;inset-inline-start:calc(var(--transfer-column-padding) + 40px);bottom:0;display:flex;border-radius:8px;background:var(--bg);opacity:0;pointer-events:none;user-select:none;z-index:1}
 .transfer-page .transfer-message>.transfer-message-actions{grid-column:auto}
-.transfer-page .transfer-message-copy{width:44px;height:44px;padding:12px;touch-action:manipulation}
+.transfer-page .transfer-message-copy{position:relative;width:44px;height:44px;padding:12px;touch-action:manipulation}
+.transfer-message-more .transfer-code-copy-icon::before{content:"···";inset:0;width:auto;height:auto;border:0;transform:none;font:bold 20px/16px var(--mono);letter-spacing:1px}
+.transfer-message-more .transfer-code-copy-icon::after{display:none}
+.transfer-message-more[data-copy-result="success"] .transfer-code-copy-icon::after{display:block}
 .transfer-message-copy[data-copy-result="success"] .transfer-code-copy-icon::before{display:none}
 .transfer-message-copy[data-copy-result="success"] .transfer-code-copy-icon::after{content:"✓";inset:0;width:auto;height:auto;border:0;background:none;font:18px/16px var(--sans)}
 .transfer-message-actions .transfer-copy-tooltip{max-width:none;right:calc(100% + 8px)}

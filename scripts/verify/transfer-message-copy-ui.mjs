@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { exitTransferRoom } from './transfer-room-controls.mjs';
 
 export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, chatFixture, output, report, pass }) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] });
   await context.route('**/api/transfer/translation', route => route.fulfill({ contentType: 'application/json', body: '{"revision":0,"available":false}' }));
   const page = await context.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const original = '# 原文🌏\n\n原文 **重点**\n\n```js\nconst 原 = "<&>";\n```';
+  const original = '# 原文🌏\n\n原文 **重点**\n\n```js\nconst 原 = "<&>";\n```\n\n~~~py\nprint("第二块")\n~~~\n';
   const translated = '# Translated🌏\n\nFirst **bold**\nsecond line\n\n3. Three\n4. Four\n\n[web](https://example.test/a)\n\n```js\nconst value = "<&>";\n```';
   const message = (id, text, senderId = 'peer-02') => ({ id, text, senderId, senderName: '访客', displayedAtMs: 1_790_000_000_000 });
   const state = { ...structuredClone(chatFixture), messages: [
     ...Array.from({ length: 20 }, (_, i) => message('rich-before-' + i, '保留阅读 ' + i)),
     { ...message('rich-main', original), translation: { state: 'translated', text: translated } },
     message('rich-own', '  本人🌏\n末尾  ', 'self-01'),
+    { ...message('rich-pending', '待决🌏\n\n**原文**\n'), translation: { state: 'pending' } },
+    { ...message('rich-failed', '失败仍是原文🌏\n'), translation: { state: 'failed' } },
     { ...message('rich-mixed', '**混合文件**\n\n~~~py\nprint("mixed")\n~~~'), file: structuredClone(chatFixture.messages[1].file) },
     { ...message('rich-file', undefined), file: structuredClone(chatFixture.messages[1].file) },
     { ...message('rich-system', undefined), system: 'joined' },
@@ -21,6 +24,14 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
   const main = () => page.locator('[data-message-id="rich-main"]');
   const copy = () => main().locator('[data-action="copy-message"]');
   const code = () => main().locator(':scope > .transfer-message-text .transfer-code-copy');
+  const more = (id = 'rich-main') => page.locator(`[data-message-id="${id}"]`).getByRole('button', { name: '更多消息操作', exact: true });
+  async function openOriginal(id = 'rich-main') {
+    await more(id).scrollIntoViewIfNeeded(); await page.locator(`[data-message-id="${id}"]`).hover(); await more(id).click();
+    await page.getByRole('dialog', { name: '消息操作', exact: true }).waitFor({ state: 'visible' });
+  }
+  async function copyOriginal(id = 'rich-main') {
+    await openOriginal(id); await page.getByRole('button', { name: '复制原文', exact: true }).click();
+  }
   const details = report.messageCopy = { boundary: 'Linux Chrome native dual MIME readback; controlled capability/fault branches; desktop touch simulation', native: [], fallbacks: [], races: [], screenshots: [] };
   async function mount(mode = 'native', legacy = 'native') {
     await fixture(page, structuredClone(state));
@@ -31,7 +42,9 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: mode === 'missing' ? undefined : {
         write(items) {
           control.calls.push({ method: 'write', trusted: window.event?.isTrusted, insideClick: window.event?.type === 'click' && window.event.eventPhase !== 0,
-            active: navigator.userActivation.isActive, count: items.length, types: items[0].types });
+            active: navigator.userActivation.isActive, count: items.length, types: items[0].types,
+            dialogs: document.querySelectorAll('dialog[open]').length, locked: document.documentElement.classList.contains('rs-lock'),
+            focusAction: document.activeElement?.dataset.action, historyPanel: history.state?.__rsTransferPanel?.panel });
           if (mode === 'pending' || mode === 'modal') return new Promise((resolve, reject) => control.pending.push({ resolve, reject }));
           if (mode === 'throw') throw new DOMException('controlled rich refusal', 'NotAllowedError');
           if (mode === 'reject' || mode === 'plain' || mode === 'failure') return Promise.reject(new DOMException('controlled rich refusal', 'NotAllowedError'));
@@ -202,11 +215,15 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
     await mount();
     await copy().focus(); await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Tab');
     assert.equal(await copy().evaluate(node => document.activeElement === node && getComputedStyle(node).outlineStyle !== 'none'), true);
-    const before = await main().evaluate(node => { const r = node.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; });
+    const messageGeometry = () => main().evaluate(node => {
+      const r = node.getBoundingClientRect();
+      return [r.x, r.y + node.closest('[data-message-stream]').scrollTop, r.width, r.height];
+    });
+    const before = await messageGeometry();
     await page.mouse.move(0, 0); await page.getByRole('textbox', { name: '输入消息', exact: true }).focus();
     assert.equal(await main().locator('.transfer-message-actions').evaluate(node => getComputedStyle(node).opacity), '0');
     await main().hover(); assert.equal(await main().locator('.transfer-message-actions').evaluate(node => getComputedStyle(node).opacity), '1');
-    assert.deepEqual(await main().evaluate(node => { const r = node.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }), before);
+    assert.deepEqual(await messageGeometry(), before);
     await copy().hover(); await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-message-id="rich-main"] .transfer-message-actions .transfer-copy-tooltip')).visibility === 'visible');
     const rect = await copy().boundingBox(); assert.ok(rect.width >= 44 && rect.height >= 44);
     details.alignment = await copy().evaluate(button => {
@@ -219,6 +236,182 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
     await page.waitForFunction(() => document.querySelector('[data-message-id="rich-main"] [data-action="copy-message"]').dataset.copyResult === 'success');
     const path = join(output, 'message-copy-desktop.png'); await page.screenshot({ path }); details.screenshots.push(path);
     pass('whole-message action is 44px, keyboard reachable and desktop hover/focus visibility preserves message geometry');
+
+    const originals = details.original = { native: [], fallbacks: [], races: [], history: [] };
+    for (const [id, opened] of [['rich-main', false], ['rich-main', true], ['rich-own', false], ['rich-pending', false], ['rich-failed', false], ['rich-mixed', false]]) {
+      await mount();
+      await page.evaluate(open => { document.querySelector('[data-translation-original]').open = open; }, opened);
+      await copyOriginal(id); await result(more(id));
+      const actual = await read(); assert.equal(actual.values['text/plain'], state.messages.find(m => m.id === id).text);
+      assert.ok(actual.types.includes('text/html')); assert.equal(actual.forbidden, 0);
+      const call = await page.evaluate(() => window.__richControl.calls.at(-1));
+      assert.ok(call.trusted && call.active && call.insideClick); assert.equal(call.dialogs, 0); assert.equal(call.locked, false);
+      assert.equal(call.focusAction, 'message-more'); assert.equal(call.historyPanel, true);
+      assert.equal(await page.locator('[data-code-copy-status]').textContent(), '原文已复制');
+      assert.equal(await page.locator('dialog').count(), 0);
+      originals.native.push({ id, opened, call, ...actual });
+    }
+    pass('original menu reads exact cached Markdown and native dual MIME for closed/open translated details, self, pending, failed and mixed text/file');
+
+    for (const mode of ['missing', 'reject', 'throw', 'missing-item', 'plain', 'failure', 'partial']) {
+      await mount(mode === 'missing-item' ? 'native' : mode === 'partial' ? 'reject' : mode,
+        mode === 'plain' ? 'false' : mode === 'failure' ? 'throw' : mode === 'partial' ? 'plain-event' : 'native');
+      await page.evaluate(mode => {
+        window.__originalItem = window.ClipboardItem;
+        if (mode === 'missing-item') window.ClipboardItem = undefined;
+        const field = document.querySelector('textarea'); field.value = '原文菜单保留草稿'; field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.setSelectionRange(1, 5, 'backward');
+        const data = new DataTransfer(); data.items.add(new File(['original draft'], 'original-draft.txt'));
+        field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        const row = document.querySelector('[data-message-id="rich-main"]');
+        window.__originalRefs = { field, row, body: row.querySelector('[data-translation-original] .transfer-message-text').firstChild,
+          file: document.querySelector('[data-pending-files] li') };
+      }, mode);
+      await openOriginal();
+      const before = await page.evaluate(() => document.querySelector('[data-message-stream]').scrollTop);
+      await page.getByRole('button', { name: '复制原文', exact: true }).click(); await result(more(), mode === 'failure' ? 'failure' : 'success');
+      await page.evaluate(() => { window.ClipboardItem = window.__originalItem; });
+      const status = await page.locator('[data-code-copy-status]').textContent();
+      const identity = await page.evaluate(() => { const r = window.__originalRefs; return {
+        source: r.row.querySelector('[data-translation-original] .transfer-message-text').firstChild === r.body,
+        focus: document.activeElement?.dataset.action, selection: [r.field.selectionStart, r.field.selectionEnd, r.field.selectionDirection],
+        draft: r.field.value, file: document.querySelector('[data-pending-files] li') === r.file,
+        scroll: document.querySelector('[data-message-stream]').scrollTop,
+        fields: document.querySelectorAll('[data-message-copy-field]').length, legacy: window.__richControl.legacy,
+      }; });
+      assert.ok(identity.source && identity.file); assert.equal(identity.focus, 'message-more');
+      assert.deepEqual(identity.selection, [1, 5, 'backward']); assert.equal(identity.draft, '原文菜单保留草稿');
+      assert.ok(before > 0); assert.equal(identity.scroll, before); assert.equal(identity.fields, 0);
+      if (mode === 'failure') assert.match(status, /手动选中文字/);
+      else {
+        const actual = await read(); assert.equal(actual.values['text/plain'], original);
+        assert.equal(actual.types.includes('text/html'), !['plain', 'partial'].includes(mode));
+        assert.equal(status, ['plain', 'partial'].includes(mode) ? '已复制纯文本，未保留格式' : '原文已复制');
+      }
+      assert.ok(identity.legacy.every(call => call.focused)); originals.fallbacks.push({ mode, status, ...identity });
+    }
+    pass('original menu closes modal before real selection fallbacks, preserves nonempty drafts/reading/input direction and reports partial/plain/failure accurately');
+
+    await mount('missing');
+    const originalSelection = await page.evaluate(() => {
+      const body = document.querySelector('[data-message-id="rich-main"] > .transfer-message-text');
+      const nodes = []; const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('button,.transfer-code-head')) nodes.push(walker.currentNode);
+      const anchor = nodes.at(-1), focus = nodes[0]; getSelection().setBaseAndExtent(anchor, anchor.length, focus, 0);
+      window.__originalSelection = { anchor, focus };
+      return getSelection().toString();
+    });
+    await copyOriginal(); await result(more());
+    assert.deepEqual(await page.evaluate(() => ({ text: getSelection().toString(),
+      same: getSelection().anchorNode === window.__originalSelection.anchor && getSelection().focusNode === window.__originalSelection.focus })), { text: originalSelection, same: true });
+
+    for (const direction of ['original-to-whole', 'whole-to-original', 'original-to-code', 'code-to-original', 'original-to-original']) {
+      await mount('pending');
+      const originalFirst = direction.startsWith('original');
+      const secondOriginal = direction.endsWith('original');
+      const other = direction.includes('code') ? code() : copy();
+      if (originalFirst) await copyOriginal(); else await other.click();
+      if (secondOriginal) await copyOriginal(); else await other.click();
+      await settle(1); const winner = secondOriginal ? more() : other; await result(winner);
+      await settle(0, true); assert.equal(await winner.getAttribute('data-copy-result'), 'success');
+      assert.equal(await page.evaluate(() => window.__richControl.legacy.length), 0); originals.races.push(direction);
+    }
+    for (const invalidation of ['content', 'remove', 'language', 'unmount', 'exit', 'new-menu']) {
+      await mount('pending'); await copyOriginal();
+      if (invalidation === 'new-menu') await openOriginal('rich-own');
+      else if (invalidation === 'exit') await exitTransferRoom(page);
+      else await page.evaluate(invalidation => {
+        if (invalidation === 'content') { window.__fixtureState.messages.find(m => m.id === 'rich-main').text += 'changed'; window.__transferController.renderMessages(document.getElementById('transfer-app'), window.__fixtureState); }
+        if (invalidation === 'remove') { window.__fixtureState.messages = window.__fixtureState.messages.filter(m => m.id !== 'rich-main'); window.__transferController.renderMessages(document.getElementById('transfer-app'), window.__fixtureState); }
+        if (invalidation === 'language') document.querySelector('[data-language="original"]').click();
+        if (invalidation === 'unmount') window.__fixtureCleanup();
+      }, invalidation);
+      await settle(0, true); assert.equal(await page.evaluate(() => window.__richControl.legacy.length), 0);
+      assert.equal(await page.locator('[data-copy-result]').count(), 0); originals.races.push(invalidation);
+      if (invalidation === 'new-menu') { assert.equal(await page.getByRole('dialog', { name: '消息操作' }).count(), 1); await page.keyboard.press('Escape'); }
+    }
+    for (const invalidation of ['unrendered-text', 'rendered-text', 'row-id', 'remove']) {
+      await mount('pending'); await openOriginal();
+      await page.evaluate(invalidation => {
+        const message = window.__fixtureState.messages.find(m => m.id === 'rich-main');
+        if (invalidation === 'unrendered-text' || invalidation === 'rendered-text') message.text += 'changed';
+        if (invalidation === 'rendered-text') window.__transferController.renderMessages(document.getElementById('transfer-app'), window.__fixtureState);
+        if (invalidation === 'row-id') document.querySelector('[data-message-id="rich-main"]').dataset.messageId = 'wrong';
+        if (invalidation === 'remove') document.querySelector('[data-message-id="rich-main"]').remove();
+      }, invalidation);
+      await page.getByRole('button', { name: '复制原文', exact: true }).click();
+      assert.equal(await page.evaluate(() => window.__richControl.calls.length), 0); assert.equal(await page.locator('dialog').count(), 0);
+      originals.races.push('before-click-' + invalidation);
+    }
+    pass('original/current/code share generations and stale original menus reject source changes, new menus, row replacement, language, exit and unmount');
+
+    await mount('pending');
+    await page.evaluate(() => {
+      const row = document.querySelector('[data-message-id="rich-own"]');
+      window.__sameOriginalBody = row.querySelector(':scope > .transfer-message-text').firstChild;
+    });
+    await copyOriginal('rich-own');
+    await page.locator('[data-language="original"]').filter({ visible: true }).click();
+    assert.equal(await page.evaluate(() => document.querySelector('[data-message-id="rich-own"] > .transfer-message-text').firstChild === window.__sameOriginalBody), true);
+    await settle(0, true); assert.equal(await page.evaluate(() => window.__richControl.legacy.length), 0);
+    assert.equal(await page.locator('[data-copy-result]').count(), 0); originals.races.push('same-source-language');
+
+    await mount('modal'); await page.evaluate(() => window.__richClipboard.writeText('original-modal-sentinel'));
+    await copyOriginal(); await page.locator('[data-action="members"]').click();
+    const originalModal = await page.evaluate(() => {
+      window.__originalModalFocus = document.activeElement;
+      const text = document.querySelector('dialog h2').firstChild; getSelection().setBaseAndExtent(text, 0, text, text.length);
+      return getSelection().toString();
+    });
+    await settle(0, true); await result(more(), 'failure');
+    assert.equal(await page.evaluate(() => window.__richClipboard.readText()), 'original-modal-sentinel');
+    assert.deepEqual(await page.evaluate(() => ({ text: getSelection().toString(), focus: document.activeElement === window.__originalModalFocus,
+      commands: window.__richControl.legacy.length, fields: document.querySelectorAll('[data-message-copy-field]').length })),
+      { text: originalModal, focus: true, commands: 0, fields: 0 });
+
+    await mount(); await copyOriginal(); await result(more());
+    await page.evaluate(() => { window.__originalCopyAt = performance.now(); });
+    await page.waitForFunction(() => performance.now() - window.__originalCopyAt >= 1000);
+    await copyOriginal(); await result(more()); await page.evaluate(() => { window.__originalRepeatAt = performance.now(); });
+    await page.waitForFunction(() => performance.now() - window.__originalRepeatAt >= 700);
+    assert.equal(await more().getAttribute('data-copy-result'), 'success');
+    await page.waitForFunction(() => !document.querySelector('[data-copy-result]'));
+    originals.feedbackMs = await page.evaluate(() => performance.now() - window.__originalRepeatAt);
+    assert.ok(originals.feedbackMs >= 1350);
+    await openOriginal(); await page.keyboard.press('Escape');
+    assert.equal(await more().evaluate(node => node === document.activeElement), true);
+    await page.waitForFunction(() => history.state?.__rsTransferPanel?.panel === false);
+    await openOriginal(); await page.goBack(); await page.getByRole('dialog').waitFor({ state: 'detached' });
+    assert.equal(await more().evaluate(node => node === document.activeElement), true);
+    await page.goForward(); assert.equal(await page.locator('dialog').count(), 0);
+    originals.history.push('Escape-focus', 'Back-focus', 'Forward-stays-closed');
+    await more().focus(); await page.keyboard.press('Shift+Tab'); assert.equal(await copy().evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press('Tab'); assert.equal(await more().evaluate(node => node === document.activeElement && getComputedStyle(node).outlineStyle !== 'none'), true);
+    await page.keyboard.press('Enter'); await page.getByRole('dialog', { name: '消息操作' }).waitFor({ state: 'visible' });
+    const menuShot = join(output, 'original-menu-desktop.png'); await page.screenshot({ path: menuShot, animations: 'disabled' }); details.screenshots.push(menuShot);
+    await page.keyboard.press('Escape');
+    await page.getByRole('textbox', { name: '输入消息', exact: true }).focus(); await page.mouse.move(0, 0);
+    await more().locator('.transfer-copy-tooltip').waitFor({ state: 'hidden' });
+    await main().hover(); await more().hover();
+    const tooltipTiming = await more().locator('.transfer-copy-tooltip').evaluate(node => ({ visibility: getComputedStyle(node).visibility, delay: getComputedStyle(node).transitionDelay }));
+    assert.equal(tooltipTiming.visibility, 'hidden'); assert.ok(tooltipTiming.delay.split(',').every(value => Number.parseFloat(value) === .4));
+    await more().locator('.transfer-copy-tooltip').waitFor({ state: 'visible' });
+    originals.moreTooltip = tooltipTiming;
+    for (const width of [320, 360, 768, 1280, 3440]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const id of ['rich-main', 'rich-own']) {
+        await more(id).scrollIntoViewIfNeeded(); await page.locator(`[data-message-id="${id}"]`).hover(); await more(id).hover();
+        const geometry = await more(id).evaluate(button => {
+          const actions = button.closest('article').querySelector('.transfer-message-actions'), rect = actions.getBoundingClientRect();
+          return { width: innerWidth, left: rect.left, right: rect.right, buttons: [...actions.children].map(b => ({ width: b.getBoundingClientRect().width,
+            height: b.getBoundingClientRect().height, tooltipOwnsButton: b.querySelector('.transfer-copy-tooltip').offsetParent === b })) };
+        });
+        assert.ok(geometry.left >= 0 && geometry.right <= width); assert.equal(geometry.buttons.length, 2);
+        assert.ok(geometry.buttons.every(b => b.width >= 44 && b.height >= 44 && b.tooltipOwnsButton));
+        originals.history.push({ width, id, geometry });
+      }
+    }
+    pass('original copy keeps reverse DOM selection, modal sentinel, repeated feedback timer, keyboard focus, native Back/Forward and two independently positioned 44px actions');
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 
@@ -236,7 +429,7 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
     await first.locator('strong').tap(); await first.locator('[data-action="copy-message"]').tap();
     await mobile.waitForFunction(() => document.querySelector('[data-code-copy-status]').textContent === '消息已复制');
     await mobile.waitForFunction(() => document.querySelector('[data-code-copy-status]').textContent === '消息已复制');
-    assert.equal(await first.locator('.transfer-message-actions .transfer-copy-tooltip').evaluate(node => getComputedStyle(node).visibility), 'hidden');
+    assert.equal(await first.locator('[data-action="copy-message"] .transfer-copy-tooltip').evaluate(node => getComputedStyle(node).visibility), 'hidden');
     await mobile.waitForFunction(() => !document.querySelector('[data-copy-result]'));
     assert.equal(await mobile.locator('[data-message-actions-open]').count(), 1);
     const preserved = await mobile.evaluate(() => {
@@ -251,6 +444,23 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
     assert.equal(await mobile.locator('[data-message-actions-open]').count(), 0);
     await first.locator('strong').tap(); await first.locator('[data-action="copy-message"]').tap();
     const path = join(output, 'message-copy-touch.png'); await mobile.screenshot({ path }); details.screenshots.push(path);
+    const moreMobile = first.getByRole('button', { name: '更多消息操作', exact: true });
+    await moreMobile.tap();
+    await mobile.getByRole('dialog', { name: '消息操作', exact: true }).waitFor({ state: 'visible' });
+    const menuPath = join(output, 'original-menu-touch.png'); await mobile.screenshot({ path: menuPath, animations: 'disabled' }); details.screenshots.push(menuPath);
+    await mobile.getByRole('button', { name: '复制原文', exact: true }).tap();
+    await mobile.waitForFunction(() => document.querySelector('[data-code-copy-status]').textContent === '原文已复制');
+    assert.equal(await mobile.locator('dialog').count(), 0);
+    assert.equal(await mobile.evaluate(() => navigator.clipboard.readText()), '**第一条**\n\n```js\nconst x = 1;\n```');
+    assert.equal(await mobile.locator('[data-message-actions-open]').count(), 1);
+    await second.locator('.transfer-message-text').tap();
+    assert.equal(await mobile.locator('[data-message-actions-open]').count(), 1);
+    assert.equal(await second.getAttribute('data-message-actions-open'), '');
+    assert.equal(await first.locator('.transfer-message-actions').evaluate(node => getComputedStyle(node).opacity), '0');
+    await second.getByRole('button', { name: '更多消息操作', exact: true }).tap();
+    await mobile.getByRole('button', { name: '关闭消息操作', exact: true }).tap();
+    assert.equal(await mobile.locator('[data-message-actions-open]').count(), 1);
+    assert.equal(await second.getByRole('button', { name: '更多消息操作', exact: true }).evaluate(node => node === document.activeElement), true);
     details.touch = { singleRow: true, feedbackKeepsOpen: true, selection: preserved, longPressBoundary: 'synthetic contextmenu only; real system long press remains S019' };
     pass('touch message action toggles one row, blank closes it, feedback preserves expansion and native selection/context menu remain available');
   } finally { await touch.close(); }

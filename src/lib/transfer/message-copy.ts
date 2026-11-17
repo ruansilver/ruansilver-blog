@@ -90,23 +90,36 @@ export function createMessageCopy(root: HTMLElement, signal: AbortSignal) {
     clearFeedback(); collapseActions(); touchStart = null;
   }
 
-  async function copy(target: HTMLButtonElement): Promise<void> {
-    const whole = target.dataset.action === 'copy-message';
+  function prepareOriginal(target: HTMLButtonElement, originalText: string) {
+    const row = target.closest<HTMLElement>('[data-message-id]');
+    const selector = row?.querySelector('[data-translation-original]')
+      ? ':scope > [data-translation-original] .transfer-message-text' : ':scope > .transfer-message-text';
+    const body = row?.querySelector<HTMLElement>(selector);
+    const content = body && getMessageClipboardContent(body);
+    if (!row || !body || !content || content.text !== originalText || !root.contains(target) || signal.aborted) return;
+    const messageId = row.dataset.messageId;
+    const isCurrent = () => !signal.aborted && root.contains(target) && target.closest('[data-message-id]') === row
+      && row.dataset.messageId === messageId && row.querySelector(selector) === body && getMessageClipboardContent(body) === content;
+    return { isCurrent, copy: () => copy(target, { content, isCurrent }) };
+  }
+
+  async function copy(target: HTMLButtonElement, original?: { content: { text: string; html: string }; isCurrent: () => boolean }): Promise<void> {
+    const whole = Boolean(original) || target.dataset.action === 'copy-message';
     const row = target.closest<HTMLElement>('[data-message-id]');
     const block = target.closest<HTMLElement>('.transfer-code');
     const body = whole ? row?.querySelector<HTMLElement>(':scope > .transfer-message-text') : block?.closest<HTMLElement>('.transfer-message-text');
-    const content = body && whole ? getMessageClipboardContent(body) : undefined;
+    const content = original?.content ?? (body && whole ? getMessageClipboardContent(body) : undefined);
     const text = whole ? content?.text : block ? getMessageCode(block) : undefined;
-    if (!row || !body || text === undefined || (!whole && !block) || !root.contains(target) || signal.aborted) return;
+    if (!row || !body || text === undefined || (!whole && !block) || !root.contains(target) || signal.aborted || original && !original.isCurrent()) return;
     clearFeedback();
-    if (whole && matchMedia('(hover: none)').matches) { expanded = row; row.dataset.messageActionsOpen = ''; }
+    if (whole && matchMedia('(hover: none)').matches) { collapseActions(); expanded = row; row.dataset.messageActionsOpen = ''; }
     const attempt = generation, messageId = row.dataset.messageId;
     const current = () => !signal.aborted && generation === attempt && root.contains(target)
       && target.closest('[data-message-id]') === row && row.dataset.messageId === messageId
-      && (whole ? row.querySelector(':scope > .transfer-message-text') === body && getMessageClipboardContent(body) === content
+      && (original ? original.isCurrent() : whole ? row.querySelector(':scope > .transfer-message-text') === body && getMessageClipboardContent(body) === content
         : row.contains(body) && body.contains(block!) && block!.contains(target) && getMessageCode(block!) === text);
     button = target; isCurrent = current;
-    label = whole ? '复制消息' : '复制代码';
+    label = original ? '更多消息操作' : whole ? '复制消息' : '复制代码';
     status = root.querySelector<HTMLElement>('[data-code-copy-status]');
     let copied: 'rich' | 'plain' | null = null;
     try {
@@ -132,7 +145,7 @@ export function createMessageCopy(root: HTMLElement, signal: AbortSignal) {
     target.querySelector('.transfer-copy-tooltip')!.textContent = plainOnly ? '已复制纯文本' : copied ? '已复制' : '复制失败';
     if (status) {
       status.dataset.copyResult = copied ? 'success' : 'failure';
-      status.textContent = plainOnly ? '已复制纯文本，未保留格式' : copied ? whole ? '消息已复制' : '代码已复制'
+      status.textContent = plainOnly ? '已复制纯文本，未保留格式' : copied ? original ? '原文已复制' : whole ? '消息已复制' : '代码已复制'
         : whole ? '复制失败，请手动选中文字后使用系统复制' : '复制失败，请手动选中代码后使用系统复制';
     }
     timer = setTimeout(clearFeedback, 1500);
@@ -167,5 +180,5 @@ export function createMessageCopy(root: HTMLElement, signal: AbortSignal) {
     if (next) { expanded = next; next.dataset.messageActionsOpen = ''; }
   }, { signal });
   signal.addEventListener('abort', () => { reset(); observer.disconnect(); }, { once: true });
-  return { copy, reset };
+  return { copy, prepareOriginal, reset };
 }

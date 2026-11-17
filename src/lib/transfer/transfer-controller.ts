@@ -434,6 +434,29 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     dialog.showModal();
     panelHistory.show();
   }
+  function openMessageMenu(trigger: HTMLButtonElement): void {
+    if (view.screen !== 'chat') return;
+    const messageId = trigger.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
+    const message = view.messages.find(({ id }) => id === messageId);
+    if (!message || message.system || typeof message.text !== 'string') return;
+    const originalText = message.text;
+    const prepared = messageCopy.prepareOriginal(trigger, originalText);
+    if (!prepared) return;
+    messageCopy.reset();
+    const menu = document.createElement('dialog');
+    menu.className = 'transfer-dialog transfer-menu transfer-message-menu';
+    menu.setAttribute('aria-labelledby', 'transfer-message-menu-title');
+    menu.innerHTML = '<header><h2 id="transfer-message-menu-title">消息操作</h2><button type="button" class="transfer-icon-button" aria-label="关闭消息操作" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="copy-original">复制原文</button>';
+    openDialog(menu, trigger);
+    menu.querySelector('[data-action="copy-original"]')!.addEventListener('click', () => {
+      if (dialog !== menu) return;
+      const valid = view.screen === 'chat' && view.messages.includes(message) && message.id === messageId
+        && message.text === originalText && prepared.isCurrent();
+      // close() removes modal inert synchronously; Back runs in a later microtask.
+      closeDialog();
+      if (valid) void prepared.copy();
+    }, { signal: dialogLifetime!.signal });
+  }
   function requestExit(trigger: HTMLElement): void {
     if (view.screen !== 'chat' || dialog?.classList.contains('transfer-exit-dialog')) return;
     if (!fileActivity.size) { stopRoom(); changeView({ screen: 'lobby' }); return; }
@@ -1297,6 +1320,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     const action = target.dataset.action;
     if (action === 'copy-message-code' || action === 'copy-message') void messageCopy.copy(target);
+    if (action === 'message-more') openMessageMenu(target);
     const language = target.dataset.language;
     if (language === 'original' || language === 'en' || language === 'zh') setLanguage(language);
     if (target.dataset.roomDigit !== undefined || action === 'room-delete' || action === 'room-clear') editRoomCode(target);
