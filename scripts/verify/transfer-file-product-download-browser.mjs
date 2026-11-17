@@ -15,6 +15,7 @@ import { verifyFileActivityBrowser } from './transfer-file-activity-browser.mjs'
 import { verifyFileGenerationRecovery } from './transfer-file-generation-recovery-browser.mjs';
 import { verifyFileSourceReadRecovery } from './transfer-file-source-read-recovery-browser.mjs';
 import { verifyFileReceiveRecovery } from './transfer-file-receive-recovery-browser.mjs';
+import { verifyFileDeliveryRecovery } from './transfer-file-delivery-recovery-browser.mjs';
 
 const exec = promisify(execFile);
 const run = path.resolve('output/transfer-rooms', 'run-' + process.pid);
@@ -481,8 +482,10 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
     downloads, items, requests, report, stage, check, until, hashFile });
   const readable = await verifyFileSourceReadRecovery({ source, receiver, current, sourceHash,
     downloads, items, requests, report, stage, check, until, hashFile });
-  await verifyFileReceiveRecovery({ source, receiver, current: readable, sourceHash, sourcePath,
+  const received = await verifyFileReceiveRecovery({ source, receiver, current: readable, sourceHash, sourcePath,
     downloads, items, requests, report, stage, check, until, hashFile });
+  await verifyFileDeliveryRecovery({ source, receiver, current: received, sourceHash, sourcePath,
+    downloads, items, report, stage, check, until, hashFile });
 }
 
 

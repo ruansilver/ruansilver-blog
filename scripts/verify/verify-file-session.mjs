@@ -286,6 +286,43 @@ try {
       await pages[0].waitForFunction((id) => window.fixture.sent.some((e) => e.id === id && e.recipients[0].status === 'confirmed'), text.message.id);
     });
   }
+  for (const errorName of ['OperationError', 'InvalidStateError']) {
+    await check('delivered-control-send-' + errorName, async () => {
+      await pair();
+      await pages[1].evaluate(errorName => {
+        const s = window.fixture, channel = s.channels.find(channel => channel.label === 'transfer-file-v1');
+        const send = channel.send;
+        s.deliveryFault = { errorName, refusals: 0, restored: false };
+        channel.send = function(data) {
+          const frame = typeof data === 'string' ? JSON.parse(data) : null;
+          if (frame?.type === 'file-delivered') {
+            channel.send = send; Object.assign(s.deliveryFault, { refusals: 1, restored: true, frame });
+            throw new DOMException('One rejected delivery confirmation', errorName);
+          }
+          return Reflect.apply(send, this, [data]);
+        };
+      }, errorName);
+      const id = await begin(0, 32713); await accepted(0, id);
+      if (errorName === 'OperationError') await delivered(0, id, 32713);
+      else {
+        await Promise.all(pages.map(page => event(page, id, ['failed'])));
+        const failures = await Promise.all(pages.map(page => page.evaluate(id => window.fixture.events.filter(event =>
+          event.transferId === id && event.state === 'failed'), id)));
+        assert.ok(failures[1].some(event => event.errorName === errorName && event.errorStage === 'receive-transfer'));
+        assert.ok(failures[0].every(event => event.errorStage === undefined));
+        assert.equal(await pages[1].evaluate(() => window.fixture.rtc.files.ready(window.fixture.remoteId)), false);
+        report.deliveryFailures = failures;
+      }
+      const fault = await pages[1].evaluate(() => window.fixture.deliveryFault);
+      assert.equal(fault.refusals, 1); assert.equal(fault.restored, true);
+      assert.equal(fault.frame.transferId, id);
+      (report.deliveryControl ??= []).push(fault);
+      const text = await pages[0].evaluate(() => window.fixture.rtc.sendText('delivery control text barrier'));
+      await pages[0].waitForFunction(id => window.fixture.sent.some(event => event.id === id
+        && event.recipients[0].status === 'confirmed'), text.message.id);
+    });
+  }
+  await pair();
   await check('cancel-pending-write-awaits-settle-without-late-ACK-or-revival', async () => {
     await pages[1].evaluate(() => { window.fixture.fault.writeGate = true; });
     const id = await begin(0, 65536); await accepted(0, id);

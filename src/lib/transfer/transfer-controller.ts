@@ -31,6 +31,7 @@ function receiveFailureHint(errorName?: string, errorStage?: FileTransfer['error
   if (errorStage === 'receive-write') return '文件写入失败，请检查保存位置后重试';
   if (errorStage === 'receive-verify') return '接收文件校验失败，请重试下载';
   if (errorStage === 'receive-close') return '文件下载交付未完成，请重试下载并检查浏览器下载记录';
+  if (errorStage === 'receive-transfer') return '文件传输确认未完成，请检查浏览器下载记录和传输状态';
   return undefined;
 }
 const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入新的六位房间码加入。';

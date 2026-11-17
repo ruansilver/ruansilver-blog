@@ -131,13 +131,16 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   function flushControls(): void {
     if (flushing || disposed || stopped) return;
     flushing = true;
+    let sendingOwner: Transfer | undefined;
     try {
       for (const [key, pending] of controls) {
+        sendingOwner = pending.owner;
         if (!send(pending.wire, true)) break;
+        sendingOwner = undefined;
         controls.delete(key);
         pending.sent?.();
       }
-    } catch (error) { stop(error); }
+    } catch (error) { stop(error, sendingOwner); }
     finally { flushing = false; }
   }
   function control(frame: FileControl, owner?: Transfer, sent?: () => void): void {
@@ -575,11 +578,12 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       } else throw invalid();
     } catch (error) { stop(error); }
   }
-  function stop(error?: unknown): void {
+  function stop(error?: unknown, sendingOwner?: Transfer): void {
     if (stopped) return;
     stopped = true;
     for (const t of [incoming, outgoing]) if (t && t.live) {
-      observe(retire(t, 'failed', false, error instanceof Error ? error.name : 'NetworkError'));
+      observe(retire(t, 'failed', false, error instanceof Error ? error.name : 'NetworkError',
+        t === sendingOwner ? (t.direction === 'receive' ? 'receive-transfer' : 'source-transfer') : undefined));
     }
     controls.clear();
     if (helloTimer !== null) clearTimeout(helloTimer);
