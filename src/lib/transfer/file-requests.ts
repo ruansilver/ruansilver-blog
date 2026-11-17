@@ -13,7 +13,7 @@ export type ReceivedFileSource = {
 export type FileRequestSnapshot = {
   memberId: string; sourceId: string; requestId: string; requestSequence: number; requestGeneration: string;
   state: 'waiting' | FileTransferState; transferId?: string; reason?: 'unavailable' | 'busy' | 'metadata'; errorName?: string;
-  failureStage?: 'source-wait' | 'download-prepare';
+  failureStage?: 'source-wait' | 'download-prepare'; errorStage?: FileTransfer['errorStage'];
 };
 export type FileRequestSinkFactory = (source: Readonly<ReceivedFileSource>, signal: AbortSignal) => Promise<FileSink>;
 type Request = {
@@ -256,6 +256,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     if (!request || terminal(request.snapshot.state) || request.snapshot.transferId !== event.transferId) return;
     request.snapshot.state = event.state;
     if (event.errorName) request.snapshot.errorName = event.errorName;
+    if (event.errorStage) request.snapshot.errorStage = event.errorStage;
     if (terminal(event.state)) void cleanupRequest(request);
     publish(request);
     if (event.state === 'offered' && request.opening && request.snapshot.state === 'offered') {

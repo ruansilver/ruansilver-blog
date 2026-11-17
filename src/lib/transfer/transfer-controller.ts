@@ -25,6 +25,14 @@ const FILE_DOWNLOAD_FAILURE_HINTS = new Map([
   ['FileBudgetError', '文件处理容量暂时占用，请等待当前文件清理完成后重试'],
   ['TimeoutError', '此次文件操作超时，请稍后重试'],
 ]);
+function receiveFailureHint(errorName?: string, errorStage?: FileTransfer['errorStage']): string | undefined {
+  const platformHint = FILE_DOWNLOAD_FAILURE_HINTS.get(errorName ?? '');
+  if (platformHint) return platformHint;
+  if (errorStage === 'receive-write') return '文件写入失败，请检查保存位置后重试';
+  if (errorStage === 'receive-verify') return '接收文件校验失败，请重试下载';
+  if (errorStage === 'receive-close') return '文件下载交付未完成，请重试下载并检查浏览器下载记录';
+  return undefined;
+}
 const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入新的六位房间码加入。';
 const ROOM_KEYBOARD_PREFERENCE_KEY = 'rs-transfer-keyboard';
 const INVALID_ROOM_HINT = '请输入六位数字房间码，检查号码后重试。';
@@ -797,7 +805,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       requestId: event.requestId, requestSequence: event.requestSequence, requestGeneration: event.requestGeneration,
       transferId: event.transferId, direction: 'receive', phase: event.state,
       progress: fileProgress(event.writtenBytes, event.sizeBytes, event.state === 'delivered'),
-      saveWarning: FILE_DOWNLOAD_FAILURE_HINTS.get(event.errorName ?? '') ?? attempt.saveWarning });
+      saveWarning: receiveFailureHint(event.errorName, event.errorStage) ?? attempt.saveWarning });
     message.file = attempt;
     const cleanupKey = `${event.memberId}:${event.transferId}`;
     if (event.requestId == null && terminalFile(event.state) && !incomingCleanups.has(cleanupKey)) {
@@ -1015,7 +1023,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
                   ? '下载准备超时，请稍后重试' : FILE_DOWNLOAD_FAILURE_HINTS.get('TimeoutError');
               else if (snapshot.reason) attempt!.saveWarning = snapshot.reason === 'busy' ? '原发送者正在处理其他传输，请稍后重试'
                 : '文件源不可用，请原发送者重新发送';
-              else if (snapshot.errorName) attempt!.saveWarning = FILE_DOWNLOAD_FAILURE_HINTS.get(snapshot.errorName) ?? '此次文件操作未完成，请查看传输状态';
+              else if (snapshot.errorName) attempt!.saveWarning = receiveFailureHint(snapshot.errorName, snapshot.errorStage) ?? '此次文件操作未完成，请查看传输状态';
               if (snapshot.reason === 'unavailable' || snapshot.reason === 'metadata') attempt!.sourceUnavailable = true;
             }
             if (terminalFile(snapshot.state) && cleanup) {

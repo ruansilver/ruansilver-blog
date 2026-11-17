@@ -663,6 +663,7 @@ try {
           ready: s.rtc.files.ready(memberId), events: s.events, errors: s.errors };
       }, { memberId: ids[0], sourceId });
       assert.equal(observation.request.errorName, 'QuotaExceededError');
+      assert.equal(observation.request.errorStage, `receive-${failureStage}`);
       assert.equal(observation.admission, 'InvalidStateError');
       assert.equal(observation.ready, false);
       assert.ok(observation.usedBytes > 0);

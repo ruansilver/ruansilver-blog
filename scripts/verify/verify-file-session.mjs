@@ -270,6 +270,16 @@ try {
       else await accepted(0, id);
       await Promise.all(pages.map((p) => event(p, id, ['failed'])));
       assert.equal(await pages[1].evaluate((id) => window.fixture.events.some((e) => e.transferId === id && e.state === 'delivered'), id), false);
+      const [localIndex, errorName, errorStage] = {
+        factoryFailure: [1, 'NotAllowedError', undefined], readFailure: [0, 'NotReadableError', 'source-read'],
+        writeFailure: [1, 'QuotaExceededError', 'receive-write'], closeFailure: [1, 'OperationError', 'receive-close'],
+        corruptEnd: [1, 'DataError', 'receive-verify'],
+      }[fault];
+      const failures = await Promise.all(pages.map(page => page.evaluate(id => window.fixture.events.filter(event =>
+        event.transferId === id && event.state === 'failed'), id)));
+      assert.ok(failures[localIndex].some(event => event.errorName === errorName && event.errorStage === errorStage));
+      assert.ok(failures[1 - localIndex].every(event => event.errorStage === undefined));
+      (report.faultStages ??= []).push({ fault, localIndex, errorName, errorStage, failures });
       await pages[sourceFault ? 0 : 1].evaluate((fault) => { delete window.fixture.fault[fault]; }, fault);
       // A native text ACK barrier also permits transfer cleanup microtasks to settle.
       const text = await pages[0].evaluate(() => window.fixture.rtc.sendText('failure barrier'));

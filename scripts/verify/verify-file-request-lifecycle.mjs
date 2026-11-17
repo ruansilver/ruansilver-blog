@@ -857,6 +857,38 @@ try {
       assert.equal(f.reply('member', next).admitted, true);
     });
   }
+  for (const [errorStage, errorName] of [['receive-write', 'QuotaExceededError'], ['receive-verify', 'DataError'],
+    ['receive-close', 'OperationError'], ['receive-transfer', 'InvalidStateError']]) {
+    await check(`session-${errorStage}-retains-local-stage-through-cleanup-and-isolates-retry`, async () => {
+      const f = fixture(production, errorStage, true);
+      const request = f.start(() => Promise.resolve(makeSink().value));
+      const { offer } = f.reply('member', request);
+      await drain();
+      const failed = { ...offer, memberId: 'member', direction: 'receive', state: 'failed',
+        writtenBytes: 1, errorName, errorStage };
+      f.owner.transfer(failed);
+      const snapshot = f.owner.getRequest('member');
+      assert.equal(snapshot.errorName, errorName);
+      assert.equal(snapshot.errorStage, errorStage);
+      assert.equal(snapshot.failureStage, undefined);
+      const activity = f.activities.at(-1);
+      assert.equal(activity.snapshot.errorStage, errorStage);
+      assert.ok(activity.cleanup instanceof Promise);
+      f.owner.transfer({ ...failed, errorStage: 'receive-write', errorName: 'Error' });
+      assert.deepEqual(f.owner.getRequest('member'), snapshot);
+      assert.equal(f.activities.at(-1), activity);
+      await activity.cleanup;
+      const next = f.owner.request('member', 'source', () => Promise.resolve(makeSink().value));
+      assert.notEqual(next.requestId, request.requestId);
+      for (const field of ['errorName', 'errorStage', 'failureStage']) assert.equal(next[field], undefined);
+      const fresh = f.reply('member', next);
+      await drain();
+      const beforeLate = f.owner.getRequest('member');
+      f.owner.transfer(failed);
+      assert.deepEqual(f.owner.getRequest('member'), beforeLate);
+      assert.notEqual(fresh.offer.transferId, offer.transferId);
+    });
+  }
   await check('session-timeout-does-not-claim-source-or-download-prepare-failure', async () => {
     const f = fixture(production, 'session-timeout', true);
     const request = f.start(() => Promise.resolve(makeSink().value));
