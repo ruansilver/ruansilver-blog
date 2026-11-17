@@ -505,6 +505,235 @@ try {
     rtc.signalingRestored(); await flush();
     assert.equal(pcs[0].configuration, undefined); assert.equal(pcs[0].offers.length, 1); await rtc.dispose();
   });
+  const pathCallbacks = (events, extra = {}) => ({ states() {}, text() {}, sent() {},
+    paths: (paths) => events.push(Object.fromEntries(paths)), ...extra });
+  const routeStats = (local = 'host', remote = 'host') => new Map([
+    ['transport', { type: 'transport', selectedCandidatePairId: 'pair' }],
+    ['pair', { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'local', remoteCandidateId: 'remote' }],
+    ['local', { type: 'local-candidate', candidateType: local }],
+    ['remote', { type: 'remote-candidate', candidateType: remote }],
+  ]);
+  await check('Path subscription classifies selected candidates and preserves unknown evidence gaps', async (clock) => {
+    const cases = [
+      ...['host', 'srflx', 'prflx'].flatMap((local) => ['host', 'srflx', 'prflx'].map((remote) => ({ name: `${local}/${remote}`, stats: routeStats(local, remote), expected: 'direct' }))),
+      { name: 'local-relay', stats: routeStats('relay'), expected: 'relay' },
+      { name: 'remote-relay', stats: routeStats('host', 'relay'), expected: 'relay' },
+      { name: 'unknown-type', stats: routeStats('future-type'), expected: 'unknown' },
+      { name: 'no-reports', stats: new Map(), expected: 'unknown' },
+      { name: 'missing-selected-pair', stats: new Map([...routeStats()].filter(([id]) => id !== 'pair')), expected: 'unknown' },
+      { name: 'missing-candidate', stats: new Map([...routeStats()].filter(([id]) => id !== 'remote')), expected: 'unknown' },
+      { name: 'known-relay-missing-other-candidate', stats: new Map([...routeStats('relay')].filter(([id]) => id !== 'remote')), expected: 'relay' },
+      { name: 'unique-nominated-fallback', stats: new Map([...routeStats()].filter(([id]) => id !== 'transport')), expected: 'direct' },
+      { name: 'ambiguous-nominated-fallback', stats: new Map([...routeStats()].filter(([id]) => id !== 'transport').concat([
+        ['other-pair', { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'other-local', remoteCandidateId: 'remote' }],
+        ['other-local', { type: 'local-candidate', candidateType: 'relay' }],
+      ])), expected: 'unknown' },
+      { name: 'selected-transport-wins-over-nominated', stats: new Map([...routeStats()].concat([
+        ['old-pair', { type: 'candidate-pair', nominated: true, state: 'succeeded', localCandidateId: 'old-local', remoteCandidateId: 'remote' }],
+        ['old-local', { type: 'local-candidate', candidateType: 'relay' }],
+      ])), expected: 'direct' },
+      { name: 'stats-rejection', error: true, expected: 'unknown' },
+    ];
+    report.pathSamples = [];
+    for (const sample of cases) {
+      const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events), 'self');
+      rtc.members(members); const pc = pcs.at(-1);
+      pc.getStats = async () => { if (sample.error) throw new Error('Fixture unreadable stats'); return sample.stats; };
+      await flush(); assert.equal(events.at(-1).z, sample.expected, sample.name);
+      report.pathSamples.push({ name: sample.name, expected: sample.expected, observed: events.at(-1).z });
+      await rtc.dispose(); await flush(); assert.equal(clock.tasks.size, 0);
+    }
+  });
+  await check('RTC callers without a path subscription retain zero background display stats reads', async (clock) => {
+    const rtc = api.createRtcSession('a', () => true, { states() {}, text() {}, sent() {} }, 'self');
+    rtc.members(members); let reads = 0; pcs[0].getStats = async () => { reads++; return routeStats(); };
+    await flush(); await clock.advance(5000); assert.equal(reads, 0); await rtc.dispose();
+    await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Path polling works without TURN or native change events and publishes only changed snapshots', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events), 'self');
+    rtc.members(members); const pc = pcs[0]; delete pc.sctp.transport.iceTransport.onselectedcandidatepairchange;
+    let reads = 0; pc.getStats = async () => { reads++; return routeStats(pc.relay ? 'relay' : 'host'); };
+    await flush(); assert.equal(events.at(-1).z, 'direct'); const initialEvents = events.length;
+    await clock.advance(3000); assert.equal(reads, 4); assert.equal(events.length, initialEvents);
+    pc.relay = true; await clock.advance(1000); assert.equal(events.at(-1).z, 'relay');
+    await rtc.dispose(); await clock.advance(10000); assert.equal(reads, 5); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Path snapshots are member-scoped, mutation-isolated and independent of signaling presence', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events, {
+      paths(paths) { events.push(Object.fromEntries(paths)); paths.clear(); },
+    }), 'self');
+    rtc.members([...members, { memberId: 'zz', rtcGeneration: 'two' }]); pcs[1].remoteRelay = true;
+    await flush(); assert.deepEqual(events.at(-1), { z: 'direct', zz: 'relay' });
+    const before = events.length;
+    rtc.members(members.map((member) => ({ ...member, isOnline: false })).concat([{ memberId: 'zz', rtcGeneration: 'two', isOnline: false }]));
+    await clock.advance(1000); assert.equal(events.length, before); assert.equal(rtc.sendText('healthy suspended peer').message.recipients.length, 2);
+    rtc.members([members[0]]); assert.deepEqual(events.at(-1), {});
+    await rtc.dispose(); await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Path event bursts invalidate stale output and enforce one read per second', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events), 'self');
+    rtc.members(members); const pc = pcs[0], ice = pc.sctp.transport.iceTransport;
+    let reads = 0; pc.getStats = async () => { reads++; return routeStats(pc.relay ? 'relay' : 'host'); };
+    await flush(); pc.relay = true;
+    for (let i = 0; i < 100; i++) { ice.dispatchEvent(new Event('selectedcandidatepairchange')); await flush(); }
+    assert.equal(events.at(-1).z, 'unknown'); assert.equal(reads, 1);
+    await clock.advance(999); assert.equal(reads, 1);
+    await clock.advance(1); assert.equal(reads, 2); assert.equal(events.at(-1).z, 'relay');
+    await rtc.dispose(); await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('A timed-out path read stays singly pending until native settlement and discards its late value', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events), 'self');
+    rtc.members(members); const pc = pcs[0]; await flush();
+    const gate = deferred(); let reads = 0, held = true;
+    pc.getStats = () => { reads++; return held ? gate.promise : Promise.resolve(routeStats('relay')); };
+    await clock.advance(1000); assert.equal(reads, 1);
+    await clock.advance(1999); assert.equal(events.at(-1).z, 'direct');
+    await clock.advance(1); assert.equal(events.at(-1).z, 'unknown');
+    for (let i = 0; i < 50; i++) pc.sctp.transport.iceTransport.dispatchEvent(new Event('selectedcandidatepairchange'));
+    await clock.advance(10000); assert.equal(reads, 1); assert.equal(clock.tasks.size, 0);
+    held = false; gate.resolve(routeStats()); await flush();
+    assert.equal(reads, 2); assert.equal(events.at(-1).z, 'relay');
+    await rtc.dispose(); await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('A newer same-PC path event supersedes an older native classification', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events), 'self');
+    rtc.members(members); const pc = pcs[0]; await flush();
+    const gate = deferred(); pc.getStats = () => gate.promise;
+    await clock.advance(1000); pc.sctp.transport.iceTransport.dispatchEvent(new Event('selectedcandidatepairchange'));
+    pc.getStats = async () => routeStats('relay'); gate.resolve(routeStats()); await flush();
+    assert.equal(events.at(-1).z, 'unknown'); await clock.advance(1000); assert.equal(events.at(-1).z, 'relay');
+    await rtc.dispose(); await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Transport replacement detaches the previous listener and rejects its held classification', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events), 'self');
+    rtc.members(members); const pc = pcs[0], oldIce = pc.sctp.transport.iceTransport; await flush();
+    const gate = deferred(); pc.getStats = () => gate.promise; await clock.advance(1000);
+    pc.sctp.transport.iceTransport = Object.assign(new EventTarget(), { onselectedcandidatepairchange: null });
+    pc.dispatchEvent(new Event('connectionstatechange')); pc.getStats = async () => routeStats('relay'); gate.resolve(routeStats());
+    await flush(); await clock.advance(1000); assert.equal(events.at(-1).z, 'relay');
+    const before = events.length; oldIce.dispatchEvent(new Event('selectedcandidatepairchange')); await flush();
+    assert.equal(events.length, before); pc.sctp.transport.iceTransport.dispatchEvent(new Event('selectedcandidatepairchange'));
+    assert.equal(events.at(-1).z, 'unknown'); await rtc.dispose(); await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('A synchronous route event during publication cannot install a second path read or timer', async (clock) => {
+    let pc, reenter = false; const events = [];
+    const rtc = api.createRtcSession('a', () => true, pathCallbacks(events, { paths(paths) {
+      events.push(Object.fromEntries(paths));
+      if (reenter && paths.get('z') === 'unknown') {
+        reenter = false; pc.sctp.transport.iceTransport.dispatchEvent(new Event('selectedcandidatepairchange'));
+      }
+    } }), 'self');
+    rtc.members(members); pc = pcs[0]; await flush(); const initialTimers = clock.tasks.size;
+    const gate = deferred(); let reads = 0; pc.getStats = () => { reads++; return gate.promise; };
+    pc.sctp.transport.iceTransport = Object.assign(new EventTarget(), { onselectedcandidatepairchange: null }); reenter = true;
+    await clock.advance(1000); assert.equal(reads, 1); assert.equal(clock.tasks.size, initialTimers);
+    await clock.advance(5000); assert.equal(reads, 1); assert.equal(clock.tasks.size, initialTimers - 1);
+    await rtc.dispose(); gate.resolve(routeStats()); await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Connection loss pauses path sampling and reconnect starts a fresh observation', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events), 'self');
+    rtc.members(members); const pc = pcs[0]; await flush();
+    let reads = 0; pc.getStats = async () => { reads++; return routeStats('relay'); };
+    pc.connectionState = 'disconnected'; pc.dispatchEvent(new Event('connectionstatechange'));
+    assert.equal(events.at(-1).z, 'unknown'); await clock.advance(5000); assert.equal(reads, 0);
+    pc.connectionState = 'connected'; pc.dispatchEvent(new Event('connectionstatechange')); await flush();
+    assert.equal(events.at(-1).z, 'relay'); await rtc.dispose(); await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Hidden documents invalidate pending paths and resume a single bounded observation', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events), 'self');
+    rtc.members(members); const pc = pcs[0]; await flush();
+    const gate = deferred(); let reads = 0;
+    pc.getStats = () => { reads++; return gate.promise; }; await clock.advance(1000);
+    document.hidden = true; document.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(events.at(-1).z, 'unknown'); gate.resolve(routeStats('relay')); await flush();
+    await clock.advance(10000); assert.equal(reads, 1); assert.equal(clock.tasks.size, 0);
+    pc.getStats = async () => { reads++; return routeStats(); };
+    document.hidden = false; document.dispatchEvent(new Event('visibilitychange')); await flush();
+    assert.equal(events.at(-1).z, 'direct'); assert.equal(reads, 2);
+    await rtc.dispose(); document.dispatchEvent(new Event('visibilitychange')); await clock.advance(5000);
+    assert.equal(reads, 2); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Peer generation replacement and a new room cannot receive old path results', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events), 'self');
+    rtc.members(members); const old = pcs[0]; await flush();
+    const gate = deferred(); old.getStats = () => gate.promise; await clock.advance(1000);
+    rtc.members([members[0], { memberId: 'z', rtcGeneration: 'replacement' }]); pcs[1].relay = true; await flush();
+    assert.equal(events.at(-1).z, 'relay'); const count = events.length;
+    gate.resolve(routeStats()); await flush(); assert.equal(events.length, count); assert.equal(old.connectionState, 'closed');
+    const late = deferred(); pcs[1].getStats = () => late.promise; await clock.advance(1000);
+    await rtc.dispose(); const disposedCount = events.length;
+    const nextEvents = [], next = api.createRtcSession('a', () => true, pathCallbacks(nextEvents), 'new-self');
+    next.members(members); await flush(); late.resolve(routeStats('relay')); await flush();
+    assert.equal(events.length, disposedCount); assert.equal(nextEvents.at(-1).z, 'direct');
+    await next.dispose(); await clock.advance(5000); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Path publication can synchronously dispose its owner while native stats are pending', async (clock) => {
+    let rtc, closing = false; const events = [];
+    rtc = api.createRtcSession('a', () => true, pathCallbacks(events, { paths(paths) {
+      events.push(Object.fromEntries(paths)); if (closing) void rtc.dispose();
+    } }), 'self');
+    rtc.members(members); const pc = pcs[0]; await flush();
+    const gate = deferred(); pc.getStats = () => gate.promise; await clock.advance(1000);
+    closing = true; pc.sctp.transport.iceTransport.dispatchEvent(new Event('selectedcandidatepairchange')); await rtc.dispose();
+    const before = events.length; gate.resolve(routeStats('relay')); await flush(); await clock.advance(10000);
+    assert.equal(events.length, before); assert.equal(pc.connectionState, 'closed'); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Local ICE restart rejects a path read captured under the previous ICE credentials', async (clock) => {
+    const events = [], rtc = api.createRtcSession('a', () => true, pathCallbacks(events, { turnSource: async () => credentials() }), 'self');
+    rtc.members(members); await flush(); const pc = pcs[0]; answer(rtc); await flush(); await clock.advance(1000);
+    const gate = deferred(), nativeStats = pc.getStats.bind(pc);
+    pc.getStats = () => gate.promise; await clock.advance(1000);
+    pc.getStats = nativeStats; pc.relay = true;
+    await clock.advance(58000); assert.equal(pc.offers.length, 2); assert.equal(events.at(-1).z, 'unknown');
+    gate.resolve(routeStats()); await flush(); assert.equal(events.at(-1).z, 'relay');
+    assert.equal(events.filter((event) => event.z === 'direct').length, 2);
+    answer(rtc, 'remote-2'); await flush(); await clock.advance(1000); assert.equal(events.at(-1).z, 'relay');
+    await rtc.dispose(); await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Accepted remote ICE restart invalidates held paths on the same native PC', async (clock) => {
+    const events = [], rtc = api.createRtcSession('z', () => true, pathCallbacks(events, { turnSource: async () => credentials() }), 'remote');
+    rtc.members(members); await flush(); const pc = pcs[0];
+    const offer = (fragment) => rtc.receive({ fromMemberId: 'a', fromRtcGeneration: 'self', targetRtcGeneration: 'remote',
+      description: { type: 'offer', sdp: `v=0\r\na=ice-ufrag:${fragment}\r\n` } });
+    const text = pc.createDataChannel('transfer-text-v1', { protocol: 'transfer-text-v1' });
+    const event = new Event('datachannel'); event.channel = text; pc.dispatchEvent(event);
+    offer('sender-1'); await flush(); assert.equal(events.at(-1).a, 'direct');
+    const gate = deferred(); pc.getStats = () => gate.promise; await clock.advance(1000);
+    offer('sender-2'); await flush(); assert.equal(events.at(-1).a, 'unknown');
+    pc.getStats = async () => routeStats('relay'); gate.resolve(routeStats()); await flush(); await clock.advance(1000);
+    assert.equal(events.at(-1).a, 'relay'); assert.equal(pcs.length, 1); await rtc.dispose(); await flush(); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Disposal from path invalidation prevents subsequent local restart native operations', async (clock) => {
+    let rtc, stop = false; const events = [];
+    rtc = api.createRtcSession('a', () => true, pathCallbacks(events, {
+      turnSource: async () => credentials(), paths(paths) {
+        events.push(Object.fromEntries(paths)); if (stop && paths.get('z') === 'unknown') void rtc.dispose();
+      },
+    }), 'self');
+    rtc.members(members); await flush(); const pc = pcs[0]; answer(rtc); await flush(); await clock.advance(1000);
+    pc.relay = true; stop = true; await clock.advance(59000); await rtc.dispose();
+    assert.equal(pc.offers.length, 1); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Disposal from path invalidation prevents accepted remote descriptions from touching a closed PC', async (clock) => {
+    let rtc, stop = false; const events = [];
+    rtc = api.createRtcSession('a', () => true, pathCallbacks(events, { paths(paths) {
+      events.push(Object.fromEntries(paths)); if (stop && paths.get('z') === 'unknown') void rtc.dispose();
+    } }), 'self');
+    rtc.members(members); await flush(); const pc = pcs[0];
+    assert.equal(events.at(-1).z, 'direct'); stop = true; answer(rtc); await flush(); await rtc.dispose();
+    assert.equal(pc.remoteDescription, undefined); assert.equal(clock.tasks.size, 0);
+  });
+  await check('Ambiguous fallback statistics cannot authorize a protected direct connection', async (clock) => {
+    let calls = 0;
+    const rtc = api.createRtcSession('a', () => true, callbacks(async () => {
+      if (++calls > 1) throw new api.TurnCredentialFailure('turn-disabled'); return credentials();
+    }), 'self');
+    rtc.members(members); await flush(); pcs[0].getStats = async () => new Map([...routeStats()].filter(([id]) => id !== 'transport')
+      .concat([['another-pair', { ...routeStats().get('pair') }]]));
+    await clock.advance(60000); assert.equal(pcs[0].connectionState, 'closed'); await rtc.dispose();
+    await flush(); assert.equal(clock.tasks.size, 0);
+  });
   report.passed = true;
 } catch (error) {
   report.passed = false; report.failure = { name: error.name, message: error.message, stack: error.stack };

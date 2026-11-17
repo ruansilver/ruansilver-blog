@@ -1,5 +1,5 @@
 import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError, RtcSignal } from './room-session';
-import type { ConnectionState } from './connection-view';
+import type { ConnectionPath, ConnectionState } from './connection-view';
 import { createFileSession, type FileSinkFactory, type FileTransfer } from './file-session';
 import type { FileSourceIdentity, FileSourceOffer, FileSourceRequest } from './file-protocol';
 import { createTurnCredentialLease, turnLeaseRequiresStop, type TurnCredentialSource, type TurnState } from './turn-credentials';
@@ -10,6 +10,8 @@ const BUFFER_MAX_BYTES = 256 * 1024;
 // At most five current peers. Admit new file work while fewer than five old
 // owners await native cleanup: <=4 retired + <=5 current resource owners.
 const FILE_RETIRED_PEERS_MAX = 5;
+const PATH_SAMPLE_INTERVAL_MS = 1000;
+const PATH_SAMPLE_TIMEOUT_MS = 2000;
 const encoder = new TextEncoder();
 export type TextRecipient = { memberId: string; status: 'queued' | 'confirmed' | 'unconfirmed' | 'unavailable' };
 export type TextSend = { id: string; recipients: TextRecipient[] };
@@ -29,12 +31,16 @@ type Peer = {
   iceTransport: RTCIceTransport | null; routeChanged: () => void;
   routeTimer: ReturnType<typeof setTimeout> | null;
   routeCheck: { again: boolean; cancel: () => void } | null;
+  path: ConnectionPath; pathRevision: number; pathNegotiating: boolean; pathNextAtMs: number;
+  pathTimer: ReturnType<typeof setTimeout> | null; pathCheck: { cancel: () => void } | null;
 };
 
 // One room mount owns all pairs. Signaling carries only SDP/ICE; text and ACKs
 // stay on the reliable ordered channel and are never persisted or replayed.
 export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSignal'], callbacks: {
   states: (states: Map<string, ConnectionState>) => void;
+  // Current remote members only. Nonconnected or unobserved paths are unknown.
+  paths?: (paths: Map<string, ConnectionPath>) => void;
   text: (message: { id: string; senderId: string; text: string }) => void;
   sent: (message: TextSend) => void;
   file?: (event: FileTransfer) => void;
@@ -54,6 +60,8 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   let memberIds = new Set<string>();
   let membersRevision = 0;
   const peers = new Map<string, Peer>();
+  let publishedPaths: Map<string, ConnectionPath> | null = null;
+  const pathLifetime = new AbortController();
   const pending = new Map<number, TextSend & { timer: ReturnType<typeof setTimeout> }>();
   const fileCleanups = new Map<Peer, Promise<void>>();
   let fileCleanupFailure: Promise<void> | null = null;
@@ -110,12 +118,79 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     try {
       const reports = await peer.pc.getStats();
       const transport = Array.from(reports.values()).find((item) => item.type === 'transport' && item.selectedCandidatePairId);
-      const pair = transport ? reports.get(transport.selectedCandidatePairId)
-        : Array.from(reports.values()).find((item) => item.type === 'candidate-pair' && item.nominated && item.state === 'succeeded');
+      const nominated = Array.from(reports.values()).filter((item) => item.type === 'candidate-pair' && item.nominated && item.state === 'succeeded');
+      const pair = transport ? reports.get(transport.selectedCandidatePairId) : nominated.length === 1 ? nominated[0] : null;
       const candidates = [pair?.localCandidateId, pair?.remoteCandidateId].map((id) => id && reports.get(id));
       if (candidates.some((candidate) => candidate?.candidateType === 'relay')) return true;
       return candidates.every((candidate) => ['host', 'srflx', 'prflx'].includes(candidate?.candidateType)) ? false : null;
     } catch { return null; }
+  }
+  function publishPaths(): void {
+    if (disposed || !callbacks.paths) return;
+    const paths = new Map<string, ConnectionPath>(Array.from(memberIds, (id) => {
+      const peer = peers.get(id);
+      return [id, peer && alive(peer) && peer.state === 'connected' ? peer.path : 'unknown'];
+    }));
+    if (publishedPaths?.size === paths.size && Array.from(paths).every(([id, path]) => publishedPaths!.get(id) === path)) return;
+    publishedPaths = paths;
+    callbacks.paths(new Map(paths));
+  }
+  function invalidatePath(peer: Peer): void {
+    if (!callbacks.paths) return;
+    peer.pathRevision++;
+    peer.path = 'unknown';
+    // A pending native read keeps its deadline and slot until it settles.
+    if (!peer.pathCheck) {
+      clearTimeout(peer.pathTimer ?? undefined);
+      peer.pathTimer = null;
+    }
+  }
+  const canObservePath = (peer: Peer) => callbacks.paths && alive(peer) && peer.state === 'connected'
+    && peer.pc.connectionState === 'connected' && peer.channel?.readyState === 'open'
+    && !peer.pathNegotiating && (typeof document === 'undefined' || !document.hidden);
+  function observePath(peer: Peer): void {
+    if (!canObservePath(peer) || peer.pathCheck || peer.pathTimer !== null) return;
+    watchSelectedRoute(peer);
+    publishPaths();
+    if (!canObservePath(peer) || peer.pathCheck || peer.pathTimer !== null) return;
+    const delayMs = Math.max(0, peer.pathNextAtMs - Date.now());
+    if (delayMs) {
+      peer.pathTimer = setTimeout(() => { peer.pathTimer = null; observePath(peer); }, delayMs);
+      return;
+    }
+    peer.pathNextAtMs = Date.now() + PATH_SAMPLE_INTERVAL_MS;
+    const revision = peer.pathRevision;
+    const transport = peer.pc.sctp?.transport?.iceTransport ?? null;
+    const localFragment = iceUsernameFragment(peer.pc.localDescription?.sdp);
+    const remoteFragment = iceUsernameFragment(peer.pc.remoteDescription?.sdp);
+    let cancel: () => void = () => {};
+    const cancelled = new Promise<null>((resolve) => { cancel = () => resolve(null); });
+    const check = { cancel };
+    peer.pathCheck = check;
+    let expired = false;
+    peer.pathTimer = setTimeout(() => {
+      peer.pathTimer = null;
+      expired = true;
+      if (!canObservePath(peer) || revision !== peer.pathRevision) return;
+      peer.path = 'unknown';
+      publishPaths();
+    }, PATH_SAMPLE_TIMEOUT_MS);
+    // getStats has no AbortSignal. Timeout invalidates its result while the
+    // native slot stays occupied, so a hung implementation cannot accumulate reads.
+    void Promise.race([usesRelay(peer), cancelled]).then((relay) => {
+      if (expired || !canObservePath(peer) || revision !== peer.pathRevision
+        || transport !== (peer.pc.sctp?.transport?.iceTransport ?? null)
+        || localFragment !== iceUsernameFragment(peer.pc.localDescription?.sdp)
+        || remoteFragment !== iceUsernameFragment(peer.pc.remoteDescription?.sdp)) return;
+      peer.path = relay === true ? 'relay' : relay === false ? 'direct' : 'unknown';
+      publishPaths();
+    }).finally(() => {
+      if (peer.pathCheck !== check) return;
+      clearTimeout(peer.pathTimer ?? undefined);
+      peer.pathTimer = null;
+      peer.pathCheck = null;
+      observePath(peer);
+    });
   }
   function enforceTurnLease(peer: Peer): void {
     clearTimeout(peer.routeTimer ?? undefined);
@@ -147,11 +222,12 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     });
   }
   function watchSelectedRoute(peer: Peer): void {
-    if (!turnSource) return;
+    if (!turnSource && !callbacks.paths) return;
     const transport = peer.pc.sctp?.transport?.iceTransport ?? null;
     if (transport === peer.iceTransport) return;
     peer.iceTransport?.removeEventListener('selectedcandidatepairchange', peer.routeChanged);
     peer.iceTransport = transport;
+    invalidatePath(peer);
     transport?.addEventListener('selectedcandidatepairchange', peer.routeChanged, { signal: peer.lifetime.signal });
   }
   async function rollbackRestart(peer: Peer): Promise<void> {
@@ -183,8 +259,14 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     if (!alive(peer) || peer.pc.signalingState !== 'stable') return;
     peer.awaitingRestart = true;
     peer.restartAfterAnswer = false;
+    peer.pathNegotiating = true;
+    invalidatePath(peer);
+    publishPaths();
+    if (!alive(peer)) return;
     await peer.pc.setLocalDescription(await peer.pc.createOffer({ iceRestart: true }));
     if (!alive(peer)) return;
+    peer.pathNegotiating = false;
+    observePath(peer);
     peer.restartOffer = { type: 'offer', sdp: peer.pc.localDescription!.sdp };
     const sent = signal(peer, { description: peer.restartOffer });
     if (!sent) await rollbackRestart(peer);
@@ -195,6 +277,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   const snapshot = (message: TextSend): TextSend => ({ id: message.id, recipients: message.recipients.map((recipient) => ({ ...recipient })) });
   function publish(): void {
     if (!disposed) callbacks.states(new Map(Array.from(memberIds, (id) => [id, peers.get(id)?.state ?? 'failed'])));
+    publishPaths();
   }
   function settle(number: number): void {
     const message = pending.get(number);
@@ -215,6 +298,10 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     clearTimeout(peer.routeTimer ?? undefined);
     peer.routeTimer = null;
     peer.routeCheck?.cancel();
+    invalidatePath(peer);
+    clearTimeout(peer.pathTimer ?? undefined);
+    peer.pathTimer = null;
+    peer.pathCheck?.cancel();
     if (peer.timer !== null) clearTimeout(peer.timer);
     if (peer.restartTimer !== null) clearTimeout(peer.restartTimer);
     peer.timer = null;
@@ -246,6 +333,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   }
   function syncState(peer: Peer): void {
     if (!alive(peer)) return;
+    invalidatePath(peer);
     watchSelectedRoute(peer);
     if (peer.pc.connectionState === 'failed' || peer.pc.connectionState === 'closed') { fail(peer); return; }
     if (peer.pc.connectionState === 'disconnected') peer.files?.disconnect();
@@ -254,6 +342,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     if (peer.state === 'connected' && peer.timer !== null) { clearTimeout(peer.timer); peer.timer = null; }
     if (peer.state !== 'connected' && peer.timer === null) peer.timer = setTimeout(() => fail(peer), 30000);
     enforceTurnLease(peer);
+    observePath(peer);
     publish();
   }
   function useChannel(peer: Peer, channel: RTCDataChannel): void {
@@ -326,7 +415,14 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       windowAtMs: Date.now(), frames: 0, bytes: 0, fileChannel: null, files: null, fileCleanup: null, closing: false,
       awaitingRestart: false, restartAfterAnswer: false, previousIceUsernameFragment: null, restartTimer: null,
       restartOffer: null, completedRestartAnswer: null, answeredRestart: null,
-      iceTransport: null, routeChanged: () => enforceTurnLease(peer), routeTimer: null, routeCheck: null };
+      iceTransport: null, routeChanged: () => {
+        enforceTurnLease(peer);
+        if (!alive(peer)) return;
+        invalidatePath(peer);
+        publishPaths();
+        observePath(peer);
+      }, routeTimer: null, routeCheck: null,
+      path: 'unknown', pathRevision: 0, pathNegotiating: true, pathNextAtMs: 0, pathTimer: null, pathCheck: null };
     peers.set(id, peer);
     peer.timer = setTimeout(() => fail(peer), 30000);
     const options = { signal: peer.lifetime.signal };
@@ -341,7 +437,11 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       useChannel(peer, pc.createDataChannel('transfer-file-v1', { ordered: true, protocol: 'transfer-file-v1' }));
       if (!alive(peer)) return;
       await pc.setLocalDescription(await pc.createOffer());
-      if (alive(peer)) signal(peer, { description: { type: 'offer', sdp: pc.localDescription!.sdp } });
+      if (alive(peer)) {
+        peer.pathNegotiating = false;
+        observePath(peer);
+        signal(peer, { description: { type: 'offer', sdp: pc.localDescription!.sdp } });
+      }
     });
   }
   function members(members: RoomMember[]): void {
@@ -384,6 +484,10 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
         if ((peer.pc.remoteDescription && !(description.type === 'offer' ? restart : peer.awaitingRestart))
           || (description.type === 'offer' ? selfId < peer.id || peer.pc.signalingState !== 'stable'
           : selfId > peer.id || peer.pc.signalingState !== 'have-local-offer')) throw new Error('Unexpected description');
+        peer.pathNegotiating = true;
+        invalidatePath(peer);
+        publishPaths();
+        if (!alive(peer)) return;
         await peer.pc.setRemoteDescription(description);
         if (!alive(peer)) return;
         peer.previousIceUsernameFragment = previousFragment;
@@ -409,6 +513,8 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
           peer.restartAfterAnswer = false;
           enqueue(peer, () => restartRelay(peer));
         }
+        peer.pathNegotiating = false;
+        observePath(peer);
       } else if (turnSource && data.candidate?.usernameFragment
         && data.candidate.usernameFragment === peer.previousIceUsernameFragment) {
         // A late candidate for the previous ICE generation cannot change this path.
@@ -494,6 +600,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     disposal = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
     void disposal.catch(() => { /* File cleanup callback and await dispose() expose failure. */ });
     disposed = true;
+    pathLifetime.abort();
     turnLease?.dispose();
     for (const message of pending.values()) clearTimeout(message.timer);
     pending.clear();
@@ -507,6 +614,14 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     }).then(resolve, reject);
     return disposal;
   }
+  if (callbacks.paths && typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
+    for (const peer of peers.values()) {
+      if (!alive(peer)) continue;
+      invalidatePath(peer);
+      observePath(peer);
+    }
+    publishPaths();
+  }, { signal: pathLifetime.signal });
   return { members, receive, signalFailed, sendText, files, dispose,
     signalingRestored() { void turnLease?.refreshIfUnavailable(); } };
 }

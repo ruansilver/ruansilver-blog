@@ -18,6 +18,7 @@ const server = createServer((request, response) => {
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
+report.runtime = { pid: process.pid, serverPort: server.address().port };
 let browser;
 const contexts = [], pages = [];
 const routeTails = [Promise.resolve(), Promise.resolve()];
@@ -28,7 +29,7 @@ function setup({ selfId, remoteId, credentialRefreshMs = 3600000, credentialTtlM
   const state = window.fixture = { selfId, remoteId, offsetMs: 0, canSignal: true, dropAnswers: 0,
     forceRelay: false, pcs: [], channels: [], offers: [], answers: [], signals: [], text: [], sent: [], turn: [],
     credentialCalls: 0, rollbacks: 0, textNumber: 0, files: [], fileParts: [], receivedBytes: 0, denyCredentials: false, failureReason: null,
-    selectedPairEvents: 0, observedTransports: new WeakSet() };
+    selectedPairEvents: 0, observedTransports: new WeakSet(), paths: [], pathReads: 0, hideStats: false };
   Date.now = () => nativeNow() + state.offsetMs;
   window.RTCPeerConnection = class extends NativePC {
     constructor(...args) { super(...args); state.pcs.push(this); this.addEventListener('datachannel', (event) => state.channels.push(event.channel)); }
@@ -43,7 +44,9 @@ function setup({ selfId, remoteId, credentialRefreshMs = 3600000, credentialTtlM
       }
     }
     async getStats(...args) {
+      state.pathReads++;
       const reports = await super.getStats(...args);
+      if (state.hideStats) return new Map();
       if (!state.forceRelay) return reports;
       return new Map([...reports].map(([id, value]) => [id, value.type === 'local-candidate' ? { ...value, candidateType: 'relay' } : value]));
     }
@@ -59,14 +62,14 @@ function setup({ selfId, remoteId, credentialRefreshMs = 3600000, credentialTtlM
     void window.routeSignal(signal);
     return true;
   }, {
-    states() {}, text: (value) => state.text.push(value), sent: (value) => state.sent.push(value),
+    states() {}, paths: (paths) => state.paths.push(Object.fromEntries(paths)), text: (value) => state.text.push(value), sent: (value) => state.sent.push(value),
     file: (event) => {
       state.files.push(event);
       if (receiveFiles && event.direction === 'receive' && event.state === 'offered') {
         let sinkState = 'open';
         void state.rtc.files.accept(remoteId, event.transferId, async (_offer, signal) => ({
           get state() { return sinkState; }, get writtenBytes() { return state.receivedBytes; },
-          get committed() { return sinkState === 'saved'; },
+          get committed() { return sinkState === 'delivered'; },
           async write(offset, bytes) {
             if (offset !== state.receivedBytes) throw new Error('Unexpected file offset');
             if (Math.floor((offset + bytes.length) / 262144) > Math.floor(offset / 262144)) {
@@ -79,7 +82,7 @@ function setup({ selfId, remoteId, credentialRefreshMs = 3600000, credentialTtlM
             const bytes = await new Blob(state.fileParts).arrayBuffer();
             const digest = await crypto.subtle.digest('SHA-256', bytes);
             state.fileDigest = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-            sinkState = 'saved'; return { sizeBytes: bytes.byteLength };
+            sinkState = 'delivered'; return { sizeBytes: bytes.byteLength };
           },
           async abort() { sinkState = 'aborted'; },
         })).catch((error) => { state.fileError = error.message; });
@@ -129,12 +132,26 @@ async function openPair(configuration = {}) {
   await Promise.all(pages.map((page) => page.evaluate(() => window.fixture.start())));
 }
 async function closePair() {
-  await Promise.allSettled(pages.map((page) => page.evaluate(async () => {
-    clearInterval(window.fixture?.traffic); await window.fixture?.rtc.dispose();
+  const disposal = await Promise.allSettled(pages.map((page) => page.evaluate(async () => {
+    const f = window.fixture;
+    clearInterval(f?.traffic); await f?.rtc.dispose();
+    const snapshots = f.paths.length, reads = f.pathReads;
+    f.pcs[0]?.sctp?.transport?.iceTransport?.dispatchEvent(new Event('selectedcandidatepairchange'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    return { snapshots, afterSnapshots: f.paths.length, reads, afterReads: f.pathReads,
+      allClosed: f.pcs.every((pc) => pc.connectionState === 'closed') };
   })));
-  await Promise.allSettled(contexts.map((context) => context.close()));
-  await Promise.all(routeTails); pages.length = 0;
+  await Promise.allSettled(contexts.splice(0).map((context) => context.close()));
+  await Promise.allSettled(routeTails); pages.length = 0;
   routeTails[0] = routeTails[1] = Promise.resolve();
+  report.disposals ??= [];
+  report.disposals.push(...disposal.map((result) => result.status === 'fulfilled' ? result.value : { error: result.reason.message }));
+  for (const result of disposal) {
+    if (result.status === 'rejected') throw result.reason;
+    const item = result.value;
+    assert.equal(item.afterSnapshots, item.snapshots); assert.equal(item.afterReads, item.reads); assert.equal(item.allClosed, true);
+  }
 }
 try {
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
@@ -148,11 +165,28 @@ try {
     await Promise.all(pages.map((page) => page.waitForFunction(() => window.fixture.sent.some((message) => message.recipients.every((recipient) => recipient.status === 'confirmed')))));
     report.actualCandidates = await pages[0].evaluate(() => window.fixture.nativeStats());
   });
+  await check('Native getStats publishes direct paths for both real selected host pairs', async () => {
+    await Promise.all(pages.map((page) => page.waitForFunction(() => window.fixture.paths.at(-1)?.[window.fixture.remoteId] === 'direct')));
+    report.nativePaths = await Promise.all(pages.map((page) => page.evaluate(async () => ({
+      latest: window.fixture.paths.at(-1), candidates: await window.fixture.nativeStats(),
+    }))));
+    assert.ok(report.actualCandidates.every((candidate) => candidate.candidateType === 'host'));
+  });
+  await check('Native periodic observation tracks controlled relay and missing stats without a route event', async () => {
+    await pages[0].evaluate(() => { window.fixture.forceRelay = true; });
+    await pages[0].waitForFunction(() => window.fixture.paths.at(-1)?.z === 'relay');
+    await pages[0].evaluate(() => { window.fixture.hideStats = true; });
+    await pages[0].waitForFunction(() => window.fixture.paths.at(-1)?.z === 'unknown');
+    await pages[0].evaluate(() => { window.fixture.forceRelay = false; window.fixture.hideStats = false; });
+    await pages[0].waitForFunction(() => window.fixture.paths.at(-1)?.z === 'direct');
+    report.controlledPaths = await pages[0].evaluate(() => window.fixture.paths);
+  });
   const fragments = [await pages[0].evaluate(() => window.fixture.fragment())];
   await check('Native renewal changes real answer ICE fragment and preserves PC/DC objects', async () => {
     await pages[0].evaluate(() => { window.fixture.forceRelay = true; window.fixture.refresh(); });
     await stable(pages[0], 2); fragments.push(await pages[0].evaluate(() => window.fixture.fragment()));
     assert.notEqual(fragments[1], fragments[0]);
+    await pages[0].waitForFunction(() => window.fixture.paths.at(-1)?.z === 'relay');
   });
   await check('Native failed signaling renewal rolls back and recovers after transport resumes', async () => {
     await pages[0].evaluate(() => { window.fixture.canSignal = false; window.fixture.refresh(); });
@@ -194,7 +228,8 @@ try {
       return { samePC: f.initialPC === f.pcs[0] && f.pcs.length === 1,
         sameChannels: f.channels.length === 2 && f.channels.every((channel, i) => channel === f.initialChannels[i] && channel.readyState === 'open'),
         received: f.text.length, confirmed: f.sent.filter((message) => message.recipients.every((recipient) => recipient.status === 'confirmed')).length,
-        offers: f.offers.length, answers: f.answers.length, rollbacks: f.rollbacks, selectedPairEvents: f.selectedPairEvents };
+        offers: f.offers.length, answers: f.answers.length, rollbacks: f.rollbacks, selectedPairEvents: f.selectedPairEvents,
+        pathSnapshots: f.paths, statsReads: f.pathReads };
     })));
     assert.ok(report.sides.every((side) => side.samePC && side.sameChannels && side.received > 20 && side.confirmed > 20));
     assert.ok(report.sides.every((side) => side.selectedPairEvents > 0));
@@ -215,15 +250,15 @@ try {
     await pages[1].waitForFunction(() => window.fixture.receivedBytes >= 262144);
     await pages[0].evaluate(() => { window.fixture.canSignal = false; });
     await pages[0].waitForFunction(() => window.fixture.rollbacks >= 1);
-    assert.equal(await pages[0].evaluate(() => window.fixture.files.some((event) => event.state === 'saved')), false);
+    assert.equal(await pages[0].evaluate(() => window.fixture.files.some((event) => event.state === 'delivered')), false);
     await pages[0].evaluate(() => { window.fixture.canSignal = true; });
-    await Promise.all(pages.map((page) => page.waitForFunction(() => window.fixture.files.some((event) => event.state === 'saved'), null, { timeout: 30000 })));
+    await Promise.all(pages.map((page) => page.waitForFunction(() => window.fixture.files.some((event) => event.state === 'delivered'), null, { timeout: 30000 })));
     const digest = createHash('sha256').update(Buffer.from(Uint8Array.from({ length: 1048576 }, (_, i) => (i * 31 + Math.floor(i / 251)) & 255))).digest('hex');
     report.file = await pages[1].evaluate(() => ({ sizeBytes: window.fixture.receivedBytes, sha256: window.fixture.fileDigest,
-      saved: window.fixture.files.some((event) => event.direction === 'receive' && event.state === 'saved'),
+      delivered: window.fixture.files.some((event) => event.direction === 'receive' && event.state === 'delivered'),
       failure: window.fixture.fileError ?? null }));
     report.file.sourceSha256 = digest; report.file.sink = 'Injected bounded browser byte sink with 2500ms delay per 256KiB boundary';
-    assert.equal(report.file.sizeBytes, 1048576); assert.equal(report.file.sha256, digest); assert.equal(report.file.saved, true);
+    assert.equal(report.file.sizeBytes, 1048576); assert.equal(report.file.sha256, digest); assert.equal(report.file.delivered, true);
     assert.equal(report.file.failure, null);
     const identities = await Promise.all(pages.map((page) => page.evaluate(() => {
       const f = window.fixture;
@@ -302,11 +337,23 @@ try {
       && message.recipients.every((recipient) => recipient.status === 'confirmed')), sent.message.id);
     assert.equal(await pages[0].evaluate(() => window.fixture.pcs[0].connectionState), 'connected');
   });
+  assert.deepEqual(errors, []);
   report.passed = true;
-} catch (error) { report.failure = { name: error.name, message: error.message, stack: error.stack }; }
+} catch (error) {
+  report.failure = { name: error.name, message: error.message, stack: error.stack };
+  report.diagnostic = await Promise.all(pages.map((page) => page.evaluate(() => ({
+    files: window.fixture.files, receivedBytes: window.fixture.receivedBytes,
+    digest: window.fixture.fileDigest, error: window.fixture.fileError, paths: window.fixture.paths,
+  })).catch(() => ({ closed: true }))));
+}
 finally {
-  await closePair();
-  await browser?.close(); await new Promise((resolve) => server.close(resolve));
+  try { await closePair(); }
+  catch (error) { report.passed = false; report.cleanupFailure = { name: error.name, message: error.message }; }
+  const cleanup = await Promise.allSettled([browser?.close(), new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))]);
+  for (const result of cleanup) if (result.status === 'rejected') {
+    report.passed = false; report.cleanupFailure = { name: result.reason.name, message: result.reason.message };
+  }
+  report.cleanup = { browserClosed: !browser?.isConnected(), serverClosed: !server.listening };
   await writeFile(path.join(out, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);
 }
 console.log(JSON.stringify({ passed: report.passed, checks: report.checks.length, reportPath: path.join(out, 'report.json'), failure: report.failure }));
