@@ -70,8 +70,8 @@ async function fixture(page, state) {
   }, { controllerModule, state });
   await ready(page);
 }
-async function textContrast(page) {
-  return page.locator('#transfer-app').evaluate((root) => {
+async function textContrast(page, includeIcons = false) {
+  return page.locator('#transfer-app').evaluate((root, includeIcons) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 1;
     const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -83,13 +83,13 @@ async function textContrast(page) {
     }
     function luminance(rgb) { return rgb.slice(0, 3).map((n) => { const v = n / 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0); }
     const samples = [];
-    function sample(element, text, color) {
+    function sample(element, text, color, minimum = 4.5) {
       const rect = element.getBoundingClientRect();
       if (!rect.width || !rect.height || !element.checkVisibility({ visibilityProperty: true })) return;
       const bg = background(element);
       const fg = over(rgba(color), bg);
       const a = luminance(bg), b = luminance(fg);
-      samples.push({ text: text.slice(0, 50), ratio: (Math.max(a, b) + .05) / (Math.min(a, b) + .05) });
+      samples.push({ text: text.slice(0, 50), ratio: (Math.max(a, b) + .05) / (Math.min(a, b) + .05), minimum });
     }
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
@@ -99,8 +99,13 @@ async function textContrast(page) {
     for (const input of root.querySelectorAll('input, textarea')) {
       if (!input.value && input.placeholder) sample(input, input.placeholder, getComputedStyle(input, '::placeholder').color);
     }
+    if (includeIcons) {
+      for (const button of root.querySelectorAll('.transfer-chat-bar button:has(svg), .transfer-chat-bar .transfer-icon-button')) {
+        sample(button, button.getAttribute('aria-label') || button.textContent.trim(), getComputedStyle(button).color, 3);
+      }
+    }
     return samples;
-  });
+  }, includeIcons);
 }
 async function screenshot(page, name, kind) {
   const path = join(OUTPUT, name + '.png');
@@ -120,7 +125,7 @@ try {
   await verifyTransferComposer({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferReading({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   await verifyTransferShare({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
-  await verifyTransferHeader({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
+  await verifyTransferHeader({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   context.setDefaultTimeout(20_000);
   await context.addInitScript(() => {
@@ -222,8 +227,8 @@ try {
   roomRequests.length = 0; // Isolated display fixtures below must not make room requests.
   const storageBeforeChat = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
   await fixture(page, chatFixture);
-  assert.equal(await page.locator('.transfer-connection-label').textContent(), '全部连通');
-  assert.equal(await page.locator('[data-action="members"]').getAttribute('title'), '全部连通');
+  assert.equal(await page.locator('.transfer-connection-label').textContent(), '路径未知');
+  assert.equal(await page.locator('[data-action="members"]').getAttribute('title'), '路径未知。2 位其他成员，直连 0，中继 0，路径未知 2，连接中 0，离线 0');
   await page.getByRole('button', { name: '成员，3/6', exact: true }).click();
   assert.equal(await page.getByRole('dialog', { name: '成员' }).isVisible(), true);
   assert.equal(await page.locator('html').evaluate((el) => el.classList.contains('rs-lock')), true);
@@ -362,8 +367,8 @@ try {
   assert.match(await page.locator('[data-empty-messages]').textContent(), /等待另一端加入/);
   assert.equal(await page.locator('[data-connection-label]').textContent(), '等待成员加入');
   await screenshot(page, 'transfer-390-empty', 'isolated-empty-room-fixture');
-  await fixture(page, { ...chatFixture, connection: 'connecting' });
-  assert.equal(await page.locator('[data-connection-label]').textContent(), '正在恢复连接');
+  await fixture(page, { ...chatFixture, connection: 'connecting', members: chatFixture.members.map(member => member.id === chatFixture.selfId ? member : { ...member, connection: 'connecting' }) });
+  assert.equal(await page.locator('[data-connection-label]').textContent(), '连接中');
   await screenshot(page, 'transfer-390-reconnecting', 'isolated-reconnecting-fixture');
   await page.getByRole('button', { name: '更多', exact: true }).click();
   await page.evaluate(() => {
@@ -784,7 +789,7 @@ try {
     assert.equal(await page.locator('[data-connection-label]').count(), 1);
     assert.ok(await page.locator('[data-connection-label]').textContent());
     if (connection === 'failed') {
-      assert.equal(await page.locator('[data-connection-label]').textContent(), '连接失败，请退出房间后重新加入');
+      assert.equal(await page.locator('[data-connection-label]').textContent(), '路径未知');
       await page.getByLabel('输入消息', { exact: true }).fill('连接恢复前保留这份草稿');
       await page.getByRole('button', { name: '发送', exact: true }).click();
       assert.equal(await page.locator('[data-compose-notice]').textContent(), '连接已失效，请退出房间后重新加入再发送');

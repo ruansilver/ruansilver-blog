@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
-export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixture, output, report, pass }) {
+export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixture, output, report, pass, textContrast }) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true });
   context.setDefaultTimeout(20_000);
   const errors = [], requests = [], heldResponses = new Set();
@@ -27,7 +27,7 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
   });
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
-  report.header = { layer: 'production controller and view with controlled room and translation inputs', layouts: [], states: [], language: [], screenshots: [] };
+  report.header = { layer: 'production controller and view with controlled room and translation inputs', layouts: [], states: [], paths: [], language: [], screenshots: [], contrast: [], keyboard: [] };
 
   async function settle() {
     await page.evaluate(async () => {
@@ -69,6 +69,12 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
     await page.goto(baseUrl + '/transfer/', { waitUntil: 'domcontentloaded' });
     const fullChat = structuredClone(chatFixture);
     fullChat.members.push(...Array.from({ length: 3 }, (_, index) => ({ id: 'peer-0' + (index + 4), name: '访客-0' + (index + 4), connection: 'connected' })));
+    const layoutConnections = [
+      { connection: 'connected', path: 'direct' }, { connection: 'connected', path: 'relay' },
+      { connection: 'connected', path: 'unknown' }, { connection: 'connecting' }, { connection: 'failed' },
+    ];
+    fullChat.members.slice(1).forEach((member, index) => Object.assign(member, layoutConnections[index]));
+    fullChat.connection = 'partial';
     for (const [width, height] of [[320, 844], [359, 844], [360, 844], [390, 844], [640, 844], [641, 844], [768, 1024], [1100, 800], [1920, 1080], [844, 390]]) {
       await page.setViewportSize({ width, height });
       for (const theme of ['dark', 'light']) {
@@ -104,11 +110,85 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
         assert.equal(await page.locator('[data-action="copy-code"]').getAttribute('aria-label'), '复制房间号 000000');
         assert.equal(await page.locator('.transfer-chat-bar [data-action="share"] svg').count(), 1);
         assert.equal(await page.locator('.transfer-chat-bar [data-action="exit"]').count(), 0);
+        assert.equal(await page.locator('[data-connection-label]').textContent(), '部分混合路径');
+        const description = await page.getByRole('button', { name: '成员，6/6', exact: true }).getAttribute('aria-describedby');
+        assert.equal(description, 'transfer-connection-detail');
+        assert.equal(await page.locator('#' + description).textContent(), '5 位其他成员，直连 1，中继 1，路径未知 1，连接中 1，离线 1');
+        const controls = page.locator('.transfer-chat-bar button').filter({ visible: true });
+        for (let index = 0; index < await controls.count(); index++) {
+          const control = controls.nth(index);
+          await control.focus();
+          await page.keyboard.press('Tab');
+          await page.keyboard.press('Shift+Tab');
+          const focus = await control.evaluate(button => ({ focused: document.activeElement === button,
+            outlineStyle: getComputedStyle(button).outlineStyle, outlineWidth: parseFloat(getComputedStyle(button).outlineWidth) }));
+          assert.equal(focus.focused, true, JSON.stringify({ width, theme, index, focus }));
+          assert.ok(focus.outlineStyle !== 'none' && focus.outlineWidth >= 2, JSON.stringify({ width, theme, index, focus }));
+        }
+        report.header.keyboard.push({ width, height, theme, controls: await controls.count(), bidirectional: true });
+        const samples = await textContrast(page, true);
+        assert.deepEqual(samples.filter(({ ratio, minimum }) => ratio < minimum), [], JSON.stringify({ width, theme, samples }));
+        report.header.contrast.push({ width, height, theme, minimum: Math.min(...samples.map(({ ratio }) => ratio)), textNodes: samples.length,
+          iconSamples: samples.filter(({ minimum }) => minimum === 3) });
         report.header.layouts.push({ width, height, theme, ...layout });
-        await screenshot(`header-${width}x${height}-${theme}`, 'single-row-header');
+        await screenshot(`header-${width}x${height}-${theme}`, 'single-row-header-paths');
+        if (width === 390 || width === 1920) {
+          await page.getByRole('button', { name: '成员，6/6', exact: true }).click();
+          assert.deepEqual(await page.locator('[data-member-status]').allTextContents(), ['本机', '直连', '中继', '路径未知', '连接中', '离线']);
+          const memberSamples = await textContrast(page);
+          assert.deepEqual(memberSamples.filter(({ ratio }) => ratio < 4.5), []);
+          report.header.contrast.push({ width, height, theme, panel: 'members', minimum: Math.min(...memberSamples.map(({ ratio }) => ratio)), textNodes: memberSamples.length });
+          await screenshot(`member-paths-${width}x${height}-${theme}`, 'member-path-states');
+          await page.keyboard.press('Escape');
+        }
       }
     }
-    pass('320/359/360/390/640/641/768/1100/1920与844横屏亮暗，六人头部单行、44px控件、头像人数与分段语言断点成立');
+    pass('20组亮暗尺寸的六人部分混合路径头部与成员面板，单行44px控件、完整可访问说明、双向Tab与AA文本成立');
+
+    const pathCases = [
+      { name: 'solo', peers: [], summary: '等待成员加入', counts: [0, 0, 0, 0, 0] },
+      { name: 'direct', peers: [['connected', 'direct'], ['connected', 'direct']], summary: '直连', counts: [2, 0, 0, 0, 0] },
+      { name: 'relay', peers: [['connected', 'relay'], ['connected', 'relay']], summary: '中继', counts: [0, 2, 0, 0, 0] },
+      { name: 'mixed', peers: [['connected', 'direct'], ['connected', 'relay']], summary: '混合路径', counts: [1, 1, 0, 0, 0] },
+      { name: 'legacy-no-path', peers: [['connected'], ['connected']], summary: '路径未知', counts: [0, 0, 2, 0, 0] },
+      { name: 'explicit-unknown', peers: [['connected', 'unknown']], summary: '路径未知', counts: [0, 0, 1, 0, 0] },
+      { name: 'direct-unknown', peers: [['connected', 'direct'], ['connected']], summary: '部分直连', counts: [1, 0, 1, 0, 0] },
+      { name: 'relay-unknown', peers: [['connected', 'relay'], ['connected', 'unknown']], summary: '部分中继', counts: [0, 1, 1, 0, 0] },
+      { name: 'mixed-unknown', peers: [['connected', 'direct'], ['connected', 'relay'], ['connected']], summary: '部分混合路径', counts: [1, 1, 1, 0, 0] },
+      { name: 'direct-connecting', peers: [['connected', 'direct'], ['connecting', 'relay']], summary: '部分直连', counts: [1, 0, 0, 1, 0] },
+      { name: 'relay-offline', peers: [['connected', 'relay'], ['failed', 'direct']], summary: '部分中继', counts: [0, 1, 0, 0, 1] },
+      { name: 'mixed-offline', peers: [['connected', 'direct'], ['connected', 'relay'], ['disconnected', 'direct']], summary: '部分混合路径', counts: [1, 1, 0, 0, 1] },
+      { name: 'unknown-connecting', peers: [['connected'], ['joined', 'direct']], summary: '部分连通 · 路径未知', counts: [0, 0, 1, 1, 0] },
+      { name: 'unknown-offline', peers: [['connected', 'unknown'], ['failed', 'relay']], summary: '部分连通 · 路径未知', counts: [0, 0, 1, 0, 1] },
+      { name: 'connecting', peers: [['connecting'], ['joined']], summary: '连接中', counts: [0, 0, 0, 2, 0] },
+      { name: 'connecting-offline', peers: [['connecting'], ['disconnected']], summary: '连接中 · 部分离线', counts: [0, 0, 0, 1, 1] },
+      { name: 'offline', peers: [['failed', 'direct'], ['disconnected', 'relay']], summary: '离线', counts: [0, 0, 0, 0, 2] },
+      { name: 'healthy-p2p-signaling-disconnected', connection: 'disconnected', peers: [['connected', 'direct']], summary: '直连', counts: [1, 0, 0, 0, 0] },
+      { name: 'healthy-p2p-signaling-failed', connection: 'failed', peers: [['connected', 'relay']], summary: '中继', counts: [0, 1, 0, 0, 0] },
+    ];
+    await page.setViewportSize({ width: 1280, height: 800 });
+    for (const sample of pathCases) {
+      const members = [{ ...chatFixture.members[0], path: 'relay' }, ...sample.peers.map(([connection, path], index) => ({
+        id: 'path-peer-' + index, name: '同名成员', connection, ...(path ? { path } : {}),
+      }))];
+      await fixture(page, { ...structuredClone(chatFixture), connection: sample.connection ?? 'connected', members, messages: [] });
+      const [direct, relay, unknown, connecting, offline] = sample.counts;
+      const detail = sample.peers.length ? `${sample.peers.length} 位其他成员，直连 ${direct}，中继 ${relay}，路径未知 ${unknown}，连接中 ${connecting}，离线 ${offline}` : '等待成员加入';
+      const presence = page.getByRole('button', { name: `成员，${members.length}/6`, exact: true });
+      assert.equal(await page.locator('[data-connection-label]').textContent(), sample.summary, sample.name);
+      assert.equal(await page.locator('#transfer-connection-detail').textContent(), detail, sample.name);
+      assert.equal(await presence.getAttribute('title'), sample.summary === detail ? detail : sample.summary + '。' + detail, sample.name);
+      assert.equal(await presence.getAttribute('aria-describedby'), 'transfer-connection-detail', sample.name);
+      await presence.click();
+      const statuses = ['本机', ...sample.peers.map(([connection, path]) => connection === 'connected'
+        ? ({ direct: '直连', relay: '中继' }[path] ?? '路径未知') : ['failed', 'disconnected'].includes(connection) ? '离线' : '连接中')];
+      assert.deepEqual(await page.locator('[data-member-status]').allTextContents(), statuses, sample.name);
+      const identities = await page.locator('.transfer-member-id').allTextContents();
+      assert.equal(new Set(identities).size, members.length, sample.name);
+      report.header.paths.push({ name: sample.name, summary: sample.summary, detail, statuses, identities });
+      await page.keyboard.press('Escape');
+    }
+    pass('19种成员路径组合覆盖直连/中继/混合/未知/连接中/离线，旧无path输入、同名ID和健康P2P优先成立');
 
     report.header.focusAcrossBreakpoints = [];
     for (const width of [320, 641]) {
@@ -165,9 +245,50 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
     assert.equal(await page.getByLabel('我的昵称', { exact: true }).inputValue(), '尚未保存的昵称');
     assert.ok(increment.names.some(name => name.includes('访客-01 · r-02')), JSON.stringify(increment.names));
     assert.equal(await page.getByLabel('输入消息', { exact: true }).inputValue(), '成员变化时保留输入草稿');
+    const pathIncrement = await page.evaluate(() => {
+      const root = document.getElementById('transfer-app'), state = window.__fixtureState;
+      const stream = root.querySelector('[data-message-stream]'), beforeScroll = stream.scrollTop;
+      const input = root.querySelector('[data-rename-input]'), draft = root.querySelector('textarea');
+      const file = root.querySelector('[data-pending-files] li'), dialog = root.querySelector('.transfer-member-dialog');
+      const rows = [...stream.querySelectorAll('[data-message-id]')], bodies = [...stream.querySelectorAll('.transfer-message-text')];
+      const members = [...dialog.querySelectorAll('li')];
+      const observer = new MutationObserver(() => {});
+      observer.observe(root, { attributes: true, childList: true, characterData: true, subtree: true });
+      state.members[1].path = 'direct';
+      state.members[2].path = 'relay';
+      window.__transferView.updateRoomConnection(root, state);
+      const changed = observer.takeRecords();
+      const inside = (record, selector) => (record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement)?.closest(selector);
+      const messageMutations = changed.filter(record => inside(record, '[data-message-stream]')).length;
+      const liveMutations = changed.filter(record => inside(record, '[data-connection-label]')).length;
+      for (let index = 0; index < 3; index++) window.__transferView.updateRoomConnection(root, structuredClone(state));
+      const sameValueMutations = observer.takeRecords().map(record => ({ type: record.type, attribute: record.attributeName, target: record.target.nodeName }));
+      observer.disconnect();
+      return { beforeScroll, afterScroll: stream.scrollTop, messageMutations, liveMutations, sameValueMutations,
+        summary: root.querySelector('[data-connection-label]').textContent,
+        rowsStable: rows.every((row, index) => row === stream.querySelectorAll('[data-message-id]')[index]),
+        bodiesStable: bodies.every((body, index) => body === stream.querySelectorAll('.transfer-message-text')[index]),
+        membersStable: members.every((member, index) => member === dialog.querySelectorAll('li')[index]),
+        dialogStable: dialog === root.querySelector('.transfer-member-dialog'),
+        inputStable: input === root.querySelector('[data-rename-input]'), focused: document.activeElement === input,
+        draftStable: draft === root.querySelector('textarea'), fileStable: file === root.querySelector('[data-pending-files] li') };
+    });
+    assert.ok(pathIncrement.beforeScroll > 0, JSON.stringify(pathIncrement));
+    assert.equal(pathIncrement.beforeScroll, pathIncrement.afterScroll);
+    assert.equal(pathIncrement.messageMutations, 0, JSON.stringify(pathIncrement));
+    assert.equal(pathIncrement.liveMutations, 1, JSON.stringify(pathIncrement));
+    assert.deepEqual(pathIncrement.sameValueMutations, []);
+    assert.equal(pathIncrement.summary, '部分混合路径');
+    for (const field of ['rowsStable', 'bodiesStable', 'membersStable', 'dialogStable', 'inputStable', 'focused', 'draftStable', 'fileStable']) {
+      assert.equal(pathIncrement[field], true, field);
+    }
+    assert.equal(await page.getByLabel('我的昵称', { exact: true }).inputValue(), '尚未保存的昵称');
+    assert.equal(await page.getByLabel('输入消息', { exact: true }).inputValue(), '成员变化时保留输入草稿');
+    report.header.pathIncrement = pathIncrement;
+    pass('路径变化只更新头部和成员状态，消息树零mutation；同值三次整树零mutation、零重复live播报，昵称焦点及非零阅读草稿稳定');
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
-    assert.equal(await page.getByRole('button', { name: '成员，4/6', exact: true }).getAttribute('title'), '部分连通');
+    assert.equal(await page.locator('[data-connection-label]').textContent(), '部分混合路径');
     report.header.memberIncrement = increment;
     pass('成员增量更新人数与同名身份，头像节点、未提交昵称、文字附件草稿及阅读位置保持');
 

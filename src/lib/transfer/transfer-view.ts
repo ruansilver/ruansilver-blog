@@ -1,12 +1,12 @@
 import { captureMessageScroll, restoreMessageScroll } from './message-scroll';
-import { connectionLabels, renderConnectionState, type ConnectionState } from './connection-view';
+import { memberConnectionLabel, renderConnectionState, type ConnectionPath, type ConnectionState } from './connection-view';
 import type { TranslationDisplay } from './translation-client';
 import { renderMessageMarkdown } from './message-markdown';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 
 // UI presentation inputs. The controller maps confirmed room membership here;
 // message/file transport remains separate from isolated presentation fixtures.
-export interface MemberView { id: string; name: string; connection: ConnectionState; }
+export interface MemberView { id: string; name: string; connection: ConnectionState; path?: ConnectionPath; }
 export interface FileView {
   name: string; size: number; progress: number;
   // complete is retained for older isolated display fixtures; transport uses delivered.
@@ -70,13 +70,15 @@ function updateMemberAvatar(avatar: HTMLElement, name: string): void {
   setText(avatar, Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '?');
   let hash = 0;
   for (const character of name) hash = (Math.imul(hash, 31) + character.codePointAt(0)!) >>> 0;
-  avatar.style.backgroundColor = `oklch(0.72 0.09 ${hash % 360})`;
+  const color = `oklch(0.72 0.09 ${hash % 360})`;
+  if (avatar.style.backgroundColor !== color) avatar.style.backgroundColor = color;
 }
 
 function updateMemberPresence(root: HTMLElement, chat: ChatView): void {
   const presence = root.querySelector<HTMLElement>('[data-action="members"]')!;
   setText(presence.querySelector('[data-member-count]')!, `${chat.members.length}/6`);
-  presence.setAttribute('aria-label', `成员，${chat.members.length}/6`);
+  const label = `成员，${chat.members.length}/6`;
+  if (presence.getAttribute('aria-label') !== label) presence.setAttribute('aria-label', label);
   const avatars = presence.querySelector<HTMLElement>('.transfer-member-avatars')!;
   const existing = new Map(Array.from(avatars.children, (item) => [(item as HTMLElement).dataset.memberAvatar, item]));
   for (const [index, member] of chat.members.slice(0, 3).entries()) {
@@ -418,7 +420,8 @@ export function renderTransferView(root: HTMLElement, view: TransferView): void 
       <div class="transfer-room-identity"><span class="transfer-dot" aria-hidden="true"></span><button class="transfer-room-code transfer-text-button" type="button" data-action="copy-code" aria-label="复制房间号" title="复制房间号"><span class="transfer-room-label">房间</span> <span data-room-code-value></span></button><span class="transfer-connection-label" data-connection-label aria-live="polite"></span></div>
       <button class="transfer-icon-button transfer-share" type="button" data-action="share" aria-label="分享房间"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7"/></svg></button>
       ${renderLanguageSegments('transfer-desktop')}
-      <button class="transfer-presence transfer-text-button" type="button" data-action="members" aria-haspopup="dialog"><span class="transfer-member-avatars" aria-hidden="true"></span><span data-member-count></span></button>
+      <button class="transfer-presence transfer-text-button" type="button" data-action="members" aria-haspopup="dialog" aria-describedby="transfer-connection-detail"><span class="transfer-member-avatars" aria-hidden="true"></span><span data-member-count></span></button>
+      <span id="transfer-connection-detail" class="transfer-visually-hidden"></span>
       <button class="transfer-icon-button transfer-language-trigger transfer-mobile" type="button" data-action="language" aria-label="翻译显示语言" aria-haspopup="dialog"><span data-language-label>原文</span></button>
       <button class="transfer-icon-button" type="button" aria-label="更多" data-action="more" aria-haspopup="dialog">⋯</button>
       <p class="transfer-action-feedback" data-action-feedback role="status" aria-live="polite" hidden></p>
@@ -429,7 +432,7 @@ export function renderTransferView(root: HTMLElement, view: TransferView): void 
   root.querySelector('[data-room-code-value]')!.textContent = view.roomCode;
   root.querySelector('[data-action="copy-code"]')!.setAttribute('aria-label', `复制房间号 ${view.roomCode}`);
   updateMemberPresence(root, view);
-  renderConnectionState(root, view.connection);
+  renderConnectionState(root, view.connection, view);
   renderMessages(root, view);
 }
 
@@ -473,8 +476,8 @@ function renderMemberList(dialog: HTMLElement, chat: ChatView): void {
       identity.append(name, id);
       item.append(identity, status);
     }
-    item.querySelector('.transfer-member-identity')!.firstElementChild!.textContent = memberLabel(member, chat.members);
-    item.querySelector('[data-member-status]')!.textContent = member.id === chat.selfId ? '本机' : connectionLabels[member.connection];
+    setText(item.querySelector('.transfer-member-identity')!.firstElementChild!, memberLabel(member, chat.members));
+    setText(item.querySelector('[data-member-status]')!, member.id === chat.selfId ? '本机' : memberConnectionLabel(member));
     if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
     existing.delete(member.id);
   }
@@ -482,14 +485,19 @@ function renderMemberList(dialog: HTMLElement, chat: ChatView): void {
   if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
 }
 
+// Connection observations leave message headers, reading state and the composer untouched.
+export function updateRoomConnection(root: HTMLElement, chat: ChatView): void {
+  renderConnectionState(root, chat.connection, chat);
+  const dialog = root.querySelector<HTMLElement>('.transfer-member-dialog');
+  if (dialog) renderMemberList(dialog, chat);
+}
+
 // Membership updates preserve composer, file metadata, focus and open dialogs.
 export function updateRoomMembers(root: HTMLElement, chat: ChatView): void {
   const scroll = captureMessageScroll(root);
   updateMemberPresence(root, chat);
-  renderConnectionState(root, chat.connection);
-  const dialog = root.querySelector<HTMLElement>('.transfer-member-dialog');
-  if (dialog) renderMemberList(dialog, chat);
-  // Membership and connection changes update only the existing group headers.
+  updateRoomConnection(root, chat);
+  // Membership and nickname changes update only the existing group headers.
   for (const row of root.querySelectorAll<HTMLElement>('[data-message-id]')) {
     const message = chat.messages.find(({ id }) => id === row.dataset.messageId);
     if (message && !message.system) updateMessageHeader(row, message, chat, row.dataset.groupStart === 'true');

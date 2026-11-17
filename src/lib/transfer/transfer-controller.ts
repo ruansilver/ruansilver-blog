@@ -1,7 +1,7 @@
 import { createComposerNotices } from './composer-notices';
 import { createPanelHistory } from './panel-history';
 import { captureMessageScroll, restoreMessageScroll, recordMessageScroll, scrollToLatestMessage, markMessageScrollGesture } from './message-scroll';
-import { createMemberDialog, formatFileSize, memberLabel, renderLanguageSegments, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
+import { createMemberDialog, formatFileSize, memberLabel, renderLanguageSegments, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomConnection, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
@@ -9,7 +9,7 @@ import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
 import { createFileDispatch, FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
 import type { FileTransfer } from './file-session';
-import type { ConnectionState } from './connection-view';
+import type { ConnectionPath, ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
 import { createTranslationClient, type TranslationLanguage } from './translation-client';
 import { fetchTurnCredentials, turnLeaseRequiresStop } from './turn-credentials';
@@ -69,6 +69,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const fileSources = new Map<string, { name: string; size: number; snapshot?: FileDispatchSnapshot }>();
   const incomingCleanups = new Map<string, Promise<void>>();
   let peerStates = new Map<string, ConnectionState>();
+  let peerPaths = new Map<string, ConnectionPath>();
   const fileCapabilities = new Map<string, boolean>();
   let lastSubmittedRoomCode: string | null = null;
   let roomCodeComposing = false;
@@ -693,6 +694,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     fileSources.clear(); incomingCleanups.clear();
     fileDraft.clear();
     peerStates.clear();
+    peerPaths.clear();
     fileCapabilities.clear();
     // Revoke callbacks first, capture outbound cancellation while peers exist,
     // then observe the root barrier including retired incoming owners.
@@ -708,6 +710,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const current = () => !signal.aborted && operationGeneration === generation;
     const memberViews = (members: RoomMember[]) => members.map(({ memberId, displayName }) => ({
       id: memberId, name: displayName, connection: peerStates.get(memberId) ?? 'joined' as ConnectionState,
+      path: peerPaths.get(memberId) ?? 'unknown',
     }));
     const entry = { ...(roomCode ? { roomCode } : {}),
       ...(!root.querySelector('#transfer-room-code') && sharedRoomCode ? { sharedRoomCode } : {}) };
@@ -752,9 +755,18 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             view.connection = !states.size ? 'joined' : connected === states.size ? 'connected' : connected ? 'partial'
               : Array.from(states.values()).every((state) => state === 'failed') ? 'failed'
                 : Array.from(states.values()).some((state) => state === 'disconnected') ? 'disconnected' : 'joined';
-            for (const member of view.members) member.connection = states.get(member.id) ?? 'joined';
-            updateRoomMembers(root, view);
+            for (const member of view.members) {
+              member.connection = states.get(member.id) ?? 'joined';
+              if (member.connection !== 'connected') member.path = 'unknown';
+            }
+            updateRoomConnection(root, view);
             for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
+          },
+          paths: (paths) => {
+            if (!current() || view.screen !== 'chat') return;
+            peerPaths = paths;
+            for (const member of view.members) member.path = paths.get(member.id) ?? 'unknown';
+            updateRoomConnection(root, view);
           },
           text: (message) => {
             if (!current() || view.screen !== 'chat') return;
