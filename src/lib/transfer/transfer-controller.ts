@@ -23,6 +23,7 @@ const FILE_DOWNLOAD_FAILURE_HINTS = new Map([
   ['NotAllowedError', '浏览器未允许下载，请检查下载设置后重试'],
   ['QuotaExceededError', '可用空间或存储配额不足，请检查保存位置后重试'],
   ['FileBudgetError', '文件处理容量暂时占用，请等待当前文件清理完成后重试'],
+  ['TimeoutError', '此次文件操作超时，请稍后重试'],
 ]);
 const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入新的六位房间码加入。';
 const ROOM_KEYBOARD_PREFERENCE_KEY = 'rs-transfer-keyboard';
@@ -1007,7 +1008,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             if (currentAttempt()) {
               attempt!.phase = snapshot.state;
               if (snapshot.transferId) attempt!.transferId = snapshot.transferId;
-              if (snapshot.errorName === 'TimeoutError') attempt!.saveWarning = '原发送者未及时响应，请稍后重试';
+              if (snapshot.errorName === 'TimeoutError') attempt!.saveWarning = snapshot.failureStage === 'source-wait'
+                ? '原发送者未及时响应，请稍后重试' : snapshot.failureStage === 'download-prepare'
+                  ? '下载准备超时，请稍后重试' : FILE_DOWNLOAD_FAILURE_HINTS.get('TimeoutError');
               else if (snapshot.reason) attempt!.saveWarning = snapshot.reason === 'busy' ? '原发送者正在处理其他传输，请稍后重试'
                 : '文件源不可用，请原发送者重新发送';
               else if (snapshot.errorName) attempt!.saveWarning = FILE_DOWNLOAD_FAILURE_HINTS.get(snapshot.errorName) ?? '此次文件操作未完成，请查看传输状态';

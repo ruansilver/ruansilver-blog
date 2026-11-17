@@ -389,7 +389,10 @@ try {
       assert.equal(settled, true);
       assert.equal(f.owner.getRequest('member').state, activity.snapshot.state);
       if (!outcome.startsWith('prepare-')) assert.equal(opening.sink.stats.abortCalls, 1);
-      if (outcome === 'timeout') assert.equal(activity.snapshot.errorName, 'TimeoutError');
+      if (outcome === 'timeout') {
+        assert.equal(activity.snapshot.errorName, 'TimeoutError');
+        assert.equal(activity.snapshot.failureStage, 'source-wait');
+      }
       if (['busy', 'unavailable', 'metadata'].includes(outcome)) assert.equal(activity.snapshot.reason, outcome);
     });
   }
@@ -833,6 +836,38 @@ try {
     const next = f.owner.request('member', 'source', () => Promise.resolve(makeSink().value));
     assert.notEqual(next.requestId, request.requestId);
     assert.equal(f.reply('member', next).admitted, true);
+  });
+  for (const handed of [false, true]) {
+    await check(`prepare-timeout-${handed ? 'after' : 'before'}-offer-retains-known-failure-stage`, async () => {
+      const f = fixture(production, `prepare-timeout-${handed}`, true);
+      const opening = f.prepareDeferred();
+      const request = f.start(opening.prepare);
+      if (handed) assert.equal(f.reply('member', request).admitted, true);
+      opening.reject(domError('TimeoutError'));
+      await drain();
+      const snapshot = f.owner.getRequest('member');
+      assert.equal(snapshot.state, 'failed');
+      assert.equal(snapshot.errorName, 'TimeoutError');
+      assert.equal(snapshot.failureStage, 'download-prepare');
+      await f.activities.at(-1).cleanup;
+      assert.equal(f.cleanupErrors.length, 0);
+      const next = f.owner.request('member', 'source', () => Promise.resolve(makeSink().value));
+      assert.notEqual(next.requestId, request.requestId);
+      assert.equal(next.failureStage, undefined);
+      assert.equal(f.reply('member', next).admitted, true);
+    });
+  }
+  await check('session-timeout-does-not-claim-source-or-download-prepare-failure', async () => {
+    const f = fixture(production, 'session-timeout', true);
+    const request = f.start(() => Promise.resolve(makeSink().value));
+    const { offer } = f.reply('member', request);
+    await drain();
+    f.owner.transfer({ ...offer, memberId: 'member', direction: 'receive', state: 'failed',
+      writtenBytes: 0, errorName: 'TimeoutError' });
+    const snapshot = f.owner.getRequest('member');
+    assert.equal(snapshot.errorName, 'TimeoutError');
+    assert.equal(snapshot.failureStage, undefined);
+    await f.activities.at(-1).cleanup;
   });
   await check('opening-rejection-after-factory-handoff-cleans-session-barrier', async () => {
     const f = fixture(production, 'handoff-opening-rejection');

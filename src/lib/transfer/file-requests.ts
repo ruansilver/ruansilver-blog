@@ -13,6 +13,7 @@ export type ReceivedFileSource = {
 export type FileRequestSnapshot = {
   memberId: string; sourceId: string; requestId: string; requestSequence: number; requestGeneration: string;
   state: 'waiting' | FileTransferState; transferId?: string; reason?: 'unavailable' | 'busy' | 'metadata'; errorName?: string;
+  failureStage?: 'source-wait' | 'download-prepare';
 };
 export type FileRequestSinkFactory = (source: Readonly<ReceivedFileSource>, signal: AbortSignal) => Promise<FileSink>;
 type Request = {
@@ -118,10 +119,11 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     peers.set(memberId, created);
     return created;
   }
-  function fail(request: Request, errorName: string, reason?: FileRequestSnapshot['reason']): void {
+  function fail(request: Request, errorName: string, details: Pick<FileRequestSnapshot, 'reason' | 'failureStage'> = {}): void {
     clearTimer(request);
     request.snapshot.state = 'failed'; request.snapshot.errorName = errorName;
-    if (reason) request.snapshot.reason = reason;
+    if (details.reason) request.snapshot.reason = details.reason;
+    if (details.failureStage) request.snapshot.failureStage = details.failureStage;
     void cleanupRequest(request);
     publish(request);
   }
@@ -162,7 +164,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     if (known && (known.name !== offer.name || known.sizeBytes !== offer.sizeBytes || known.mediaType !== offer.mediaType
       || known.sourceSlot !== offer.sourceSlot || known.sourceRevision !== offer.sourceRevision
       || known.sourceGeneration !== offer.sourceGeneration)) {
-      if (matches(request, offer) && request.snapshot.state === 'waiting') fail(request, 'DataError', 'metadata');
+      if (matches(request, offer) && request.snapshot.state === 'waiting') fail(request, 'DataError', { reason: 'metadata' });
       return false;
     }
     const slot = owner.sourceSlots[offer.sourceSlot];
@@ -215,7 +217,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
       handed: false, cleanup: null, cleaning: false, revokeControl: null };
     owner.request = pending;
     pending.timer = setTimeout(() => {
-      if (owner.request === pending && pending.snapshot.state === 'waiting') fail(pending, 'TimeoutError');
+      if (owner.request === pending && pending.snapshot.state === 'waiting') fail(pending, 'TimeoutError', { failureStage: 'source-wait' });
     }, FILE_SOURCE_REQUEST_TIMEOUT_MS);
     // Activity starts before any resource or control frame, still in the same
     // trusted call. An observer may synchronously revoke this request.
@@ -227,7 +229,7 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
       let resolve!: (sink: FileSink) => void, reject!: (error: unknown) => void;
       pending.opening = new Promise<FileSink>((yes, no) => { resolve = yes; reject = no; });
       void pending.opening.catch((error) => {
-        if (!terminal(snapshot.state)) fail(pending, error instanceof Error ? error.name : 'Error');
+        if (!terminal(snapshot.state)) fail(pending, error instanceof Error ? error.name : 'Error', { failureStage: 'download-prepare' });
       });
       try { Promise.resolve(prepare({ ...source }, pending.lifetime.signal)).then(resolve, reject); }
       catch (error) { reject(error); }

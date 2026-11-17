@@ -343,6 +343,116 @@ async function verifyReceiveActions({ source, receiver, receiverId, sourceDirect
   check('product-receive-write-failed-retry-new-identities-and-system-sha256', {
     failedRequest, failedTransferId, request: recoveredRequest, transferId: recoveredTransferId,
     receiveAction: recoveredGesture, stable: recoveredStable, target: recoveredHash, controlledBoundary: writeFailure.injection });
+  await verifyRequestTimeouts({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items });
+}
+
+async function verifyRequestTimeouts({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items }) {
+  for (const failureStage of ['source-wait', 'download-prepare']) {
+    stage('default:timeout-' + failureStage);
+    const previousTransferId = await row.getAttribute('data-transfer-id');
+    const completedBefore = new Set((await items()).filter(item => item.state === 2).map(item => item.filePath));
+    await receiver.evaluate(failureStage => {
+      const probe = window.__downloadProbe;
+      const fault = probe.timeoutFault = { failureStage, calls: 0, startedAtMs: Date.now() };
+      if (failureStage === 'source-wait') {
+        const channel = probe.channels.find(channel => channel.label === 'transfer-file-v1' && channel.readyState === 'open');
+        const send = channel.send;
+        channel.send = function(data) {
+          if (typeof data === 'string' && JSON.parse(data).type === 'file-source-request') {
+            channel.send = send;
+            fault.calls++; fault.restored = true; fault.request = JSON.parse(data); fault.atMs = Date.now();
+            return; // One controlled missing source request; keep the production deadline and sink.
+          }
+          return Reflect.apply(send, this, [data]);
+        };
+      } else {
+        const prototype = ServiceWorker.prototype, postMessage = prototype.postMessage;
+        prototype.postMessage = function(message, ...args) {
+          if (message?.version === 1 && message.type === 'register') {
+            prototype.postMessage = postMessage;
+            fault.calls++; fault.restored = true; fault.token = message.token; fault.atMs = Date.now();
+            return; // No worker ACK; openFileDownload still owns its actual 15000ms wait and cleanup.
+          }
+          return Reflect.apply(postMessage, this, [message, ...args]);
+        };
+      }
+    }, failureStage);
+    await receiver.bringToFront();
+    await row.getByRole('button', { name: '再次下载文件', exact: true }).click();
+    let opening;
+    if (failureStage === 'download-prepare') {
+      await receiver.waitForFunction(({ id, previous }) => {
+        const element = document.querySelector('[data-message-id="' + id + '"]');
+        return element?.dataset.filePhase === 'opening' && element.dataset.transferId !== previous;
+      }, { id: receiverId, previous: previousTransferId });
+      opening = await row.evaluate(element => ({ phase: element.dataset.filePhase, transferId: element.dataset.transferId,
+        protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) }));
+      assert.equal(opening.protected, true);
+    }
+    await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'failed',
+      receiverId, { timeout: 25000, polling: 100 });
+    const hint = failureStage === 'source-wait' ? '原发送者未及时响应，请稍后重试' : '下载准备超时，请稍后重试';
+    await row.getByText(hint, { exact: true }).waitFor();
+    const retry = row.getByRole('button', { name: '重试文件', exact: true });
+    await until(() => retry.isEnabled());
+    await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    if (failureStage === 'download-prepare') {
+      const senderRetry = source.locator('[data-message-id="file-source:' + firstOffer.sourceId + '"]')
+        .getByRole('button', { name: '重试文件', exact: true });
+      await senderRetry.waitFor(); await until(() => senderRetry.isEnabled());
+    }
+    const failed = await row.evaluate(element => {
+      const probe = window.__downloadProbe, fault = probe.timeoutFault;
+      const request = fault.request ?? probe.frames.filter(frame => frame.type === 'file-source-request' && frame.direction === 'sent').at(-1);
+      return { fault, request, offer: probe.frames.find(frame => frame.type === 'file-offer'
+        && frame.direction === 'received' && frame.requestId === request.requestId),
+        phase: element.dataset.filePhase, transferId: element.dataset.transferId, hint: element.querySelector('[data-file-hint]')?.textContent,
+        elapsedMs: Date.now() - fault.atMs, click: probe.clicks.at(-1) };
+    });
+    assert.equal(failed.fault.calls, 1); assert.equal(failed.fault.restored, true);
+    assert.ok(failed.elapsedMs >= 14900); // Corroborates the unchanged real timer; provenance comes from the injected boundary.
+    assert.deepEqual({ action: failed.click.action, trusted: failed.click.trusted, active: failed.click.active },
+      { action: 'redownload-file', trusted: true, active: true });
+    if (failureStage === 'source-wait') { assert.equal(failed.offer, undefined); assert.equal(failed.transferId, undefined); }
+    else {
+      assert.equal(failed.offer.transferId, opening.transferId);
+      for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(failed.request[field], failed.offer[field]);
+    }
+    stage('default:timeout-recover-' + failureStage);
+    await receiver.bringToFront();
+    await retry.focus(); await retry.press('Enter');
+    await receiver.waitForFunction(({ id, previous }) => {
+      const element = document.querySelector('[data-message-id="' + id + '"]');
+      return element?.dataset.filePhase === 'delivered' && element.dataset.transferId !== previous;
+    }, { id: receiverId, previous: previousTransferId }, { polling: 100 });
+    const recovered = await row.evaluate(element => {
+      const probe = window.__downloadProbe;
+      const offer = probe.frames.find(frame => frame.type === 'file-offer' && frame.direction === 'received'
+        && frame.transferId === element.dataset.transferId);
+      return { offer, request: probe.frames.find(frame => frame.type === 'file-source-request' && frame.direction === 'sent'
+        && frame.requestId === offer.requestId), click: probe.clicks.at(-1),
+        stableRow: element === probe.originalRow, stableTime: element.querySelector('time')?.dateTime === probe.originalTime,
+        otherRow: probe.retryRow.isConnected, hint: element.querySelector('[data-file-hint]')?.textContent };
+    });
+    assert.notEqual(recovered.request.requestId, failed.request.requestId);
+    assert.equal(recovered.request.requestGeneration, failed.request.requestGeneration);
+    assert.ok(recovered.request.requestSequence > failed.request.requestSequence);
+    assert.notEqual(recovered.offer.transferId, failed.offer?.transferId ?? previousTransferId);
+    for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(recovered.request[field], recovered.offer[field]);
+    for (const field of ['sourceId', 'sourceGeneration', 'sourceSlot', 'sourceRevision', 'name', 'sizeBytes']) assert.equal(recovered.offer[field], firstOffer[field]);
+    assert.equal(recovered.stableRow && recovered.stableTime && recovered.otherRow, true);
+    assert.doesNotMatch(recovered.hint, /未及时响应|下载准备超时/);
+    assert.deepEqual({ action: recovered.click.action, trusted: recovered.click.trusted, active: recovered.click.active },
+      { action: 'retry-file', trusted: true, active: true });
+    const browserItem = await until(async () => (await items()).find(item => item.state === 2 && !completedBefore.has(item.filePath)), 60000);
+    assert.equal(path.dirname(browserItem.filePath), downloads);
+    const target = await hashFile(browserItem.filePath); assert.deepEqual(target, sourceHash);
+    (report.timeoutAttempts ??= []).push({ failureStage, opening, failed, recovered,
+      scope: 'One dropped source-request send or SW register postMessage, restored immediately. Unmodified production timers, controller/owner/download, native RTC and canonical cleanup. Recovered target is an actual system file.' });
+    report.downloads.push({ mode: 'default-timeout-recover-' + failureStage, source: sourceHash, target, browserItem,
+      request: recovered.request, offer: recovered.offer, receiveAction: recovered.click });
+    check('product-' + failureStage + '-real-timeout-accurate-hint-and-system-file-recovery', { failed, recovered, target });
+  }
 }
 
 async function runPolicy({ base, signed, display, prompt, action = 'save', name, sizeBytes }) {
