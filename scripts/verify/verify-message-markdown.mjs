@@ -6,11 +6,11 @@ import { chromium } from 'playwright';
 
 const out = `output/transfer-markdown/run-${process.pid}`;
 await mkdir(out, { recursive: true });
-const bundle = await build({ stdin: { contents: `export { renderMessageMarkdown, getMessageCode } from './src/lib/transfer/message-markdown.ts';
+const bundle = await build({ stdin: { contents: `export { renderMessageMarkdown, getMessageCode, getMessageClipboardContent } from './src/lib/transfer/message-markdown.ts';
 export { hasMessageContent } from './src/lib/transfer/message-markdown-parser.mjs';
 export { renderMessages, renderTransferView, updateFileMessage, updateRoomMembers } from './src/lib/transfer/transfer-view.ts';`, resolveDir: process.cwd() },
   bundle: true, write: false, format: 'esm', platform: 'browser', minify: true });
-const broken = await build({ stdin: { contents: `export { renderMessageMarkdown, getMessageCode } from './src/lib/transfer/message-markdown.ts';
+const broken = await build({ stdin: { contents: `export { renderMessageMarkdown, getMessageCode, getMessageClipboardContent } from './src/lib/transfer/message-markdown.ts';
 export { hasMessageContent } from './src/lib/transfer/message-markdown-parser.mjs';`, resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser',
   plugins: [{ name: 'controlled-parser-failure', setup(build) {
     build.onResolve({ filter: /^markdown-it$/ }, () => ({ path: 'parser-failure', namespace: 'fixture' }));
@@ -228,6 +228,44 @@ try {
         fallbackControls: fallback.querySelectorAll('button').length, unknown: api.getMessageCode(document.createElement('div')) };
     });
     assert.deepEqual(result, { texts: ['first\n', 'second'], detached: true, removed: 0, fallbackControls: 0, unknown: undefined });
+  });
+  await check('whole-message clipboard material shares safe semantics, neutral styles and exact source fallback with stable caches', async () => {
+    const source = '# 标题🌏\n\n  **重点** 和 *强调*、`inline`。\n第二行\n\n3. 第三项\n4. 第四项\n\n> 引用\n\n[web](https://example.test/a?q=1&b=2) ![远程图](https://remote.example.test/img) [bad](javascript:alert%281%29)\n\n'
+      + ['js', 'ts', 'json', 'sh', 'py'].map(lang => '```' + lang + '\nconst 名 = "<&>🌏";\n```').join('\n\n');
+    const result = await page.evaluate(source => {
+      const root = render(source), before = root.firstChild, payload = api.getMessageClipboardContent(root);
+      const html = document.createElement('div'); html.innerHTML = payload.html;
+      api.renderMessageMarkdown(root, source);
+      return { text: payload.text, html: payload.html, stable: before === root.firstChild && payload === api.getMessageClipboardContent(root),
+        frozen: Object.isFrozen(payload), code: [...html.querySelectorAll('pre code')].map(node => node.textContent),
+        pre: [...html.querySelectorAll('pre')].map(node => ({ background: node.style.backgroundColor, color: node.style.color, font: node.style.fontFamily })),
+        headings: html.querySelectorAll('h1').length, strong: html.querySelector('strong').textContent, em: html.querySelector('em').textContent,
+        list: html.querySelector('ol').start, quote: html.querySelector('blockquote').textContent, links: [...html.querySelectorAll('a')].map(a => a.href),
+        active: html.querySelectorAll('button,img,script,svg,iframe,style,span,[class],[data-action],[tabindex]').length,
+        whitespace: [...html.querySelectorAll('p,li')].every(node => node.style.whiteSpace === 'pre-wrap') };
+    }, source);
+    assert.equal(result.text, source); assert.ok(result.stable && result.frozen && result.whitespace);
+    assert.equal(result.headings, 1); assert.equal(result.strong, '重点'); assert.equal(result.em, '强调'); assert.equal(result.list, 3);
+    assert.ok(result.quote.includes('引用')); assert.deepEqual(result.links, ['https://example.test/a?q=1&b=2']); assert.equal(result.active, 0);
+    assert.deepEqual(result.code, Array(5).fill('const 名 = "<&>🌏";\n'));
+    assert.ok(result.pre.every(pre => pre.background === 'rgb(246, 248, 250)' && pre.color === 'rgb(31, 35, 40)' && pre.font.includes('monospace')));
+    assert.ok(!/transfer-|var\(|#F0F2EE|复制代码/.test(result.html));
+    const fallbacks = ['# 超预算\n' + '界'.repeat(12000), '> '.repeat(30) + '嵌套', '*a* '.repeat(8000), '<script>x</script>'];
+    for (const text of fallbacks) {
+      const result = await page.evaluate(text => { const root = render(text), payload = api.getMessageClipboardContent(root), html = document.createElement('div');
+        html.innerHTML = payload.html; return { text: payload.text, displayed: root.textContent, exported: html.textContent, active: html.querySelectorAll('script,img').length }; }, text);
+      assert.equal(result.text, text); assert.equal(result.displayed, text); assert.equal(result.exported, text); assert.equal(result.active, 0);
+    }
+    const whitespace = await page.evaluate(() => { const text = '  普通🌏\n  尾部  ', root = render(text), payload = api.getMessageClipboardContent(root), html = document.createElement('div');
+      html.innerHTML = payload.html; return { text: payload.text, displayed: root.textContent, exported: html.textContent }; });
+    assert.equal(whitespace.text, '  普通🌏\n  尾部  '); assert.equal(whitespace.exported, whitespace.displayed);
+    for (const text of ['# controlled failure\n<script>x</script>', 'controlled-unknown']) {
+      const result = await page.evaluate(text => { const root = document.createElement('div'); brokenApi.renderMessageMarkdown(root, text);
+        const payload = brokenApi.getMessageClipboardContent(root), html = document.createElement('div'); html.innerHTML = payload.html;
+        return { text: payload.text, exported: html.textContent, active: html.querySelectorAll('script,h1').length }; }, text);
+      assert.deepEqual(result, { text, exported: text, active: 0 });
+    }
+    report.clipboardMaterial = result;
   });
   await check('grouping uses stable IDs, adjacent local times and visible rows across deletion and updates', async () => {
     const result = await page.evaluate(() => {

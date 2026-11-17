@@ -247,6 +247,18 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
     if (!content) { content = document.createElement('div'); content.className = 'transfer-message-text'; row.insertBefore(content, row.querySelector('[data-file-content]')); }
     renderMessageMarkdown(content, body);
   } else content?.remove();
+  let actions = row.querySelector<HTMLElement>(':scope > .transfer-message-actions');
+  if (content?.isConnected || content?.parentElement === row) {
+    if (!actions) {
+      actions = document.createElement('div'); actions.className = 'transfer-message-actions';
+      const copy = document.createElement('button');
+      copy.type = 'button'; copy.className = 'transfer-icon-button transfer-message-copy';
+      copy.dataset.action = 'copy-message'; copy.setAttribute('aria-label', '复制消息');
+      const icon = document.createElement('span'); icon.className = 'transfer-code-copy-icon'; icon.setAttribute('aria-hidden', 'true');
+      const tooltip = document.createElement('span'); tooltip.className = 'transfer-copy-tooltip'; tooltip.setAttribute('role', 'tooltip'); tooltip.textContent = '复制消息';
+      copy.append(icon, tooltip); actions.append(copy); row.append(actions);
+    }
+  } else { actions?.remove(); row.removeAttribute('data-message-actions-open'); }
   let delivery = row.querySelector<HTMLElement>('[data-message-delivery]');
   if (message.delivery) {
     if (!delivery) { delivery = document.createElement('p'); delivery.className = 'transfer-meta'; delivery.dataset.messageDelivery = ''; row.insertBefore(delivery, row.querySelector('[data-file-content]')); }

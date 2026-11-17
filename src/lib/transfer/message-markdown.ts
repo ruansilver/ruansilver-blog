@@ -2,8 +2,13 @@ import { isMessageMarkdownNestingLimited, parseMessageMarkdown, MESSAGE_MARKDOWN
 import type { Token } from 'markdown-it';
 import { tokenizeWith } from '@speed-highlight/core/tokenize';
 import { js, ts, json, bash, py, jsdoc, todo, regex } from '@speed-highlight/core/languages';
-const sources = new WeakMap<HTMLElement, string>();
+export type MessageClipboardContent = Readonly<{ text: string; html: string }>;
+const sources = new WeakMap<HTMLElement, MessageClipboardContent>();
 const codeSources = new WeakMap<HTMLElement, string>();
+
+export function getMessageClipboardContent(body: HTMLElement): MessageClipboardContent | undefined {
+  return sources.get(body);
+}
 
 export function getMessageCode(block: HTMLElement): string | undefined {
   return codeSources.get(block);
@@ -127,8 +132,49 @@ function appendTokens(tokens: Token[], parent: Node, budget: { remaining: number
   if (stack.length !== 1) throw new Error('Unbalanced Message Markdown');
 }
 
+// Export only the semantic nodes we constructed, never live UI or computed
+// theme styles. This shares the parser, link policy and fallback with display.
+function clipboardHtml(fragment: DocumentFragment): string {
+  const output = document.createElement('div');
+  output.style.cssText = 'color:#1f2328;background-color:#ffffff;font-family:system-ui,sans-serif;font-size:16px;line-height:1.65;text-align:left;';
+  const styles: Record<string, string> = {
+    p: 'margin:0 0 12px;white-space:pre-wrap;', li: 'white-space:pre-wrap;',
+    ul: 'margin:12px 0;padding-left:1.6em;', ol: 'margin:12px 0;padding-left:1.6em;',
+    blockquote: 'margin:12px 0;padding-left:16px;border-left:3px solid #d0d7de;',
+    code: 'font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;',
+    pre: 'background:#f6f8fa;color:#1f2328;font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre;padding:12px;',
+    a: 'color:#0969da;text-decoration:underline;',
+  };
+  function append(node: Node, parent: Node): void {
+    if (node.nodeType === Node.TEXT_NODE) { parent.appendChild(node.cloneNode()); return; }
+    if (!(node instanceof HTMLElement)) return;
+    if (node.classList.contains('transfer-code')) {
+      const pre = document.createElement('pre'), code = document.createElement('code');
+      pre.style.cssText = styles.pre;
+      code.style.cssText = 'font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre;';
+      code.textContent = codeSources.get(node)!;
+      pre.append(code); parent.appendChild(pre); return;
+    }
+    const tag = node.localName;
+    if (tag === 'span') { for (const child of node.childNodes) append(child, parent); return; }
+    if (!/^(?:p|h[1-6]|ul|ol|li|blockquote|em|strong|a|code|hr)$/.test(tag)) return;
+    const element = document.createElement(tag);
+    if (styles[tag]) element.style.cssText = styles[tag];
+    if (/^h[1-6]$/.test(tag)) element.style.cssText = 'margin:16px 0 8px;font-weight:700;line-height:1.5;';
+    if (node instanceof HTMLAnchorElement) {
+      const url = linkUrl(node.getAttribute('href'));
+      if (url) { element.setAttribute('href', url.href); element.setAttribute('rel', 'noopener noreferrer nofollow'); }
+    }
+    if (node instanceof HTMLOListElement) element.setAttribute('start', String(node.start));
+    for (const child of node.childNodes) append(child, element);
+    parent.appendChild(element);
+  }
+  for (const node of fragment.childNodes) append(node, output);
+  return output.outerHTML;
+}
+
 export function renderMessageMarkdown(container: HTMLElement, source: string): void {
-  if (sources.get(container) === source) return;
+  if (sources.get(container)?.text === source) return;
   const fragment = document.createDocumentFragment();
   try {
     // The live contracts are 8KiB originals and 32KiB translations. Larger
@@ -149,6 +195,7 @@ export function renderMessageMarkdown(container: HTMLElement, source: string): v
     const paragraph = document.createElement('p'); paragraph.textContent = source;
     fragment.replaceChildren(paragraph);
   }
+  const html = clipboardHtml(fragment);
   container.replaceChildren(fragment);
-  sources.set(container, source); // One source per live container; removed rows are collectible.
+  sources.set(container, Object.freeze({ text: source, html })); // Removed rows are collectible.
 }

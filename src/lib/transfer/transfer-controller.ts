@@ -1,5 +1,5 @@
 import { createComposerNotices } from './composer-notices';
-import { createCodeCopy } from './code-copy';
+import { createMessageCopy } from './message-copy';
 import { createPanelHistory } from './panel-history';
 import { captureMessageScroll, restoreMessageScroll, recordMessageScroll, scrollToLatestMessage, markMessageScrollGesture } from './message-scroll';
 import { createMemberDialog, formatFileSize, memberLabel, renderLanguageSegments, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomConnection, updateRoomMembers, type ChatView, type MessageView, type TransferView } from './transfer-view';
@@ -45,7 +45,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   root.dataset.controllerReady = 'true';
   const lifetime = new AbortController();
   const { signal } = lifetime;
-  const codeCopy = createCodeCopy(root, signal);
+  const messageCopy = createMessageCopy(root, signal);
   const sharedRoomInput = new URL(location.href).searchParams.get('room');
   const sharedRoomCode = normalizeRoomCode(sharedRoomInput);
   const sharedRoomNotice = sharedRoomInput !== null && !sharedRoomCode
@@ -471,7 +471,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function setLanguage(language: TranslationLanguage): void {
     if (view.screen !== 'chat') return;
-    codeCopy.reset();
+    messageCopy.reset();
     currentLanguage = language;
     syncLanguageControls();
     notices.set('translation', language === 'original' ? '' : '已启用翻译，收到的文字将提交第三方翻译服务。');
@@ -687,7 +687,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function stopRoom(preserveResume = false): void {
     operationGeneration++;
-    codeCopy.reset();
+    messageCopy.reset();
     notices.reset();
     translationClient.reset();
     currentLanguage = 'original';
@@ -1296,7 +1296,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       return;
     }
     const action = target.dataset.action;
-    if (action === 'copy-message-code') void codeCopy.copy(target);
+    if (action === 'copy-message-code' || action === 'copy-message') void messageCopy.copy(target);
     const language = target.dataset.language;
     if (language === 'original' || language === 'en' || language === 'zh') setLanguage(language);
     if (target.dataset.roomDigit !== undefined || action === 'room-delete' || action === 'room-clear') editRoomCode(target);

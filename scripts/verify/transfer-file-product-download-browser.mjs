@@ -66,16 +66,14 @@ export function observeProduct() {
     }
     return Reflect.apply(consoleError, this, args);
   };
+  document.addEventListener('click', event => {
+    if (event.target instanceof Element && event.target.closest('#transfer-app [data-action=accept-file]')) {
+      probe.clicks.push({ trusted: event.isTrusted, active: navigator.userActivation.isActive, atMs: Date.now() });
+    }
+  }, true);
   const add = EventTarget.prototype.addEventListener;
   EventTarget.prototype.addEventListener = function(type, listener, options) {
     if (type === 'beforeunload' && this === window) probe.beforeUnload.add(listener);
-    if (type === 'click' && this instanceof Element && this.id === 'transfer-app' && typeof listener === 'function') {
-      return add.call(this, type, function(event) {
-        if (event.target.closest?.('[data-action=accept-file]')) probe.clicks.push({ trusted: event.isTrusted,
-          active: navigator.userActivation.isActive, atMs: Date.now() });
-        return listener.call(this, event);
-      }, options);
-    }
     return add.call(this, type, listener, options);
   };
   const remove = EventTarget.prototype.removeEventListener;
