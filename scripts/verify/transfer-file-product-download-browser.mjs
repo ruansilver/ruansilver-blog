@@ -41,6 +41,15 @@ export async function hashFile(file) {
   for await (const chunk of createReadStream(file)) { hash.update(chunk); sizeBytes += chunk.length; }
   return { sizeBytes, sha256: hash.digest('hex') };
 }
+async function inspectPhysicalDownloads(downloads) {
+  let names;
+  try { names = await readdir(downloads); }
+  catch (error) { return { error: error.code ?? error.name }; }
+  return Promise.all(names.sort().map(async name => {
+    try { return { name, ...await hashFile(path.join(downloads, name)) }; }
+    catch (error) { return { name, error: error.code ?? error.name }; }
+  }));
+}
 export async function writeFixture(file, sizeBytes, seed = 3) {
   const handle = await open(file, 'wx');
   try {
@@ -62,7 +71,16 @@ export function fileOracle(sizeBytes, seed = 3) {
 }
 
 export function observeProduct() {
-  const probe = window.__downloadProbe = { frames: [], channels: [], clicks: [], binaryBytes: 0, transfers: {}, failures: [], beforeUnload: new Set(), pickerCalls: 0 };
+  const probe = window.__downloadProbe = { frames: [], channels: [], clicks: [], downloads: [], binaryBytes: 0, transfers: {}, failures: [], beforeUnload: new Set(), pickerCalls: 0 };
+  const workerPostMessage = ServiceWorker.prototype.postMessage;
+  ServiceWorker.prototype.postMessage = function(message, ...args) {
+    const result = Reflect.apply(workerPostMessage, this, [message, ...args]);
+    if (message?.version === 1 && ['register', 'remove'].includes(message.type)) {
+      probe.downloads.push({ type: message.type, token: message.token, name: message.name,
+        sizeBytes: message.sizeBytes, atMs: Date.now() });
+    }
+    return result;
+  };
   const consoleError = console.error;
   console.error = function(...args) {
     if (args[0] === 'Transfer file operation failed' && typeof args[1]?.stage === 'string' && typeof args[1]?.name === 'string') {
@@ -354,15 +372,20 @@ async function verifyReceiveActions({ source, receiver, receiverId, sourceDirect
     sourcePath: retrySourcePath, sourceHash: retrySourceHash, downloads, items, requests });
 }
 
-async function verifySourceClosure({ source, receiver, row, receiverId, previousOffer, sourcePath, sourceHash, downloads, items, requests }) {
+async function verifySourceClosure({ source, receiver, row, receiverId, previousOffer, sourcePath, sourceHash, downloads, items, requests, round = 1 }) {
   stage('default:source-close');
   const completed = async () => (await items()).filter(item => item.state === 2).map(item => item.filePath).sort();
   const completedBefore = await completed();
+  // Snapshot before the close/request/reselect sequence, keeping physical I/O
+  // out of the interval between the cancelled sink and the next trusted action.
+  const physicalBefore = { atMs: Date.now(), targets: await inspectPhysicalDownloads(downloads) };
   const before = await row.evaluate(element => {
     const probe = window.__downloadProbe;
     probe.closedSourceRow = element; probe.closedSourceTime = element.querySelector('time')?.dateTime;
     return { phase: element.dataset.filePhase, transferId: element.dataset.transferId,
-      binaryBytes: probe.binaryBytes, frameCount: probe.frames.length };
+      binaryBytes: probe.binaryBytes, frameCount: probe.frames.length,
+      requestGeneration: probe.frames.findLast(frame => frame.type === 'file-hello' && frame.direction === 'sent').generation,
+      requestSequence: probe.frames.findLast(frame => frame.type === 'file-source-request' && frame.direction === 'sent')?.requestSequence ?? 0 };
   });
   assert.equal(before.phase, 'delivered'); assert.equal(before.transferId, previousOffer.transferId);
   const sourceRow = source.locator('[data-message-id="file-source:' + previousOffer.sourceId + '"]');
@@ -423,8 +446,8 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
   const rejected = failed.frames.find(frame => frame.type === 'file-source-reject' && frame.direction === 'received');
   assert.ok(request && rejected); assert.equal(request.sourceId, previousOffer.sourceId);
   assert.notEqual(request.requestId, previousOffer.requestId);
-  assert.equal(request.requestGeneration, previousOffer.requestGeneration);
-  assert.ok(request.requestSequence > previousOffer.requestSequence);
+  assert.equal(request.requestGeneration, before.requestGeneration);
+  assert.ok(request.requestSequence > before.requestSequence);
   assert.equal(rejected.reason, 'unavailable'); assert.equal(rejected.trusted, true);
   for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(request[field], rejected[field]);
   assert.equal(failed.frames.filter(frame => frame.type === 'file-source-request').length, 1);
@@ -443,9 +466,13 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
   }
   assert.equal(remote[1].reason, 'unavailable');
   assert.deepEqual(await completed(), completedBefore);
-  check('product-closed-source-real-unavailable-seals-old-row-without-delivery', { before, closeClick, afterClose, sealed, failed, remote });
+  check('product-closed-source-real-unavailable-seals-old-row-without-delivery', { round, before, closeClick, afterClose, sealed, failed, remote });
 
   stage('default:source-reselect');
+  const reselect = { round, startedAtMs: Date.now(), itemsBefore: await items(), physicalBefore };
+  (report.sourceReselectObservations ??= []).push(reselect);
+  report.sourceReselectObservation ??= reselect;
+  const downloadStart = await receiver.evaluate(() => window.__downloadProbe.downloads.length);
   const frameCount = await receiver.evaluate(() => window.__downloadProbe.frames.length);
   await source.bringToFront();
   await source.getByLabel('选择文件', { exact: true }).setInputFiles(sourcePath);
@@ -457,27 +484,41 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
   assert.notEqual(offer.sourceId, previousOffer.sourceId); assert.notEqual(offer.transferId, before.transferId);
   for (const field of ['requestId', 'requestSequence', 'requestGeneration']) assert.equal(offer[field], null);
   for (const field of ['name', 'sizeBytes', 'mediaType']) assert.equal(offer[field], previousOffer[field]);
-  const incoming = receiver.locator('[data-direction=receive][data-transfer-id="' + offer.transferId + '"]');
-  await incoming.waitFor();
-  const messageId = await incoming.getAttribute('data-message-id'); assert.notEqual(messageId, receiverId);
+  const offered = receiver.locator('[data-direction=receive][data-transfer-id="' + offer.transferId + '"]');
+  await offered.waitFor();
+  const messageId = await offered.getAttribute('data-message-id'); assert.notEqual(messageId, receiverId);
+  const incoming = receiver.locator('[data-message-id="' + messageId + '"]');
   const newSourceRow = source.locator('[data-message-id="file-source:' + offer.sourceId + '"]');
   await receiver.bringToFront();
   await incoming.getByRole('button', { name: '接收文件', exact: true }).click();
+  Object.assign(reselect, { offer, messageId, acceptedAtMs: Date.now() });
   for (const element of [incoming, newSourceRow]) await until(async () => await element.getAttribute('data-file-phase') === 'delivered');
-  const browserItem = await until(async () => (await items()).find(item => item.state === 2 && !completedBefore.includes(item.filePath)), 60000);
+  Object.assign(reselect, { deliveredAtMs: Date.now(), itemsAtDelivery: await items() });
+  const registrations = await receiver.evaluate(start => window.__downloadProbe.downloads.slice(start)
+    .filter(message => message.type === 'register'), downloadStart);
+  assert.equal(registrations.length, 1);
+  const downloadUrl = new URL('/transfer/download/' + registrations[0].token, receiver.url()).href;
+  Object.assign(reselect, { registrations, downloadUrl });
+  const browserItem = await until(async () => (await items()).find(item => item.state === 2 && item.url === downloadUrl
+    && !reselect.itemsBefore.some(previous => previous.id === item.id)), 60000);
+  assert.equal(completedBefore.includes(browserItem.filePath), false);
   assert.equal(path.dirname(browserItem.filePath), downloads);
   const target = await hashFile(browserItem.filePath); assert.deepEqual(target, sourceHash);
+  Object.assign(reselect, { completedAtMs: Date.now(), browserItem, target });
   assert.deepEqual(await completed(), [...completedBefore, browserItem.filePath].sort());
   assert.deepEqual(await sealedState(), sealed);
   assert.equal(await sourceRow.count(), 0);
   const acceptance = await receiver.evaluate(() => window.__downloadProbe.clicks.at(-1));
   assert.deepEqual({ action: acceptance.action, trusted: acceptance.trusted, active: acceptance.active },
     { action: 'accept-file', trusted: true, active: true });
-  report.sourceClosure = { before, closeClick, afterClose, sealed, failed, remote, offer, messageId,
+  const closure = { round, before, closeClick, afterClose, sealed, failed, remote, offer, messageId,
     completedBefore, completedAfter: await completed(), downloadRequests: requests.slice(requestStart),
     scope: 'Production sender close and receiver redownload produce a real unavailable round trip. Passive SW observation forwards every call. Reselect uses a new source and ordinary offer on the same RTC session; old row stays sealed.' };
+  (report.sourceClosures ??= []).push(closure); report.sourceClosure ??= closure;
   report.downloads.push({ mode: 'default-reselected-source', source: sourceHash, target, browserItem, offer, receiveAction: acceptance });
-  check('product-reselected-source-new-row-system-sha256-and-old-row-stays-sealed', { offer, messageId, target, acceptance, sealed });
+  check('product-reselected-source-new-row-system-sha256-and-old-row-stays-sealed', { round, offer, messageId, target, acceptance, sealed });
+  if (round < 13) return verifySourceClosure({ source, receiver, row: incoming, receiverId: messageId,
+    previousOffer: offer, sourcePath, sourceHash, downloads, items, requests, round: round + 1 });
   const current = await verifyFileGenerationRecovery({ source, receiver, offer, messageId, sourcePath, sourceHash,
     downloads, items, requests, report, stage, check, until, hashFile });
   const readable = await verifyFileSourceReadRecovery({ source, receiver, current, sourceHash,
@@ -906,6 +947,7 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
 
   const owned = await launchProductDownloadChrome({ profile, downloads, display, prompt });
   const browser = owned.browser, contexts = [], productPages = []; stage(mode + ':browser-start');
+  let items;
   try {
     report.browserVersion = browser.version();
     const context = owned.context; contexts.push(context);
@@ -944,8 +986,10 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
     assert.equal(requests.length, 0, 'Receiving an offer must not start a download');
     assert.equal(await receiver.evaluate(() => window.__downloadProbe.pickerCalls), 0);
     const downloadsPage = await context.newPage(); await downloadsPage.goto('chrome://downloads/');
-    const items = () => downloadsPage.evaluate(() => Array.from(document.querySelector('downloads-manager')?.items_ || [])
-      .map(item => ({ fileName: item.fileName, state: item.state, receivedBytes: item.receivedBytes, filePath: item.filePath })));
+    items = () => downloadsPage.evaluate(() => Array.from(document.querySelector('downloads-manager')?.items_ || [])
+      .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state,
+        receivedBytes: item.receivedBytes, totalBytes: item.totalBytes, filePath: item.filePath,
+        lastReasonText: item.lastReasonText, isPaused: item.isPaused, dangerType: item.dangerType })));
     stage(mode + ':receive');
     await receiver.bringToFront();
     await offered.getByRole('button', { name: '接收文件', exact: true }).click();
@@ -1013,6 +1057,9 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
     await receiver.bringToFront();
     await exitTransferRoom(receiver);
   } catch (error) {
+    report.downloadFailure = { mode, atMs: Date.now(),
+      browserItems: await bounded(items?.(), 3000).catch(failure => ({ error: failure.message })),
+      physicalTargets: await inspectPhysicalDownloads(downloads) };
     report.failureSnapshots = await Promise.all(productPages.map(page => bounded(page.evaluate(() => ({
       visibility: document.visibilityState, text: document.body.innerText,
       phases: [...document.querySelectorAll('[data-file-phase]')].map(row => ({ id: row.dataset.messageId, phase: row.dataset.filePhase })),
