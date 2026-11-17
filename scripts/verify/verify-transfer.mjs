@@ -12,6 +12,7 @@ import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
 import { verifyTransferCodeCopy } from './transfer-code-copy-ui.mjs';
 import { verifyTransferMessageCopy } from './transfer-message-copy-ui.mjs';
+import { verifyTransferSelectionCopy } from './transfer-selection-copy-ui.mjs';
 import { verifyTransferShare } from './transfer-share-ui.mjs';
 import { verifyTransferHeader } from './transfer-header-ui.mjs';
 import { verifyTransferPanels } from './transfer-panels-ui.mjs';
@@ -124,6 +125,7 @@ try {
   report.browser = browser.version();
   await verifyTransferCodeCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferMessageCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
+  await verifyTransferSelectionCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferHistory({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferPanels({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferComposer({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });

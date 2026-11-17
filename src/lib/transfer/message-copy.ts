@@ -1,4 +1,4 @@
-import { getMessageCode, getMessageClipboardContent } from './message-markdown';
+import { getMessageCode, getMessageClipboardContent, getMessageSelectionClipboardContent } from './message-markdown';
 
 function copyWithSelection(text: string, root: HTMLElement, html?: string): 'rich' | 'plain' | null {
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -150,6 +150,24 @@ export function createMessageCopy(root: HTMLElement, signal: AbortSignal) {
     }
     timer = setTimeout(clearFeedback, 1500);
   }
+
+  document.addEventListener('copy', (event) => {
+    if (signal.aborted || !root.isConnected || event.defaultPrevented || !event.clipboardData) return;
+    // The native copy target can be body even when the selection is in the
+    // stream. Editors and our offscreen fallback always retain their own copy.
+    const isEditor = (node: EventTarget | null) => node instanceof HTMLElement
+      && (node.isContentEditable || Boolean(node.closest('input,textarea,[data-code-copy-field],[data-message-copy-field]')));
+    if (isEditor(event.target) || isEditor(document.activeElement) || root.querySelector('dialog[open]')) return;
+    const selection = window.getSelection(), stream = root.querySelector<HTMLElement>('[data-message-stream]');
+    if (!selection || selection.isCollapsed || !stream) return;
+    const content = getMessageSelectionClipboardContent(stream, selection);
+    if (!content) return;
+    try {
+      event.clipboardData.setData('text/plain', content.text);
+      event.preventDefault();
+      event.clipboardData.setData('text/html', content.html);
+    } catch { /* Keep an accepted plain format when HTML is unavailable. */ }
+  }, { signal });
 
   // Content replacement invalidates visible feedback as well as pending work.
   const observer = new MutationObserver(() => { if (isCurrent && !isCurrent()) reset(); });

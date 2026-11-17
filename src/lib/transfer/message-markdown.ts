@@ -134,7 +134,7 @@ function appendTokens(tokens: Token[], parent: Node, budget: { remaining: number
 
 // Export only the semantic nodes we constructed, never live UI or computed
 // theme styles. This shares the parser, link policy and fallback with display.
-function clipboardHtml(fragment: DocumentFragment): string {
+function clipboardContent(fragment: ParentNode, range?: Range): MessageClipboardContent {
   const output = document.createElement('div');
   output.style.cssText = 'color:#1f2328;background-color:#ffffff;font-family:system-ui,sans-serif;font-size:16px;line-height:1.65;text-align:left;';
   const styles: Record<string, string> = {
@@ -146,13 +146,24 @@ function clipboardHtml(fragment: DocumentFragment): string {
     a: 'color:#0969da;text-decoration:underline;',
   };
   function append(node: Node, parent: Node): void {
-    if (node.nodeType === Node.TEXT_NODE) { parent.appendChild(node.cloneNode()); return; }
-    if (!(node instanceof HTMLElement)) return;
+    if (range && !range.intersectsNode(node)) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent!.slice(range?.startContainer === node ? range.startOffset : 0,
+        range?.endContainer === node ? range.endOffset : undefined);
+      if (text) parent.appendChild(document.createTextNode(text));
+      return;
+    }
+    if (!(node instanceof HTMLElement) || range && !isClipboardVisible(node)) return;
     if (node.classList.contains('transfer-code')) {
       const pre = document.createElement('pre'), code = document.createElement('code');
       pre.style.cssText = styles.pre;
       code.style.cssText = 'font-family:ui-monospace,Menlo,Consolas,monospace;white-space:pre;';
-      code.textContent = codeSources.get(node)!;
+      if (range) {
+        const source = node.querySelector(':scope > pre > code');
+        if (!source || !isClipboardVisible(source as HTMLElement) || !isClipboardVisible(source.parentElement!)) return;
+        for (const child of source.childNodes) append(child, code);
+        if (!code.textContent) return;
+      } else code.textContent = codeSources.get(node)!;
       pre.append(code); parent.appendChild(pre); return;
     }
     const tag = node.localName;
@@ -165,12 +176,73 @@ function clipboardHtml(fragment: DocumentFragment): string {
       const url = linkUrl(node.getAttribute('href'));
       if (url) { element.setAttribute('href', url.href); element.setAttribute('rel', 'noopener noreferrer nofollow'); }
     }
-    if (node instanceof HTMLOListElement) element.setAttribute('start', String(node.start));
-    for (const child of node.childNodes) append(child, element);
-    parent.appendChild(element);
+    let firstItem = -1;
+    for (const [index, child] of [...node.childNodes].entries()) {
+      const before = element.childNodes.length;
+      append(child, element);
+      if (firstItem < 0 && element.childNodes.length > before) firstItem = index;
+    }
+    if (node instanceof HTMLOListElement) element.setAttribute('start', String(node.start + Math.max(0, firstItem)));
+    if (!range || element.hasChildNodes() || tag === 'hr') parent.appendChild(element);
   }
   for (const node of fragment.childNodes) append(node, output);
-  return output.outerHTML;
+  return { html: output.outerHTML, text: clipboardText(output) };
+}
+
+// Visibility here means rendered content, including selected offscreen lines.
+// A closed original remains in the DOM and must never be exported by a range
+// that merely crosses its position between two visible messages.
+function isClipboardVisible(element: HTMLElement): boolean {
+  const style = getComputedStyle(element);
+  return !element.hidden && !element.inert && style.display !== 'none' && style.visibility === 'visible'
+    && !(element instanceof HTMLDetailsElement && !element.open);
+}
+
+function clipboardText(parent: Node): string {
+  let text = '', previousBlock = false;
+  for (const node of parent.childNodes) {
+    const tag = node instanceof HTMLElement ? node.localName : '';
+    const block = /^(?:p|h[1-6]|ul|ol|li|blockquote|pre|hr)$/.test(tag);
+    const value = node.nodeType === Node.TEXT_NODE ? node.textContent! : clipboardText(node);
+    if (!value) continue;
+    if (text && (block || previousBlock)) {
+      const count = parent instanceof HTMLElement && /^(?:ul|ol)$/.test(parent.localName) ? 1 : 2;
+      const existing = (text.match(/\n*$/)![0].length) + (value.match(/^\n*/)![0].length);
+      text += '\n'.repeat(Math.max(0, count - existing));
+    }
+    text += value; previousBlock = block;
+  }
+  return text;
+}
+
+export function getMessageSelectionClipboardContent(stream: HTMLElement, selection: Selection): MessageClipboardContent | undefined {
+  const ranges = Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index).cloneRange())
+    .filter(range => !range.collapsed).sort((a, b) => a.compareBoundaryPoints(Range.START_TO_START, b));
+  // Firefox can expose multiple ranges. Merge overlap before traversing the
+  // bodies in DOM order so a character is never exported twice.
+  const merged: Range[] = [];
+  for (const range of ranges) {
+    const previous = merged.at(-1);
+    if (previous && previous.comparePoint(range.startContainer, range.startOffset) !== 1) {
+      if (previous.comparePoint(range.endContainer, range.endOffset) === 1) previous.setEnd(range.endContainer, range.endOffset);
+    } else merged.push(range);
+  }
+  const contents: MessageClipboardContent[] = [];
+  for (const body of stream.querySelectorAll<HTMLElement>('.transfer-message-text')) {
+    if (!sources.has(body)) continue;
+    let visible = true;
+    for (let element: HTMLElement | null = body; element; element = element.parentElement) {
+      if (!isClipboardVisible(element)) { visible = false; break; }
+    }
+    if (!visible) continue;
+    for (const range of merged) {
+      if (!range.intersectsNode(body)) continue;
+      const content = clipboardContent(body, range);
+      if (content.text.length) contents.push(content);
+    }
+  }
+  if (!contents.length) return;
+  return { text: contents.map(content => content.text).join('\n\n'), html: contents.map(content => content.html).join('') };
 }
 
 export function renderMessageMarkdown(container: HTMLElement, source: string): void {
@@ -195,7 +267,7 @@ export function renderMessageMarkdown(container: HTMLElement, source: string): v
     const paragraph = document.createElement('p'); paragraph.textContent = source;
     fragment.replaceChildren(paragraph);
   }
-  const html = clipboardHtml(fragment);
+  const { html } = clipboardContent(fragment);
   container.replaceChildren(fragment);
   sources.set(container, Object.freeze({ text: source, html })); // Removed rows are collectible.
 }
