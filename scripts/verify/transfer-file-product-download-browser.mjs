@@ -345,6 +345,175 @@ async function verifyReceiveActions({ source, receiver, receiverId, sourceDirect
     receiveAction: recoveredGesture, stable: recoveredStable, target: recoveredHash, controlledBoundary: writeFailure.injection });
   await verifyRequestTimeouts({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items });
   await verifyWaitingCancellation({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items, requests });
+  await verifyRequestAdmission({ source, receiver, row, receiverId, firstOffer, sourceHash, sourceDirectory, downloads, items, requests });
+}
+
+
+async function verifyRequestAdmission({ source, receiver, row, receiverId, firstOffer, sourceHash, sourceDirectory, downloads, items, requests }) {
+  // Occupy the actual sender dispatch/session slot without installing a receiver
+  // incoming owner. Drop only this ordinary offer; never replay it after cancel.
+  stage('default:request-busy-occupancy');
+  const blockerPath = path.join(sourceDirectory, 'product-busy-occupant.bin');
+  await writeFixture(blockerPath, 32771, 31);
+  await source.evaluate(() => {
+    const probe = window.__downloadProbe;
+    const fault = probe.busyOccupant = { calls: 0 };
+    const channel = probe.channels.find(channel => channel.label === 'transfer-file-v1' && channel.readyState === 'open');
+    const send = channel.send;
+    channel.send = function(data) {
+      const frame = typeof data === 'string' ? JSON.parse(data) : null;
+      if (frame?.type === 'file-offer' && frame.requestId === null) {
+        channel.send = send; fault.calls++; fault.restored = true; fault.offer = frame;
+        return;
+      }
+      return Reflect.apply(send, this, [data]);
+    };
+  });
+  await source.bringToFront();
+  await source.getByLabel('选择文件', { exact: true }).setInputFiles(blockerPath);
+  await source.getByRole('button', { name: '发送', exact: true }).click();
+  await source.waitForFunction(() => window.__downloadProbe.busyOccupant.calls === 1);
+  const occupant = await source.evaluate(() => window.__downloadProbe.busyOccupant);
+  assert.equal(occupant.restored, true); assert.equal(occupant.offer.requestId, null);
+  const blocker = source.locator('[data-message-id="file-source:' + occupant.offer.sourceId + '"]');
+  await blocker.getByRole('button', { name: '取消传输', exact: true }).waitFor();
+  assert.equal(await receiver.locator('[data-transfer-id="' + occupant.offer.transferId + '"]').count(), 0);
+
+  for (const reason of ['busy', 'metadata']) {
+    stage('default:request-admission-' + reason);
+    const completedBefore = new Set((await items()).filter(item => item.state === 2).map(item => item.filePath));
+    const previousTransferId = await row.getAttribute('data-transfer-id');
+    const requestsBefore = requests.length;
+    await receiver.evaluate(() => {
+      const probe = window.__downloadProbe;
+      const fault = probe.admissionFault = { binaryBytesBefore: probe.binaryBytes, workerMessages: [] };
+      const prototype = ServiceWorker.prototype, postMessage = prototype.postMessage;
+      prototype.postMessage = function(message, ...args) {
+        const result = Reflect.apply(postMessage, this, [message, ...args]);
+        if (message?.version === 1 && ['register', 'remove'].includes(message.type)) {
+          fault.workerMessages.push({ type: message.type, token: message.token, atMs: Date.now() });
+          if (message.type === 'register') fault.token = message.token;
+          if (message.type === 'remove' && message.token === fault.token) {
+            prototype.postMessage = postMessage; fault.restored = true;
+          }
+        }
+        return result;
+      };
+    });
+    if (reason === 'metadata') await source.evaluate(sourceId => {
+      const probe = window.__downloadProbe;
+      const fault = probe.metadataFault = { calls: 0 };
+      const channel = probe.channels.find(channel => channel.label === 'transfer-file-v1' && channel.readyState === 'open');
+      const send = channel.send;
+      channel.send = function(data) {
+        const frame = typeof data === 'string' ? JSON.parse(data) : null;
+        if (frame?.type === 'file-offer' && frame.sourceId === sourceId && frame.requestId !== null) {
+          channel.send = send; fault.calls++; fault.restored = true; fault.original = frame;
+          fault.changed = { ...frame, name: 'metadata-mismatch.bin' };
+          return Reflect.apply(send, this, [JSON.stringify(fault.changed)]);
+        }
+        return Reflect.apply(send, this, [data]);
+      };
+    }, firstOffer.sourceId);
+    await receiver.bringToFront();
+    await row.getByRole('button', { name: '再次下载文件', exact: true }).click();
+    const hint = reason === 'busy' ? '原发送者正在处理其他传输，请稍后重试' : '文件源不可用，请原发送者重新发送';
+    await row.getByText(hint, { exact: true }).waitFor();
+    await receiver.waitForFunction(() => window.__downloadProbe.admissionFault.restored
+      && window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    const failed = await row.evaluate(element => {
+      const probe = window.__downloadProbe;
+      const request = probe.frames.filter(frame => frame.direction === 'sent' && frame.type === 'file-source-request').at(-1);
+      return { request, phase: element.dataset.filePhase, transferId: element.dataset.transferId,
+        replies: probe.frames.filter(frame => frame.requestId === request.requestId && frame.direction === 'received'),
+        rejects: probe.frames.filter(frame => frame.type === 'file-reject' && frame.direction === 'sent'),
+        fault: probe.admissionFault, binaryBytes: probe.binaryBytes, click: probe.clicks.at(-1),
+        stableRow: element === probe.originalRow, stableTime: element.querySelector('time')?.dateTime === probe.originalTime,
+        otherRow: probe.retryRow.isConnected, otherTransferId: probe.retryRow.dataset.transferId,
+        hint: element.querySelector('[data-file-hint]')?.textContent,
+        frameCount: document.querySelectorAll('[data-transfer-download]').length };
+    });
+    assert.equal(failed.phase, reason === 'busy' ? 'rejected' : 'failed');
+    assert.equal(failed.transferId, undefined); assert.equal(failed.binaryBytes, failed.fault.binaryBytesBefore);
+    assert.equal(failed.stableRow && failed.stableTime && failed.otherRow, true); assert.equal(failed.frameCount, 1);
+    assert.deepEqual({ action: failed.click.action, trusted: failed.click.trusted, active: failed.click.active },
+      { action: 'redownload-file', trusted: true, active: true });
+    assert.deepEqual(failed.fault.workerMessages.map(message => ({ type: message.type, token: message.token })),
+      [{ type: 'register', token: failed.fault.token }, { type: 'remove', token: failed.fault.token }]);
+    const browserItems = await items();
+    assert.deepEqual(new Set(browserItems.filter(item => item.state === 2).map(item => item.filePath)), completedBefore);
+    const remote = await source.evaluate(requestId => window.__downloadProbe.frames.filter(frame => frame.requestId === requestId), failed.request.requestId);
+    assert.ok(remote.some(frame => frame.type === 'file-source-request' && frame.direction === 'received'));
+    if (reason === 'busy') {
+      assert.equal(failed.replies.length, 1);
+      const reject = failed.replies[0]; assert.equal(reject.type, 'file-source-reject'); assert.equal(reject.reason, 'busy');
+      for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(reject[field], failed.request[field]);
+      assert.ok(remote.some(frame => frame.type === 'file-source-reject' && frame.reason === 'busy' && frame.direction === 'sent'));
+      assert.equal(await receiver.locator('[data-transfer-id="' + occupant.offer.transferId + '"]').count(), 0);
+      stage('default:busy-occupant-production-cancel');
+      await source.bringToFront(); await blocker.getByRole('button', { name: '取消传输', exact: true }).click();
+      await source.waitForFunction(id => document.querySelector('[data-message-id="file-source:' + id + '"]')?.dataset.filePhase === 'cancelled', occupant.offer.sourceId);
+      const blockerRetry = blocker.getByRole('button', { name: '重试文件', exact: true });
+      await blockerRetry.waitFor(); await until(() => blockerRetry.isEnabled());
+      await source.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+      const cancelled = await source.evaluate(transferId => ({
+        frames: window.__downloadProbe.frames.filter(frame => frame.transferId === transferId),
+        click: window.__downloadProbe.clicks.at(-1), fault: window.__downloadProbe.busyOccupant,
+      }), occupant.offer.transferId);
+      assert.ok(cancelled.frames.some(frame => frame.type === 'file-cancel' && frame.direction === 'sent' && frame.reason === 'cancelled'));
+      assert.deepEqual({ action: cancelled.click.action, trusted: cancelled.click.trusted, active: cancelled.click.active },
+        { action: 'cancel-file', trusted: true, active: true });
+      const retry = row.getByRole('button', { name: '重试文件', exact: true });
+      await retry.waitFor(); await until(() => retry.isEnabled());
+      stage('default:busy-production-retry-recovery');
+      await receiver.bringToFront(); await retry.focus(); await retry.press('Enter');
+      await receiver.waitForFunction(({ id, previous }) => {
+        const element = document.querySelector('[data-message-id="' + id + '"]');
+        return element?.dataset.filePhase === 'delivered' && element.dataset.transferId !== previous;
+      }, { id: receiverId, previous: previousTransferId }, { polling: 100 });
+      const recovered = await row.evaluate(element => {
+        const probe = window.__downloadProbe;
+        const offer = probe.frames.find(frame => frame.type === 'file-offer' && frame.direction === 'received' && frame.transferId === element.dataset.transferId);
+        return { offer, request: probe.frames.find(frame => frame.type === 'file-source-request' && frame.direction === 'sent' && frame.requestId === offer.requestId),
+          click: probe.clicks.at(-1), binaryBytes: probe.binaryBytes,
+          stableRow: element === probe.originalRow, stableTime: element.querySelector('time')?.dateTime === probe.originalTime,
+          otherTransferId: probe.retryRow.dataset.transferId };
+      });
+      assert.notEqual(recovered.request.requestId, failed.request.requestId);
+      assert.equal(recovered.request.requestGeneration, failed.request.requestGeneration);
+      assert.ok(recovered.request.requestSequence > failed.request.requestSequence);
+      for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(recovered.request[field], recovered.offer[field]);
+      for (const field of ['sourceId', 'sourceGeneration', 'sourceSlot', 'sourceRevision', 'name', 'sizeBytes']) assert.equal(recovered.offer[field], firstOffer[field]);
+      assert.notEqual(recovered.offer.transferId, occupant.offer.transferId); assert.notEqual(recovered.offer.transferId, previousTransferId);
+      assert.equal(recovered.stableRow && recovered.stableTime, true); assert.equal(recovered.otherTransferId, failed.otherTransferId);
+      assert.equal(recovered.binaryBytes, failed.binaryBytes + sourceHash.sizeBytes);
+      assert.deepEqual({ action: recovered.click.action, trusted: recovered.click.trusted, active: recovered.click.active },
+        { action: 'retry-file', trusted: true, active: true });
+      const browserItem = await until(async () => (await items()).find(item => item.state === 2 && !completedBefore.has(item.filePath)), 60000);
+      assert.equal(path.dirname(browserItem.filePath), downloads);
+      const target = await hashFile(browserItem.filePath); assert.deepEqual(target, sourceHash);
+      report.downloads.push({ mode: 'default-busy-retry', source: sourceHash, target, browserItem, request: recovered.request, offer: recovered.offer });
+      (report.admissionAttempts ??= []).push({ reason, occupant, failed, remote, browserItems, cancelled, recovered, target,
+        downloadRequests: requests.slice(requestsBefore), scope: 'One dropped ordinary offer occupies real sender dispatch/session; production cancel and original cleanup release it. Real busy reply and production receiver retry; no replay of dropped offer.' });
+      check('product-real-dispatch-busy-production-cancel-retry-and-system-sha256', { failed, cancelled, recovered, target });
+    } else {
+      const mutation = await source.evaluate(() => window.__downloadProbe.metadataFault);
+      assert.equal(mutation.calls, 1); assert.equal(mutation.restored, true);
+      assert.deepEqual(mutation.changed, { ...mutation.original, name: 'metadata-mismatch.bin' });
+      assert.equal(mutation.original.sourceId, firstOffer.sourceId);
+      assert.equal(mutation.original.name, firstOffer.name);
+      for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(mutation.original[field], failed.request[field]);
+      assert.equal(failed.replies.length, 1); assert.equal(failed.replies[0].name, mutation.changed.name);
+      assert.ok(failed.rejects.some(frame => frame.transferId === mutation.original.transferId && frame.reason === 'declined'));
+      const senderRetry = source.locator('[data-message-id="file-source:' + firstOffer.sourceId + '"]').getByRole('button', { name: '重试文件', exact: true });
+      await senderRetry.waitFor(); await until(() => senderRetry.isEnabled());
+      for (const action of ['retry-file', 'redownload-file']) assert.equal(await row.locator('[data-action=' + action + ']').isVisible(), false);
+      await row.getByRole('button', { name: '关闭文件', exact: true }).waitFor();
+      (report.admissionAttempts ??= []).push({ reason, failed, remote, mutation, browserItems,
+        downloadRequests: requests.slice(requestsBefore), scope: 'One valid offer name changed at sender send, all tuple/transfer/source fields preserved. Real owner metadata comparison and session declined response; prepared production SW sink cleans without binary writes or a successful target. Old row stays sealed.' });
+      check('product-real-owner-metadata-declined-seals-old-row-without-wrong-delivery', { failed, mutation });
+    }
+  }
 }
 
 async function verifyWaitingCancellation({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items, requests }) {
