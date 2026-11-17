@@ -10,6 +10,7 @@ import { verifyTransferKeyboard } from './transfer-keyboard-ui.mjs';
 import { verifyTransferEntry } from './transfer-entry-ui.mjs';
 import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
+import { verifyTransferCodeCopy } from './transfer-code-copy-ui.mjs';
 import { verifyTransferShare } from './transfer-share-ui.mjs';
 import { verifyTransferHeader } from './transfer-header-ui.mjs';
 import { verifyTransferPanels } from './transfer-panels-ui.mjs';
@@ -120,6 +121,7 @@ try {
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
+  await verifyTransferCodeCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferHistory({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferPanels({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferComposer({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
@@ -518,6 +520,8 @@ try {
       const link = body.getByRole('link', { name: '查看说明', exact: true });
       await body.locator('pre').focus();
       await page.keyboard.press('Shift+Tab');
+      assert.equal(await body.getByRole('button', { name: '复制代码', exact: true }).evaluate((button) => document.activeElement === button), true);
+      await page.keyboard.press('Shift+Tab');
       assert.equal(await link.evaluate((link) => document.activeElement === link), true);
       const beforeScroll = await page.locator('[data-message-stream]').evaluate((stream) => stream.scrollTop);
       assert.notEqual(await link.evaluate((link) => getComputedStyle(link).outlineStyle), 'none');
@@ -621,7 +625,7 @@ try {
         const data = new DataTransfer(); data.items.add(new File(['metadata'], 'retry-draft.txt'));
         document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
         window.__retryRow = document.querySelector('[data-message-id="translation-retry"]');
-        window.__retryButton = window.__retryRow.querySelector('button');
+        window.__retryButton = window.__retryRow.querySelector('[data-action="retry-translation"]');
         window.__retryInput = document.querySelector('textarea');
         window.__retryDraft = document.querySelector('[data-pending-files] li');
         document.querySelector('[data-message-stream]').scrollTop = 0;
@@ -645,7 +649,7 @@ try {
       await screenshot(page, `translation-retry-${width}-${theme}-pending`, 'isolated-translation-retry-pending');
       failedReply.release();
       await page.waitForFunction(() => !window.__retryButton.disabled && window.__retryButton.textContent === '重试');
-      assert.equal(await page.evaluate(() => document.querySelector('[data-message-id="translation-retry"] button') === window.__retryButton), true);
+      assert.equal(await page.evaluate(() => document.querySelector('[data-message-id="translation-retry"] [data-action="retry-translation"]') === window.__retryButton), true);
       retryStatus = 200;
       const successReply = holdRetryReply();
       await retryButton.focus(); await page.keyboard.press('Enter');

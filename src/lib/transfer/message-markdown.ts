@@ -3,6 +3,11 @@ import type { Token } from 'markdown-it';
 import { tokenizeWith } from '@speed-highlight/core/tokenize';
 import { js, ts, json, bash, py, jsdoc, todo, regex } from '@speed-highlight/core/languages';
 const sources = new WeakMap<HTMLElement, string>();
+const codeSources = new WeakMap<HTMLElement, string>();
+
+export function getMessageCode(block: HTMLElement): string | undefined {
+  return codeSources.get(block);
+}
 const openTags: Record<string, string> = {
   paragraph_open: 'p', bullet_list_open: 'ul', ordered_list_open: 'ol', list_item_open: 'li',
   blockquote_open: 'blockquote', em_open: 'em', strong_open: 'strong', link_open: 'a',
@@ -34,13 +39,23 @@ const tokenClasses = new Map([
 
 function appendCode(token: Token, parent: Node, budget: { remaining: number }): void {
   // Fixed wrappers and the plain-text fallback are included in the node budget.
-  if ((budget.remaining -= 6) < 0) throw new Error('Message Markdown node budget exceeded');
+  if ((budget.remaining -= 11) < 0) throw new Error('Message Markdown node budget exceeded');
   const block = document.createElement('div'); block.className = 'transfer-code';
   const head = document.createElement('div'); head.className = 'transfer-code-head';
   const language = token.info.trim().split(/\s+/, 1)[0];
   const known = codeLanguages.get(language.toLowerCase());
-  head.textContent = known?.label ?? (language || '代码');
-  head.dataset.codeLanguage = language;
+  const label = document.createElement('span');
+  label.className = 'transfer-code-language'; label.dataset.codeLanguage = language;
+  label.textContent = known?.label ?? (language || '代码');
+  const copy = document.createElement('button');
+  copy.type = 'button'; copy.className = 'transfer-icon-button transfer-code-copy';
+  copy.dataset.action = 'copy-message-code'; copy.setAttribute('aria-label', '复制代码');
+  const icon = document.createElement('span');
+  icon.className = 'transfer-code-copy-icon'; icon.setAttribute('aria-hidden', 'true');
+  const tooltip = document.createElement('span');
+  tooltip.className = 'transfer-copy-tooltip'; tooltip.setAttribute('role', 'tooltip');
+  tooltip.textContent = '复制代码';
+  copy.append(icon, tooltip); head.append(label, copy);
   const pre = document.createElement('pre'); pre.tabIndex = 0; pre.setAttribute('aria-label', '代码块');
   const code = document.createElement('code');
   // Bound synchronous grammar work. Long code remains fully readable as text.
@@ -64,6 +79,7 @@ function appendCode(token: Token, parent: Node, budget: { remaining: number }): 
     } catch { code.textContent = token.content; }
   } else code.textContent = token.content;
   pre.append(code); block.append(head, pre); parent.appendChild(block);
+  codeSources.set(block, token.content);
 }
 
 function appendTokens(tokens: Token[], parent: Node, budget: { remaining: number }): void {

@@ -96,7 +96,7 @@ async function loadView(page, baseUrl, screen) {
     assert.equal(groups.first, 'true'); assert.equal(groups.second, 'false');
     assert.equal(groups.withinGap, 4); assert.equal(groups.groupGap, innerWidthFor(page) <= 640 ? 20 : 24);
     assert.equal(groups.avatar, innerWidthFor(page) <= 640 ? 24 : 28);
-    assert.equal(groups.hiddenOwnName, true); assert.equal(groups.hiddenOwnAvatar, true); assert.equal(groups.codeHead, 36);
+    assert.equal(groups.hiddenOwnName, true); assert.equal(groups.hiddenOwnAvatar, true); assert.equal(groups.codeHead, 45);
     const maxFraction = innerWidthFor(page) <= 640 ? .85 : .78;
     assert.ok(groups.contentWidths.every(item => item.width <= item.inner * maxFraction + 1));
     (report.messageGroups ??= []).push({ viewport: page.viewportSize(), ...groups });
@@ -299,15 +299,15 @@ try {
     const syntax = await syntaxPage.locator('[data-message-stream]').evaluate(stream => ({
       classes: [...new Set([...stream.querySelectorAll('code span')].map(node => node.className))].sort(),
       headers: [...stream.querySelectorAll('.transfer-code-head')].map(node => ({ height: node.getBoundingClientRect().height,
-        width: node.getBoundingClientRect().width, clipped: node.scrollWidth > node.clientWidth, overflow: getComputedStyle(node).overflow,
-        labelLength: node.textContent.length })),
+        width: node.getBoundingClientRect().width, clipped: node.querySelector('.transfer-code-language').scrollWidth > node.querySelector('.transfer-code-language').clientWidth, overflow: getComputedStyle(node.querySelector('.transfer-code-language')).overflow,
+        labelLength: node.querySelector('.transfer-code-language').textContent.length })),
       overflow: stream.scrollWidth > stream.clientWidth,
       paragraphCount: stream.querySelectorAll('.transfer-message-text p').length,
       paragraphsHaveNoBorder: [...stream.querySelectorAll('.transfer-message-text p')].every(node => getComputedStyle(node).borderTopWidth === '0px'),
       systemFontSize: getComputedStyle(stream.querySelector('.transfer-system-message')).fontSize,
     }));
     assert.deepEqual(syntax.classes, ['transfer-syntax-comment', 'transfer-syntax-function', 'transfer-syntax-keyword', 'transfer-syntax-number', 'transfer-syntax-string']);
-    assert.ok(syntax.headers.every(head => head.height === 36)); assert.equal(syntax.headers[1].clipped, true);
+    assert.ok(syntax.headers.every(head => head.height === 45)); assert.equal(syntax.headers[1].clipped, true);
     assert.equal(syntax.headers[1].overflow, 'hidden'); assert.equal(syntax.overflow, false); assert.ok(syntax.paragraphCount > 0); assert.equal(syntax.paragraphsHaveNoBorder, true);
     assert.equal(syntax.systemFontSize, '12px');
     report.syntaxThemes.push({ theme, ...syntax, textContrastMinimum: observation.textContrastMinimum });

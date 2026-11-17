@@ -6,11 +6,11 @@ import { chromium } from 'playwright';
 
 const out = `output/transfer-markdown/run-${process.pid}`;
 await mkdir(out, { recursive: true });
-const bundle = await build({ stdin: { contents: `export { renderMessageMarkdown } from './src/lib/transfer/message-markdown.ts';
+const bundle = await build({ stdin: { contents: `export { renderMessageMarkdown, getMessageCode } from './src/lib/transfer/message-markdown.ts';
 export { hasMessageContent } from './src/lib/transfer/message-markdown-parser.mjs';
 export { renderMessages, renderTransferView, updateFileMessage, updateRoomMembers } from './src/lib/transfer/transfer-view.ts';`, resolveDir: process.cwd() },
   bundle: true, write: false, format: 'esm', platform: 'browser', minify: true });
-const broken = await build({ stdin: { contents: `export { renderMessageMarkdown } from './src/lib/transfer/message-markdown.ts';
+const broken = await build({ stdin: { contents: `export { renderMessageMarkdown, getMessageCode } from './src/lib/transfer/message-markdown.ts';
 export { hasMessageContent } from './src/lib/transfer/message-markdown-parser.mjs';`, resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser',
   plugins: [{ name: 'controlled-parser-failure', setup(build) {
     build.onResolve({ filter: /^markdown-it$/ }, () => ({ path: 'parser-failure', namespace: 'fixture' }));
@@ -163,7 +163,7 @@ try {
       const observation = await page.evaluate(({ language, code }) => {
         const root = render('```' + language + ' ignored-info\n' + code + '```');
         return { code: root.querySelector('pre code').textContent, language: root.querySelector('[data-code-language]').dataset.codeLanguage,
-          label: root.querySelector('.transfer-code-head').textContent, numberTexts: [...root.querySelectorAll('.transfer-syntax-number')].map(node => node.textContent),
+          label: root.querySelector('.transfer-code-language').textContent, numberTexts: [...root.querySelectorAll('.transfer-syntax-number')].map(node => node.textContent),
           functionTexts: [...root.querySelectorAll('.transfer-syntax-function')].map(node => node.textContent), classes: [...root.querySelectorAll('code span')].map(node => node.className),
           tags: [...root.querySelector('code').querySelectorAll('*')].map(node => node.tagName), active: root.querySelectorAll('img,script,svg,[onclick]').length };
       }, { language, code });
@@ -197,6 +197,37 @@ try {
       assert.equal(result.text, code); assert.equal(result.spans, 0); assert.ok(result.nodes <= 8192); assert.ok(result.ms < 2000);
       (report.highlightFallbacks ??= []).push({ chars: code.length, nodes: result.nodes, ms: result.ms });
     }
+  });
+  await check('code copy sources follow exact safe token content, independent blocks and stable rendering', async () => {
+    const samples = [
+      ['```js\nconst 名 = "🌏<&>";\n```', 'const 名 = "🌏<&>";\n'],
+      ['```py\nprint("无尾换行")', 'print("无尾换行")'],
+      ['    indented code\n', 'indented code\n'],
+      ['~~~json\n{"ok":true}\n~~~', '{"ok":true}\n'],
+      ['```sh\r\necho hi\r\n```', 'echo hi\n'],
+    ];
+    for (const [source, text] of samples) {
+      const result = await page.evaluate(({ source }) => {
+        const root = render(source), block = root.querySelector('.transfer-code');
+        const button = block.querySelector('[data-action="copy-message-code"]');
+        const text = api.getMessageCode(block);
+        api.renderMessageMarkdown(root, source);
+        return { text, stable: root.querySelector('button') === button, name: button.getAttribute('aria-label'),
+          controls: block.querySelectorAll('button').length, safe: block.querySelectorAll('img,script').length };
+      }, { source });
+      assert.deepEqual(result, { text, stable: true, name: '复制代码', controls: 1, safe: 0 });
+    }
+    const result = await page.evaluate(() => {
+      const root = render('```js\nfirst\n```\n\n```py\nsecond');
+      const blocks = [...root.querySelectorAll('.transfer-code')];
+      const texts = blocks.map(api.getMessageCode);
+      api.renderMessageMarkdown(root, '# replaced');
+      const fallback = document.createElement('div');
+      brokenApi.renderMessageMarkdown(fallback, '```js\nfailed parser\n```');
+      return { texts, detached: blocks.every(block => !block.isConnected), removed: root.querySelectorAll('button').length,
+        fallbackControls: fallback.querySelectorAll('button').length, unknown: api.getMessageCode(document.createElement('div')) };
+    });
+    assert.deepEqual(result, { texts: ['first\n', 'second'], detached: true, removed: 0, fallbackControls: 0, unknown: undefined });
   });
   await check('grouping uses stable IDs, adjacent local times and visible rows across deletion and updates', async () => {
     const result = await page.evaluate(() => {

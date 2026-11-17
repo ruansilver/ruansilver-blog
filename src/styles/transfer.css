@@ -145,7 +145,20 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-message-text :is(ul,ol) :is(ul,ol){margin-block:4px}
 .transfer-message-text code{font-family:var(--mono);font-size:.9em;background:var(--transfer-surface-2);border-radius:6px;padding:.15em .45em}
 .transfer-code{max-width:100%;margin-block:8px;border:1px solid var(--transfer-border);border-radius:12px;overflow:hidden;background:var(--transfer-surface);color:var(--ink);text-align:left}
-.transfer-code-head{height:36px;padding:0 8px 0 14px;display:block;line-height:35px;border-bottom:1px solid var(--transfer-border);font-size:12px;color:var(--transfer-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:none}
+.transfer-code-head{position:relative;min-height:44px;padding-left:14px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--transfer-border);font-size:12px;color:var(--transfer-muted);user-select:none}
+.transfer-code-language{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.transfer-page .transfer-code-copy{position:static;flex:none;width:44px;height:44px;min-height:44px;padding:12px;border-radius:8px;color:var(--ink);touch-action:manipulation}
+.transfer-code-copy-icon{position:relative;display:block;width:16px;height:16px}
+.transfer-code-copy-icon::before,.transfer-code-copy-icon::after{content:"";position:absolute;width:10px;height:11px;border:1.5px solid currentColor;border-radius:2px}
+.transfer-code-copy-icon::before{top:0;left:0}
+.transfer-code-copy-icon::after{right:0;bottom:0;background:var(--transfer-surface)}
+.transfer-code-copy[data-copy-result="success"] .transfer-code-copy-icon::before{display:none}
+.transfer-code-copy[data-copy-result="success"] .transfer-code-copy-icon::after{content:"✓";inset:0;width:auto;height:auto;border:0;background:none;font:18px/16px var(--sans)}
+.transfer-copy-tooltip{position:absolute;right:44px;top:50%;transform:translateY(-50%);z-index:1;max-width:calc(100% - 56px);padding:4px 8px;border:1px solid var(--transfer-border);border-radius:6px;background:var(--bg);color:var(--ink);font:12px/1.4 var(--sans);white-space:nowrap;visibility:hidden;opacity:0;pointer-events:none;transition:visibility 0s linear 400ms,opacity 0s linear 400ms}
+@media(hover:hover) and (pointer:fine){.transfer-code-copy:is(:hover,:focus-visible) .transfer-copy-tooltip{visibility:visible;opacity:1}.transfer-code-copy[data-copy-result] .transfer-copy-tooltip{visibility:visible;opacity:1;transition:none}}
+.transfer-copy-status{position:absolute;bottom:max(12px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:3;width:max-content;max-width:calc(100% - 24px);padding:8px 12px;border:1px solid var(--transfer-border);border-radius:10px;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;pointer-events:none}
+.transfer-copy-status:empty{display:none}
+@media(hover:hover) and (pointer:fine){.transfer-copy-status[data-copy-result="success"]{width:1px;height:1px;padding:0;border:0;clip-path:inset(50%);overflow:hidden}}
 .transfer-code pre{max-width:100%;margin:0;padding:12px 14px;overflow-x:auto;overscroll-behavior-x:contain;font:13.5px/1.65 var(--mono);white-space:pre;overflow-wrap:normal;tab-size:2}
 .transfer-code pre code{background:none;padding:0;border-radius:0;font:inherit;white-space:pre;overflow-wrap:normal}
 .transfer-syntax-keyword{color:#B6A7FF}
