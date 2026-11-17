@@ -10,6 +10,7 @@ import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
 import { FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
 import { createFileRequests, type FileRequestSnapshot, type ReceivedFileSource } from './file-requests';
+import { openFileDownload } from './file-download';
 import type { FileTransfer } from './file-session';
 import type { ConnectionPath, ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
@@ -19,8 +20,8 @@ export { normalizeRoomCode } from './room-code.mjs';
 
 const FILE_DOWNLOAD_FAILURE_HINTS = new Map([
   ['NotSupportedError', '当前浏览器不支持流式下载文件'],
-  ['NotAllowedError', '浏览器未允许下载，请检查下载设置后让发送方重试'],
-  ['QuotaExceededError', '可用空间或存储配额不足，请检查保存位置后让发送方重试'],
+  ['NotAllowedError', '浏览器未允许下载，请检查下载设置后重试'],
+  ['QuotaExceededError', '可用空间或存储配额不足，请检查保存位置后重试'],
   ['FileBudgetError', '文件处理容量暂时占用，请等待当前文件清理完成后重试'],
 ]);
 const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入新的六位房间码加入。';
@@ -101,6 +102,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const fileActivity = new Map<string, FileTransfer & { cleanup?: Promise<void> }>();
   const requestActivity = new Map<string, { snapshot: FileRequestSnapshot; source: ReceivedFileSource;
     message?: MessageView; attempt?: FileView; cleanup: Promise<void> | null }>();
+  let fileCleanupFailed = false;
   const wakeLock = new ScreenWakeLockController(null, null);
   let wakeDesired = false;
   let hasTrustedGesture = false;
@@ -111,6 +113,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     event.returnValue = '';
   }
   function updateFileActivity(): void {
+    refreshReceiveFileActions();
     const protecting = fileActivity.size > 0 || requestActivity.size > 0;
     if (protecting !== protectingLeave) {
       protectingLeave = protecting;
@@ -655,11 +658,45 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       && (file.requestSequence ?? null) === (request.requestSequence ?? null)
       && (file.requestGeneration ?? null) === (request.requestGeneration ?? null);
   }
+  function receiveRequestSource(file: FileView): ReceivedFileSource | undefined {
+    return fileRequests?.records().find((source) => sameFileSource(file, source)
+      && source.name === file.name && source.sizeBytes === file.size);
+  }
+  function receiveRequestBlock(file: FileView): string | undefined {
+    if (fileCleanupFailed) return '传输资源清理失败，请退出房间后重试';
+    if (!detectFileDownloadCapabilities().streaming) return '当前浏览器不支持流式下载文件';
+    if (view.screen !== 'chat' || !view.members.some(({ id }) => id === file.memberId)) return '原发送者已离开，请原发送者重新发送';
+    const source = receiveRequestSource(file);
+    if (!source) return '文件源已失效，请原发送者重新发送';
+    if (!rtcSession?.files.ready(source.memberId)) return '文件连接不可用，请等待连接恢复或请原发送者重新发送';
+    const request = fileRequests?.getRequest(source.memberId);
+    if ((request && !terminalFile(request.state))
+      || Array.from(requestActivity.values()).some((activity) => activity.source.memberId === source.memberId
+        && activity.source.sourceGeneration === source.sourceGeneration)
+      || Array.from(fileActivity.values()).some((activity) => activity.direction === 'receive'
+        && activity.memberId === source.memberId && activity.sourceGeneration === source.sourceGeneration)) {
+      return '此发送者仍有文件待处理，请等待传输或清理完成后重试';
+    }
+    return undefined;
+  }
+  function refreshReceiveFileActions(): void {
+    if (view.screen !== 'chat') return;
+    for (const message of view.messages) {
+      const file = message.file;
+      if (file?.direction !== 'receive') continue;
+      const hint = terminalFile(file.phase) && !file.cleanup && !file.sourceUnavailable ? receiveRequestBlock(file) : undefined;
+      const requestable = terminalFile(file.phase) && !file.cleanup && !file.sourceUnavailable && !hint;
+      if (file.requestHint === hint && file.requestable === requestable) continue;
+      file.requestHint = hint;
+      file.requestable = requestable;
+      updateFileMessage(root, message);
+    }
+  }
   function reportFileFailure(stage: string, errorName: string): void {
     // Both fields are closed categories, never messages, filenames or payloads.
     stage = ['source-read', 'source-transfer', 'receive-write', 'receive-verify', 'receive-close',
       'receive-transfer', 'file-cleanup', 'receive-cleanup', 'dispatch-dispose', 'rtc-dispose',
-      'member-remove', 'source-close', 'source-cancel', 'receive-accept', 'receive-reject', 'receive-cancel', 'draft-remove'].includes(stage) ? stage : 'file-transfer';
+      'member-remove', 'source-close', 'source-cancel', 'receive-accept', 'receive-reject', 'receive-cancel', 'receive-request', 'draft-remove'].includes(stage) ? stage : 'file-transfer';
     const name = ['AbortError', 'NotSupportedError', 'InvalidStateError', 'DataError', 'NotAllowedError',
       'QuotaExceededError', 'NotFoundError', 'SecurityError', 'AggregateError', 'TypeError', 'Error'].includes(errorName) ? errorName : 'Error';
     console.error('Transfer file operation failed', { stage, name });
@@ -774,10 +811,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           || currentMessage.file !== attempt) return;
         attempt.cleanup = failed ? 'failed' : undefined;
         updateFileMessage(root, currentMessage);
+        refreshReceiveFileActions();
       };
       observeFileWork('receive-cleanup', () => cleanup.then(() => settled(false)), () => settled(true));
     }
     if (isNew) renderMessages(root, view); else updateFileMessage(root, message);
+    refreshReceiveFileActions();
   }
   function stopRoom(preserveResume = false): void {
     operationGeneration++;
@@ -787,6 +826,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     currentLanguage = 'original';
     fileActivity.clear();
     requestActivity.clear();
+    fileCleanupFailed = false;
     updateFileActivity();
     const requests = fileRequests, rtc = rtcSession, room = roomSession;
     fileRequests = null; fileDispatch = null; rtcSession = null; roomSession = null;
@@ -853,6 +893,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             peerStates = states;
             for (const [id, state] of states) if (state !== 'connected') fileCapabilities.delete(id);
             updateFileCapabilityNotice();
+            refreshReceiveFileActions();
             const connected = Array.from(states.values()).filter((state) => state === 'connected').length;
             view.connection = !states.size ? 'joined' : connected === states.size ? 'connected' : connected ? 'partial'
               : Array.from(states.values()).every((state) => state === 'failed') ? 'failed'
@@ -917,15 +958,18 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             if (!current() || view.screen !== 'chat') return;
             fileCapabilities.set(memberId, ready);
             updateFileCapabilityNotice();
+            refreshReceiveFileActions();
             for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
           },
           fileCleanupError: (event) => {
             if (!current() || view.screen !== 'chat') return;
+            fileCleanupFailed = true;
             reportFileFailure('file-cleanup', event.name);
             notices.set('file-cleanup', '传输资源清理失败，请退出房间后重试', 'error');
             const message = view.messages.find(({ file }) => file?.direction === 'receive'
               && file.memberId === event.memberId && file.transferId === event.transferId);
             if (message?.file) { message.file.cleanup = 'failed'; updateFileMessage(root, message); }
+            refreshReceiveFileActions();
           },
         }, room.members.find(member => member.memberId === room.memberId)?.rtcGeneration);
         rtcSession = rtc;
@@ -967,6 +1011,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
               else if (snapshot.reason) attempt!.saveWarning = snapshot.reason === 'busy' ? '原发送者正在处理其他传输，请稍后重试'
                 : '文件源不可用，请原发送者重新发送';
               else if (snapshot.errorName) attempt!.saveWarning = FILE_DOWNLOAD_FAILURE_HINTS.get(snapshot.errorName) ?? '此次文件操作未完成，请查看传输状态';
+              if (snapshot.reason === 'unavailable' || snapshot.reason === 'metadata') attempt!.sourceUnavailable = true;
             }
             if (terminalFile(snapshot.state) && cleanup) {
               // Observe the original request barrier. A terminal snapshot can
@@ -989,7 +1034,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             updateFileActivity();
           },
           sourceChanged: (snapshot) => { if (current()) updateSource(snapshot); },
-          cleanupError: () => { if (current()) notices.set('file-cleanup', '传输资源清理失败，请退出房间后重试', 'error'); },
+          cleanupError: () => { if (current()) {
+            fileCleanupFailed = true;
+            notices.set('file-cleanup', '传输资源清理失败，请退出房间后重试', 'error');
+            refreshReceiveFileActions();
+          } },
         });
         fileRequests = owner;
         fileDispatch = owner.dispatch;
@@ -1016,6 +1065,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           if (member) message.senderName = memberLabel(member, view.members);
         }
         rtcSession?.members(members);
+        refreshReceiveFileActions();
         for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
         for (const message of view.messages) {
           const sent = sentMessages.get(message.id);
@@ -1144,6 +1194,27 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       if (action === 'retry-file') {
         notices.set('file-submit', retryBlocked ? '此接收方仍有文件待处理，请稍后重试' : '', 'warn');
         if (!retryBlocked) refreshFileSubmitNotice();
+      }
+      return;
+    }
+    if ((action === 'redownload-file' && file.phase === 'delivered')
+      || (action === 'retry-file' && ['failed', 'cancelled', 'rejected'].includes(file.phase))) {
+      if (file.direction !== 'receive' || file.cleanup || file.sourceUnavailable || signal.aborted) return;
+      const owner = fileRequests, source = receiveRequestSource(file);
+      const blocked = receiveRequestBlock(file);
+      if (!owner || !source || blocked) { refreshReceiveFileActions(); return; }
+      try {
+        // requestActivity installs the new attempt synchronously before prepare.
+        // Keep this call inside the trusted click; never refill from its return.
+        owner.request(source.memberId, source.sourceId, (captured, requestSignal) =>
+          openFileDownload(captured.name, captured.sizeBytes, requestSignal));
+      } catch (error) {
+        reportFileFailure('receive-request', error instanceof Error ? error.name : 'Error');
+        if (message.file === file) {
+          file.saveWarning = '此次文件请求未能开始，请等待当前传输清理完成后重试';
+          updateFileMessage(root, message);
+          refreshReceiveFileActions();
+        }
       }
       return;
     }
@@ -1602,7 +1673,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       const message = view.messages.find((item) => item.id === id);
       if (message?.translation?.state === 'failed' && message.translationTarget) translateMessage(message, message.translationTarget);
     }
-    if (action && ['accept-file', 'reject-file', 'cancel-file', 'retry-file', 'close-file'].includes(action)) actOnFile(action, target);
+    if (action && ['accept-file', 'reject-file', 'cancel-file', 'retry-file', 'redownload-file', 'close-file'].includes(action)) actOnFile(action, target);
   }, { signal });
   root.addEventListener('paste', (event) => {
     if (view.screen !== 'chat' || !event.clipboardData?.files.length) return;

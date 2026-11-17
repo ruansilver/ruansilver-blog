@@ -131,6 +131,57 @@ try {
         return row.textContent.includes('清理失败') && row.querySelector('[data-action="retry-file"]').disabled;
       }), true);
     });
+    await check('receive-actions-follow-terminal-state-admission-and-cleanup', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage('receive', { phase: 'delivered', direction: 'receive', receivers: [] })]);
+        const message = chat.messages[0], row = root.querySelector('[data-message-id]');
+        const action = (name) => row.querySelector(`[data-action="${name}"]`);
+        const available = (name) => !action(name).hidden && !action(name).disabled;
+        const update = (values) => { Object.assign(message.file, values); api.updateFileMessage(root, message); };
+        for (const phase of ['delivered', 'failed', 'rejected', 'cancelled']) {
+          update({ phase, requestable: true, cleanup: undefined, requestHint: undefined });
+          if (available('redownload-file') !== (phase === 'delivered')
+            || available('retry-file') !== (phase !== 'delivered')
+            || available('accept-file') || available('reject-file') || available('cancel-file') || !available('close-file')) return false;
+          update({ requestable: false });
+          if (!action('redownload-file').hidden || !action('retry-file').hidden) return false;
+          for (const cleanup of ['pending', 'failed']) {
+            update({ requestable: true, cleanup });
+            if (available('redownload-file') || available('retry-file') || !available('close-file')) return false;
+          }
+        }
+        for (const phase of ['waiting', 'offered', 'opening', 'transferring', 'waiting-delivered', 'delivering']) {
+          update({ phase, requestable: true, cleanup: undefined });
+          if (!action('redownload-file').hidden || !action('retry-file').hidden) return false;
+        }
+        update({ phase: 'delivered', requestable: false, requestHint: '原发送者不在当前房间，请原发送者重新发送' });
+        return row.querySelector('[data-file-hint]').textContent.includes('请原发送者重新发送')
+          && !available('redownload-file') && !available('retry-file');
+      }), true);
+    });
+    await check('receive-actions-retain-focus-and-44px-targets', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage('receive', { phase: 'delivered', direction: 'receive', receivers: [] })]);
+        const message = chat.messages[0], row = root.querySelector('[data-message-id]');
+        const action = (name) => row.querySelector(`[data-action="${name}"]`);
+        const update = (values) => { Object.assign(message.file, values); api.updateFileMessage(root, message); };
+        const meetsTarget = (button) => { const rect = button.getBoundingClientRect(); return rect.width >= 44 && rect.height >= 44; };
+        update({ requestable: true, requestHint: undefined });
+        const redownload = action('redownload-file'); redownload.focus();
+        update({ progress: 100 });
+        if (document.activeElement !== redownload || !meetsTarget(redownload)) return false;
+        update({ phase: 'waiting', requestable: false });
+        const cancel = action('cancel-file');
+        if (document.activeElement !== cancel) return false;
+        update({ phase: 'failed', requestable: true });
+        const retry = action('retry-file');
+        if (document.activeElement !== retry || !meetsTarget(retry)) return false;
+        update({ saveWarning: '请检查下载设置后重试' });
+        if (document.activeElement !== retry) return false;
+        update({ requestable: false });
+        return document.activeElement === action('close-file') && row === root.querySelector('[data-message-id]');
+      }), true);
+    });
     await check('native-commit-warning-is-not-part-of-download-view', async () => {
       assert.equal(await page.evaluate(() => {
         reset([fileMessage('file-1', { phase: 'cancelled', direction: 'receive', committed: false })]);
@@ -176,7 +227,8 @@ try {
         cancel.focus();
         if (row.dataset.transferId || row.querySelector('[data-file-status]').textContent !== '等待原发送者响应'
           || cancel.hidden || cancel.disabled || row.querySelector('[data-action="close-file"]').hidden === false
-          || !row.querySelector('[data-action="accept-file"]').hidden || !row.querySelector('[data-action="retry-file"]').hidden) return false;
+          || !row.querySelector('[data-action="accept-file"]').hidden || !row.querySelector('[data-action="retry-file"]').hidden
+          || !row.querySelector('[data-action="redownload-file"]').hidden) return false;
         chat.messages[0].file.phase = 'opening'; api.updateFileMessage(root, chat.messages[0]);
         if (document.activeElement !== cancel) return false;
         Object.assign(chat.messages[0].file, { phase: 'failed', cleanup: 'pending' }); api.updateFileMessage(root, chat.messages[0]);
@@ -229,12 +281,25 @@ try {
       await page.setViewportSize({ width, height: 844 });
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
-        reset([fileMessage('waiting', { phase: 'waiting', direction: 'receive', transferId: undefined, receivers: [] }),
+        reset([fileMessage('download', { name: '再次下载.bin', phase: 'delivered', direction: 'receive', receivers: [] }),
+          fileMessage('retry', { name: '接收重试.bin', phase: 'failed', direction: 'receive', receivers: [] }),
+          fileMessage('waiting', { phase: 'waiting', direction: 'receive', transferId: undefined, receivers: [] }),
           fileMessage('file-1', { name: 'fixture'.repeat(12), phase: 'offered', direction: 'receive' }), fileMessage('file-2', { phase: 'failed', direction: 'send', retryable: true, committed: true })]);
+        // This view-only mount has no request owner. Inject the confirmed
+        // presentation input after mount's production admission refresh.
+        for (const message of chat.messages.slice(0, 2)) {
+          Object.assign(message.file, { requestable: true, requestHint: undefined }); api.updateFileMessage(root, message);
+        }
         root.querySelector('[data-message-stream]').scrollTop = 0;
       }, theme);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth
-        && [...root.querySelectorAll('[data-file-content]')].every((row) => row.scrollWidth <= row.clientWidth + 1)), true);
+        && [...root.querySelectorAll('[data-file-content]')].every((row) => row.scrollWidth <= row.clientWidth + 1)
+        && ['redownload-file', 'retry-file'].every(action => {
+          const id = action === 'redownload-file' ? 'download' : 'retry';
+          const button = root.querySelector(`[data-message-id="${id}"] [data-action="${action}"]`);
+          const rect = button.getBoundingClientRect();
+          return !button.hidden && !button.disabled && rect.width >= 44 && rect.height >= 44;
+        })), true);
       const path = join(output, `${theme}-${width}.png`); await page.screenshot({ path }); report.screenshots.push({ path, theme, width });
     });
     await check('no-file-api-or-page-errors', async () => {

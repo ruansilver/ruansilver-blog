@@ -15,6 +15,7 @@ export interface FileView {
   sourceId?: string; sourceGeneration?: string; sourceSlot?: number; sourceRevision?: number;
   requestId?: string | null; requestSequence?: number | null; requestGeneration?: string | null;
   retryable?: boolean; cleanup?: 'pending' | 'failed';
+  requestable?: boolean; sourceUnavailable?: boolean; requestHint?: string;
   receivers?: { id?: string; transferId?: string; name: string; progress: number; complete: boolean;
     phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed' }[];
   saveWarning?: string;
@@ -114,11 +115,11 @@ function createFileContent(): HTMLElement {
   const actions = content.querySelector('.transfer-file-actions')!;
   for (const [action, label, text] of [
     ['accept-file', '接收文件', '接收'], ['reject-file', '拒绝文件', '拒绝'], ['cancel-file', '取消传输', '×'],
-    ['retry-file', '重试文件', '重试'], ['close-file', '关闭文件', '×'],
+    ['retry-file', '重试文件', '重试'], ['redownload-file', '再次下载文件', '再次下载'], ['close-file', '关闭文件', '×'],
   ]) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = action === 'accept-file' || action === 'reject-file' ? 'transfer-text-button' : 'transfer-icon-button';
+    button.className = ['accept-file', 'reject-file', 'redownload-file', 'retry-file'].includes(action) ? 'transfer-text-button' : 'transfer-icon-button';
     button.dataset.action = action;
     button.setAttribute('aria-label', label);
     button.textContent = text;
@@ -156,13 +157,14 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
     const action = button.dataset.action;
     button.hidden = action === 'accept-file' || action === 'reject-file' ? !receiveOffer
       : action === 'cancel-file' ? !active || receiveOffer
-        : action === 'retry-file' ? !(file.direction === 'send' && file.retryable && ['failed', 'cancelled', 'rejected'].includes(file.phase))
-          : active;
+        : action === 'retry-file' ? !((file.direction === 'send' ? file.retryable : file.requestable) && ['failed', 'cancelled', 'rejected'].includes(file.phase))
+          : action === 'redownload-file' ? !(file.direction === 'receive' && file.phase === 'delivered' && file.requestable)
+            : active;
     button.disabled = Boolean(file.cleanup) && action !== 'close-file';
   }
   const hint = content.querySelector<HTMLElement>('[data-file-hint]')!;
   const notes = [receiveOffer ? '' : active ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '',
-    file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? ''].filter(Boolean);
+    file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? '', file.requestHint ?? ''].filter(Boolean);
   hint.hidden = !notes.length;
   setText(hint, notes.join('；'));
   let details = content.querySelector<HTMLDetailsElement>('details');

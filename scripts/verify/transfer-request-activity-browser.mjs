@@ -4,7 +4,7 @@ import { verifyExitCancellation, verifyConfirmedExit } from './transfer-exit-bro
 export const requestActivityModes = ['request-cancel', 'request-close', 'request-stop', 'request-remove',
   'request-timeout', 'request-failed', 'request-prepare-failed', 'request-handoff', 'request-replacement',
   'request-generation', 'request-new-mount', 'request-new-mount-failed', 'request-old-accept',
-  'request-old-cleanup-success', 'request-old-cleanup-failed'];
+  'request-old-cleanup-success', 'request-old-cleanup-failed', 'request-start-failed'];
 
 // Compiled only into the existing controlled activity fixture. Keep the real
 // owner, controller and native RTC; expose their boundaries, not fake activity.
@@ -64,11 +64,92 @@ export const requestActivityFixture = `
   };
 `;
 
+async function verifyRequestStartFailed({ source, receiver, mode, report, blocked }) {
+  const row = receiver.locator('[data-direction=receive]');
+  const id = await row.getAttribute('data-message-id');
+  const retry = row.getByRole('button', { name: '重试文件', exact: true });
+  await retry.waitFor({ state: 'visible' });
+  const before = await row.evaluate(element => {
+    const f = window.fileActivityFixture;
+    f.startFailedIdentity = { row: element, time: element.querySelector('time')?.dateTime };
+    f.startFailedRequest = f.owner.request;
+    f.startFailedCalls = 0;
+    f.startFailedClicks = [];
+    element.querySelector('[data-action=retry-file]').addEventListener('click', event => {
+      f.startFailedClicks.push({ trusted: event.isTrusted, active: navigator.userActivation.isActive });
+    });
+    f.owner.request = () => {
+      f.startFailedCalls++;
+      throw new DOMException('Injected synchronous request admission failure', 'InvalidStateError');
+    };
+    return { events: f.requestEvents.length, sinks: f.sinks.length, activities: f.activitySummary().length,
+      transferId: element.dataset.transferId };
+  });
+  let failed;
+  try {
+    // Only the synchronous owner entry is controlled. The trusted click and
+    // failure feedback still travel through the real product action handler.
+    await retry.click();
+    await row.getByText(/此次文件请求未能开始/).waitFor();
+    failed = await row.evaluate(element => {
+      const f = window.fileActivityFixture;
+      return { calls: f.startFailedCalls, events: f.requestEvents.length, sinks: f.sinks.length,
+        activities: f.activitySummary().length, phase: element.dataset.filePhase,
+        transferId: element.dataset.transferId, hint: element.querySelector('[data-file-hint]')?.textContent,
+        stableRow: element === f.startFailedIdentity.row,
+        stableTime: element.querySelector('time')?.dateTime === f.startFailedIdentity.time,
+        clicks: [...f.startFailedClicks], failures: [...f.failures] };
+    });
+    assert.equal(failed.calls, 1);
+    for (const field of ['events', 'sinks', 'activities', 'transferId']) assert.equal(failed[field], before[field]);
+    assert.equal(failed.phase, 'rejected');
+    assert.equal(failed.stableRow && failed.stableTime, true);
+    assert.deepEqual(failed.clicks, [{ trusted: true, active: true }]);
+    assert.ok(failed.failures.some(error => error.stage === 'receive-request' && error.name === 'InvalidStateError'));
+    assert.equal(await blocked(receiver), false);
+  } finally {
+    await receiver.evaluate(() => {
+      const f = window.fileActivityFixture;
+      f.owner.request = f.startFailedRequest;
+      delete f.startFailedRequest;
+    });
+  }
+  await retry.focus();
+  await retry.press('Enter');
+  await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'delivered', id);
+  await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  await source.waitForFunction(() => document.querySelector('[data-direction=send]')?.dataset.filePhase === 'delivered');
+  const recovered = await row.evaluate(element => {
+    const f = window.fileActivityFixture;
+    return { events: f.requestEvents, sinks: f.sinks, activities: f.activitySummary(),
+      transferId: element.dataset.transferId, hint: element.querySelector('[data-file-hint]')?.textContent,
+      stableRow: element === f.startFailedIdentity.row,
+      stableTime: element.querySelector('time')?.dateTime === f.startFailedIdentity.time,
+      clicks: f.startFailedClicks };
+  });
+  assert.ok(recovered.events.length > before.events);
+  assert.equal(recovered.sinks.length, before.sinks + 1);
+  assert.equal(recovered.sinks.at(-1).bytes, 32769);
+  assert.equal(recovered.sinks.at(-1).closes, 1);
+  assert.equal(recovered.activities.length, 0);
+  assert.notEqual(recovered.transferId, before.transferId);
+  assert.equal(recovered.stableRow && recovered.stableTime, true);
+  assert.deepEqual(recovered.clicks, [{ trusted: true, active: true }, { trusted: true, active: true }]);
+  assert.doesNotMatch(recovered.hint, /此次文件请求未能开始/);
+  report.checks.push('request-start-failed-visible-feedback-no-resource-and-trusted-button-recovery');
+  report.scenarios.push({ mode, before, failed, recovered,
+    scope: 'Real product controller/owner/room/native RTC and actual retry buttons. Owner.request temporarily throws before resource creation, then is restored; the existing controlled download sink completes recovery. Not production SW file evidence.' });
+}
+
 export async function verifyRequestActivity({ source, receiver, mode, report, blocked }) {
   if (mode.startsWith('request-old-cleanup')) await receiver.evaluate(() => { window.fileActivityFixture.holdCleanup = true; });
   await receiver.getByRole('button', { name: mode === 'request-old-accept' ? '接收文件' : '拒绝文件', exact: true }).click();
   if (mode === 'request-old-accept') await receiver.waitForFunction(() => document.querySelector('[data-file-phase=delivered]'));
   await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  if (mode === 'request-start-failed') {
+    await verifyRequestStartFailed({ source, receiver, mode, report, blocked });
+    return;
+  }
   await source.evaluate(() => { window.fileActivityFixture.holdRequests = true; });
   const request = await receiver.evaluate(mode => window.fileActivityFixture.startRequest(
     mode === 'request-prepare-failed' ? 'reject' : 'held'), mode);
