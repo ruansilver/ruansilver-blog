@@ -16,6 +16,7 @@ import { verifyTransferSelectionCopy } from './transfer-selection-copy-ui.mjs';
 import { verifyTransferShare } from './transfer-share-ui.mjs';
 import { verifyTransferHeader } from './transfer-header-ui.mjs';
 import { verifyTransferPanels } from './transfer-panels-ui.mjs';
+import { verifyTransferMessageTranslation } from './transfer-message-translation-ui.mjs';
 import { verifyTransferHistory } from './transfer-history-ui.mjs';
 import { messageVisibleText } from './message-markdown-text.mjs';
 
@@ -123,6 +124,7 @@ try {
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
+  await verifyTransferMessageTranslation({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   await verifyTransferCodeCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferMessageCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferSelectionCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
@@ -615,13 +617,13 @@ try {
       await fixture(page, model);
       const retryRow = page.locator('[data-message-id="translation-retry"]');
       const retryButton = retryRow.getByRole('button', { name: '重试翻译', exact: true });
-      assert.equal(await page.getByRole('button', { name: '重试翻译', exact: true }).count(), 1, 'Own and file-only rows cannot offer translation retries');
+      assert.equal(await page.getByRole('button', { name: '重试翻译', exact: true }).count(), 0, 'A legacy failed display without a target cannot offer a retry');
       const beforeOriginal = retryPosts.length;
-      await retryButton.click();
       assert.equal(retryPosts.length, beforeOriginal, 'Original mode never admits translation');
       await setTranslationLanguage(page, 'en');
       await page.waitForFunction(() => document.querySelector('[data-message-id="translation-retry"] [data-translation-status]')?.textContent === '翻译失败，已显示原文'
         && Boolean(document.querySelector('[data-message-id="translation-stable"] [data-translation-original]')));
+      assert.equal(await page.getByRole('button', { name: '重试翻译', exact: true }).count(), 1, 'Global translation still excludes own and file-only messages');
       const stableOriginal = page.locator('[data-message-id="translation-stable"] [data-translation-original]');
       await stableOriginal.locator('summary').click();
       await page.getByLabel('输入消息', { exact: true }).fill('重试不影响输入草稿');

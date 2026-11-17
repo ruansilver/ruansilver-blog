@@ -1,6 +1,6 @@
 import { captureMessageScroll, restoreMessageScroll } from './message-scroll';
 import { memberConnectionLabel, renderConnectionState, type ConnectionPath, type ConnectionState } from './connection-view';
-import type { TranslationDisplay } from './translation-client';
+import type { TranslationDisplay, TranslationTarget } from './translation-client';
 import { renderMessageMarkdown } from './message-markdown';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 
@@ -17,7 +17,7 @@ export interface FileView {
     phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed' }[];
   saveWarning?: string;
 }
-export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; translation?: TranslationDisplay; displayedAtMs?: number; system?: 'joined' | 'left'; }
+export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; translation?: TranslationDisplay; translationTarget?: TranslationTarget; displayedAtMs?: number; system?: 'joined' | 'left'; }
 export interface ChatView {
   screen: 'chat'; roomCode: string; selfId: string; connection: ConnectionState;
   members: MemberView[]; messages: MessageView[];
@@ -302,7 +302,7 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
     const pending = message.translation.state === 'pending';
     setText(translationFeedback.querySelector('[data-translation-status]')!, pending ? '正在翻译，先显示原文' : '翻译失败，已显示原文');
     let retry = translationFeedback.querySelector<HTMLButtonElement>('[data-action="retry-translation"]');
-    if (message.text && message.senderId !== chat.selfId) {
+    if (!message.system && hasMessageContent(message.text) && message.translationTarget) {
       if (!pending && !retry) {
         retry = document.createElement('button');
         retry.type = 'button';

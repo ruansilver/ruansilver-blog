@@ -187,13 +187,13 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     }, { id, text: messageVisibleText(text), failed, pending, original: original === undefined ? undefined : messageVisibleText(original) });
   }
 
-  async function broadcast(source, text, { pending = [], failed = [], translated = true } = {}) {
+  async function broadcast(source, text, { pending = [], failed = [], skipped = [], translated = true } = {}) {
     await source.page.getByLabel('输入消息', { exact: true }).fill(text);
     await source.page.getByLabel('输入消息', { exact: true }).press('Enter');
     const id = await source.page.locator('[data-message-id].is-own').last().getAttribute('data-message-id');
     const sourceId = await selfId(source.page);
     const targets = await Promise.all(endpoints.filter((endpoint) => endpoint !== source).map(async (endpoint) => {
-      const shouldTranslate = translated && endpoint.language !== 'original';
+      const shouldTranslate = translated && !skipped.includes(endpoint.index) && endpoint.language !== 'original';
       const waiting = pending.includes(endpoint.index), failure = failed.includes(endpoint.index);
       const textExpected = shouldTranslate && !waiting && !failure ? translatedText(endpoint.language, text) : text;
       await display(endpoint.page, id, textExpected, { failed: failure, pending: waiting,
@@ -222,6 +222,15 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     .filter((frame) => frame.channelKind === 'text'))));
   const retry = (endpoint, id) => row(endpoint.page, id).getByRole('button', { name: '重试翻译', exact: true }).click();
 
+  async function single(endpoint, id, targetLanguage) {
+    const element = row(endpoint.page, id);
+    await element.scrollIntoViewIfNeeded(); await element.hover();
+    await element.getByRole('button', { name: '更多消息操作', exact: true }).click();
+    const menu = endpoint.page.getByRole('dialog', { name: '消息操作', exact: true });
+    await menu.getByRole('button', { name: '翻译此条', exact: true }).click();
+    await menu.locator(`[data-message-language="${targetLanguage}"]`).click();
+  }
+
   async function holdManualRetry(endpoint, text) {
     endpoint.failures.set(text, 502);
     const id = await broadcast(endpoints[0], text, { failed: [endpoint.index] });
@@ -229,6 +238,14 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     const held = hold(endpoint, text);
     await retry(endpoint, id);
     await waitForHeldResponse(held.started.promise);
+    await display(endpoint.page, id, text, { pending: true });
+    const requestIndex = await endpoint.page.evaluate(() => window.__translationProbe.requests.length - 1);
+    return { id, held, requestIndex };
+  }
+
+  async function holdOwnTranslation(endpoint, text) {
+    const id = await broadcast(endpoint, text), held = hold(endpoint, text);
+    await single(endpoint, id, 'en'); await waitForHeldResponse(held.started.promise);
     await display(endpoint.page, id, text, { pending: true });
     const requestIndex = await endpoint.page.evaluate(() => window.__translationProbe.requests.length - 1);
     return { id, held, requestIndex };
@@ -325,6 +342,62 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       await broadcast(endpoints[0], '`const x = 1;` https://example.test API', { translated: false });
       assert.deepEqual(endpoints.map((endpoint) => endpoint.requests.length), counts);
     });
+    await check('Explicit own and peer targets remain independent of original headers and never resend native originals or ACKs', async () => {
+      const source = endpoints[0], peer = endpoints[1], text = '单条目标 independent 中文 English！';
+      const previous = [source.language, peer.language];
+      await language(source, 'original'); await language(peer, 'original');
+      const id = await broadcast(source, text), frames = await textFrames();
+      await single(source, id, 'en'); await display(source.page, id, translatedText('en', text), { original: text });
+      await single(peer, id, 'zh'); await display(peer.page, id, translatedText('zh', text), { original: text });
+      assert.equal(await getTranslationLanguage(source.page), 'original'); assert.equal(await getTranslationLanguage(peer.page), 'original');
+      assert.deepEqual(source.requests.at(-1), { language: 'en', textSha256: sha256(text), bytes: Buffer.byteLength(text) });
+      assert.deepEqual(peer.requests.at(-1), { language: 'zh', textSha256: sha256(text), bytes: Buffer.byteLength(text) });
+      await language(source, 'original'); await language(peer, 'original');
+      await display(source.page, id, text); await display(peer.page, id, text);
+      assert.equal(await row(source.page, id).locator('[data-translation-original]').count(), 0);
+      assert.equal(await row(peer.page, id).locator('[data-translation-original]').count(), 0);
+      assert.deepEqual(await textFrames(), frames);
+      await language(source, previous[0]); await language(peer, previous[1]);
+      report.singleTranslation = { id, own: 'en', peer: 'zh', originalHeaders: true, extraRtcFrames: 0 };
+    });
+    await check('Own explicit failure retries its saved target and a newer explicit target excludes the held native response', async () => {
+      const endpoint = endpoints[0], previous = endpoint.language, text = '本人失败 explicit retry 中文 English！';
+      await language(endpoint, 'original');
+      const id = await broadcast(endpoint, text), frames = await textFrames();
+      endpoint.failures.set(text, 502); await single(endpoint, id, 'en'); await display(endpoint.page, id, text, { failed: true });
+      endpoint.failures.delete(text);
+      const held = hold(endpoint, text); await retry(endpoint, id); await waitForHeldResponse(held.started.promise);
+      const requestIndex = await endpoint.page.evaluate(() => window.__translationProbe.requests.length - 1);
+      await display(endpoint.page, id, text, { pending: true });
+      assert.equal(endpoint.requests.at(-1).language, 'en'); assert.equal(await getTranslationLanguage(endpoint.page), 'original');
+      await single(endpoint, id, 'zh'); await display(endpoint.page, id, translatedText('zh', text), { original: text });
+      await endpoint.page.waitForFunction(index => window.__translationProbe.requests[index].aborted, requestIndex);
+      held.released.resolve(); await waitForHeldResponse(held.done.promise);
+      await display(endpoint.page, id, translatedText('zh', text), { original: text });
+      assert.deepEqual(await textFrames(), frames); await language(endpoint, previous);
+    });
+    await check('Same-language explicit selection clears its old native task and head selection clears a held own override', async () => {
+      const endpoint = endpoints[0], previous = endpoint.language, text = '仅含中文的原文';
+      await language(endpoint, 'original');
+      const id = await broadcast(endpoint, text, { skipped: endpoints.filter(item => item.language === 'zh').map(item => item.index) }), frames = await textFrames(), held = hold(endpoint, text);
+      await single(endpoint, id, 'en'); await waitForHeldResponse(held.started.promise);
+      const requestIndex = await endpoint.page.evaluate(() => window.__translationProbe.requests.length - 1);
+      await single(endpoint, id, 'zh');
+      await endpoint.page.waitForFunction(index => window.__translationProbe.requests[index].aborted, requestIndex);
+      held.released.resolve(); await waitForHeldResponse(held.done.promise);
+      await display(endpoint.page, id, text);
+      assert.equal(await row(endpoint.page, id).locator('[data-translation-feedback],[data-translation-original]').count(), 0);
+      const text2 = '头部撤销 own held 中文 English！', id2 = await broadcast(endpoint, text2), held2 = hold(endpoint, text2);
+      await single(endpoint, id2, 'en'); await waitForHeldResponse(held2.started.promise);
+      const index2 = await endpoint.page.evaluate(() => window.__translationProbe.requests.length - 1);
+      await language(endpoint, 'en');
+      await endpoint.page.waitForFunction(index => window.__translationProbe.requests[index].aborted, index2);
+      held2.released.resolve(); await waitForHeldResponse(held2.done.promise);
+      await display(endpoint.page, id2, text2);
+      assert.equal(await row(endpoint.page, id2).locator('[data-translation-original]').count(), 0);
+      // The second broadcast is independently included in the final authoritative frame audit.
+      assert.ok((await textFrames())[0].length >= frames[0].length); await language(endpoint, previous);
+    });
     await check('429 and 502 manual retries update the original row once without new RTC text or ACKs', async () => {
       const text = '## 服务失败 Chinese 中文！\n\n- **保留这一行** 和 `roomCode`\n\n[说明](https://example.test/retry)\n\n```js\nconst value = 1;\n```';
       endpoints[4].failures.set(text, 429);
@@ -380,14 +453,16 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     await check('Room exit during manual retry prevents late output from filling the lobby or new member', async () => {
       const endpoint = endpoints[5], text = '退出房间 late 中文 English！';
       const { id, held, requestIndex } = await holdManualRetry(endpoint, text);
+      const own = await holdOwnTranslation(endpoint, '本人退出 explicit held 中文 English！');
       const oldMemberId = await selfId(endpoint.page);
       await exit(endpoint.page);
       await endpoint.page.waitForSelector('#transfer-app[data-screen="lobby"]');
       await closed(endpoint.page);
       await Promise.all(endpoints.slice(0, 5).map(({ page }) => count(page, 5)));
       await endpoint.page.waitForFunction((index) => window.__translationProbe.requests[index].aborted, requestIndex);
-      held.released.resolve();
-      await waitForHeldResponse(held.done.promise);
+      await endpoint.page.waitForFunction(index => window.__translationProbe.requests[index].aborted, own.requestIndex);
+      held.released.resolve(); own.held.released.resolve();
+      await waitForHeldResponse(held.done.promise); await waitForHeldResponse(own.held.done.promise);
       assert.equal(await endpoint.page.locator('[data-message-id]').count(), 0);
       await join(endpoint.page, code);
       endpoint.language = 'original';
@@ -403,13 +478,16 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     await check('Soft navigation disposes a held manual retry and preserves the new page from late output', async () => {
       const endpoint = endpoints[2], text = '软导航 late retry 中文 English！';
       const { id, held, requestIndex } = await holdManualRetry(endpoint, text);
+      const own = await holdOwnTranslation(endpoint, '本人软导航 explicit held 中文 English！');
       await navigate(endpoint.page, '/about/');
       await closed(endpoint.page);
       await Promise.all(endpoints.filter((item) => item !== endpoint).map(({ page }) => count(page, 5)));
       await endpoint.page.waitForFunction((index) => window.__translationProbe.requests[index].aborted, requestIndex);
+      await endpoint.page.waitForFunction(index => window.__translationProbe.requests[index].aborted, own.requestIndex);
       await navigate(endpoint.page, '/transfer/');
       await endpoint.page.waitForSelector('#transfer-app[data-controller-ready="true"][data-screen="lobby"]');
-      held.released.resolve(); await waitForHeldResponse(held.done.promise);
+      held.released.resolve(); own.held.released.resolve(); await waitForHeldResponse(held.done.promise); await waitForHeldResponse(own.held.done.promise);
+      assert.equal(await row(endpoint.page, own.id).count(), 0);
       assert.equal(await row(endpoint.page, id).count(), 0);
       assert.equal(await endpoint.page.getByRole('button', { name: '重试翻译', exact: true }).count(), 0);
       await join(endpoint.page, code);

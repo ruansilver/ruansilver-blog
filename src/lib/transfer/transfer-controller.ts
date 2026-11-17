@@ -81,11 +81,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let operationGeneration = 0;
   let translationRenderGeneration: number | null = null;
   let currentLanguage: TranslationLanguage = 'original';
-  const translationClient = createTranslationClient({ update: (id, translation) => {
+  const translationClient = createTranslationClient({ update: (id, translation, task) => {
     if (signal.aborted || view.screen !== 'chat') return;
-    const selfId = view.selfId;
-    const message = view.messages.find((item) => item.id === id && item.senderId !== selfId);
+    const message = view.messages.find((item) => item.id === id && !item.system
+      && item.text === task.text && hasMessageContent(item.text));
     if (!message) return;
+    message.translationTarget = task.targetLanguage;
     message.translation = translation;
     const generation = operationGeneration;
     if (translationRenderGeneration === generation) return;
@@ -438,24 +439,55 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (view.screen !== 'chat') return;
     const messageId = trigger.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
     const message = view.messages.find(({ id }) => id === messageId);
-    if (!message || message.system || typeof message.text !== 'string') return;
+    if (!message || message.system || typeof message.text !== 'string' || !hasMessageContent(message.text)) return;
     const originalText = message.text;
     const prepared = messageCopy.prepareOriginal(trigger, originalText);
-    if (!prepared) return;
+    const generation = operationGeneration;
+    const isCurrent = () => !signal.aborted && operationGeneration === generation && view.screen === 'chat'
+      && view.messages.includes(message) && message.id === messageId && message.text === originalText
+      && root.contains(trigger) && trigger.closest<HTMLElement>('[data-message-id]')?.dataset.messageId === messageId;
     messageCopy.reset();
     const menu = document.createElement('dialog');
     menu.className = 'transfer-dialog transfer-menu transfer-message-menu';
     menu.setAttribute('aria-labelledby', 'transfer-message-menu-title');
-    menu.innerHTML = '<header><h2 id="transfer-message-menu-title">消息操作</h2><button type="button" class="transfer-icon-button" aria-label="关闭消息操作" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="copy-original">复制原文</button>';
+    menu.innerHTML = `<header><h2 id="transfer-message-menu-title">消息操作</h2><button type="button" class="transfer-icon-button" aria-label="关闭消息操作" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="copy-original" ${prepared ? '' : 'disabled'}>复制原文</button><button class="transfer-text-button" type="button" data-action="translate-message" aria-expanded="false" aria-controls="transfer-message-targets">翻译此条</button><div id="transfer-message-targets" class="transfer-language-segments" role="group" aria-label="此条翻译目标" hidden>${[
+      ['en', 'EN'], ['zh', '中'],
+    ].map(([language, label]) => `<button class="transfer-text-button" type="button" data-message-language="${language}" aria-pressed="${message.translationTarget === language}">${label}</button>`).join('')}</div>`;
     openDialog(menu, trigger);
     menu.querySelector('[data-action="copy-original"]')!.addEventListener('click', () => {
       if (dialog !== menu) return;
-      const valid = view.screen === 'chat' && view.messages.includes(message) && message.id === messageId
-        && message.text === originalText && prepared.isCurrent();
+      const valid = isCurrent() && prepared?.isCurrent();
       // close() removes modal inert synchronously; Back runs in a later microtask.
       closeDialog();
-      if (valid) void prepared.copy();
+      if (valid) void prepared!.copy();
     }, { signal: dialogLifetime!.signal });
+    menu.querySelector('[data-action="translate-message"]')!.addEventListener('click', (event) => {
+      if (dialog !== menu || !isCurrent()) return;
+      (event.currentTarget as HTMLButtonElement).setAttribute('aria-expanded', 'true');
+      menu.querySelector<HTMLElement>('#transfer-message-targets')!.hidden = false;
+      menu.querySelector<HTMLButtonElement>('[data-message-language]')!.focus();
+    }, { signal: dialogLifetime!.signal });
+    for (const button of menu.querySelectorAll<HTMLButtonElement>('[data-message-language]')) {
+      button.addEventListener('click', () => {
+        if (dialog !== menu) return;
+        const valid = isCurrent();
+        closeDialog();
+        if (valid) translateMessage(message, button.dataset.messageLanguage as 'en' | 'zh');
+      }, { signal: dialogLifetime!.signal });
+    }
+  }
+  function translateMessage(message: MessageView, language: 'en' | 'zh'): void {
+    if (view.screen !== 'chat' || message.system || !hasMessageContent(message.text)) return;
+    messageCopy.reset();
+    const previous = message.translation;
+    const task = translationClient.enqueue({ id: message.id, text: message.text! }, language);
+    // Skipped work publishes no update. A synchronous newer update still owns
+    // its display; never overwrite it with the enqueue return snapshot.
+    if (!task && message.translation === previous) {
+      delete message.translation;
+      delete message.translationTarget;
+      renderMessages(root, view);
+    }
   }
   function requestExit(trigger: HTMLElement): void {
     if (view.screen !== 'chat' || dialog?.classList.contains('transfer-exit-dialog')) return;
@@ -498,11 +530,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     currentLanguage = language;
     syncLanguageControls();
     notices.set('translation', language === 'original' ? '' : '已启用翻译，收到的文字将提交第三方翻译服务。');
-    for (const message of view.messages) delete message.translation;
+    for (const message of view.messages) { delete message.translation; delete message.translationTarget; }
     renderMessages(root, view);
     const selfId = view.selfId;
     translationClient.setLanguage(language, view.messages
-      .filter((message) => message.senderId !== selfId && hasMessageContent(message.text))
+      .filter((message) => !message.system && message.senderId !== selfId && hasMessageContent(message.text))
       .map((message) => ({ id: message.id, text: message.text! })));
   }
   function changeView(next: TransferView): void {
@@ -1422,8 +1454,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (action === 'retry-translation' && !target.disabled && view.screen === 'chat') {
       const id = target.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
       const message = view.messages.find((item) => item.id === id);
-      if (message?.translation?.state === 'failed' && message.senderId !== view.selfId && message.text
-        && (currentLanguage === 'zh' || currentLanguage === 'en')) translationClient.enqueue({ id: message.id, text: message.text });
+      if (message?.translation?.state === 'failed' && message.translationTarget) translateMessage(message, message.translationTarget);
     }
     if (action && ['accept-file', 'reject-file', 'cancel-file', 'retry-file', 'close-file'].includes(action)) actOnFile(action, target);
   }, { signal });
