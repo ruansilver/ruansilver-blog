@@ -189,7 +189,7 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-message-text blockquote{border-inline-start:2px solid var(--transfer-border);padding-inline-start:14px;text-align:left}
 .transfer-message-text hr{margin-block:16px;border:0;border-top:1px solid var(--transfer-border)}
 .transfer-translation-original{margin-top:8px;font-size:14px;color:var(--transfer-muted)}
-.transfer-translation-original summary{cursor:pointer;width:fit-content}
+.transfer-translation-original summary{cursor:pointer;width:fit-content;min-width:44px;min-height:44px;padding:10px 8px}
 .transfer-translation-original .transfer-message-text{margin:8px 0 0;color:var(--transfer-muted)}
 .transfer-message [data-translation-status]{white-space:normal}
 .transfer-translation-feedback{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-top:4px}
@@ -217,7 +217,7 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-message [data-message-delivery]{white-space:normal}
 .transfer-file-meter progress,.transfer-receiver progress{width:100%;height:6px;accent-color:var(--transfer-accent);min-width:0}
 .transfer-receivers{font-size:14px;margin-top:8px}
-.transfer-receivers summary{cursor:pointer;display:list-item}
+.transfer-receivers summary{cursor:pointer;display:list-item;min-width:44px;min-height:44px;padding:10px 8px}
 .transfer-receiver{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;margin-top:12px;overflow-wrap:anywhere}
 .transfer-receiver>.transfer-meta{white-space:normal;text-align:right}
 .transfer-receiver progress{grid-column:1 / -1}

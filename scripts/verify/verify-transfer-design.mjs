@@ -170,7 +170,8 @@ async function observe(page) {
     const tokens = Object.fromEntries(['--bg', '--ink', '--teal', '--yellow', '--rule', '--soft', '--sans', '--serif', '--disp', '--mono', '--transfer-muted', '--transfer-surface', '--transfer-surface-2', '--transfer-border', '--transfer-accent', '--transfer-on-primary', '--transfer-danger', '--transfer-warn', '--transfer-column-width', '--transfer-nav-overlap'].map((key) => [key, style.getPropertyValue(key).trim()]));
     const controls = [...root.querySelectorAll('button,input,textarea,select,summary')].filter((element) => element.checkVisibility()).map((element) => {
       const rect = element.getBoundingClientRect();
-      return { label: element.getAttribute('aria-label') ?? element.textContent.trim().slice(0, 32), width: rect.width, height: rect.height, fontSize: getComputedStyle(element).fontSize };
+      return { tagName: element.tagName.toLowerCase(), type: element.getAttribute('type'),
+        label: element.getAttribute('aria-label') ?? element.textContent.trim().slice(0, 32), width: rect.width, height: rect.height, fontSize: getComputedStyle(element).fontSize };
     });
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 1;
@@ -250,6 +251,11 @@ try {
         assert.equal(observation.theme, theme);
         assert.equal(observation.screen, screen);
         assertShell(observation);
+        if (observation.coarse) {
+          const touchTargets = observation.controls.filter((control) => !(control.tagName === 'input' && control.type === 'file'));
+          assert.ok(touchTargets.every((control) => control.width >= 44 && control.height >= 44),
+            JSON.stringify(touchTargets.filter((control) => control.width < 44 || control.height < 44)));
+        }
         assert.ok(observation.documentWidth <= viewport.width, JSON.stringify(observation));
         assert.equal(observation.contrastFailures.length, 0, JSON.stringify(observation.contrastFailures));
         report.screenshots.push({ path, sha256: hash(bytes), bytes: bytes.length, capturedAt: new Date().toISOString(), codeHead: report.codeHead, fixtureId: screen === 'lobby' ? 'production-lobby' : report.fixtureId, fixtureSha256: screen === 'chat' ? report.fixtureSha256 : null, fonts, ...observation });
@@ -329,6 +335,11 @@ try {
     await loadView(page, baseUrl, 'chat');
     const observation = await observe(page);
     assertShell(observation);
+    if (observation.coarse) {
+      const touchTargets = observation.controls.filter((control) => !(control.tagName === 'input' && control.type === 'file'));
+      assert.ok(touchTargets.every((control) => control.width >= 44 && control.height >= 44),
+        JSON.stringify(touchTargets.filter((control) => control.width < 44 || control.height < 44)));
+    }
     assert.ok(observation.documentWidth <= width);
     assert.ok(observation.input.bottom <= 900);
     report.extraSizes.push(observation);

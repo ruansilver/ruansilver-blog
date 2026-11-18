@@ -9,7 +9,7 @@ const output = resolve(`output/s045-file-view/run-${process.pid}`);
 const dist = resolve('dist');
 const baseline = process.argv.includes('--baseline');
 const report = { method: 'isolated production view/controller in real Chrome; no room, transport, picker or saved file',
-  baseline, checks: [], failures: [], screenshots: [], pageErrors: [], resources: {} };
+  baseline, checks: [], failures: [], screenshots: [], fileActions: [], pageErrors: [], resources: {} };
 const bundle = await build({ stdin: { contents: `export { mountTransferPage } from './src/lib/transfer/transfer-controller.ts';
 export { renderMessages, updateRoomMembers${baseline ? '' : ', updateFileMessage'} } from './src/lib/transfer/transfer-view.ts';`,
   resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
@@ -172,7 +172,7 @@ try {
         if (document.activeElement !== redownload || !meetsTarget(redownload)) return false;
         update({ phase: 'waiting', requestable: false });
         const cancel = action('cancel-file');
-        if (document.activeElement !== cancel) return false;
+        if (document.activeElement !== cancel || !meetsTarget(cancel)) return false;
         update({ phase: 'failed', requestable: true });
         const retry = action('retry-file');
         if (document.activeElement !== retry || !meetsTarget(retry)) return false;
@@ -292,15 +292,79 @@ try {
         }
         root.querySelector('[data-message-stream]').scrollTop = 0;
       }, theme);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth
-        && [...root.querySelectorAll('[data-file-content]')].every((row) => row.scrollWidth <= row.clientWidth + 1)
-        && ['redownload-file', 'retry-file'].every(action => {
-          const id = action === 'redownload-file' ? 'download' : 'retry';
-          const button = root.querySelector(`[data-message-id="${id}"] [data-action="${action}"]`);
-          const rect = button.getBoundingClientRect();
-          return !button.hidden && !button.disabled && rect.width >= 44 && rect.height >= 44;
-        })), true);
-      const path = join(output, `${theme}-${width}.png`); await page.screenshot({ path }); report.screenshots.push({ path, theme, width });
+      const path = join(output, `${theme}-${width}.png`);
+      await page.screenshot({ path, animations: 'disabled' });
+      const observation = await page.evaluate(() => {
+        const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        function color(value) {
+          context.clearRect(0, 0, 1, 1); context.fillStyle = value; context.fillRect(0, 0, 1, 1);
+          return [...context.getImageData(0, 0, 1, 1).data];
+        }
+        function over(front, back) {
+          const alpha = front[3] / 255;
+          return back.map((value, index) => front[index] * alpha + value * (1 - alpha));
+        }
+        function background(element) {
+          return element ? over(color(getComputedStyle(element).backgroundColor), background(element.parentElement))
+            : color(getComputedStyle(root).getPropertyValue('--bg')).slice(0, 3);
+        }
+        function luminance(rgb) {
+          return rgb.map((byte) => { const n = byte / 255; return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4; })
+            .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+        }
+        function contrast(element, foreground = getComputedStyle(element).color, on = element) {
+          const bg = background(on), a = luminance(bg), b = luminance(over(color(foreground), bg));
+          return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+        }
+        const targets = [['download', 'redownload-file'], ['retry', 'retry-file'], ['waiting', 'cancel-file']].map(([id, action]) => {
+          const row = root.querySelector(`[data-message-id="${id}"]`);
+          const button = row.querySelector(`[data-action="${action}"]`);
+          const status = row.querySelector('[data-file-status]');
+          const { width, height } = button.getBoundingClientRect();
+          return { action, width, height, available: !button.hidden && !button.disabled, contrast: contrast(button),
+            focusContrast: contrast(button, getComputedStyle(root).getPropertyValue('--transfer-accent'), button.parentElement),
+            statusContrast: status.hidden ? null : contrast(status) };
+        });
+        return { targets, noOverflow: document.documentElement.scrollWidth <= innerWidth
+          && [...root.querySelectorAll('[data-file-content]')].every((row) => row.scrollWidth <= row.clientWidth + 1) };
+      });
+      assert.equal(observation.noOverflow, true);
+      for (const target of observation.targets) {
+        assert.ok(target.available && target.width >= 44 && target.height >= 44, JSON.stringify(target));
+        assert.ok(target.contrast >= (target.action === 'cancel-file' ? 3 : 4.5) && target.focusContrast >= 3, JSON.stringify(target));
+        assert.ok(target.statusContrast === null || target.statusContrast >= 4.5, JSON.stringify(target));
+      }
+      const composer = page.getByRole('textbox', { name: '输入消息' });
+      await composer.fill('尚未发送');
+      await page.locator('[data-file-input="file"]').setInputFiles({
+        name: 'draft.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([1, 2, 3]),
+      });
+      const row = page.locator('[data-message-id="download"]');
+      await row.getByRole('button', { name: '关闭文件' }).focus();
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await row.getByRole('button', { name: '再次下载文件' }).evaluate((button) =>
+        button.matches(':focus-visible') && getComputedStyle(button).outlineWidth === '2px'
+        && getComputedStyle(button).outlineStyle === 'solid'), true);
+      observation.retained = await page.evaluate(() => {
+        const stream = root.querySelector('[data-message-stream]');
+        const input = root.querySelector('textarea'), draft = root.querySelector('[data-pending-files] li');
+        const first = root.querySelector('[data-message-id="download"]');
+        const adjacent = root.querySelector('[data-message-id="waiting"]');
+        const message = chat.messages[0];
+        stream.scrollTop = 30;
+        const scrollTop = stream.scrollTop;
+        for (const [phase, action] of [['waiting', 'cancel-file'], ['failed', 'retry-file'], ['delivered', 'redownload-file']]) {
+          Object.assign(message.file, { phase, requestable: phase !== 'waiting' });
+          api.updateFileMessage(root, message);
+          if (document.activeElement?.dataset.action !== action || !document.activeElement.matches(':focus-visible')) return false;
+        }
+        return scrollTop > 0 && Math.abs(stream.scrollTop - scrollTop) < 1 && input.value === '尚未发送'
+          && draft?.textContent.includes('draft.bin') && draft === root.querySelector('[data-pending-files] li')
+          && first === root.querySelector('[data-message-id="download"]') && adjacent === root.querySelector('[data-message-id="waiting"]');
+      });
+      assert.equal(observation.retained, true);
+      report.screenshots.push({ path, theme, width }); report.fileActions.push({ theme, width, ...observation });
     });
     await check('no-file-api-or-page-errors', async () => {
       assert.equal(await page.evaluate(() => window.__forbidden), 0); assert.equal(report.pageErrors.length, 0);
