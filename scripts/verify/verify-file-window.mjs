@@ -265,7 +265,7 @@ const finalizationBuild = { originalSourceSha256: null, transformedSourceSha256:
   boundary: 'Timing-only fixture changes 16MiB/s to 1B/s after an exact source digest and unique anchor guard. Actual 256-byte file, production codec, SHA, write and close ownership remain. A fake monotonic clock exercises long deadlines without large input or elapsed-hour claims.' };
 async function finalizationSessionModule() {
   if (finalizationModule) return finalizationModule;
-  const expectedSourceSha256 = '7876f25bd3484a0fb601e081651c41dc814b4d2d437d48a11d7ba3140ec792d1';
+  const expectedSourceSha256 = '1d9df737a1a4f287345bd792c3bbf9dc7df4c176ea41e3d86f00cf40bbffeb43';
   const anchor = 'const FILE_FINALIZATION_BYTES_PER_SECOND = 16 * 1024 * 1024;';
   const buildResult = await build({ ...compilationOptions, plugins: [{ name: 'finalization-small-file-timing', setup(builder) {
     builder.onLoad({ filter: /\/file-session\.ts$/ }, async args => {
@@ -319,6 +319,8 @@ async function withFinalizationClock(work) {
   finally {
     globalThis.setTimeout = originalSetTimeout; globalThis.clearTimeout = originalClearTimeout;
     globalThis.performance = originalPerformance;
+    samples.push({ kind: 'finalization-clock-cleanup', name: stage, scheduledCallbacks: callbacks.length,
+      pendingTimers: timers.size, finalReservedBytes: finalizationModule.fileResources.usedBytes });
     assert.equal(timers.size, 0, 'Finalization fixture retained a timer');
   }
 }
