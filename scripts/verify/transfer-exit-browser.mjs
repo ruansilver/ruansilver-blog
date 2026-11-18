@@ -196,8 +196,9 @@ export async function verifyExitCancellation(page, { out, matrix = false } = {})
   }
 }
 
-export async function verifyConfirmedExit(page, { newRoom = false, double = false, sinkStartIndex = 0 } = {}) {
+export async function verifyConfirmedExit(page, { newRoom = false, double = false, sinkStartIndex = 0, beforeConfirm } = {}) {
   await openExitConfirmation(page);
+  if (beforeConfirm) await beforeConfirm(page);
   await page.evaluate(() => { window.__staleExitButton = document.querySelector('[data-confirm-exit]'); });
   const leavesBefore = await page.evaluate(() => window.fileActivityFixture.leaves);
   if (double) await page.evaluate(() => { window.__staleExitButton.click(); window.__staleExitButton.click(); });

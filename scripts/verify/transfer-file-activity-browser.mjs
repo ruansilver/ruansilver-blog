@@ -100,7 +100,10 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
             },
             async close() { sink.closes++; return { sizeBytes: sink.bytes }; },
             async abort() { sink.aborts++;
-              if (s.mode === 'failed') throw new DOMException('Injected cleanup failure', 'SecurityError');
+              if (s.mode === 'failed' || s.failNextAbort) {
+                if (s.failNextAbort) s.failNextAbort = false;
+                throw new DOMException('Injected cleanup failure', 'SecurityError');
+              }
             },
           };
         }`, loader: 'js' }));
@@ -111,7 +114,7 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
   const blocked = page => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   try {
     const allModes = [...requestActivityModes, 'retry', 'closed', 'stopped', 'held', 'failed', 'settled', 'link', 'traverse', 'reload',
-      'button-generation', 'button-new-mount'];
+      'button-generation', 'button-new-mount', 'button-new-mount-failed'];
     for (const mode of selectedModes ?? allModes) {
       assert.ok(allModes.includes(mode), 'Unknown file activity mode: ' + mode);
       const contexts = [], pages = [];
@@ -311,12 +314,13 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
           report.checks.push('production-retry-prepare-binding-same-source-new-generation-old-peer-callback-isolation');
           continue;
         }
-        if (mode === 'button-new-mount') {
+        if (mode === 'button-new-mount' || mode === 'button-new-mount-failed') {
           const row = receiver.locator('[data-direction=receive]').last();
           const id = await row.getAttribute('data-message-id');
           await row.getByRole('button', { name: '接收文件', exact: true }).click();
           await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'delivered', id);
           await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+          const failedCleanup = mode === 'button-new-mount-failed';
           await receiver.evaluate(() => { window.fileActivityFixture.mode = 'held'; });
           const sinkStartIndex = await receiver.evaluate(() => window.fileActivityFixture.sinks.length);
           const redownload = row.getByRole('button', { name: '再次下载文件', exact: true });
@@ -356,7 +360,13 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
             fixture.oldPeerEvent = event;
           }, { memberId: oldEvent.memberId, event: oldEvent });
           assert.equal(await receiver.evaluate(() => typeof window.fileActivityFixture.oldPeerEmit), 'function');
-          const navigation = await verifyConfirmedExit(receiver, { newRoom: true, sinkStartIndex });
+          const navigation = await verifyConfirmedExit(receiver, { newRoom: true, sinkStartIndex,
+            ...(failedCleanup ? { beforeConfirm: page => page.evaluate(() => { window.fileActivityFixture.failNextAbort = true; }) } : {}) });
+          if (failedCleanup) {
+            await receiver.waitForFunction(() => window.fileActivityFixture.failures.some(failure =>
+              ['dispatch-dispose', 'rtc-dispose', 'file-cleanup'].includes(failure.stage) && failure.name === 'SecurityError'));
+            assert.equal(await receiver.getByText('传输资源清理失败，请退出房间后重试', { exact: true }).count(), 0);
+          }
           const beforeLate = await receiver.evaluate(() => ({ screen: document.querySelector('#transfer-app').dataset.screen,
             rows: document.querySelectorAll('[data-message-id]').length, activities: window.fileActivityFixture.activitySummary().length,
             protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) }));
@@ -366,9 +376,11 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
             rows: document.querySelectorAll('[data-message-id]').length, activities: window.fileActivityFixture.activitySummary().length,
             protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) }));
           assert.deepEqual(afterLate, beforeLate); assert.equal(afterLate.screen, 'chat'); assert.equal(afterLate.rows, 0);
-          report.scenarios.push({ mode, active, requestTimeline, navigation, beforeLate, afterLate,
-            scope: 'Production redownload button, real room/native RTC, held sink write, confirmed exit into a new room, and the captured old peer callback invoked after disposal. Only sinks created by this active redownload are required to abort.' });
-          report.checks.push('production-redownload-native-reentry-cleanup-new-room-and-old-mount-callback-isolation');
+          report.scenarios.push({ mode, active, requestTimeline, navigation, failedCleanup,
+            cleanupFailures: failedCleanup ? await receiver.evaluate(() => window.fileActivityFixture.failures) : [], beforeLate, afterLate,
+            scope: 'Production redownload button, real room/native RTC, held sink write, confirmed exit into a new room, and the captured old peer callback invoked after disposal. The failure variant rejects exactly the active test sink abort after exit; the new room must stay clear.' });
+          report.checks.push(failedCleanup ? 'production-redownload-failed-cleanup-does-not-contaminate-new-room-or-revive-old-callback'
+            : 'production-redownload-native-reentry-cleanup-new-room-and-old-mount-callback-isolation');
           continue;
         }
         if (mode.startsWith('request-')) {

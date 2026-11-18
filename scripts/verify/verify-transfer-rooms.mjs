@@ -396,7 +396,7 @@ export class TransferRoom extends ProductionTransferRoom {
   if (withFileProductNativeCancel) { stage = 'fileProductNativeCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'cancel' }); }
   if (withFileProtection) { stage = 'fileProtection'; report.fileProtection = await verifyFileProtectionBrowser({ base, signed, out }); }
   if (withFileActivity || withFileActivityS066) { stage = 'fileActivity'; report.fileActivity = await verifyFileActivityBrowser({ base, signed, out,
-    ...(withFileActivityS066 ? { selectedModes: ['button-generation', 'button-new-mount'] } : {}) }); }
+    ...(withFileActivityS066 ? { selectedModes: ['button-generation', 'button-new-mount', 'button-new-mount-failed'] } : {}) }); }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
   if (withFileProductDownloadDesktop) { stage = 'fileProductDownloadDesktop'; report.fileProductDownloadDesktop = await verifyFileProductDownloadDesktop({ base, signed, out }); }
   if (withFileProductDownloadLarge || withFileProductDownloadLargeSmoke) { stage = 'fileProductDownloadLarge'; report.fileProductDownloadLarge = await verifyFileProductDownloadLarge({ base, signed, out, smoke: withFileProductDownloadLargeSmoke }); }
