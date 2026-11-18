@@ -131,6 +131,74 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
     assert.equal(path.dirname(download.filePath), endpoint.downloads);
     const actual = await hashFile(download.filePath); assert.deepEqual(actual, expected); return { download, actual };
   }
+  async function completedRegistration(endpoint, beforeItems, messages, expected) {
+    const registrations = messages.filter(message => message.type === 'register');
+    assert.equal(registrations.length, 1);
+    const [{ token, sizeBytes }] = registrations;
+    assert.equal(sizeBytes, expected.sizeBytes);
+    const saved = await completedSince(endpoint, beforeItems.map(item => item.id), expected, token);
+    assert.equal(endpoint.requests.filter(request => request.url === saved.download.url).length, 1);
+    return { ...saved, token };
+  }
+  async function redownload(pages, sourceId, target, expected, firstSaved) {
+    const [source, receiver, bystander] = pages, endpoint = endpoints[1], bystanderEndpoint = endpoints[2];
+    stage('mesh:first-to-redownload');
+    const incoming = row(receiver, target.id);
+    const [sourceBefore, before, bystanderBefore] = await Promise.all(pages.map(snapshot));
+    const beforeItems = await items(endpoint), bystanderItems = await items(bystanderEndpoint);
+    const bystanderRequests = [...bystanderEndpoint.requests];
+    const firstOffer = before.frames.find(frame => frame.type === 'file-offer' && frame.direction === 'received'
+      && frame.transferId === target.transferId);
+    assert.ok(firstOffer);
+    for (const field of ['requestId', 'requestGeneration', 'requestSequence']) assert.equal(firstOffer[field], null);
+    const hello = before.frames.find(frame => frame.type === 'file-hello' && frame.direction === 'sent' && frame.channelId === firstOffer.channelId);
+    assert.ok(hello);
+    await incoming.evaluate(element => { window.__downloadProbe.redownloadRow = { element, time: element.querySelector('time')?.dateTime }; });
+    await receiver.bringToFront(); await incoming.getByRole('button', { name: '再次下载文件', exact: true }).click();
+    await receiver.waitForFunction(({ id, previous }) => {
+      const element = document.querySelector('[data-message-id="' + id + '"]');
+      return element?.dataset.filePhase === 'delivered' && element.dataset.transferId !== previous;
+    }, { id: target.id, previous: firstOffer.transferId }, { polling: 100, timeout: 45000 });
+    const transferId = await incoming.getAttribute('data-transfer-id');
+    await source.waitForFunction(id => window.__downloadProbe.frames.some(frame => frame.type === 'file-delivered'
+      && frame.direction === 'received' && frame.transferId === id), transferId, { polling: 100 });
+    await phase(source, sourceId, ['delivered']); await cleanActivity(pages);
+    const [sourceAfter, after, bystanderAfter] = await Promise.all(pages.map(snapshot));
+    const offer = after.frames.find(frame => frame.type === 'file-offer' && frame.direction === 'received' && frame.transferId === transferId);
+    const request = after.frames.find(frame => frame.type === 'file-source-request' && frame.direction === 'sent' && frame.requestId === offer?.requestId);
+    assert.ok(offer && request);
+    for (const field of ['sourceId', 'sourceGeneration', 'sourceSlot', 'sourceRevision', 'name', 'sizeBytes', 'mediaType']) assert.equal(offer[field], firstOffer[field]);
+    for (const field of ['sourceId', 'requestId', 'requestGeneration', 'requestSequence']) assert.equal(offer[field], request[field]);
+    assert.equal(offer.channelId, firstOffer.channelId); assert.equal(request.channelId, firstOffer.channelId);
+    assert.equal(request.requestGeneration, hello.generation); assert.equal(typeof request.requestId, 'string');
+    assert.ok(Number.isSafeInteger(request.requestSequence) && request.requestSequence > 0);
+    const { action, trusted, active } = after.clicks.at(-1);
+    assert.deepEqual({ action, trusted, active }, { action: 'redownload-file', trusted: true, active: true });
+    assert.equal(after.binaryBytes - before.binaryBytes, expected.sizeBytes);
+    assert.equal(after.transfers[transferId].receivedBytes, expected.sizeBytes);
+    const sourceChannel = sourceBefore.frames.find(frame => frame.type === 'file-offer' && frame.direction === 'sent'
+      && frame.transferId === firstOffer.transferId).channelId;
+    assert.ok(sourceAfter.frames.some(frame => frame.type === 'file-source-request' && frame.direction === 'received'
+      && frame.channelId === sourceChannel && frame.requestId === request.requestId && frame.trusted));
+    assert.equal(sourceAfter.transfers[transferId].sentBytes, expected.sizeBytes);
+    const stableRow = await incoming.evaluate(element => element === window.__downloadProbe.redownloadRow.element
+      && element.querySelector('time')?.dateTime === window.__downloadProbe.redownloadRow.time);
+    assert.equal(stableRow, true);
+    const messages = after.downloads.slice(before.downloads.length);
+    const saved = await completedRegistration(endpoint, beforeItems, messages, expected);
+    assert.deepEqual(messages.map(({ type, token }) => ({ type, token })),
+      [{ type: 'register', token: saved.token }, { type: 'remove', token: saved.token }]);
+    assert.notEqual(saved.token, firstSaved.token);
+    assert.notEqual(saved.download.id, firstSaved.download.id);
+    assert.notEqual(saved.download.filePath, firstSaved.download.filePath);
+    for (const field of ['frames', 'transfers', 'binaryBytes', 'downloads', 'rows']) assert.deepEqual(bystanderAfter[field], bystanderBefore[field]);
+    assert.deepEqual(bystanderEndpoint.requests, bystanderRequests);
+    assert.deepEqual(await items(bystanderEndpoint), bystanderItems);
+    assert.equal(await bystander.evaluate(() => window.__downloadProbe.beforeUnload.size), 0);
+    scene.redownload = { messageId: target.id, firstOffer, firstToken: firstSaved.token, firstChromeId: firstSaved.download.id,
+      request, offer, saved, stableRow, bystanderUnchanged: true };
+    check('mesh-first-to-redownload-new-tuple-native-sha256-bystander-unchanged', scene.redownload);
+  }
   async function receiveRetry(pages, sourceId, target, expected, name) {
     const [source, bystander, receiver] = pages, endpoint = endpoints[2], incoming = row(receiver, target.id);
     stage(name + ':receive-write-failure');
@@ -278,8 +346,9 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
       details: document.querySelector('[data-message-id="' + id + '"] details'),
       summary: document.querySelector('[data-message-id="' + id + '"] summary'),
       attachment: document.querySelector('[data-remove-file]')?.dataset.removeFile }; }, sourceId);
+    const firstItemsBeforeAccept = await items(endpoints[1]);
     await accept(first, targets[0].id); await phase(first, targets[0].id, ['delivered']);
-    const firstSaved = await completedSince(endpoints[1], [], fixture.expected);
+    const firstSaved = await completedRegistration(endpoints[1], firstItemsBeforeAccept, (await snapshot(first)).downloads, fixture.expected);
     await second.bringToFront(); await row(second, targets[1].id).getByRole('button', { name: '拒绝文件', exact: true }).click();
     await phase(source, sourceId, ['failed']);
     await sourceRow.getByRole('button', { name: '重试文件', exact: true }).waitFor();
@@ -298,27 +367,34 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
     await second.evaluate(id => { window.__receiveIdentity = { row: document.querySelector('[data-message-id="' + id + '"]'),
       time: document.querySelector('[data-message-id="' + id + '"]')?.querySelector('time')?.dateTime }; }, targets[1].id);
     const firstRequests = endpoints[1].requests.length;
-    const firstBefore = await snapshot(first), firstItems = await items(endpoints[1]), secondBefore = (await items(endpoints[2])).map(item => item.id);
+    const firstBefore = await snapshot(first), firstItems = await items(endpoints[1]), secondBefore = await items(endpoints[2]);
+    const secondBeforeRetry = await snapshot(second);
     await source.bringToFront(); await sourceRow.getByRole('button', { name: '重试文件', exact: true }).click();
-    const retried = second.locator('[data-direction=receive][data-file-phase=offered]').last(); await retried.waitFor();
+    const retried = row(second, targets[1].id); await phase(second, targets[1].id, ['offered']);
     const retryId = await retried.getAttribute('data-message-id'), retryTransferId = await retried.getAttribute('data-transfer-id');
     assert.notEqual(retryTransferId, targets[1].transferId);
     assert.equal(retryId, targets[1].id, 'Sender retry keeps the stable source row');
     assert.equal(await second.evaluate(id => window.__receiveIdentity.row === document.querySelector('[data-message-id="' + id + '"]')
       && window.__receiveIdentity.time === document.querySelector('[data-message-id="' + id + '"]')?.querySelector('time')?.dateTime, retryId), true);
     await accept(second, retryId); await phase(second, retryId, ['delivered']); await phase(source, sourceId, ['delivered']);
-    scene.saved = [firstSaved, await completedSince(endpoints[2], secondBefore, fixture.expected)];
-    const firstAfter = await snapshot(first);
+    const [firstAfter, secondAfter] = await Promise.all([snapshot(first), snapshot(second)]);
+    const retryOffer = secondAfter.frames.find(frame => frame.type === 'file-offer' && frame.direction === 'received' && frame.transferId === retryTransferId);
+    const refusedOffer = secondBeforeRetry.frames.find(frame => frame.type === 'file-offer' && frame.direction === 'received' && frame.transferId === targets[1].transferId);
+    assert.ok(retryOffer && refusedOffer);
+    for (const field of ['sourceId', 'sourceGeneration', 'sourceSlot', 'sourceRevision', 'name', 'sizeBytes', 'mediaType', 'channelId']) assert.equal(retryOffer[field], refusedOffer[field]);
+    for (const field of ['requestId', 'requestGeneration', 'requestSequence']) assert.equal(retryOffer[field], null);
+    scene.saved = [firstSaved, await completedRegistration(endpoints[2], secondBefore, secondAfter.downloads.slice(secondBeforeRetry.downloads.length), fixture.expected)];
     assert.deepEqual(firstAfter.frames.filter(frame => frame.transferId), firstBefore.frames.filter(frame => frame.transferId));
     assert.deepEqual(firstAfter.transfers, firstBefore.transfers); assert.equal(endpoints[1].requests.length, firstRequests); assert.deepEqual(await items(endpoints[1]), firstItems);
     assert.equal(firstAfter.transfers[targets[0].transferId].receivedBytes, fixture.expected.sizeBytes);
-    assert.equal((await snapshot(second)).transfers[retryTransferId].receivedBytes, fixture.expected.sizeBytes);
-    scene.retry = { sourceId, targets, retryTransferId, retryId, stableRow: true, deliveredEndpointUnchanged: true };
+    assert.equal(secondAfter.transfers[retryTransferId].receivedBytes, fixture.expected.sizeBytes);
+    scene.retry = { sourceId, targets, retryTransferId, retryId, refusedOffer, retryOffer, stableRow: true, deliveredEndpointUnchanged: true };
     await source.bringToFront(); await source.getByLabel('输入消息', { exact: true }).fill('');
     await source.getByRole('button', { name: '移除 kept.bin', exact: true }).click();
     await textRoundTrip(pages, 'mesh'); await cleanActivity(pages);
     await source.screenshot({ path: path.join(out, 'mesh-delivered.png') });
     check('independent-profiles-partial-delivery-only-failed-target-retry', { kept, targets: details.map(detail => detail.memberId) });
+    await redownload(pages, sourceId, targets[0], fixture.expected, firstSaved);
     await receiveRetry(pages, sourceId, targets[1], fixture.expected, 'mesh');
 
     const samples = [await sourceFixture('same-name-a', 'same.bin', 4 * 1024 * 1024 + 1, 29),
