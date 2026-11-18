@@ -22,6 +22,7 @@ import { verifyRtcAcksBrowser } from './transfer-rtc-acks-browser.mjs';
 import { verifyRtcLifecycleBrowser } from './transfer-rtc-lifecycle-browser.mjs';
 import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
 import { verifyFileProtectionBrowser } from './transfer-file-protection-browser.mjs';
+import { verifyFileActivityBrowser } from './transfer-file-activity-browser.mjs';
 import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
 import { verifyFileProductNativeBrowser } from './transfer-file-product-native-browser.mjs';
 import { verifyFileProductDownloadBrowser } from './transfer-file-product-download-browser.mjs';
@@ -50,6 +51,8 @@ const withAcks = process.argv.includes('--acks');
 const withRtcLifecycle = process.argv.includes('--rtc-lifecycle');
 const withRtcUi = process.argv.includes('--rtc-ui');
 const withFileProtection = process.argv.includes('--file-protection');
+const withFileActivity = process.argv.includes('--file-activity');
+const withFileActivityS066 = process.argv.includes('--file-activity-s066');
 const withFileProduct = process.argv.includes('--file-product');
 const withFileProductDownload = process.argv.includes('--file-product-download');
 const withFileProductDownloadDesktop = process.argv.includes('--file-product-download-desktop');
@@ -392,6 +395,8 @@ export class TransferRoom extends ProductionTransferRoom {
   if (withFileProductNativeFaults) { stage = 'fileProductNativeFaults'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'faults' }); }
   if (withFileProductNativeCancel) { stage = 'fileProductNativeCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'cancel' }); }
   if (withFileProtection) { stage = 'fileProtection'; report.fileProtection = await verifyFileProtectionBrowser({ base, signed, out }); }
+  if (withFileActivity || withFileActivityS066) { stage = 'fileActivity'; report.fileActivity = await verifyFileActivityBrowser({ base, signed, out,
+    ...(withFileActivityS066 ? { selectedModes: ['button-generation', 'button-new-mount'] } : {}) }); }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
   if (withFileProductDownloadDesktop) { stage = 'fileProductDownloadDesktop'; report.fileProductDownloadDesktop = await verifyFileProductDownloadDesktop({ base, signed, out }); }
   if (withFileProductDownloadLarge || withFileProductDownloadLargeSmoke) { stage = 'fileProductDownloadLarge'; report.fileProductDownloadLarge = await verifyFileProductDownloadLarge({ base, signed, out, smoke: withFileProductDownloadLargeSmoke }); }

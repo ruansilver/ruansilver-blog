@@ -196,7 +196,7 @@ export async function verifyExitCancellation(page, { out, matrix = false } = {})
   }
 }
 
-export async function verifyConfirmedExit(page, { newRoom = false, double = false } = {}) {
+export async function verifyConfirmedExit(page, { newRoom = false, double = false, sinkStartIndex = 0 } = {}) {
   await openExitConfirmation(page);
   await page.evaluate(() => { window.__staleExitButton = document.querySelector('[data-confirm-exit]'); });
   const leavesBefore = await page.evaluate(() => window.fileActivityFixture.leaves);
@@ -213,8 +213,8 @@ export async function verifyConfirmedExit(page, { newRoom = false, double = fals
     await page.waitForSelector('#transfer-app[data-screen=chat]');
   }
   const memberId = await page.evaluate(() => window.__mesh.selfId);
-  await page.evaluate(() => { window.__staleExitButton.click(); window.fileActivityFixture.releaseWrite?.(); });
-  await page.waitForFunction(() => window.fileActivityFixture.sinks.every(sink => sink.aborts > 0));
+  await page.evaluate(() => { window.__staleExitButton.click(); window.fileActivityFixture.releaseOpen?.(); window.fileActivityFixture.releaseWrite?.(); });
+  await page.waitForFunction(start => window.fileActivityFixture.sinks.slice(start).every(sink => sink.aborts > 0), sinkStartIndex);
   assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), newRoom ? 'chat' : 'lobby');
   assert.equal(await page.evaluate(() => window.__mesh.selfId), memberId);
   assert.equal(await page.evaluate(() => window.fileActivityFixture.leaves), leavesBefore + 1);

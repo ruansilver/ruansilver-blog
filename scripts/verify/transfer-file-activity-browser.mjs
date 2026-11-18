@@ -11,7 +11,7 @@ import { requestActivityFixture, verifyRequestActivity, requestActivityModes } f
 
 // The built page, controller, local room and RTC use their normal entry points.
 // Only the download sink and Wake Lock are controlled failure boundaries.
-export async function verifyFileActivityBrowser({ base, signed, out }) {
+export async function verifyFileActivityBrowser({ base, signed, out, selectedModes }) {
   const report = { checks: [], scenarios: [], pageErrors: [],
     scope: 'Current product controller/room/native RTC with injected sink I/O and Wake Lock. Actual SW files use the product download verifier.' };
   const pageSource = await readFile('src/pages/transfer.astro', 'utf8');
@@ -23,6 +23,7 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
       builder.onLoad({ filter: /\/transfer-controller\.ts$/ }, async args => ({
         contents: (await readFile(args.path, 'utf8'))
           .replace('requestActivity: (snapshot, cleanup) => {', `requestActivity: (snapshot, cleanup) => {
+            window.fileActivityFixture.timeline.push({ type: 'request', state: snapshot.state, requestId: snapshot.requestId, transferId: snapshot.transferId });
             window.fileActivityFixture.requestEvents.push({ ...snapshot, hasCleanup: Boolean(cleanup) });`)
           .replace('void cleanup.then(() => {', `window.fileActivityFixture.cleanupSubscriptions++;
               void cleanup.then(() => {`)
@@ -32,6 +33,7 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
           },`)
           .replace('fileRequests = owner;', 'fileRequests = owner;\n' + requestActivityFixture)
           .replace('function receiveFile(event: FileTransfer): void {', `function receiveFile(event: FileTransfer): void {
+            window.fileActivityFixture.timeline.push({ type: 'receive', state: event.state, requestId: event.requestId, transferId: event.transferId });
             window.fileActivityFixture.events ??= [];
             window.fileActivityFixture.events.push({ ...event });
             window.fileActivityFixture.replay = receiveFile;
@@ -55,8 +57,16 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
         contents: (await readFile(args.path, 'utf8')).replace(
           'transfer: (event) => { if (!disposed && alive(peer)) callbacks.file?.(event); },',
           `transfer: (event) => {
-            if (window.fileActivityFixture.mode === 'stopped' && ['failed','cancelled','rejected','delivered'].includes(event.state)) {
-              window.fileActivityFixture.suppressedTerminals = (window.fileActivityFixture.suppressedTerminals ?? 0) + 1;
+            const fixture = window.fileActivityFixture;
+            fixture.rtcFileEmitters ??= [];
+            fixture.rtcPeerSet ??= new WeakSet();
+            if (!fixture.rtcPeerSet.has(peer)) {
+              fixture.rtcPeerSet.add(peer);
+              fixture.rtcFileEmitters.push({ memberId: peer.id, generations: () => peer.files?.generations,
+                emit: value => { if (!disposed && alive(peer)) callbacks.file?.(value); } });
+            }
+            if (fixture.mode === 'stopped' && ['failed','cancelled','rejected','delivered'].includes(event.state)) {
+              fixture.suppressedTerminals = (fixture.suppressedTerminals ?? 0) + 1;
               return;
             }
             if (!disposed && alive(peer)) callbacks.file?.(event);
@@ -64,7 +74,9 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
       }));
       builder.onLoad({ filter: /\/file-draft\.ts$/ }, async args => ({
         contents: (await readFile(args.path, 'utf8')).replace('const sources = new Map<string, File>();',
-          'const sources = new Map<string, File>(); window.__readExitDraftReferences = () => Array.from(sources.values());'), loader: 'ts',
+          'const sources = new Map<string, File>(); window.__readExitDraftReferences = () => Array.from(sources.values());')
+          .replace('sources.set(crypto.randomUUID(), file);',
+            'sources.set(window.fileActivityFixture?.nextSourceId ?? crypto.randomUUID(), file);'), loader: 'ts',
       }));
       builder.onLoad({ filter: /\/file-download\.ts$/ }, () => ({ contents: `
         export const FILE_DOWNLOAD_WRITE_BYTES_MAX = 256 * 1024;
@@ -73,6 +85,10 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
           const s = window.fileActivityFixture;
           const sink = { writes: 0, aborts: 0, closes: 0, bytes: 0 };
           s.sinks.push(sink);
+          const row = [...document.querySelectorAll('[data-direction=receive]')].find(element => element.dataset.filePhase === 'waiting');
+          s.prepareSnapshots.push({ messageId: row?.dataset.messageId, time: row?.querySelector('time')?.dateTime,
+            phase: row?.dataset.filePhase, transferId: row?.dataset.transferId,
+            request: s.requestEvents.at(-1), protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) });
           if (s.holdOpen) await new Promise(resolve => { s.releaseOpen = resolve; });
           return {
             get writtenBytes() { return sink.bytes; },
@@ -94,7 +110,10 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
     args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
   const blocked = page => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   try {
-    for (const mode of [...requestActivityModes, 'retry', 'closed', 'stopped', 'held', 'failed', 'settled', 'link', 'traverse', 'reload']) {
+    const allModes = [...requestActivityModes, 'retry', 'closed', 'stopped', 'held', 'failed', 'settled', 'link', 'traverse', 'reload',
+      'button-generation', 'button-new-mount'];
+    for (const mode of selectedModes ?? allModes) {
+      assert.ok(allModes.includes(mode), 'Unknown file activity mode: ' + mode);
       const contexts = [], pages = [];
       try {
         for (const role of ['source', 'receiver']) {
@@ -105,7 +124,31 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
           await context.addInitScript({ content: meshObserverScript });
           await context.addInitScript(({ mode }) => {
             const state = window.fileActivityFixture = { mode, sinks: [], failures: [], wakeRequests: 0, wakeReleases: 0, leaves: 0,
-              requestEvents: [], requestAborts: 0, cleanupSubscriptions: 0 };
+              requestEvents: [], requestAborts: 0, cleanupSubscriptions: 0, timeline: [], prepareSnapshots: [], rtcFileEmitters: [],
+              fileHelloGenerations: [],
+              ...(mode === 'button-generation' ? { nextSourceId: 'a0000000-0000-4000-8000-000000000066' } : {}) };
+            const NativePeerConnection = window.RTCPeerConnection;
+            const watchFileChannel = channel => {
+              if (channel.label !== 'transfer-file-v1') return;
+              channel.addEventListener('message', event => {
+                if (typeof event.data !== 'string') return;
+                try {
+                  const frame = JSON.parse(event.data);
+                  if (frame.type === 'file-hello' && typeof frame.generation === 'string') {
+                    state.fileHelloGenerations.push({ generation: frame.generation, atMs: Date.now() });
+                  }
+                } catch { /* Ignore non-control text. */ }
+              });
+            };
+            window.RTCPeerConnection = class extends NativePeerConnection {
+              constructor(...args) {
+                super(...args);
+                this.addEventListener('datachannel', event => watchFileChannel(event.channel));
+              }
+              createDataChannel(...args) {
+                const channel = super.createDataChannel(...args); watchFileChannel(channel); return channel;
+              }
+            };
             const send = WebSocket.prototype.send;
             WebSocket.prototype.send = function(data) {
               if (JSON.parse(data).type === 'leave') state.leaves++;
@@ -164,6 +207,170 @@ export async function verifyFileActivityBrowser({ base, signed, out }) {
         });
         await source.getByRole('button', { name: '发送', exact: true }).click();
         await receiver.getByRole('button', { name: '接收文件', exact: true }).waitFor();
+        if (mode === 'button-generation') {
+          const oldEvent = await receiver.evaluate(() => window.fileActivityFixture.events.findLast(event => event.direction === 'receive'
+            && event.state === 'offered' && event.requestId == null));
+          assert.ok(oldEvent?.sourceId); assert.equal(oldEvent.sourceId, 'a0000000-0000-4000-8000-000000000066');
+          const oldId = 'file-receive:' + oldEvent.memberId + ':' + oldEvent.sourceGeneration + ':' + oldEvent.sourceId;
+          const oldRow = receiver.locator('[data-message-id="' + oldId + '"]');
+          await oldRow.getByRole('button', { name: '拒绝文件', exact: true }).click();
+          await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'rejected', oldId);
+          await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+          const old = await oldRow.evaluate(element => ({ id: element.dataset.messageId, memberId: element.dataset.memberId,
+            transferId: element.dataset.transferId, time: element.querySelector('time')?.dateTime,
+            sourceGeneration: window.fileActivityFixture.events.findLast(event => event.direction === 'receive'
+              && event.state === 'offered' && event.requestId == null).sourceGeneration }));
+          await receiver.evaluate(() => { window.fileActivityFixture.holdOpen = true; });
+          await source.evaluate(() => { window.fileActivityFixture.holdRequests = true; });
+          const retry = oldRow.getByRole('button', { name: '重试文件', exact: true });
+          await retry.waitFor();
+          await retry.evaluate(button => button.addEventListener('click', event => {
+            window.fileActivityFixture.productionClick = { action: button.dataset.action, trusted: event.isTrusted, active: navigator.userActivation.isActive };
+          }, { once: true }));
+          await retry.click();
+          await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'waiting', oldId);
+          await receiver.waitForFunction(() => typeof window.fileActivityFixture.releaseOpen === 'function');
+          const waiting = await receiver.evaluate(id => {
+            const fixture = window.fileActivityFixture, row = document.querySelector('[data-message-id="' + id + '"]');
+            return { click: fixture.productionClick, request: fixture.requestEvents.findLast(event => event.state === 'waiting'),
+              row: { id: row.dataset.messageId, phase: row.dataset.filePhase, transferId: row.dataset.transferId,
+                time: row.querySelector('time')?.dateTime }, prepare: fixture.prepareSnapshots.at(-1),
+              protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) };
+          }, oldId);
+          assert.deepEqual(waiting.click, { action: 'retry-file', trusted: true, active: true });
+          assert.equal(waiting.protected, true); assert.equal(waiting.row.phase, 'waiting');
+          assert.equal(waiting.row.id, old.id); assert.equal(waiting.row.time, old.time); assert.equal(waiting.row.transferId, undefined);
+          assert.ok(waiting.request?.requestId); assert.equal(waiting.prepare.messageId, old.id);
+          assert.equal(waiting.prepare.phase, 'waiting'); assert.equal(waiting.prepare.transferId, undefined);
+          assert.equal(waiting.prepare.request.requestId, waiting.request.requestId); assert.equal(waiting.prepare.protected, true);
+          const generationBefore = oldEvent.sourceGeneration;
+          assert.ok(await receiver.evaluate(generation => window.fileActivityFixture.fileHelloGenerations.some(item =>
+            item.generation === generation), generationBefore));
+          const priorEventCount = await receiver.evaluate(() => window.fileActivityFixture.events.length);
+          await receiver.evaluate(({ memberId, event }) => {
+            const fixture = window.fileActivityFixture;
+            fixture.oldPeerEmit = fixture.rtcFileEmitters.findLast(entry => entry.memberId === memberId)?.emit;
+            fixture.oldPeerEvent = event;
+          }, { memberId: old.memberId, event: oldEvent });
+          assert.equal(await receiver.evaluate(() => typeof window.fileActivityFixture.oldPeerEmit), 'function');
+          await source.reload({ waitUntil: 'domcontentloaded' });
+          await source.waitForSelector('#transfer-app[data-controller-ready=true]');
+          await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+          await receiver.waitForFunction(({ previous }) => window.fileActivityFixture.fileHelloGenerations.some(item =>
+            item.generation !== previous), { previous: generationBefore }, { polling: 100 });
+          const generationAfter = await receiver.evaluate(previous => window.fileActivityFixture.fileHelloGenerations
+            .findLast(item => item.generation !== previous)?.generation, generationBefore);
+          assert.equal(await source.evaluate(() => window.__mesh.selfId), old.memberId);
+          assert.ok(generationAfter); assert.notEqual(generationAfter, generationBefore);
+          await receiver.waitForFunction(({ requestId, id }) => window.fileActivityFixture.requestEvents.some(event =>
+            event.requestId === requestId && event.state === 'cancelled')
+            && document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'cancelled',
+          { requestId: waiting.request.requestId, id: old.id });
+          assert.equal(await blocked(receiver), true, 'the unresolved prepare must retain exit protection after the peer generation changes');
+          await source.getByLabel('选择文件', { exact: true }).setInputFiles({
+            name: 'same-source-new-generation.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(32769, 41),
+          });
+          await source.getByRole('button', { name: '发送', exact: true }).click();
+          await receiver.waitForFunction(() => window.fileActivityFixture.events.filter(event => event.direction === 'receive'
+            && event.sourceId === 'a0000000-0000-4000-8000-000000000066' && event.requestId == null && event.state === 'offered')
+            .some(event => event.sourceGeneration !== window.fileActivityFixture.events.find(first => first.direction === 'receive'
+              && first.sourceId === event.sourceId && first.requestId == null && first.state === 'offered').sourceGeneration), null, { polling: 100 });
+          const newEvent = await receiver.evaluate(() => window.fileActivityFixture.events.findLast(event => event.direction === 'receive'
+            && event.sourceId === 'a0000000-0000-4000-8000-000000000066' && event.requestId == null && event.state === 'offered'));
+          const newId = 'file-receive:' + newEvent.memberId + ':' + newEvent.sourceGeneration + ':' + newEvent.sourceId;
+          const newRow = receiver.locator('[data-message-id="' + newId + '"]');
+          await newRow.waitFor();
+          const newIdentity = await newRow.evaluate(element => ({ id: element.dataset.messageId, memberId: element.dataset.memberId,
+            transferId: element.dataset.transferId, time: element.querySelector('time')?.dateTime, phase: element.dataset.filePhase }));
+          assert.equal(newIdentity.memberId, old.memberId); assert.notEqual(newIdentity.id, old.id);
+          assert.notEqual(newEvent.sourceGeneration, old.sourceGeneration); assert.equal(newIdentity.phase, 'offered');
+          assert.equal(newEvent.sourceGeneration, generationAfter);
+          await receiver.evaluate(() => { window.fileActivityFixture.holdOpen = false; window.fileActivityFixture.releaseOpen(); });
+          await receiver.waitForFunction(() => window.fileActivityFixture.sinks.some(sink => sink.aborts > 0));
+          const beforeLate = await receiver.evaluate(id => ({ events: window.fileActivityFixture.events.length,
+            rows: document.querySelectorAll('[data-direction=receive]').length,
+            newPhase: document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase,
+            requests: window.fileActivityFixture.activitySummary() }), newId);
+          await receiver.evaluate(() => window.fileActivityFixture.oldPeerEmit({ ...window.fileActivityFixture.oldPeerEvent,
+            state: 'failed', errorName: 'QuotaExceededError' }));
+          const afterLate = await receiver.evaluate(id => ({ events: window.fileActivityFixture.events.length,
+            rows: document.querySelectorAll('[data-direction=receive]').length,
+            newPhase: document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase,
+            requests: window.fileActivityFixture.activitySummary() }), newId);
+          assert.deepEqual(afterLate, beforeLate); assert.equal(afterLate.newPhase, 'offered');
+          await receiver.waitForFunction(requestId => window.fileActivityFixture.activitySummary()
+            .every(activity => activity.requestId !== requestId), waiting.request.requestId, { polling: 100 });
+          assert.equal(await blocked(receiver), true, 'the new ordinary offer remains independently protected');
+          await newRow.getByRole('button', { name: '接收文件', exact: true }).click();
+          await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'delivered', newId);
+          await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+          assert.equal(await receiver.locator('[data-message-id="' + old.id + '"]').getAttribute('data-file-phase'), 'cancelled');
+          assert.ok(afterLate.events > priorEventCount);
+          report.scenarios.push({ mode, old, waiting, generationBefore, generationAfter, newEvent, newIdentity, priorEventCount, beforeLate, afterLate,
+            scope: 'Production receiver retry action and actual local RTC. The source request is held at its real peer callback and only sink opening is controlled. A source reload preserves member identity, rotates RTC/source generation, and resends a fixed source ID in the ignored verification build. The retired peer event gate is invoked afterward.' });
+          report.checks.push('production-retry-prepare-binding-same-source-new-generation-old-peer-callback-isolation');
+          continue;
+        }
+        if (mode === 'button-new-mount') {
+          const row = receiver.locator('[data-direction=receive]').last();
+          const id = await row.getAttribute('data-message-id');
+          await row.getByRole('button', { name: '接收文件', exact: true }).click();
+          await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'delivered', id);
+          await receiver.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+          await receiver.evaluate(() => { window.fileActivityFixture.mode = 'held'; });
+          const sinkStartIndex = await receiver.evaluate(() => window.fileActivityFixture.sinks.length);
+          const redownload = row.getByRole('button', { name: '再次下载文件', exact: true });
+          await redownload.evaluate(button => button.addEventListener('click', event => {
+            window.fileActivityFixture.productionClick = { action: button.dataset.action, trusted: event.isTrusted, active: navigator.userActivation.isActive };
+          }, { once: true }));
+          await redownload.click();
+          await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'transferring', id);
+          await receiver.waitForFunction(() => typeof window.fileActivityFixture.releaseWrite === 'function');
+          const active = await receiver.evaluate(id => {
+            const fixture = window.fileActivityFixture, row = document.querySelector('[data-message-id="' + id + '"]');
+            return { click: fixture.productionClick, request: fixture.requestEvents.findLast(event => event.state === 'transferring'),
+              prepare: fixture.prepareSnapshots.at(-1), row: { id: row.dataset.messageId, time: row.querySelector('time')?.dateTime,
+                phase: row.dataset.filePhase, transferId: row.dataset.transferId },
+              protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) };
+          }, id);
+          assert.deepEqual(active.click, { action: 'redownload-file', trusted: true, active: true });
+          assert.equal(active.protected, true); assert.equal(active.row.phase, 'transferring');
+          assert.equal(active.prepare.messageId, id); assert.equal(active.prepare.phase, 'waiting');
+          assert.equal(active.prepare.transferId, undefined); assert.equal(active.prepare.protected, true);
+          assert.equal(active.prepare.time, active.row.time); assert.equal(active.request.requestId, active.prepare.request.requestId);
+          const requestId = active.request.requestId;
+          const timeline = await receiver.evaluate(() => window.fileActivityFixture.timeline);
+          const requestTimeline = timeline.filter(event => event.requestId === requestId);
+          const at = (type, state, start = 0) => requestTimeline.findIndex((event, index) => index >= start && event.type === type && event.state === state);
+          const receivedOffer = at('receive', 'offered');
+          const publishedOffer = at('request', 'offered', receivedOffer + 1);
+          const receivedOpening = at('receive', 'opening', publishedOffer + 1);
+          const publishedOpening = at('request', 'opening', receivedOpening + 1);
+          assert.ok(receivedOffer >= 0 && publishedOffer > receivedOffer && receivedOpening > publishedOffer && publishedOpening > receivedOpening);
+          const oldEvent = await receiver.evaluate(id => window.fileActivityFixture.events.findLast(event => event.direction === 'receive'
+            && event.requestId && event.requestId === id && event.state === 'transferring'), requestId);
+          assert.ok(oldEvent);
+          await receiver.evaluate(({ memberId, event }) => {
+            const fixture = window.fileActivityFixture;
+            fixture.oldPeerEmit = fixture.rtcFileEmitters.findLast(entry => entry.memberId === memberId)?.emit;
+            fixture.oldPeerEvent = event;
+          }, { memberId: oldEvent.memberId, event: oldEvent });
+          assert.equal(await receiver.evaluate(() => typeof window.fileActivityFixture.oldPeerEmit), 'function');
+          const navigation = await verifyConfirmedExit(receiver, { newRoom: true, sinkStartIndex });
+          const beforeLate = await receiver.evaluate(() => ({ screen: document.querySelector('#transfer-app').dataset.screen,
+            rows: document.querySelectorAll('[data-message-id]').length, activities: window.fileActivityFixture.activitySummary().length,
+            protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) }));
+          await receiver.evaluate(() => window.fileActivityFixture.oldPeerEmit({ ...window.fileActivityFixture.oldPeerEvent,
+            state: 'failed', errorName: 'QuotaExceededError' }));
+          const afterLate = await receiver.evaluate(() => ({ screen: document.querySelector('#transfer-app').dataset.screen,
+            rows: document.querySelectorAll('[data-message-id]').length, activities: window.fileActivityFixture.activitySummary().length,
+            protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) }));
+          assert.deepEqual(afterLate, beforeLate); assert.equal(afterLate.screen, 'chat'); assert.equal(afterLate.rows, 0);
+          report.scenarios.push({ mode, active, requestTimeline, navigation, beforeLate, afterLate,
+            scope: 'Production redownload button, real room/native RTC, held sink write, confirmed exit into a new room, and the captured old peer callback invoked after disposal. Only sinks created by this active redownload are required to abort.' });
+          report.checks.push('production-redownload-native-reentry-cleanup-new-room-and-old-mount-callback-isolation');
+          continue;
+        }
         if (mode.startsWith('request-')) {
           await verifyRequestActivity({ source, receiver, mode, report, blocked });
           continue;
