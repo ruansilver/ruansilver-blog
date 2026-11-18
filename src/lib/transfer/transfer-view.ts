@@ -9,6 +9,7 @@ import { hasMessageContent } from './message-markdown-parser.mjs';
 export interface MemberView { id: string; name: string; connection: ConnectionState; path?: ConnectionPath; }
 export interface FileView {
   name: string; size: number; progress: number;
+  mediaType?: string; writtenBytes?: number; totalBytes?: number; speedBytesPerSecond?: number; path?: ConnectionPath | 'mixed';
   // complete is retained for older isolated display fixtures; transport uses delivered.
   phase: 'waiting' | 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering' | 'delivered' | 'rejected' | 'failed' | 'complete' | 'cancelled';
   memberId?: string; transferId?: string; direction?: 'send' | 'receive';
@@ -17,7 +18,8 @@ export interface FileView {
   retryable?: boolean; cleanup?: 'pending' | 'failed';
   requestable?: boolean; sourceUnavailable?: boolean; requestHint?: string;
   receivers?: { id?: string; transferId?: string; name: string; progress: number; complete: boolean;
-    phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed' }[];
+    phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed';
+    writtenBytes?: number; speedBytesPerSecond?: number; path?: ConnectionPath }[];
   saveWarning?: string;
 }
 export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; translation?: TranslationDisplay; translationTarget?: TranslationTarget; displayedAtMs?: number; system?: 'joined' | 'left'; }
@@ -104,13 +106,35 @@ function setText(node: Element, text: string): void {
   else node.textContent = text;
 }
 
+const filePathLabels = { direct: '直连', relay: '中继', unknown: '路径未知', mixed: '混合路径' };
+
+function fileType(name: string, mediaType = ''): string {
+  const extension = name.split('.').pop()?.toLocaleLowerCase() ?? '';
+  if (mediaType.startsWith('image/') || /^(avif|bmp|gif|heic|jpeg|jpg|png|svg|webp)$/.test(extension)) return 'image';
+  if (mediaType.startsWith('video/') || /^(avi|mkv|mov|mp4|webm)$/.test(extension)) return 'video';
+  if (mediaType.startsWith('audio/') || /^(aac|flac|m4a|mp3|ogg|wav)$/.test(extension)) return 'audio';
+  if (/^(7z|bz2|gz|rar|tar|tgz|zip)$/.test(extension) || /(?:zip|compressed|archive)/.test(mediaType)) return 'archive';
+  if (/^(c|cpp|css|go|h|html|java|js|json|md|mjs|py|rs|sh|sql|toml|ts|tsx|xml|yaml|yml)$/.test(extension)) return 'code';
+  if (mediaType.startsWith('text/') || /^(csv|doc|docx|odt|pdf|ppt|pptx|rtf|txt|xls|xlsx)$/.test(extension)) return 'document';
+  return 'file';
+}
+
+function fileBytes(writtenBytes: number | undefined, size: number): string {
+  return Number.isFinite(writtenBytes) ? formatFileSize(Math.max(0, writtenBytes!)) + ' / ' + formatFileSize(size) : formatFileSize(size);
+}
+
+function fileSpeed(speedBytesPerSecond: number | undefined, phase?: string): string {
+  return phase === 'transferring' && Number.isFinite(speedBytesPerSecond) && speedBytesPerSecond! >= 0
+    ? formatFileSize(Math.round(speedBytesPerSecond!)) + ' /s' : '';
+}
+
 function createFileContent(): HTMLElement {
   const content = document.createElement('div');
   content.className = 'transfer-file-content';
   content.dataset.fileContent = '';
-  content.innerHTML = `<div class="transfer-file-line"><div class="transfer-file-identity"><strong></strong><span class="transfer-meta" data-file-size></span></div>
+  content.innerHTML = `<div class="transfer-file-line"><span class="transfer-file-type" data-file-icon data-file-type aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5"/><path data-file-type-detail/></svg></span><div class="transfer-file-identity"><strong data-file-name><span data-file-name-start></span><span data-file-name-end><span></span></span></strong><div class="transfer-file-facts"><span class="transfer-meta" data-file-size></span><span data-file-bytes></span><span data-file-path></span><span data-file-speed></span><span class="transfer-file-phase" data-file-status></span></div></div>
     <div class="transfer-file-meter"><progress max="100"></progress><span class="transfer-meta" data-file-percent></span></div>
-    <span class="transfer-file-phase" data-file-status></span><div class="transfer-file-actions"></div></div>
+    <div class="transfer-file-actions"></div></div>
     <p class="transfer-file-hint" data-file-hint></p>`;
   const actions = content.querySelector('.transfer-file-actions')!;
   for (const [action, label, text] of [
@@ -138,8 +162,29 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   let content = row.querySelector<HTMLElement>('[data-file-content]');
   if (!content) { content = createFileContent(); row.append(content); }
   const name = content.querySelector('strong')!;
-  setText(name, file.name); name.title = file.name;
-  setText(content.querySelector('[data-file-size]')!, formatFileSize(file.size));
+  const characters = Array.from(file.name), suffixLength = characters.length > 24 ? 12 : 0;
+  setText(name.querySelector('[data-file-name-start]')!, characters.slice(0, suffixLength ? -suffixLength : undefined).join(''));
+  const suffix = name.querySelector<HTMLElement>('[data-file-name-end]')!;
+  setText(suffix.firstElementChild!, suffixLength ? characters.slice(-suffixLength).join('') : ''); suffix.hidden = !suffixLength;
+  name.title = file.name; name.setAttribute('aria-label', file.name);
+  const type = fileType(file.name, file.mediaType);
+  const icon = content.querySelector<HTMLElement>('[data-file-type]')!; icon.dataset.fileType = type;
+  const detail = icon.querySelector('[data-file-type-detail]')!;
+  const iconPaths: Record<string, string> = { image: 'M8 17l3-4 2 2 2-2 2 4zM9 10h.01', video: 'M8 11l6 4-6 3z',
+    audio: 'M13 10v7M13 10l3 1M13 17c0 1-3 2-3 0s3-1 3 0', archive: 'M11 10h2M11 13h2M11 16h2M11 19h2',
+    code: 'M10 12l-2 3 2 3M14 12l2 3-2 3', document: 'M8 12h8M8 15h8M8 18h5', file: 'M8 15h8' };
+  if (detail.getAttribute('d') !== iconPaths[type]) detail.setAttribute('d', iconPaths[type]);
+  const size = content.querySelector<HTMLElement>('[data-file-size]')!;
+  const aggregate = file.totalBytes !== undefined && file.totalBytes > file.size;
+  size.hidden = Number.isFinite(file.writtenBytes) && !aggregate; setText(size, formatFileSize(file.size));
+  const bytes = content.querySelector<HTMLElement>('[data-file-bytes]')!;
+  bytes.hidden = !Number.isFinite(file.writtenBytes);
+  setText(bytes, (aggregate ? '合计 ' : '') + fileBytes(file.writtenBytes, file.totalBytes ?? file.size));
+  const path = content.querySelector<HTMLElement>('[data-file-path]')!;
+  path.hidden = !file.path; setText(path, file.path ? filePathLabels[file.path] : '');
+  const speed = content.querySelector<HTMLElement>('[data-file-speed]')!;
+  const speedText = fileSpeed(file.speedBytesPerSecond, file.phase);
+  speed.hidden = !speedText; setText(speed, speedText);
   const progress = content.querySelector('progress')!;
   if (Number.isFinite(file.progress)) progress.value = Math.max(0, Math.min(100, file.progress));
   else progress.removeAttribute('value');
@@ -183,7 +228,7 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
       let item = existing.get(id);
       if (!item) {
         item = document.createElement('div'); item.className = 'transfer-receiver'; item.dataset.receiverId = id;
-        item.innerHTML = '<span></span><span class="transfer-meta"></span><progress max="100"></progress>';
+        item.innerHTML = '<span></span><span class="transfer-meta"></span><div class="transfer-receiver-facts"><span data-receiver-bytes></span><span data-receiver-path></span><span data-receiver-speed></span></div><progress max="100"></progress>';
       }
       setText(item.firstElementChild!, receiver.name);
       if (receiver.transferId) item.dataset.transferId = receiver.transferId; else delete item.dataset.transferId;
@@ -193,6 +238,15 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
       setText(item.querySelector('.transfer-meta')!, (state ?? (receiver.complete ? '' : Number.isFinite(receiver.progress)
         ? `${Math.round(Math.max(0, Math.min(100, receiver.progress)))}%` : '等待进度'))
         + (receiver.cleanup === 'pending' ? ' · 正在清理' : receiver.cleanup === 'failed' ? ' · 清理失败' : ''));
+      const receiverBytes = item.querySelector<HTMLElement>('[data-receiver-bytes]')!;
+      receiverBytes.hidden = !Number.isFinite(receiver.writtenBytes);
+      setText(receiverBytes, fileBytes(receiver.writtenBytes, file.size));
+      const receiverPath = item.querySelector<HTMLElement>('[data-receiver-path]')!;
+      receiverPath.hidden = !receiver.path; setText(receiverPath, receiver.path ? filePathLabels[receiver.path] : '');
+      const receiverSpeed = item.querySelector<HTMLElement>('[data-receiver-speed]')!;
+      const receiverSpeedText = fileSpeed(receiver.speedBytesPerSecond, receiver.phase);
+      receiverSpeed.hidden = !receiverSpeedText; setText(receiverSpeed, receiverSpeedText);
+      item.querySelector<HTMLElement>('.transfer-receiver-facts')!.hidden = receiverBytes.hidden && receiverPath.hidden && receiverSpeed.hidden;
       const meter = item.querySelector('progress')!;
       if (receiver.complete) meter.value = 100;
       else if (Number.isFinite(receiver.progress)) meter.value = Math.max(0, Math.min(100, receiver.progress));

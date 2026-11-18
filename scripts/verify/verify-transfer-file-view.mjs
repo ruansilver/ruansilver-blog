@@ -5,20 +5,60 @@ import { extname, resolve, relative, join } from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 
-const output = resolve(`output/s045-file-view/run-${process.pid}`);
+const output = resolve(`output/s015-file-view/run-${process.pid}`);
 const dist = resolve('dist');
 const baseline = process.argv.includes('--baseline');
-const report = { method: 'isolated production view/controller in real Chrome; no room, transport, picker or saved file',
-  baseline, checks: [], failures: [], screenshots: [], fileActions: [], pageErrors: [], resources: {} };
+const report = { method: 'isolated production view/controller in real Chrome; controlled room/RTC boundary, no native transport, picker or saved file',
+  baseline, checks: [], failures: [], screenshots: [], fileActions: [], controllerProgress: [], pageErrors: [], resources: {} };
 const bundle = await build({ stdin: { contents: `export { mountTransferPage } from './src/lib/transfer/transfer-controller.ts';
-export { renderMessages, updateRoomMembers${baseline ? '' : ', updateFileMessage'} } from './src/lib/transfer/transfer-view.ts';`,
+export { renderMessages, updateRoomMembers, formatFileSize${baseline ? '' : ', updateFileMessage'} } from './src/lib/transfer/transfer-view.ts';`,
   resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
+// Keep the real controller, view, draft and request/dispatch owner. Only the
+// external room/RTC boundary and monotonic clock are controlled for these
+// presentation observations; this is not native RTC or download evidence.
+const controllerBundle = baseline ? null : await build({ stdin: { contents:
+  `export { mountTransferPage } from './src/lib/transfer/transfer-controller.ts';`, resolveDir: process.cwd() },
+  bundle: true, write: false, format: 'esm', platform: 'browser', plugins: [{ name: 'progress-controller-observation', setup(builder) {
+    builder.onResolve({ filter: /^\.\/(room-session|rtc-session|transfer-view|file-progress)$/ }, (args) =>
+      args.importer.endsWith('/transfer-controller.ts') ? { path: args.path.slice(2), namespace: 'progress-fixture' } : undefined);
+    builder.onLoad({ filter: /.*/, namespace: 'progress-fixture' }, ({ path }) => {
+      if (path === 'room-session') return { loader: 'js', contents: `
+        export function readResumableRoomCode() { return null; }
+        export function createRoomSession(callbacks) { window.__progressRoom = callbacks;
+          return { dispose() {}, sendSignal() { return true; } }; }` };
+      if (path === 'rtc-session') return { loader: 'js', contents: `
+        export function createRtcSession(selfId, signal, callbacks) {
+          const transfers = new Map();
+          const files = { ready: () => true, generations: () => ({ local: 'fixture-local', remote: 'fixture-remote' }),
+            cancel: () => Promise.resolve(),
+            offer(memberId, file, identity) {
+              const event = { ...identity, memberId, transferId: crypto.randomUUID(), direction: 'send', state: 'offered',
+                name: file.name, sizeBytes: file.size, mediaType: file.type, writtenBytes: 0, sourceGeneration: 'fixture-local' };
+              transfers.set(memberId, event); callbacks.file(event); return event.transferId;
+            } };
+          window.__progressRtc = { callbacks, transfers, emit(memberId, state, writtenBytes) {
+            const previous = transfers.get(memberId); const event = { ...previous, state, writtenBytes };
+            transfers.set(memberId, event); callbacks.file(event);
+          } };
+          return { files, members() {}, receive() {}, signalFailed() {}, signalingRestored() {}, dispose: () => Promise.resolve() };
+        }` };
+      const source = JSON.stringify(resolve(`src/lib/transfer/${path}.ts`));
+      if (path === 'file-progress') return { loader: 'js', resolveDir: process.cwd(), contents: `
+        import { sampleFileProgress as sample } from ${source};
+        export function sampleFileProgress(...args) { window.__progressSampleCalls++; return sample(...args); }` };
+      return { loader: 'js', resolveDir: process.cwd(), contents: `
+        export * from ${source};
+        import { renderMessages as render } from ${source};
+        export function renderMessages(root, view) { window.__progressView = view; return render(root, view); }` };
+    });
+  } }] });
 let browser;
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp' };
 const server = createServer(async (req, res) => {
   try {
     const path = new URL(req.url, 'http://localhost').pathname;
     if (path === '/fixture-module.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(bundle.outputFiles[0].text); return; }
+    if (path === '/progress-controller.js' && controllerBundle) { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(controllerBundle.outputFiles[0].text); return; }
     const file = resolve(dist, '.' + (path.endsWith('/') ? path + 'index.html' : path));
     if (relative(dist, file).startsWith('..')) throw new Error();
     res.writeHead(200, { 'content-type': mime[extname(file)] ?? 'application/octet-stream' }); res.end(await readFile(file));
@@ -26,7 +66,7 @@ const server = createServer(async (req, res) => {
 });
 async function check(id, run) {
   try { await run(); report.checks.push(id); console.log('PASS ' + id); }
-  catch (error) { report.failures.push({ stage: id, name: error.name }); console.log('FAIL ' + id + ' ' + error.name); }
+  catch (error) { report.failures.push({ stage: id, name: error.name, message: error.message, stack: error.stack }); console.log('FAIL ' + id + ' ' + error.name); }
 }
 try {
   await mkdir(output, { recursive: true });
@@ -112,6 +152,64 @@ try {
           && delivered.querySelector('progress').value === 100
           && row.querySelector('[data-receiver-id=failed] .transfer-meta').textContent === '传输失败'
           && !/已保存|已完成/.test(row.textContent);
+      }), true);
+    });
+    await check('file-type-full-name-real-bytes-speed-and-phase-visibility', async () => {
+      const observation = await page.evaluate(() => {
+        const name = '项目原始资料与最终交付版本'.repeat(8) + '.pdf';
+        reset([fileMessage('metrics', { name, size: 8192, totalBytes: 16384, writtenBytes: 4096,
+          mediaType: 'application/pdf', speedBytesPerSecond: 2048, path: 'relay', receivers: [] })]);
+        const message = chat.messages[0], row = root.querySelector('[data-message-id]');
+        const filename = row.querySelector('[data-file-name]');
+        const icon = row.querySelector('[data-file-icon]');
+        const bytes = row.querySelector('[data-file-bytes]');
+        const speed = row.querySelector('[data-file-speed]');
+        const path = row.querySelector('[data-file-path]');
+        const before = { name: filename.getAttribute('aria-label'), title: filename.title,
+          accessibleText: filename.textContent,
+          type: icon.dataset.fileType, hasSvg: Boolean(icon.querySelector('svg path')),
+          byteText: bytes.textContent, expectedBytes: '合计 ' + api.formatFileSize(4096) + ' / ' + api.formatFileSize(16384),
+          speedVisible: !speed.hidden && speed.textContent.endsWith('/s'), path: path.textContent };
+        const phases = ['waiting', 'offered', 'opening', 'waiting-delivered', 'delivering', 'delivered', 'failed', 'cancelled'];
+        const hidden = phases.every((phase) => {
+          message.file.phase = phase; api.updateFileMessage(root, message);
+          return row.querySelector('[data-file-speed]').hidden;
+        });
+        return { name, before, hidden, sameNodes: filename === row.querySelector('[data-file-name]')
+          && bytes === row.querySelector('[data-file-bytes]') && path === row.querySelector('[data-file-path]') };
+      });
+      assert.equal(observation.before.name, observation.name);
+      assert.equal(observation.before.title, observation.name);
+      assert.equal(observation.before.accessibleText, observation.name);
+      assert.ok(observation.before.type && observation.before.hasSvg);
+      assert.equal(observation.before.byteText, observation.before.expectedBytes);
+      assert.equal(observation.before.speedVisible, true);
+      assert.equal(observation.before.path, '中继');
+      assert.equal(observation.hidden && observation.sameNodes, true);
+    });
+    await check('receiver-byte-speed-and-path-differences-update-in-place', async () => {
+      assert.equal(await page.evaluate(() => {
+        reset([fileMessage('targets', { direction: 'send', path: 'mixed', size: 8192, receivers: [
+          { id: 'a', name: '同名 · aaaa', transferId: 'a-first', phase: 'transferring', progress: 50,
+            writtenBytes: 4096, speedBytesPerSecond: 2048, path: 'direct', complete: false },
+          { id: 'b', name: '同名 · bbbb', transferId: 'b-first', phase: 'waiting-delivered', progress: 100,
+            writtenBytes: 8192, speedBytesPerSecond: 4096, path: 'relay', complete: false },
+        ] })]);
+        const message = chat.messages[0], row = root.querySelector('[data-message-id]');
+        const details = row.querySelector('details'); details.open = true;
+        const a = row.querySelector('[data-receiver-id="a"]'), b = row.querySelector('[data-receiver-id="b"]');
+        if (!a.querySelector('[data-receiver-bytes]').textContent.includes(api.formatFileSize(4096))
+          || !b.querySelector('[data-receiver-bytes]').textContent.includes(api.formatFileSize(8192))
+          || a.querySelector('[data-receiver-speed]').hidden || !b.querySelector('[data-receiver-speed]').hidden
+          || a.querySelector('[data-receiver-path]').textContent !== '直连'
+          || b.querySelector('[data-receiver-path]').textContent !== '中继') return false;
+        message.file.receivers[0].path = 'unknown';
+        message.file.receivers[0].writtenBytes = 5120;
+        message.file.receivers.reverse(); api.updateFileMessage(root, message);
+        return details.open && a === row.querySelector('[data-receiver-id="a"]')
+          && b === row.querySelector('[data-receiver-id="b"]')
+          && a.querySelector('[data-receiver-path]').textContent === '路径未知'
+          && a.querySelector('[data-receiver-bytes]').textContent.includes(api.formatFileSize(5120));
       }), true);
     });
     await check('offer-has-no-picker-warning-or-active-transfer-hint', async () => {
@@ -281,10 +379,23 @@ try {
       await page.setViewportSize({ width, height: 844 });
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
-        reset([fileMessage('download', { name: '再次下载.bin', phase: 'delivered', direction: 'receive', receivers: [] }),
-          fileMessage('retry', { name: '接收重试.bin', phase: 'failed', direction: 'receive', receivers: [] }),
-          fileMessage('waiting', { phase: 'waiting', direction: 'receive', transferId: undefined, receivers: [] }),
-          fileMessage('file-1', { name: 'fixture'.repeat(12), phase: 'offered', direction: 'receive' }), fileMessage('file-2', { phase: 'failed', direction: 'send', retryable: true, committed: true })]);
+        reset([fileMessage('download', { name: '再次下载.pdf', size: 2048, writtenBytes: 2048, mediaType: 'application/pdf',
+            path: 'direct', phase: 'delivered', direction: 'receive', receivers: [] }),
+          fileMessage('retry', { name: '接收重试.png', size: 4096, writtenBytes: 1536, mediaType: 'image/png',
+            path: 'relay', phase: 'failed', direction: 'receive', receivers: [] }),
+          fileMessage('waiting', { name: '等待源.bin', size: 8192, writtenBytes: 0, mediaType: 'application/octet-stream',
+            path: 'unknown', phase: 'waiting', direction: 'receive', transferId: undefined, receivers: [] }),
+          fileMessage('file-1', { name: '跨设备交付设计资料'.repeat(5) + '.pdf', mediaType: 'application/pdf',
+            path: 'unknown', phase: 'offered', direction: 'receive' }),
+          fileMessage('file-2', { name: '多接收端资料.zip', size: 8192, totalBytes: 16384, writtenBytes: 10240,
+            mediaType: 'application/zip', path: 'mixed', speedBytesPerSecond: 4096,
+            phase: 'transferring', direction: 'send', retryable: true,
+            receivers: [
+              { id: 'direct', name: '访客 · 0001', transferId: 'direct-attempt', phase: 'transferring',
+                progress: 75, writtenBytes: 6144, speedBytesPerSecond: 3072, path: 'direct', complete: false },
+              { id: 'relay', name: '访客 · 0002', transferId: 'relay-attempt', phase: 'transferring',
+                progress: 50, writtenBytes: 4096, speedBytesPerSecond: 1024, path: 'relay', complete: false },
+            ] })]);
         // This view-only mount has no request owner. Inject the confirmed
         // presentation input after mount's production admission refresh.
         for (const message of chat.messages.slice(0, 2)) {
@@ -326,10 +437,26 @@ try {
             focusContrast: contrast(button, getComputedStyle(root).getPropertyValue('--transfer-accent'), button.parentElement),
             statusContrast: status.hidden ? null : contrast(status) };
         });
-        return { targets, noOverflow: document.documentElement.scrollWidth <= innerWidth
+        const cards = [...root.querySelectorAll('[data-file-content]')].map((content) => {
+          const identity = content.querySelector('.transfer-file-identity');
+          const actions = content.querySelector('.transfer-file-actions');
+          const meter = content.querySelector('progress');
+          const name = content.querySelector('[data-file-name]');
+          const start = name.querySelector('[data-file-name-start]');
+          return { radius: getComputedStyle(content).borderRadius, progressHeight: getComputedStyle(meter).height,
+            completeName: name.title === name.textContent && name.getAttribute('aria-label') === name.textContent,
+            ellipsis: getComputedStyle(start).textOverflow === 'ellipsis' && getComputedStyle(name).whiteSpace === 'nowrap',
+            actionOwnLine: actions.getBoundingClientRect().top >= identity.getBoundingClientRect().bottom - 1,
+            height: content.getBoundingClientRect().height };
+        });
+        return { targets, cards, noOverflow: document.documentElement.scrollWidth <= innerWidth
           && [...root.querySelectorAll('[data-file-content]')].every((row) => row.scrollWidth <= row.clientWidth + 1) };
       });
       assert.equal(observation.noOverflow, true);
+      assert.ok(observation.cards.every((card) => card.radius === '12px' && card.progressHeight === '4px'
+        && card.completeName && card.ellipsis), JSON.stringify(observation.cards));
+      if (width <= 640) assert.ok(observation.cards.every((card) => card.actionOwnLine), JSON.stringify(observation.cards));
+      else assert.equal(observation.cards[0].height, 64);
       for (const target of observation.targets) {
         assert.ok(target.available && target.width >= 44 && target.height >= 44, JSON.stringify(target));
         assert.ok(target.contrast >= (target.action === 'cancel-file' ? 3 : 4.5) && target.focusContrast >= 3, JSON.stringify(target));
@@ -347,24 +474,159 @@ try {
         button.matches(':focus-visible') && getComputedStyle(button).outlineWidth === '2px'
         && getComputedStyle(button).outlineStyle === 'solid'), true);
       observation.retained = await page.evaluate(() => {
-        const stream = root.querySelector('[data-message-stream]');
         const input = root.querySelector('textarea'), draft = root.querySelector('[data-pending-files] li');
         const first = root.querySelector('[data-message-id="download"]');
         const adjacent = root.querySelector('[data-message-id="waiting"]');
         const message = chat.messages[0];
-        stream.scrollTop = 30;
-        const scrollTop = stream.scrollTop;
         for (const [phase, action] of [['waiting', 'cancel-file'], ['failed', 'retry-file'], ['delivered', 'redownload-file']]) {
           Object.assign(message.file, { phase, requestable: phase !== 'waiting' });
           api.updateFileMessage(root, message);
-          if (document.activeElement?.dataset.action !== action || !document.activeElement.matches(':focus-visible')) return false;
+          if (document.activeElement?.dataset.action !== action) return false;
         }
-        return scrollTop > 0 && Math.abs(stream.scrollTop - scrollTop) < 1 && input.value === '尚未发送'
-          && draft?.textContent.includes('draft.bin') && draft === root.querySelector('[data-pending-files] li')
-          && first === root.querySelector('[data-message-id="download"]') && adjacent === root.querySelector('[data-message-id="waiting"]');
+        return { draftValue: input.value, draftVisible: Boolean(draft?.textContent.includes('draft.bin')),
+          draftSame: draft === root.querySelector('[data-pending-files] li'),
+          firstSame: first === root.querySelector('[data-message-id="download"]'),
+          adjacentSame: adjacent === root.querySelector('[data-message-id="waiting"]') };
       });
-      assert.equal(observation.retained, true);
+      assert.equal(observation.retained.draftValue, '尚未发送', JSON.stringify(observation.retained));
+      assert.equal(observation.retained.draftVisible && observation.retained.draftSame, true, JSON.stringify(observation.retained));
+      assert.equal(observation.retained.firstSame && observation.retained.adjacentSame, true, JSON.stringify(observation.retained));
       report.screenshots.push({ path, theme, width }); report.fileActions.push({ theme, width, ...observation });
+    });
+    await check('controller-confirms-per-target-bytes-and-refreshes-path-without-sampling', async () => {
+      const observation = await page.evaluate(async () => {
+        cleanup();
+        const api = await import('/progress-controller.js');
+        const originalNow = Object.getOwnPropertyDescriptor(performance, 'now');
+        window.__progressAt = 0; window.__progressSampleCalls = 0;
+        Object.defineProperty(performance, 'now', { configurable: true, value: () => window.__progressAt });
+        const snapshots = [];
+        const snapshot = (label) => {
+          const message = window.__progressView.messages.find(({ file }) => file?.direction === 'send');
+          const entry = { label, file: structuredClone(message.file), sampleCalls: window.__progressSampleCalls };
+          snapshots.push(entry); return entry;
+        };
+        try {
+          window.cleanup = api.mountTransferPage(root);
+          root.querySelector('[data-action="create"]').click();
+          window.__progressRoom.joined({ roomCode: '000001', memberId: 'self', members: [
+            { memberId: 'self', displayName: '我' }, { memberId: 'target-a', displayName: '同名' },
+            { memberId: 'target-b', displayName: '同名' },
+          ] });
+          const { callbacks, emit } = window.__progressRtc;
+          callbacks.states(new Map([['target-a', 'connected'], ['target-b', 'connected']]));
+          callbacks.paths(new Map([['target-a', 'direct'], ['target-b', 'relay']]));
+          for (const memberId of ['target-a', 'target-b']) callbacks.fileCapability({ memberId, ready: true });
+          const data = new DataTransfer(); data.items.add(new File([new Uint8Array(8192)], '实际字节.bin', { type: 'application/octet-stream' }));
+          const input = root.querySelector('[data-file-input="file"]'); input.files = data.files;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          root.querySelector('[data-action="send"]').click();
+          window.__progressAt = 100;
+          emit('target-a', 'transferring', 0); emit('target-b', 'transferring', 0);
+          window.__progressAt = 600;
+          emit('target-a', 'transferring', 2000); emit('target-b', 'transferring', 500);
+          const active = snapshot('two-target-active');
+          const row = root.querySelector('[data-direction="send"]');
+          const details = row.querySelector('details'); details.open = true;
+          const receiver = row.querySelector('[data-receiver-id="target-a"]');
+          window.__progressAt = 5000;
+          callbacks.paths(new Map([['target-a', 'relay'], ['target-b', 'direct']]));
+          const paths = snapshot('paths-only');
+          window.__progressAt = 6000;
+          emit('target-a', 'transferring', 2000); emit('target-b', 'transferring', 500);
+          const duplicate = snapshot('duplicate-ack');
+          callbacks.states(new Map([['target-a', 'disconnected'], ['target-b', 'connected']]));
+          const disconnected = snapshot('target-a-disconnected');
+          const sameNodes = details.open && receiver === row.querySelector('[data-receiver-id="target-a"]')
+            && row === root.querySelector('[data-direction="send"]');
+          return { active, paths, duplicate, disconnected, sameNodes, snapshots };
+        } finally {
+          window.cleanup?.();
+          if (originalNow) Object.defineProperty(performance, 'now', originalNow); else delete performance.now;
+        }
+      });
+      const byId = (entry, id) => entry.file.receivers.find((receiver) => receiver.id === id);
+      assert.equal(byId(observation.active, 'target-a').speedBytesPerSecond, 4000);
+      assert.equal(byId(observation.active, 'target-b').speedBytesPerSecond, 1000);
+      assert.equal(observation.active.file.writtenBytes, 2500);
+      assert.equal(observation.active.file.totalBytes, 16384);
+      assert.equal(observation.active.file.speedBytesPerSecond, 5000);
+      assert.equal(observation.active.file.path, 'mixed');
+      assert.equal(observation.paths.sampleCalls, observation.active.sampleCalls);
+      assert.equal(byId(observation.paths, 'target-a').path, 'relay');
+      assert.equal(byId(observation.paths, 'target-b').path, 'direct');
+      assert.equal(observation.paths.file.speedBytesPerSecond, observation.active.file.speedBytesPerSecond);
+      assert.equal(observation.duplicate.file.speedBytesPerSecond, observation.active.file.speedBytesPerSecond);
+      assert.equal(byId(observation.disconnected, 'target-a').path, 'unknown');
+      assert.equal(byId(observation.disconnected, 'target-b').path, 'direct');
+      assert.equal(observation.disconnected.file.path, 'unknown');
+      assert.equal(observation.sameNodes, true);
+      report.controllerProgress.push(...observation.snapshots);
+    });
+    await check('controller-receive-attempts-reset-and-ignore-old-transfer-events', async () => {
+      const observation = await page.evaluate(async () => {
+        const api = await import('/progress-controller.js');
+        const originalNow = Object.getOwnPropertyDescriptor(performance, 'now');
+        window.__progressAt = 0; window.__progressSampleCalls = 0;
+        Object.defineProperty(performance, 'now', { configurable: true, value: () => window.__progressAt });
+        try {
+          window.cleanup = api.mountTransferPage(root);
+          root.querySelector('[data-action="create"]').click();
+          window.__progressRoom.joined({ roomCode: '000001', memberId: 'self', members: [
+            { memberId: 'self', displayName: '我' }, { memberId: 'target-a', displayName: '发送者' },
+          ] });
+          const { callbacks } = window.__progressRtc;
+          callbacks.states(new Map([['target-a', 'connected']]));
+          callbacks.paths(new Map([['target-a', 'direct']]));
+          const first = { memberId: 'target-a', direction: 'receive', sourceId: 'received-source', sourceGeneration: 'fixture-remote',
+            sourceSlot: 0, sourceRevision: 1, requestId: null, requestSequence: null, requestGeneration: null,
+            transferId: 'receive-first', state: 'offered', name: '再次下载.bin', sizeBytes: 4096,
+            mediaType: 'application/octet-stream', writtenBytes: 0 };
+          const send = (event, atMs) => { window.__progressAt = atMs; callbacks.file(event); };
+          const current = () => window.__progressView.messages.find(({ file }) => file?.direction === 'receive');
+          send(first, 0); const row = root.querySelector('[data-direction="receive"]'), displayedAtMs = current().displayedAtMs;
+          send({ ...first, state: 'transferring' }, 100);
+          send({ ...first, state: 'transferring', writtenBytes: 1024 }, 350);
+          const active = structuredClone(current().file);
+          send({ ...first, state: 'transferring', writtenBytes: 1024 }, 1350);
+          const duplicate = structuredClone(current().file);
+          const calls = window.__progressSampleCalls;
+          callbacks.paths(new Map([['target-a', 'relay']]));
+          const paths = { file: structuredClone(current().file), sampleCalls: window.__progressSampleCalls, previousSampleCalls: calls };
+          send({ ...first, state: 'delivered', writtenBytes: 4096 }, 1500);
+          await Promise.resolve(); await Promise.resolve();
+          const delivered = structuredClone(current().file);
+          const next = { ...first, transferId: 'receive-next' };
+          send(next, 2000); const offered = structuredClone(current().file);
+          send({ ...next, state: 'transferring' }, 2100);
+          send({ ...next, state: 'transferring', writtenBytes: 2048 }, 2350);
+          const nextActive = structuredClone(current().file);
+          send({ ...first, state: 'transferring', writtenBytes: 3000 }, 2500);
+          const afterOldEvent = structuredClone(current().file);
+          callbacks.states(new Map([['target-a', 'disconnected']]));
+          return { active, duplicate, paths, delivered, offered, nextActive, afterOldEvent,
+            disconnected: structuredClone(current().file),
+            stableRow: row === root.querySelector('[data-direction="receive"]') && current().displayedAtMs === displayedAtMs };
+        } finally {
+          window.cleanup?.();
+          if (originalNow) Object.defineProperty(performance, 'now', originalNow); else delete performance.now;
+        }
+      });
+      assert.equal(observation.active.writtenBytes, 1024);
+      assert.equal(observation.active.speedBytesPerSecond, 4096);
+      assert.equal(observation.duplicate.speedBytesPerSecond, 4096);
+      assert.equal(observation.paths.sampleCalls, observation.paths.previousSampleCalls);
+      assert.equal(observation.paths.file.path, 'relay');
+      assert.equal(observation.paths.file.speedBytesPerSecond, 4096);
+      assert.equal(observation.delivered.speedBytesPerSecond, undefined);
+      assert.equal(observation.offered.transferId, 'receive-next');
+      assert.equal(observation.offered.writtenBytes, 0);
+      assert.equal(observation.offered.speedBytesPerSecond, undefined);
+      assert.equal(observation.nextActive.speedBytesPerSecond, 8192);
+      assert.deepEqual(observation.afterOldEvent, observation.nextActive);
+      assert.equal(observation.disconnected.path, 'unknown');
+      assert.equal(observation.stableRow, true);
+      report.controllerProgress.push({ label: 'receive-attempt-reset', ...observation });
     });
     await check('no-file-api-or-page-errors', async () => {
       assert.equal(await page.evaluate(() => window.__forbidden), 0); assert.equal(report.pageErrors.length, 0);

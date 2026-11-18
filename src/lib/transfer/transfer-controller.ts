@@ -8,6 +8,7 @@ import { hasMessageContent } from './message-markdown-parser.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
 import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
+import { sampleFileProgress, type FileProgressSample } from './file-progress';
 import { FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
 import { createFileRequests, type FileRequestSnapshot, type ReceivedFileSource } from './file-requests';
 import { openFileDownload } from './file-download';
@@ -38,6 +39,9 @@ const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入
 const ROOM_KEYBOARD_PREFERENCE_KEY = 'rs-transfer-keyboard';
 const INVALID_ROOM_HINT = '请输入六位数字房间码，检查号码后重试。';
 const FILE_PROTOCOL_UNAVAILABLE_HINT = '文件协议不兼容或不可用，请双方刷新后重试';
+function fileMediaType(file: File): string {
+  try { return file.type; } catch { return ''; }
+}
 
 export function detectFileDownloadCapabilities() {
   const secure = window.isSecureContext;
@@ -81,7 +85,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let fileSubmitFeedback: 'none' | 'capability' | 'pending' = 'none';
   let fileRequests: ReturnType<typeof createFileRequests> | null = null;
   let fileDispatch: ReturnType<typeof createFileRequests>['dispatch'] | null = null;
-  const fileSources = new Map<string, { name: string; size: number; snapshot?: FileDispatchSnapshot }>();
+  const fileSources = new Map<string, { name: string; size: number; mediaType: string;
+    samples: Map<string, FileProgressSample>; snapshot?: FileDispatchSnapshot }>();
+  const incomingProgress = new WeakMap<FileView, FileProgressSample>();
   const incomingCleanups = new Map<string, Promise<void>>();
   let peerStates = new Map<string, ConnectionState>();
   let peerPaths = new Map<string, ConnectionPath>();
@@ -723,6 +729,31 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const member = view.members.find(({ id }) => id === memberId);
     return member ? memberLabel(member, view.members) : `ID ${memberId.slice(-8)}`;
   }
+  function filePath(memberId: string): ConnectionPath {
+    return view.screen === 'chat' && view.members.some(({ id }) => id === memberId) && peerStates.get(memberId) === 'connected'
+      ? peerPaths.get(memberId) ?? 'unknown' : 'unknown';
+  }
+  function sourcePath(paths: ConnectionPath[]): FileView['path'] {
+    return !paths.length || paths.includes('unknown') ? 'unknown' : paths.every((path) => path === paths[0]) ? paths[0] : 'mixed';
+  }
+  function refreshFilePaths(): void {
+    if (view.screen !== 'chat') return;
+    for (const message of view.messages) {
+      const file = message.file;
+      if (!file) continue;
+      const paths = file.receivers?.map((receiver) => {
+        const path = receiver.id ? filePath(receiver.id) : 'unknown';
+        const changed = receiver.path !== path;
+        receiver.path = path;
+        return { path, changed };
+      });
+      const path = file.direction === 'send' ? sourcePath(paths?.map(({ path }) => path) ?? [])
+        : file.memberId ? filePath(file.memberId) : 'unknown';
+      if (file.path === path && !paths?.some(({ changed }) => changed)) continue;
+      file.path = path;
+      updateFileMessage(root, message);
+    }
+  }
   function updateSource(snapshot: FileDispatchSnapshot): void {
     if (view.screen !== 'chat') return;
     const source = fileSources.get(snapshot.sourceId);
@@ -739,6 +770,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       return;
     }
     const targets = snapshot.targets;
+    const atMs = performance.now();
+    for (const target of targets) source.samples.set(target.memberId, sampleFileProgress(source.samples.get(target.memberId),
+      target.transferId ?? '', target.writtenBytes, target.state, atMs));
     const active = targets.filter(({ state }) => !terminalFile(state));
     const delivered = targets.filter(({ state }) => state === 'delivered').length;
     const phase = active.length ? active.some(({ state }) => state === 'transferring') ? 'transferring'
@@ -759,7 +793,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     let message = view.messages.find((message) => message.id === id);
     const isNew = !message;
     message ??= { id, senderId: view.selfId, senderName: '我', displayedAtMs: Date.now() };
-    message.file = { name: source.name, size: source.size, direction: 'send', phase,
+    const speeds = targets.filter(({ state }) => state === 'transferring')
+      .map(({ memberId }) => source.samples.get(memberId)?.speedBytesPerSecond);
+    message.file = { name: source.name, size: source.size, mediaType: source.mediaType, direction: 'send', phase,
+      writtenBytes: targets.reduce((sum, target) => sum + target.writtenBytes, 0), totalBytes: source.size * targets.length,
+      speedBytesPerSecond: speeds.length && speeds.every((speed) => speed !== undefined)
+        ? speeds.reduce((sum, speed) => sum! + speed!, 0) : undefined,
+      path: sourcePath(targets.map(({ memberId }) => filePath(memberId))),
       progress: targets.reduce((sum, t) => sum + fileProgress(t.writtenBytes, source.size, t.state === 'delivered'), 0) / targets.length,
       retryable: snapshot.hasSource && targets.some((t) => terminalFile(t.state) && t.state !== 'delivered'
         && t.cleanup === 'complete' && rtcSession?.files.ready(t.memberId)
@@ -769,6 +809,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       saveWarning: saveWarnings.join('；') || undefined,
       receivers: targets.map((target) => ({ id: target.memberId, transferId: target.transferId,
         name: fileMemberLabel(target.memberId), phase: target.state, cleanup: target.cleanup,
+        writtenBytes: target.writtenBytes, speedBytesPerSecond: target.state === 'transferring'
+          ? source.samples.get(target.memberId)?.speedBytesPerSecond : undefined, path: filePath(target.memberId),
         progress: fileProgress(target.writtenBytes, source.size, target.state === 'delivered'), complete: target.state === 'delivered' })) };
     if (isNew) { view.messages.push(message); renderMessages(root, view); }
     else updateFileMessage(root, message);
@@ -800,7 +842,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const sameAttempt = message.file && sameFileRequest(message.file, event)
       && (message.file.transferId === event.transferId || (event.requestId != null && !message.file.transferId));
     const attempt = sameAttempt ? message.file! : {} as FileView;
+    const sample = sampleFileProgress(incomingProgress.get(attempt), event.transferId, event.writtenBytes, event.state, performance.now());
+    incomingProgress.set(attempt, sample);
     Object.assign(attempt, { name: event.name, size: event.sizeBytes, memberId: event.memberId,
+      mediaType: event.mediaType, writtenBytes: event.writtenBytes, speedBytesPerSecond: sample.speedBytesPerSecond, path: filePath(event.memberId),
       sourceId: event.sourceId, sourceGeneration: event.sourceGeneration,
       sourceSlot: event.sourceSlot, sourceRevision: event.sourceRevision,
       requestId: event.requestId, requestSequence: event.requestSequence, requestGeneration: event.requestGeneration,
@@ -903,7 +948,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           states: (states) => {
             if (!current() || view.screen !== 'chat') return;
             peerStates = states;
-            for (const [id, state] of states) if (state !== 'connected') fileCapabilities.delete(id);
+            for (const [id, state] of states) if (state !== 'connected') { fileCapabilities.delete(id); peerPaths.delete(id); }
             updateFileCapabilityNotice();
             refreshReceiveFileActions();
             const connected = Array.from(states.values()).filter((state) => state === 'connected').length;
@@ -915,6 +960,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
               if (member.connection !== 'connected') member.path = 'unknown';
             }
             updateRoomConnection(root, view);
+            refreshFilePaths();
             for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
           },
           paths: (paths) => {
@@ -922,6 +968,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             peerPaths = paths;
             for (const member of view.members) member.path = paths.get(member.id) ?? 'unknown';
             updateRoomConnection(root, view);
+            refreshFilePaths();
           },
           text: (message) => {
             if (!current() || view.screen !== 'chat') return;
@@ -1000,7 +1047,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
               if (!source || terminalFile(snapshot.state)) return;
               const message = view.screen === 'chat' ? view.messages.find(({ file }) =>
                 file?.direction === 'receive' && sameFileSource(file, source)) : undefined;
-              const attempt: FileView | undefined = message?.file ? { name: source.name, size: source.sizeBytes,
+              const attempt: FileView | undefined = message?.file ? { name: source.name, size: source.sizeBytes, mediaType: source.mediaType,
+                writtenBytes: 0, path: filePath(source.memberId),
                 memberId: source.memberId, sourceId: source.sourceId, sourceGeneration: source.sourceGeneration,
                 sourceSlot: source.sourceSlot, sourceRevision: source.sourceRevision, direction: 'receive',
                 requestId: snapshot.requestId, requestSequence: snapshot.requestSequence,
@@ -1079,6 +1127,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           if (member) message.senderName = memberLabel(member, view.members);
         }
         rtcSession?.members(members);
+        refreshFilePaths();
         refreshReceiveFileActions();
         for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
         for (const message of view.messages) {
@@ -1146,7 +1195,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         return;
       }
       const entries = fileDraft.entries();
-      for (const { sourceId, file } of entries) if (!fileSources.has(sourceId)) fileSources.set(sourceId, { name: file.name, size: file.size });
+      for (const { sourceId, file } of entries) if (!fileSources.has(sourceId)) fileSources.set(sourceId, {
+        name: file.name, size: file.size, mediaType: fileMediaType(file), samples: new Map(),
+      });
       fileDispatch?.submit(entries, recipients.map(({ id }) => id));
       for (const { sourceId } of entries) if (!fileDispatch?.get(sourceId)) fileSources.delete(sourceId);
       if (fileDraft.size) {
