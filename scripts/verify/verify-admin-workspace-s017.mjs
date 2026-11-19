@@ -114,6 +114,7 @@ async function measureS085(page, width, height) {
   }
   const parentToggle = page.locator('[data-tree-row][data-id="s085-parent"] [data-tree-toggle]');
   if (await parentToggle.count() && await parentToggle.getAttribute('aria-expanded') !== 'true') await parentToggle.click();
+  await page.locator('.tree-toggle:enabled').evaluateAll((toggles) => { for (const toggle of toggles) if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click(); });
   if (width <= 980) {
     await page.locator('#tree-search-input').focus();
   }
@@ -127,17 +128,23 @@ async function measureS085(page, width, height) {
     };
     const viewport = { width: innerWidth, height: innerHeight, fit: document.querySelector('meta[name="viewport"]')?.content || '' };
     const list = document.querySelector('.tree-list-wrap');
+    const tree = document.querySelector('#rs-admin-tree');
     const searchFocus = { focused: document.activeElement?.id === 'tree-search-input', boxShadow: getComputedStyle(document.querySelector('.tree-search')).boxShadow };
     const rows = [...document.querySelectorAll('[data-tree-row]')];
-    const last = document.querySelector('[data-tree-row][data-id="s085-child"]') || rows.at(-1);
+    const last = document.querySelector('[data-tree-row][data-id="s085-deep-6"]') || rows.at(-1);
     if (list && last) {
       list.style.scrollBehavior = 'auto';
+      tree.style.scrollBehavior = 'auto';
       list.scrollTop = list.scrollHeight;
-      list.dispatchEvent(new Event('scroll'));
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      last.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }
     const listRect = list?.getBoundingClientRect();
     const lastRect = last?.getBoundingClientRect();
+    const treeRect = tree.getBoundingClientRect();
+    const lastRowVisible = Boolean(listRect && lastRect && lastRect.top >= Math.max(listRect.top, treeRect.top, 0) - 1 && lastRect.bottom <= Math.min(listRect.bottom, treeRect.bottom, innerHeight) + 1);
+    const lastRowHit = lastRowVisible ? document.elementFromPoint(lastRect.left + lastRect.width / 2, lastRect.top + lastRect.height / 2)?.closest('[data-tree-row]') === last : false;
     const result = {
       viewport,
       documentScrollWidth: document.documentElement.scrollWidth,
@@ -152,18 +159,31 @@ async function measureS085(page, width, height) {
       treeClientWidth: document.querySelector('#rs-admin-tree')?.clientWidth || 0,
       treeScrollHeight: document.querySelector('#rs-admin-tree')?.scrollHeight || 0,
       treeClientHeight: document.querySelector('#rs-admin-tree')?.clientHeight || 0,
-      controls: Object.fromEntries(['#tree-refresh', '#tree-mobile-close', '#tree-search-input', '[data-filter=all]', '.tree-new', '.tree-toggle', '.tree-grip', '#tree-mobile-open'].map((selector) => [selector, box(selector)])),
+      controls: Object.fromEntries(['#tree-refresh', '#tree-mobile-close', '#tree-search-input', '[data-filter=all]', '.tree-new', '.tree-toggle', '.tree-grip', '#tree-mobile-open', '.rs-admin-brand', '.rs-admin-mobile-menu summary'].map((selector) => [selector, box(selector)])),
       searchFocus,
       treeRows: rows.length,
+      treeEntryWidths: [...document.querySelectorAll('.tree-row:not([hidden]) .tree-entry')].map((entry) => entry.getBoundingClientRect().width),
       lastTreeRow: last ? { hidden: last.hidden, rect: { top: lastRect?.top, bottom: lastRect?.bottom }, expanded: document.querySelector('[data-tree-row][data-id="s085-parent"]')?.querySelector('[data-tree-toggle]')?.getAttribute('aria-expanded') } : null,
       treeScrollable: Boolean(list && list.scrollHeight > list.clientHeight),
       treeOverflow: list ? getComputedStyle(list).overflowY : null,
-      lastTreeRowReachable: Boolean(listRect && lastRect && lastRect.bottom <= listRect.bottom + 1 && lastRect.top >= listRect.top - 1),
+      lastTreeRowReachable: lastRowVisible && lastRowHit,
       treeList: list ? { scrollHeight: list.scrollHeight, clientHeight: list.clientHeight, scrollTop: list.scrollTop } : null,
     };
     return result;
   });
   if (width <= 980) await page.locator('.rs-admin-mobile-menu').evaluate((menu) => { menu.open = false; });
+  measurement.criticalGeometry = await page.evaluate(() => {
+    const sheet = [...document.styleSheets].find((item) => item.href?.includes('/admin/content-tree.css'));
+    if (!sheet) throw new Error('Workbench stylesheet not found');
+    sheet.disabled = true;
+    try {
+      return Object.fromEntries(['.rs-admin-nav', '#nc-root', '#rs-admin-tree'].map((selector) => { const rect = document.querySelector(selector).getBoundingClientRect(); return [selector, { width: rect.width, height: rect.height, top: rect.top, left: rect.left }]; }));
+    } finally { sheet.disabled = false; }
+  });
+  for (const [selector, expected] of [['.rs-admin-nav', measurement.nav], ['#nc-root', measurement.content], ['#rs-admin-tree', measurement.tree]]) {
+    const actual = measurement.criticalGeometry[selector];
+    for (const key of ['width', 'height', 'top', 'left']) assert.ok(Math.abs(actual[key] - expected[key]) < 1, `${width}x${height} ${selector} ${key} matches critical and deferred geometry`);
+  }
   assert.ok(measurement.documentScrollWidth <= width, `${width}x${height} has no document-level horizontal overflow`);
   if (width <= 980) {
     assert.ok(measurement.nav.top <= 1 && measurement.nav.bottom <= measurement.content.top + 1, `${width}x${height} content starts below the safe-area-aware navigation`);
@@ -171,11 +191,12 @@ async function measureS085(page, width, height) {
     assert.match(measurement.viewport.fit, /viewport-fit=cover/, `${width}x${height} viewport enables safe-area layout`);
     assert.ok(measurement.tree.width <= width - 18, `${width}x${height} tree panel stays within the viewport`);
     assert.ok(measurement.tree.left >= 0 && measurement.tree.right <= width, `${width}x${height} tree remains inside the viewport horizontally`);
-    for (const selector of ['#tree-refresh', '#tree-mobile-close', '#tree-search-input', '[data-filter=all]', '.tree-new', '.tree-toggle', '.tree-grip', '#tree-mobile-open']) {
+    for (const selector of ['#tree-refresh', '#tree-mobile-close', '#tree-search-input', '[data-filter=all]', '.tree-new', '.tree-toggle', '.tree-grip', '#tree-mobile-open', '.rs-admin-brand', '.rs-admin-mobile-menu summary']) {
       const target = measurement.controls[selector];
       assert.ok(target && target.width >= 43.5 && target.height >= 44, `${width}x${height} ${selector} target is at least 44px`);
     }
     assert.ok(Number.parseFloat(measurement.controls['#tree-search-input'].fontSize) >= 16, `${width}x${height} tree search uses at least 16px text`);
+    assert.ok(measurement.treeEntryWidths.every((value) => value >= 43.5), `${width}x${height} deep tree links retain a 44px hit width`);
     assert.ok(measurement.searchFocus.focused && measurement.searchFocus.boxShadow !== 'none', `${width}x${height} tree search has visible keyboard focus`);
     assert.ok(measurement.treeScrollable && measurement.lastTreeRowReachable, `${width}x${height} content tree can scroll to its final row`);
     assert.ok(measurement.tree.bottom <= height - 23, `${width}x${height} tree leaves at least 24px below the safe area`);
@@ -186,6 +207,12 @@ async function measureS085(page, width, height) {
   await page.locator('.tree-list-wrap').evaluate((list) => { list.scrollTop = 0; });
   if (height <= 520) await page.locator('#rs-admin-tree').evaluate((tree) => { tree.scrollTop = 0; });
   await screenshot(page, `s085-${width}x${height}`);
+  if (width <= 980) {
+    await page.locator('#tree-mobile-close').click();
+    assert.equal(await page.locator('#tree-mobile-open').getAttribute('aria-expanded'), 'false');
+    await page.locator('#tree-mobile-open').click();
+    await page.waitForFunction(() => { const tree = document.querySelector('#rs-admin-tree'); return tree && Math.abs(tree.getBoundingClientRect().left) < 1; });
+  }
   return measurement;
 }
 
@@ -330,21 +357,33 @@ try {
   }
   files.set('src/content/posts/s085-parent.mdoc', ['---', 'title: S085 Parent', 'description: Tree measurement fixture', 'category: Test', 'tags: []', 'parent: null', 'order: 18', 'draft: false', '---', 'Parent fixture.'].join('\n'));
   files.set('src/content/posts/s085-child.mdoc', ['---', 'title: S085 Child', 'description: Tree measurement fixture', 'category: Test', 'tags: []', 'parent: s085-parent', 'order: 0', 'draft: false', '---', 'Child fixture.'].join('\n'));
+  for (let depth = 1; depth <= 6; depth += 1) {
+    files.set(`src/content/posts/s085-deep-${depth}.mdoc`, ['---', `title: Deep Fixture ${depth} with a long title to verify contained truncation`, 'description: Deep tree fixture', 'category: Test', 'tags: []', `parent: ${depth === 1 ? 's085-child' : 's085-deep-' + (depth - 1)}`, 'order: 0', 'draft: false', '---', 'Nested fixture.'].join('\n'));
+  }
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator('#tree-refresh').click();
-  await page.waitForFunction(() => document.querySelectorAll('[data-tree-row]').length >= 21);
+  await page.waitForFunction(() => document.querySelectorAll('[data-tree-row]').length >= 27);
   report.s085 = { viewports: {} };
   for (const [width, height] of [[320, 844], [390, 844], [844, 390], [1440, 1000]]) {
     report.s085.viewports[width + 'x' + height] = await measureS085(page, width, height);
   }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  report.s085.reducedMotion = await page.locator('#rs-admin-tree').evaluate((tree) => ({ transitionProperty: getComputedStyle(tree).transitionProperty, transitionDuration: getComputedStyle(tree).transitionDuration }));
+  assert.equal(report.s085.reducedMotion.transitionProperty, 'none', 'reduced motion disables the tree transform transition');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(100);
   if (!(await page.locator('#rs-admin-tree.is-open').count())) await page.locator('#tree-mobile-open').click();
   await page.locator('#rs-admin-tree.is-open').waitFor({ state: 'visible' });
+  await page.locator('#tree-list').evaluate((list) => { list.hidden = true; });
   await page.locator('#tree-empty').evaluate((empty) => { empty.hidden = false; });
+  await page.locator('#tree-connect').scrollIntoViewIfNeeded();
   report.s085.emptyStateButton = await page.locator('#tree-connect').boundingBox();
   assert.ok(report.s085.emptyStateButton.width >= 44 && report.s085.emptyStateButton.height >= 44, 'empty-state connect action is at least 44px');
+  report.s085.emptyStateReachable = await page.locator('#tree-connect').evaluate((button) => { const rect = button.getBoundingClientRect(); const tree = document.querySelector('#rs-admin-tree').getBoundingClientRect(); return rect.top >= tree.top && rect.bottom <= tree.bottom && document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === button; });
+  assert.equal(report.s085.emptyStateReachable, true, 'empty-state connection action is visible and unobstructed');
   await page.locator('#tree-empty').evaluate((empty) => { empty.hidden = true; });
+  await page.locator('#tree-list').evaluate((list) => { list.hidden = false; });
   await page.locator('#tree-confirm').evaluate((dialog) => dialog.showModal());
   report.s085.confirmButtons = await page.locator('.confirm-actions button').evaluateAll((buttons) => buttons.map((button) => { const rect = button.getBoundingClientRect(); return { width: rect.width, height: rect.height }; }));
   assert.ok(report.s085.confirmButtons.every(({ width, height }) => width >= 44 && height >= 44), 'confirmation dialog actions are at least 44px');

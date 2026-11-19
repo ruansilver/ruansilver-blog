@@ -313,16 +313,18 @@ body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
 @media (max-width: 980px) {
   :root { --rs-nav-height: 60px; --rs-admin-bottom-inset: calc(24px + var(--rs-safe-bottom)); }
   .rs-admin-nav { z-index: 40; display: flex; justify-content: space-between; height: var(--rs-nav-shell-height); padding: var(--rs-safe-top) calc(16px + var(--rs-safe-right)) 0 calc(16px + var(--rs-safe-left)); }
+  .rs-admin-brand { min-height: 44px; }
   .rs-admin-links { display: none; }
   .rs-admin-mobile-actions { display: flex; gap: 7px; margin-left: auto; }
   .rs-admin-mobile-menu { display: block; position: relative; }
   .rs-tree-mobile-open, .rs-admin-mobile-menu summary { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px; border: 1px solid rgba(8, 127, 115, .25); border-radius: 9px; background: var(--rs-teal-tint); color: var(--rs-teal-strong); cursor: pointer; font-size: 11px; font-weight: 700; list-style: none; }
   .rs-admin-mobile-menu summary::-webkit-details-marker { display: none; }
+  .rs-admin-mobile-menu summary { min-width: 44px; justify-content: center; }
   .rs-mobile-icon { font-size: 13px; }
   .rs-admin-mobile-menu-panel { position: absolute; z-index: 35; top: calc(100% + 9px); right: var(--rs-safe-right); display: grid; gap: 2px; width: min(190px, calc(100vw - var(--rs-safe-left) - var(--rs-safe-right) - 16px)); max-height: calc(100vh - var(--rs-nav-shell-height) - 16px - var(--rs-safe-bottom)); max-height: calc(100dvh - var(--rs-nav-shell-height) - 16px - var(--rs-safe-bottom)); overflow-y: auto; overscroll-behavior: contain; padding: 8px; border: 1px solid var(--rs-rule); border-radius: 14px; background: rgba(255, 255, 255, .98); box-shadow: 0 16px 40px rgba(28, 43, 64, .14); }
   .rs-admin-mobile-menu-panel::before { position: absolute; top: -5px; right: 17px; width: 8px; height: 8px; border-top: 1px solid var(--rs-rule); border-left: 1px solid var(--rs-rule); background: #fff; content: ''; transform: rotate(45deg); }
   .mobile-frontdoor { margin-top: 4px; border-top: 1px solid var(--rs-rule-soft); color: var(--rs-teal-strong) !important; }
-  .rs-admin-tree { z-index: 35; width: min(var(--rs-tree-width), calc(100vw - var(--rs-safe-left) - var(--rs-safe-right) - 18px)); transform: translateX(-105%); transition: transform 220ms ease; }
+  .rs-admin-tree { z-index: 35; width: min(var(--rs-tree-width), calc(100vw - var(--rs-safe-left) - var(--rs-safe-right) - 18px)); transform: translateX(calc(-100% - var(--rs-safe-left) - 1px)); transition: transform 220ms ease; }
   .rs-admin-tree.is-open { transform: translateX(0); }
   .rs-admin-tree::after { position: fixed; z-index: -1; inset: 0; background: rgba(23, 32, 51, .25); content: ''; pointer-events: none; }
   .rs-admin-tree:not(.is-open)::after { display: none; }
@@ -332,6 +334,7 @@ body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
   .tree-search { min-height: 44px; }
   .tree-search input { min-height: 44px; font-size: 16px; }
   .tree-toggle, .tree-grip { flex-basis: 44px; width: 44px; }
+  .tree-entry { min-width: 44px; }
   .tree-filters button, .confirm-actions button { min-width: 44px; }
   #nc-root { inset: var(--rs-nav-shell-height) var(--rs-safe-right) var(--rs-admin-bottom-inset) var(--rs-safe-left); }
   body.rs-unified-content #nc-root > .sui.app-shell > .outer > .main > .toolbar-wrapper { flex-basis: 52px !important; height: 52px !important; }
