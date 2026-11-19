@@ -31,10 +31,15 @@ import { verifyFileProductDownloadLarge } from './transfer-file-product-download
 import { verifyTransferProductBootstrapBrowser } from './transfer-product-bootstrap-browser.mjs';
 import { verifyTransferProductMeasurementBrowser, TRANSFER_DELAY_CASES, TRANSFER_PROGRESSIVE_CASES } from './transfer-product-measurement-browser.mjs';
 import { processIdentity } from './transfer-process-sampler-client.mjs';
+import { createHash } from 'node:crypto';
+import { createInterface } from 'node:readline';
+import { chromium } from 'playwright';
+import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
 const withBrowser = process.argv.includes('--browser');
+const withAndroidRoom = process.argv.includes('--android-room');
 const withResumeBrowser = process.argv.includes('--resume-browser');
 const withProductBootstrap = process.argv.includes('--product-bootstrap');
 const measurementModes = [...TRANSFER_DELAY_CASES.map(item => `--product-delay-${item.id}`),
@@ -92,6 +97,7 @@ const results = [];
 const processes = [];
 const sockets = new Set();
 const report = { results, cloud: { status: 'not-verified', reason: 'Local suite does not exercise Cloudflare Access or a cloud deployment.' } };
+const androidRoomState = { browser: null, context: null, page: null, input: null, credentialPath: null };
 const event = (target, name, timeout = 10000) => once(target, name, { signal: AbortSignal.timeout(timeout) }).catch(() => { throw new Error(`Timed out awaiting ${name}; readyState=${target.readyState}; releaseStage=${report.releaseStage}`); });
 const check = async (name, work) => {
   stage = name;
@@ -141,13 +147,16 @@ function start(name, args) {
   return child;
 }
 async function ready(url, child) {
-  const deadline = Date.now() + 45000;
+  // Android room mode permits cold Wrangler/workerd startup; other verification
+  // modes keep their existing bounded startup window.
+  const deadline = Date.now() + (withAndroidRoom ? 120000 : 45000);
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) throw new Error('Runtime exited before ready');
     try { await fetch(url, { signal: AbortSignal.timeout(1000) }); return; } catch {}
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error('Runtime readiness timeout');
+  const runtime = processes.find((item) => item.child === child);
+  throw new Error('Runtime readiness timeout: ' + (runtime?.log().slice(-1200) || 'no runtime output'));
 }
 function connect(base, token, roomCode, extra = {}, observation) {
   return new Promise((resolve, reject) => {
@@ -350,6 +359,83 @@ export class TransferRoom extends ProductionTransferRoom {
     const settings = await response.json();
     report.liveTranslationProvider = { baseUrl: settings.baseUrl, model: settings.model, revision: settings.revision,
       boundary: 'Explicit private configuration sent through the real admin API with isolated GitHub permission responses. Translation calls use the actual provider.' };
+  }
+  if (withAndroidRoom) {
+    stage = 'android-room-desktop-peer';
+    if (process.argv.slice(2).some((argument) => argument.startsWith('--') && argument !== '--android-room')) throw new Error('Android room mode cannot be combined with suite scenarios');
+    const androidSubject = 's089-android-' + process.pid;
+    const desktopSubject = 's089-desktop-' + process.pid;
+    const androidToken = await signed({ sub: androidSubject, exp: Math.floor(Date.now() / 1000) + 3600 });
+    const desktopToken = await signed({ sub: desktopSubject, exp: Math.floor(Date.now() / 1000) + 3600 });
+    const credentialDirectory = path.join(out, 'android');
+    await mkdir(credentialDirectory, { recursive: true, mode: 0o700 });
+    androidRoomState.credentialPath = path.join(credentialDirectory, 'headers.json');
+    await writeFile(androidRoomState.credentialPath, JSON.stringify({ headers: { 'Cf-Access-Jwt-Assertion': androidToken }, expiresAtMs: Date.now() + 3600000 }) + '\n', { mode: 0o600 });
+    const room = await createRoom(base, desktopToken);
+    assert.equal(room.status, 201, JSON.stringify(room.body));
+    const roomCode = room.body.roomCode;
+    androidRoomState.browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
+    const context = await androidRoomState.browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': desktopToken } });
+    context.setDefaultTimeout(20000);
+    await context.route('**/*', async (route) => {
+      const requestUrl = new URL(route.request().url());
+      if (requestUrl.origin === base) await route.continue();
+      else await route.abort();
+    });
+    await context.addInitScript({ content: meshObserverScript });
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push({ name: error.name }));
+    await page.route(base + '/api/transfer/turn/credentials', async (route) => {
+      const identity = route.request().postDataJSON();
+      assert.equal(identity.roomCode, roomCode);
+      assert.equal(typeof identity.memberId, 'string');
+      assert.equal(typeof identity.rtcGeneration, 'string');
+      const nowMs = Date.now();
+      await route.fulfill({ status: 200, json: { available: true, iceServers: [{ urls: 'turn:turn.cloudflare.com:3478?transport=udp', username: 'isolated-s089', credential: 'isolated-s089' }], expiresAtMs: nowMs + 3000000, refreshAfterMs: 2400000 }, headers: { 'Cache-Control': 'no-store' } });
+    });
+    await page.goto(base + '/transfer/?room=' + roomCode, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#transfer-app[data-controller-ready="true"]');
+    await page.locator('[data-action="join-shared"]').click();
+    // The desktop peer is the room creator and has no RTC counterpart until
+    // Android joins. Emit readiness after its real WS join, then let the
+    // device establish the native RTC/text channels.
+    await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.screen === 'chat' && ['joined', 'connected'].includes(document.querySelector('#transfer-app')?.dataset.connection ?? '') && window.__mesh?.selfId);
+    androidRoomState.input = createInterface({ input: process.stdin, terminal: false });
+    console.log('TRANSFER_ANDROID_ROOM ' + JSON.stringify({ base, pagesPort, roomCode, androidUrl: base + '/transfer/?room=' + roomCode, fixturePath: androidRoomState.credentialPath, subject: androidSubject, expiresAtMs: Date.now() + 3600000, desktop: 'Joined real local Pages/DO room through headless Chrome with native RTCPeerConnection and text channel.' }));
+    for await (const raw of androidRoomState.input) {
+      let command;
+      try {
+        command = JSON.parse(raw);
+        let result;
+        if (command.op === 'status') {
+          result = await page.evaluate(() => ({ screen: document.querySelector('#transfer-app')?.dataset.screen, connection: document.querySelector('#transfer-app')?.dataset.connection, selfId: window.__mesh.selfId, members: window.__mesh.members.map(({ memberId, displayName }) => ({ memberId, displayName })), peers: window.__mesh.pairs.map(({ remoteMemberId, pc, textChannel }) => ({ remoteMemberId, connection: pc.connectionState, signaling: pc.signalingState, textChannel: textChannel?.readyState })), sockets: window.__mesh.sockets.map(({ readyState }) => readyState), errors: window.__mesh.errors }));
+          result.pageErrors = pageErrors;
+        } else if (command.op === 'send' && typeof command.text === 'string' && command.text.length > 0 && command.text.length <= 1000) {
+          const text = command.text;
+          const composer = page.getByLabel('输入消息', { exact: true });
+          await composer.fill(text);
+          await page.getByRole('button', { name: '发送', exact: true }).click();
+          const expectedHash = createHash('sha256').update(JSON.stringify(text)).digest('hex');
+          await page.waitForFunction((hash) => window.__mesh.frames.some((frame) => frame.channelKind === 'text' && frame.type === 'text' && frame.direction === 'sent' && frame.textSha256 === hash), expectedHash);
+          await page.locator('[data-message-id].is-own:has(.transfer-message-text)').last().waitFor();
+          result = { source: 'desktop-peer', textSha256: expectedHash, textBytes: Buffer.byteLength(text), sentFrame: true, ownMessageRendered: true, rtc: await page.evaluate(() => window.__mesh.pairs.filter(({ pc }) => pc.connectionState === 'connected').map(({ remoteMemberId, pc, textChannel }) => ({ remoteMemberId, connection: pc.connectionState, textChannel: textChannel?.readyState }))) };
+        } else if (command.op === 'finish') {
+          report.androidRoom = { boundary: 'Real local Pages/DO with two subjects and native RTC/text channel; Android device observations are recorded by the caller driver.', peerErrors: pageErrors, desktopSelfId: await page.evaluate(() => window.__mesh.selfId), androidSubject, credentialFile: path.basename(androidRoomState.credentialPath) };
+          await androidRoomState.browser.close();
+          androidRoomState.browser = null;
+          await rm(androidRoomState.credentialPath, { force: true });
+          androidRoomState.input.close();
+          break;
+        } else throw new Error('Unknown Android room command');
+        console.log('TRANSFER_ANDROID_PEER ' + JSON.stringify({ ok: true, op: command.op, result }));
+      } catch (error) {
+        console.log('TRANSFER_ANDROID_PEER ' + JSON.stringify({ ok: false, op: command?.op ?? 'parse', name: error.name }));
+      }
+    }
+    assert.equal(pageErrors.length, 0, JSON.stringify(pageErrors));
+    report.passed = true;
+    return;
   }
   // Run against the fresh allocator before optional browser suites. A burst at
   // the end of an existing global fixed window may legally use both windows.
@@ -646,10 +732,12 @@ export class TransferRoom extends ProductionTransferRoom {
   report.passed = false;
   const location = error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim();
   const scalar = value => ['number', 'boolean'].includes(typeof value) ? value : undefined;
-  report.failure = { stage, name: error.name, location, actual: scalar(error.actual), expected: scalar(error.expected) };
+  report.failure = { stage, name: error.name, message: String(error.message ?? '').slice(0, 1600), location, actual: scalar(error.actual), expected: scalar(error.expected) };
   console.error(`RTC launcher failed at ${stage} (${error.name}); see metadata report`); process.exitCode = 1;
 } finally {
   stage = 'launcher-cleanup';
+  if (androidRoomState.browser) await androidRoomState.browser.close().catch(() => {});
+  if (androidRoomState.credentialPath) await rm(androidRoomState.credentialPath, { force: true }).catch(() => {});
   for (const socket of sockets) socket.terminate();
   for (const { child } of processes) { try { process.kill(-child.pid, 'SIGTERM'); } catch {} }
   await Promise.all(processes.map(({ child }) => child.exitCode === null && child.signalCode === null ? once(child, 'exit') : undefined));
