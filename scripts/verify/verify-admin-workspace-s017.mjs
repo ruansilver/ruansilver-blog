@@ -96,6 +96,11 @@ async function servePublic(request, response) {
 
 async function screenshot(page, name) {
   const path = join(OUTPUT, name + '.png');
+  await page.evaluate(async () => {
+    const finiteAnimations = document.getAnimations().filter((animation) => animation.playState === 'running' && animation.effect?.getComputedTiming().iterations !== Infinity);
+    await Promise.allSettled(finiteAnimations.map((animation) => animation.finished));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
   await page.screenshot({ path, fullPage: true, animations: 'disabled' });
   report.screenshots.push({ path, viewport: page.viewportSize() });
 }
@@ -429,13 +434,14 @@ try {
   await page.waitForTimeout(700);
   const titleField = page.getByRole('textbox', { name: '标题', exact: true });
   await titleField.fill('Fixture Post Edited');
+  assert.equal(await titleField.inputValue(), 'Fixture Post Edited');
+  await screenshot(page, 'post-editor');
   const saveResponse = page.waitForResponse((response) => response.url() === API_ORIGIN + '/graphql' && response.request().postData()?.includes('mutation('));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await saveResponse;
   assert.equal(report.writes.length, 5);
   assert.match(files.get('src/content/posts/fixture-post.mdoc'), /title: Fixture Post Edited/);
   pass('Sveltia edits and saves a content entry only into the in-memory repository fixture');
-  await screenshot(page, 'post-editor');
 
   assert.equal(report.writes.length, 5);
   assert.ok(report.externalRequests.every((item) => item.intercepted && item.method === 'GET'));
