@@ -55,6 +55,37 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
 
   try {
     await page.goto(baseUrl + '/transfer/', { waitUntil: 'domcontentloaded' });
+    await fixture(page, structuredClone(chatFixture));
+    const originalName = chatFixture.members.find(member => member.id === chatFixture.selfId).name;
+    await open('members');
+    await page.getByRole('button', { name: '修改我的昵称', exact: true }).click();
+    const renameInput = page.getByLabel('我的昵称', { exact: true });
+    const renameSelection = await renameInput.evaluate(element => ({
+      coarsePointer: matchMedia('(pointer: coarse)').matches,
+      focused: document.activeElement === element,
+      value: element.value,
+      selectionStart: element.selectionStart,
+      selectionEnd: element.selectionEnd,
+      length: element.value.length,
+    }));
+    assert.equal(renameSelection.coarsePointer, true);
+    assert.equal(renameSelection.focused, true);
+    assert.equal(renameSelection.value, originalName);
+    assert.equal(renameSelection.selectionStart, renameSelection.length);
+    assert.equal(renameSelection.selectionEnd, renameSelection.length);
+    await renameInput.fill('尚未保存的触屏昵称');
+    await page.getByRole('button', { name: '取消', exact: true }).click();
+    const cancelPreservedName = await page.getByRole('button', { name: '修改我的昵称', exact: true }).textContent() === originalName;
+    assert.equal(cancelPreservedName, true);
+    assert.equal(await renameInput.count(), 0);
+    await page.getByRole('dialog').locator('[data-action="close-dialog"]').click();
+    await closed();
+    const triggerFocused = await page.locator('.transfer-chat-bar [data-action="members"]').evaluate(element => document.activeElement === element);
+    assert.equal(triggerFocused, true);
+    panels.renameSelection = { ...renameSelection, cancelPreservedName, triggerFocused, lockReleased: true,
+      boundary: 'Coarse-pointer selection and cancel regression in Linux Chrome touch emulation; native Android Back acceptance is separate.' };
+    pass('触屏昵称保留原值与输入焦点、默认末尾光标不全选，取消未提交编辑并关闭后回焦点和释放锁');
+
     for (const [width, height] of [[320, 844], [359, 844], [360, 844], [390, 844], [640, 844], [641, 844], [844, 390]]) {
       await page.setViewportSize({ width, height });
       for (const theme of ['dark', 'light']) {

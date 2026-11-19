@@ -242,6 +242,13 @@ try {
   assert.equal(await page.locator('html').evaluate((el) => el.classList.contains('rs-lock')), true);
   await page.getByRole('button', { name: '修改我的昵称' }).click();
   assert.equal(await page.getByLabel('我的昵称', { exact: true }).inputValue(), '访客-01');
+  assert.deepEqual(await page.getByLabel('我的昵称', { exact: true }).evaluate(element => ({
+    finePointer: matchMedia('(pointer: fine)').matches,
+    focused: element === document.activeElement,
+    selectionStart: element.selectionStart,
+    selectionEnd: element.selectionEnd,
+    length: element.value.length,
+  })), { finePointer: true, focused: true, selectionStart: 0, selectionEnd: '访客-01'.length, length: '访客-01'.length });
   await page.getByLabel('我的昵称', { exact: true }).fill('未提交的新昵称');
   await page.getByRole('button', { name: '取消', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: '修改我的昵称' }).textContent(), '访客-01');

@@ -1709,7 +1709,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       target.hidden = true;
       target.parentElement!.append(form);
       input.focus();
-      input.select();
+      // Touch selection opens native actions that consume an extra Android Back.
+      if (!coarsePointer.matches) input.select();
     }
     if (action === 'cancel-rename') cancelRename(target.closest('form')!);
     if (action === 'language' && view.screen === 'chat') {
