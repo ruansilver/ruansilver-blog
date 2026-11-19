@@ -150,6 +150,40 @@ export async function verifyTransferKeyboard({ page, context, baseUrl, fresh, fi
     }
     pass('320/390竖屏52px、844×390两栏44px/6px，六格与键盘共宽及页脚可达');
 
+    const entryTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+    for (const viewport of [{ width: 360, height: 419 }, { width: 780, height: 276 }]) {
+      await page.setViewportSize(viewport);
+      for (const theme of ['dark', 'light']) {
+        await page.evaluate(({ theme, preferenceKey }) => {
+          document.documentElement.dataset.theme = theme;
+          localStorage.setItem(preferenceKey, 'system');
+        }, { theme, preferenceKey });
+        await remount(); await mode(false);
+        await input.focus();
+        assert.equal(await page.locator('body > .corner.br').evaluate(el => getComputedStyle(el).display), 'none', 'The decorative entry label must not cover system-keyboard controls');
+        await input.blur();
+        assert.notEqual(await page.locator('body > .corner.br').evaluate(el => getComputedStyle(el).display), 'none');
+        await toggle.click(); await mode(true);
+        await input.focus();
+        assert.notEqual(await page.locator('body > .corner.br').evaluate(el => getComputedStyle(el).display), 'none', 'Page-keypad focus retains the entry label');
+        if (viewport.width > viewport.height) {
+          await input.blur();
+          await page.getByRole('button', { name: '数字 0', exact: true }).scrollIntoViewIfNeeded();
+          const feedback = await page.evaluate(() => ({
+            inputTop: document.querySelector('#transfer-room-code').getBoundingClientRect().top,
+            navigationBottom: document.querySelector('.nav').getBoundingClientRect().bottom,
+          }));
+          assert.ok(feedback.inputTop >= feedback.navigationBottom, 'The room-code feedback must remain below navigation while reaching the last keypad row');
+        }
+        report.keyboard.layouts.push({ viewport, theme, focusedSystemCornerHidden: true, blurAndPageCornerRestored: true });
+      }
+    }
+    await page.evaluate(({ entryTheme, preferenceKey }) => {
+      document.documentElement.dataset.theme = entryTheme;
+      localStorage.removeItem(preferenceKey);
+    }, { entryTheme, preferenceKey });
+    pass('手机原生键盘几何下亮暗角标避让，失焦与页面键盘恢复');
+
     for (const reducedMotion of ['no-preference', 'reduce']) {
       await page.emulateMedia({ reducedMotion });
       await page.setViewportSize({ width: 1000, height: 900 });

@@ -379,6 +379,7 @@ body:has(#transfer-app[data-screen="chat"])>.corner{display:none}
 .transfer-page :is(.transfer-message-text,input,textarea){cursor:text}
 body:has(#transfer-app[data-controller-ready="true"] :is(.transfer-message-text,input,textarea):hover) #cursor{visibility:hidden}
 @media(pointer:coarse){
+  body:has(#transfer-app #transfer-room-code[inputmode="numeric"]:focus)>.corner.br{display:none}
   body:has(#transfer-app[data-controller-ready="true"]) .nav{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right));padding-top:max(.95rem,env(safe-area-inset-top))}
   body:has(#transfer-app[data-controller-ready="true"]) .nav :is(.icon-btn,.mark){min-width:44px;min-height:44px}
   body:has(#transfer-app[data-controller-ready="true"]) .nav .tools{gap:4px}
@@ -387,6 +388,9 @@ body:has(#transfer-app[data-controller-ready="true"] :is(.transfer-message-text,
   body:has(#transfer-app[data-controller-ready="true"]) #bg .layer:first-child .orb:nth-child(n+3){display:none}
   body:has(#transfer-app[data-controller-ready="true"]) #bg .orb{max-width:min(60vw,280px);max-height:min(60vw,280px)}
   .transfer-page input,.transfer-page textarea{font-size:16px}
+}
+@media(pointer:coarse) and (height < 390px) and (orientation:landscape) and (min-width:560px){
+  .transfer-code-entry{position:sticky;top:calc(var(--transfer-nav-overlap,76px) + 4px);z-index:2;background:var(--bg)}
 }
 @media(max-width:640px){
   body:has(#transfer-app[data-controller-ready="true"])>.crop{width:8px;height:8px}
