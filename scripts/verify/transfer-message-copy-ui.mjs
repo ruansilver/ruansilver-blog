@@ -461,7 +461,18 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
     await mobile.getByRole('button', { name: '关闭消息操作', exact: true }).tap();
     assert.equal(await mobile.locator('[data-message-actions-open]').count(), 1);
     assert.equal(await second.getByRole('button', { name: '更多消息操作', exact: true }).evaluate(node => node === document.activeElement), true);
-    details.touch = { singleRow: true, feedbackKeepsOpen: true, selection: preserved, longPressBoundary: 'synthetic contextmenu only; real system long press remains S019' };
+    await second.getByRole('button', { name: '更多消息操作', exact: true }).tap();
+    const modal = mobile.getByRole('dialog', { name: '消息操作', exact: true });
+    await modal.evaluate(async node => { await Promise.all(node.getAnimations().map(animation => animation.finished.catch(() => {}))); });
+    await mobile.touchscreen.tap(4, 4);
+    await modal.waitFor({ state: 'detached' });
+    assert.equal(await second.getAttribute('data-message-actions-open'), '');
+    assert.equal(await second.locator('.transfer-message-actions').evaluate(node => getComputedStyle(node).opacity), '1');
+    assert.equal(await second.getByRole('button', { name: '更多消息操作', exact: true }).evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return node === document.activeElement && node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }), true, 'a modal backdrop click must not hide the restored message action focus');
+    details.touch = { singleRow: true, feedbackKeepsOpen: true, modalBackdropReturnsVisibleFocus: true, selection: preserved, longPressBoundary: 'synthetic contextmenu only; real system long press remains S019' };
     pass('touch message action toggles one row, blank closes it, feedback preserves expansion and native selection/context menu remain available');
   } finally { await touch.close(); }
 }
