@@ -115,6 +115,40 @@ async function nativePanelTab(shift = false) {
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 });
   return evaluate('({inPanel:!!document.activeElement?.closest("dialog[open]"),action:document.activeElement?.getAttribute("data-action")})');
 }
+async function closeOwnedTargets() {
+  if (!forward) return;
+  const debug = 'http://127.0.0.1:' + forward;
+  const baselineIds = new Set((report.before.targets ?? []).map(({ id }) => id));
+  const serviceWorkerUrl = new URL('/transfer/download/worker.js', ready.base).href;
+  try {
+    report.cleanup.downloadWorkerUnregistered = await evaluate('navigator.serviceWorker.getRegistrations().then(async registrations => { const scope = new URL("/transfer/download/", location.origin).href; const owned = registrations.filter(registration => registration.scope === scope); return { count: owned.length, results: await Promise.all(owned.map(registration => registration.unregister())) }; })');
+  } catch (error) { report.cleanup.downloadWorkerUnregisterError = String(error); }
+  const list = async () => fetch(debug + '/json/list').then(response => response.json());
+  const ownedPages = items => items.filter(item => item.url === ready.androidUrl && !baselineIds.has(item.id));
+  const ownedWorkers = items => items.filter(item => item.url === serviceWorkerUrl && !baselineIds.has(item.id));
+  const close = async item => {
+    const response = await fetch(debug + '/json/close/' + encodeURIComponent(item.id));
+    report.cleanup.closedTargets ??= [];
+    report.cleanup.closedTargets.push({ id: item.id, url: item.url, type: item.type, status: response.status });
+  };
+  for (const item of [...ownedPages(await list()), ...ownedWorkers(await list())]) {
+    try { await close(item); } catch (error) { report.cleanup.targetCloseErrors ??= []; report.cleanup.targetCloseErrors.push({ id: item.id, error: String(error) }); }
+  }
+  const deadline = Date.now() + 10000;
+  let remaining = [];
+  do {
+    const items = await list();
+    remaining = [...ownedPages(items), ...ownedWorkers(items)];
+    if (!remaining.length) break;
+    for (const item of remaining) {
+      try { await close(item); } catch (error) { report.cleanup.targetCloseErrors ??= []; report.cleanup.targetCloseErrors.push({ id: item.id, error: String(error) }); }
+    }
+    await delay(150);
+  } while (Date.now() < deadline);
+  report.cleanup.targetsAfter = await list();
+  report.cleanup.ownedTargetsClosed = remaining.length === 0;
+  assert.equal(report.cleanup.ownedTargetsClosed, true, 'All targets created by this S093 room must close');
+}
 try {
   report.before.forward = await adb('forward', '--list'); report.before.reverse = await adb('reverse', '--list'); report.before.rotation = (await adb('shell', 'dumpsys', 'input')).split('\n').filter((line) => /SurfaceOrientation:|SurfaceWidth:|SurfaceHeight:/.test(line)); report.before.accelerometerRotation = await adb('shell', 'settings', 'get', 'system', 'accelerometer_rotation'); report.before.userRotation = await adb('shell', 'settings', 'get', 'system', 'user_rotation'); report.before.ime = await adb('shell', 'settings', 'get', 'secure', 'default_input_method'); report.before.power = (await adb('shell', 'dumpsys', 'power')).split('\n').filter((line) => /mWakefulness=|Display Power: state=/.test(line));
   const baseUrl = new URL(ready.base); reversePort = Number(baseUrl.port); assert.ok(reversePort > 0); await adb('shell', 'input', 'keyevent', '224'); await adb('shell', 'wm', 'dismiss-keyguard'); keepAwake = setInterval(() => adb('shell', 'input', 'keyevent', '224').catch(() => {}), 15000); await adb('reverse', 'tcp:' + reversePort, 'tcp:' + reversePort); report.ports = { reversePort, forward: null }; forward = Number(await adb('forward', 'tcp:0', 'localabstract:chrome_devtools_remote')); report.ports.forward = forward; const debug = 'http://127.0.0.1:' + forward;
@@ -126,5 +160,33 @@ try {
   const input = createInterface({ input: process.stdin, terminal: false }); for await (const line of input) { let command; try { command = JSON.parse(line); const recorded = { at: new Date().toISOString(), op: command.op }; for (const key of ['selector', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'durationMs', 'name', 'value', 'imeVisible', 'shift']) if (command[key] !== undefined) recorded[key] = command[key]; if (typeof command.expression === 'string') recorded.expressionBytes = Buffer.byteLength(command.expression); if (typeof command.review === 'string') recorded.review = command.review; report.commands.push(recorded); let result; if (command.op === 'eval') result = await evaluate(command.expression); else if (command.op === 'touch') result = await touch(command.selector); else if (command.op === 'nativeTap') result = await nativeTap(command.x, command.y); else if (command.op === 'nativeScreenTap') result = await nativeScreenTap(command.x, command.y); else if (command.op === 'nativeSwipe') result = await nativeSwipe(command.x1, command.y1, command.x2, command.y2, command.durationMs); else if (command.op === 'snapshot') result = await snapshot(command.name); else if (command.op === 'cancelReload') result = await cancelProtectedReload(); else if (command.op === 'reload') { await send('Page.reload'); await until(() => evaluate("document.querySelector('#transfer-app')?.dataset.controllerReady === 'true'")); result = true; } else if (command.op === 'back') { const ime = await adb('shell', 'dumpsys', 'input_method'); assert.match(ime, /mInputShown=true/, 'refuse Back unless native IME is visible'); assert.match(ime, /mIsInputViewShown=true/, 'refuse Back unless native IME view is visible'); result = await adb('shell', 'input', 'keyevent', '4'); } else if (command.op === 'panelBack') result = await nativePanelBack(command.imeVisible); else if (command.op === 'panelTab') result = await nativePanelTab(command.shift); else if (command.op === 'rotate') result = await rotate(command.value); else if (command.op === 'finish') { report.review = command.review; report.passed = command.passed; input.close(); break; } else throw new Error('Unknown operation ' + command.op); report.commands.at(-1).result = command.op === 'snapshot' ? { observation: result.name } : result; await save(); console.log(JSON.stringify({ ok: true, op: command.op, result })); } catch (error) { const recorded = report.commands.at(-1); if (recorded && recorded.op === command?.op) recorded.error = String(error); else report.commands.push({ at: new Date().toISOString(), op: command?.op ?? 'parse', error: 'Invalid command' }); await save(); console.log(JSON.stringify({ ok: false, error: String(error) })); } }
 } catch (error) { report.passed = false; report.failure = { message: error.message, stack: error.stack }; console.error(error); process.exitCode = 1; }
 finally {
-  clearInterval(keepAwake); if (forward && target && socket?.readyState === WebSocket.OPEN) { try { await send('Target.closeTarget', { targetId: target.id }); report.cleanup.targets = await until(async () => { const list = await fetch('http://127.0.0.1:' + forward + '/json/list').then((r) => r.json()); return list.some((item) => item.id === target.id) ? null : list.map((item) => ({ id: item.id, url: item.url, type: item.type })); }, 10000); } catch (error) { report.cleanup.targetError = String(error); try { await fetch('http://127.0.0.1:' + forward + '/json/close/' + target.id); } catch {} } } socket?.close(); for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error('closed')); } pending.clear(); if (reversePort) try { await adb('reverse', '--remove', 'tcp:' + reversePort); } catch (error) { report.cleanup.reverseError = String(error); } if (forward) try { await adb('forward', '--remove', 'tcp:' + forward); } catch (error) { report.cleanup.forwardError = String(error); } if (report.before.accelerometerRotation !== undefined) try { await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', report.before.accelerometerRotation); if (report.before.userRotation !== undefined) await adb('shell', 'settings', 'put', 'system', 'user_rotation', report.before.userRotation); } catch (error) { report.cleanup.rotationError = String(error); } report.cleanup.forward = await adb('forward', '--list').catch(() => ''); report.cleanup.reverse = await adb('reverse', '--list').catch(() => ''); report.cleanup.mappingsMatch = report.before.forward === report.cleanup.forward && report.before.reverse === report.cleanup.reverse; report.cleanup.rotation = (await adb('shell', 'dumpsys', 'input')).split('\n').filter((line) => /SurfaceOrientation:|SurfaceWidth:|SurfaceHeight:/.test(line)); if (report.before.power?.some((line) => /mWakefulness=Asleep|Display Power: state=OFF/.test(line))) await adb('shell', 'input', 'keyevent', '223').catch((error) => { report.cleanup.sleepError = String(error); }); report.finishedAt = new Date().toISOString(); await save(); console.log(JSON.stringify({ finished: true, passed: report.passed, out, cleanup: report.cleanup }));
+  clearInterval(keepAwake);
+  if (forward && target && socket?.readyState === WebSocket.OPEN) {
+    try { await closeOwnedTargets(); }
+    catch (error) { report.cleanup.targetError = String(error); report.passed = false; }
+  }
+  socket?.close();
+  for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error('closed')); }
+  pending.clear();
+  if (reversePort) try { await adb('reverse', '--remove', 'tcp:' + reversePort); }
+  catch (error) { report.cleanup.reverseError = String(error); }
+  if (forward) try { await adb('forward', '--remove', 'tcp:' + forward); }
+  catch (error) { report.cleanup.forwardError = String(error); }
+  if (report.before.accelerometerRotation !== undefined) {
+    try {
+      await adb('shell', 'settings', 'put', 'system', 'accelerometer_rotation', report.before.accelerometerRotation);
+      if (report.before.userRotation !== undefined) await adb('shell', 'settings', 'put', 'system', 'user_rotation', report.before.userRotation);
+    } catch (error) { report.cleanup.rotationError = String(error); }
+  }
+  report.cleanup.forward = await adb('forward', '--list').catch(() => '');
+  report.cleanup.reverse = await adb('reverse', '--list').catch(() => '');
+  report.cleanup.mappingsMatch = report.before.forward === report.cleanup.forward && report.before.reverse === report.cleanup.reverse;
+  report.cleanup.rotation = (await adb('shell', 'dumpsys', 'input')).split('\n')
+    .filter((line) => /SurfaceOrientation:|SurfaceWidth:|SurfaceHeight:/.test(line));
+  if (report.before.power?.some((line) => /mWakefulness=Asleep|Display Power: state=OFF/.test(line))) {
+    await adb('shell', 'input', 'keyevent', '223').catch((error) => { report.cleanup.sleepError = String(error); });
+  }
+  report.finishedAt = new Date().toISOString();
+  await save();
+  console.log(JSON.stringify({ finished: true, passed: report.passed, out, cleanup: report.cleanup }));
 }
