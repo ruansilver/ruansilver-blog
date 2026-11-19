@@ -48,61 +48,11 @@
       .tree-refresh { min-width: 64px; white-space: nowrap; word-break: keep-all; }
     </style>
     <link rel="stylesheet" href="/admin/content-tree.css?v=20260828-8" />
+    <script src="/admin/admin-nav.js"></script>
     <title>ruansilver · 内容工作台</title>
   </head>
   <body class="rs-admin-workspace">
-    <header class="rs-admin-nav">
-      <div class="rs-admin-brand-wrap">
-        <a class="rs-admin-brand" href="#/collections/posts" aria-label="返回博客工作台">
-          <span class="rs-admin-mark" aria-hidden="true">r</span>
-          <span>RUANSILVER</span>
-        </a>
-        <span class="rs-admin-brand-divider" aria-hidden="true"></span>
-        <span class="rs-admin-context">内容工作台</span>
-      </div>
-
-      <nav class="rs-admin-links" aria-label="后台主导航">
-        <span class="rs-admin-nav-label">内容</span>
-        <div class="rs-admin-nav-group" role="group" aria-label="内容">
-          <a class="rs-admin-link" data-nav-route="posts" data-admin-nav href="#/collections/posts" target="_self">博客</a>
-          <a class="rs-admin-link" data-nav-route="notes" data-admin-nav href="#/collections/notes" target="_self">随心记录</a>
-        </div>
-        <span class="rs-admin-nav-divider" aria-hidden="true"></span>
-        <span class="rs-admin-nav-label">设置</span>
-        <div class="rs-admin-nav-group" role="group" aria-label="设置">
-          <a class="rs-admin-link" data-nav-route="home" data-admin-nav href="#/collections/_singletons/entries/home" target="_self">首页设置</a>
-          <a class="rs-admin-link" data-nav-route="immersive" data-admin-nav href="#/collections/_singletons/entries/immersive_pages" target="_self">沉浸页</a>
-          <a class="rs-admin-link" data-nav-route="focus" data-admin-nav href="#/collections/_singletons/entries/focus_defaults" target="_self">Focus</a>
-          <a class="rs-admin-link" data-nav-route="clock" data-admin-nav href="#/collections/_singletons/entries/clock_defaults" target="_self">Clock</a>
-          <a class="rs-admin-link" href="/admin/translation.html">翻译</a>
-          <a class="rs-admin-link" href="/admin/turn.html">TURN 流量</a>
-        </div>
-        <a class="rs-admin-frontdoor" href="/" target="_blank" rel="noreferrer">查看前台 <span aria-hidden="true">↗</span></a>
-      </nav>
-
-      <div class="rs-admin-mobile-actions">
-        <button class="rs-tree-mobile-open" id="tree-mobile-open" type="button" aria-controls="rs-admin-tree" aria-expanded="false">
-          <span class="rs-mobile-icon" aria-hidden="true">☰</span>
-          内容树
-        </button>
-        <details class="rs-admin-mobile-menu">
-          <summary aria-label="打开后台导航">导航</summary>
-          <div class="rs-admin-mobile-menu-panel">
-            <span class="rs-admin-menu-label">内容</span>
-            <a data-nav-route="posts" data-admin-nav href="#/collections/posts" target="_self">博客</a>
-            <a data-nav-route="notes" data-admin-nav href="#/collections/notes" target="_self">随心记录</a>
-            <span class="rs-admin-menu-label">设置</span>
-            <a data-nav-route="home" data-admin-nav href="#/collections/_singletons/entries/home" target="_self">首页设置</a>
-            <a data-nav-route="immersive" data-admin-nav href="#/collections/_singletons/entries/immersive_pages" target="_self">沉浸页设置</a>
-            <a data-nav-route="focus" data-admin-nav href="#/collections/_singletons/entries/focus_defaults" target="_self">Focus 默认设置</a>
-            <a data-nav-route="clock" data-admin-nav href="#/collections/_singletons/entries/clock_defaults" target="_self">Clock 默认设置</a>
-            <a href="/admin/translation.html">翻译设置</a>
-            <a href="/admin/turn.html">TURN 流量</a>
-            <a class="mobile-frontdoor" href="/" target="_blank" rel="noreferrer">查看前台 ↗</a>
-          </div>
-        </details>
-      </div>
-    </header>
+    <script>window.RSAdminNavigation.mountWorkbench();</script>
 
     <aside class="rs-admin-tree tree-card tree-browser" id="rs-admin-tree" aria-label="博客内容树">
       <header class="tree-card-head">

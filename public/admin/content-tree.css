@@ -106,7 +106,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
 }
 .rs-admin-menu-label { padding: 6px 9px 4px; color: var(--rs-subtle); font-size: 10px; font-weight: 700; letter-spacing: .08em; }
 .rs-admin-mobile-menu-panel a {
-  display: block;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
   padding: 9px;
   border-radius: 8px;
   color: var(--rs-text);
@@ -308,7 +310,7 @@ body:not(.rs-posts-mode) .rs-admin-tree { display: none; }
   .rs-admin-links { display: none; }
   .rs-admin-mobile-actions { display: flex; gap: 7px; margin-left: auto; }
   .rs-admin-mobile-menu { display: block; }
-  .rs-tree-mobile-open, .rs-admin-mobile-menu summary { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 10px; border: 1px solid rgba(8, 127, 115, .25); border-radius: 9px; background: var(--rs-teal-tint); color: var(--rs-teal-strong); cursor: pointer; font-size: 11px; font-weight: 700; list-style: none; }
+  .rs-tree-mobile-open, .rs-admin-mobile-menu summary { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px; border: 1px solid rgba(8, 127, 115, .25); border-radius: 9px; background: var(--rs-teal-tint); color: var(--rs-teal-strong); cursor: pointer; font-size: 11px; font-weight: 700; list-style: none; }
   .rs-admin-mobile-menu summary::-webkit-details-marker { display: none; }
   .rs-mobile-icon { font-size: 13px; }
   .rs-admin-mobile-menu { position: relative; }

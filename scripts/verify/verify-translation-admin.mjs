@@ -414,7 +414,13 @@ try {
   }
 
   const index = await readFile(join(PUBLIC, 'admin/index.html'), 'utf8');
-  assert.equal((index.match(/href="\/admin\/translation\.html"/g) || []).length, 2);
+  const navigation = await readFile(join(PUBLIC, 'admin/admin-nav.js'), 'utf8');
+  assert.match(index, /<script src="\/admin\/admin-nav\.js"><\/script>/);
+  assert.match(index, /window.RSAdminNavigation.mountWorkbench()/);
+  assert.match(navigation, /label: '翻译设置'/);
+  assert.match(navigation, /translation: localHtmlRoutes/);
+  assert.match(navigation, /'\/admin\/translation\.html'/);
+  assert.match(navigation, /'\/admin\/translation'/);
   assert.equal(report.pageErrors.length, 0);
   pass('Desktop and mobile workspace navigation expose the settings page and all scenarios have no page errors');
   report.fixtureRequests = fixture.requests.length;

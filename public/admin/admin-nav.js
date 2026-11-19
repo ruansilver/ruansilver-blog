@@ -1,9 +1,5 @@
 (() => {
   const script = document.currentScript;
-  const slot = script?.previousElementSibling;
-  const currentPage = slot?.dataset.adminPage;
-  if (!slot) return;
-
   const navigation = {
     frontdoor: { label: '查看前台', href: '/' },
     groups: [
@@ -29,8 +25,6 @@
       },
     ],
   };
-  const activeItem = navigation.groups.flatMap((group) => group.items).find((item) => item.id === currentPage && item.page);
-  if (!activeItem) return;
   const localHtmlRoutes = ['/admin/index.html', '/admin/translation.html', '/admin/turn.html'].includes(window.location.pathname);
   const workbenchPath = localHtmlRoutes ? '/admin/index.html' : '/admin/';
   const standalonePath = {
@@ -39,13 +33,12 @@
   };
 
   function hrefFor(item) {
-    if (item.hash) return workbenchPath + item.hash;
-    return standalonePath[item.page];
+    return item.hash ? workbenchPath + item.hash : standalonePath[item.page];
   }
 
-  function makeLink(item, className = 'rs-admin-link') {
+  function makeLink(item, className, currentPage = '') {
     const link = document.createElement('a');
-    link.className = 'rs-shell ' + className;
+    link.className = `rs-shell ${className}`;
     link.href = hrefFor(item);
     link.textContent = item.label;
     if (item.hash) {
@@ -57,102 +50,169 @@
     return link;
   }
 
-  function makeGroup(group, mobile = false) {
-    if (mobile) {
-      const container = document.createElement('div');
-      container.className = 'rs-shell rs-admin-nav-group';
-      container.setAttribute('role', 'group');
-      container.setAttribute('aria-label', group.label);
-      const label = document.createElement('span');
-      label.className = 'rs-shell rs-admin-menu-label';
-      label.textContent = group.label;
-      container.append(label, ...group.items.map((item) => makeLink(item, 'rs-admin-menu-link')));
-      return container;
-    }
-
-    const label = document.createElement('span');
-    label.className = 'rs-shell rs-admin-nav-label';
-    label.textContent = group.label;
+  function makeDesktopItems(group, currentPage = '') {
     const items = document.createElement('div');
     items.className = 'rs-shell rs-admin-nav-group';
     items.setAttribute('role', 'group');
     items.setAttribute('aria-label', group.label);
-    for (const item of group.items) items.append(makeLink(item));
-    const container = document.createElement('div');
-    container.className = 'rs-shell rs-admin-nav-section';
-    container.append(label, items);
-    return container;
+    for (const item of group.items) items.append(makeLink(item, 'rs-admin-link', currentPage));
+    return items;
   }
 
-  const shell = document.createElement('div');
-  shell.className = 'rs-shell rs-admin-shell';
-  const header = document.createElement('header');
-  header.className = 'rs-shell rs-admin-nav';
-  header.setAttribute('aria-label', '后台');
+  function makeDesktopSection(group, currentPage = '') {
+    const section = document.createElement('div');
+    section.className = 'rs-shell rs-admin-nav-section';
+    const label = document.createElement('span');
+    label.className = 'rs-shell rs-admin-nav-label';
+    label.textContent = group.label;
+    section.append(label, makeDesktopItems(group, currentPage));
+    return section;
+  }
 
-  const brandWrap = document.createElement('div');
-  brandWrap.className = 'rs-shell rs-admin-brand-wrap';
-  const brand = document.createElement('a');
-  brand.className = 'rs-shell rs-admin-brand';
-  brand.href = workbenchPath + '#/collections/posts';
-  brand.setAttribute('aria-label', '返回内容工作台');
-  const mark = document.createElement('span');
-  mark.className = 'rs-shell rs-admin-mark';
-  mark.setAttribute('aria-hidden', 'true');
-  mark.textContent = 'r';
-  const brandName = document.createElement('span');
-  brandName.textContent = 'RUANSILVER';
-  brand.append(mark, brandName);
-  const divider = document.createElement('span');
-  divider.className = 'rs-shell rs-admin-brand-divider';
-  divider.setAttribute('aria-hidden', 'true');
-  const context = document.createElement('span');
-  context.className = 'rs-shell rs-admin-context';
-  context.textContent = activeItem.label;
-  brandWrap.append(brand, divider, context);
+  function makeMobileGroup(group, { standalone = false, currentPage = '' } = {}) {
+    const container = document.createElement(standalone ? 'div' : 'span');
+    container.className = standalone ? 'rs-shell rs-admin-nav-group' : 'rs-shell rs-admin-menu-label';
+    if (standalone) {
+      container.setAttribute('role', 'group');
+      container.setAttribute('aria-label', group.label);
+    } else {
+      container.textContent = group.label;
+    }
+    const links = group.items.map((item) => makeLink(item, 'rs-admin-menu-link', currentPage));
+    if (standalone) {
+      const label = document.createElement('span');
+      label.className = 'rs-shell rs-admin-menu-label';
+      label.textContent = group.label;
+      container.append(label, ...links);
+      return [container];
+    }
+    return [container, ...links];
+  }
 
-  const desktopNav = document.createElement('nav');
-  desktopNav.className = 'rs-shell rs-admin-links';
-  desktopNav.setAttribute('aria-label', '后台主导航');
-  desktopNav.append(makeGroup(navigation.groups[0]));
-  const groupDivider = document.createElement('span');
-  groupDivider.className = 'rs-shell rs-admin-nav-divider';
-  groupDivider.setAttribute('aria-hidden', 'true');
-  desktopNav.append(groupDivider, makeGroup(navigation.groups[1]));
-  const frontdoor = document.createElement('a');
-  frontdoor.className = 'rs-shell rs-admin-frontdoor';
-  frontdoor.href = navigation.frontdoor.href;
-  frontdoor.target = '_blank';
-  frontdoor.rel = 'noreferrer';
-  frontdoor.append(document.createTextNode(navigation.frontdoor.label + ' '));
-  const frontdoorIcon = document.createElement('span');
-  frontdoorIcon.setAttribute('aria-hidden', 'true');
-  frontdoorIcon.textContent = '↗';
-  frontdoor.append(frontdoorIcon);
-  desktopNav.append(frontdoor);
+  function makeBrand(currentPage, contextLabel) {
+    const brandWrap = document.createElement('div');
+    brandWrap.className = 'rs-shell rs-admin-brand-wrap';
+    const brand = document.createElement('a');
+    brand.className = 'rs-shell rs-admin-brand';
+    brand.href = workbenchPath + '#/collections/posts';
+    brand.setAttribute('aria-label', currentPage === 'workbench' ? '返回博客工作台' : '返回内容工作台');
+    const mark = document.createElement('span');
+    mark.className = 'rs-shell rs-admin-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    mark.textContent = 'r';
+    const name = document.createElement('span');
+    name.textContent = 'RUANSILVER';
+    brand.append(mark, name);
+    const divider = document.createElement('span');
+    divider.className = 'rs-shell rs-admin-brand-divider';
+    divider.setAttribute('aria-hidden', 'true');
+    const context = document.createElement('span');
+    context.className = 'rs-shell rs-admin-context';
+    context.textContent = contextLabel;
+    brandWrap.append(brand, divider, context);
+    return brandWrap;
+  }
 
-  const mobileActions = document.createElement('div');
-  mobileActions.className = 'rs-shell rs-admin-mobile-actions';
-  const menu = document.createElement('details');
-  menu.className = 'rs-shell rs-admin-mobile-menu';
-  const summary = document.createElement('summary');
-  summary.setAttribute('aria-label', '打开后台导航');
-  summary.textContent = '导航';
-  const menuPanel = document.createElement('nav');
-  menuPanel.className = 'rs-shell rs-admin-mobile-menu-panel';
-  menuPanel.setAttribute('aria-label', '移动后台导航');
-  menuPanel.append(makeGroup(navigation.groups[0], true), makeGroup(navigation.groups[1], true));
-  const mobileFrontdoor = document.createElement('a');
-  mobileFrontdoor.className = 'rs-shell mobile-frontdoor';
-  mobileFrontdoor.href = navigation.frontdoor.href;
-  mobileFrontdoor.target = '_blank';
-  mobileFrontdoor.rel = 'noreferrer';
-  mobileFrontdoor.textContent = navigation.frontdoor.label;
-  menuPanel.append(mobileFrontdoor);
-  menu.append(summary, menuPanel);
-  mobileActions.append(menu);
+  function makeFrontdoor({ mobile = false, showArrow = false } = {}) {
+    const link = document.createElement('a');
+    link.className = `rs-shell ${mobile ? 'mobile-frontdoor' : 'rs-admin-frontdoor'}`;
+    link.href = navigation.frontdoor.href;
+    link.target = '_blank';
+    link.rel = 'noreferrer';
+    link.append(document.createTextNode(navigation.frontdoor.label));
+    if (showArrow) {
+      const icon = document.createElement('span');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '↗';
+      link.append(' ', icon);
+    }
+    return link;
+  }
 
-  header.append(brandWrap, desktopNav, mobileActions);
-  shell.append(header);
-  slot.replaceWith(shell);
+  function makeMobileActions({ workbench = false, currentPage = '' } = {}) {
+    const actions = document.createElement('div');
+    actions.className = 'rs-shell rs-admin-mobile-actions';
+    if (workbench) {
+      const treeButton = document.createElement('button');
+      treeButton.className = 'rs-tree-mobile-open';
+      treeButton.id = 'tree-mobile-open';
+      treeButton.type = 'button';
+      treeButton.setAttribute('aria-controls', 'rs-admin-tree');
+      treeButton.setAttribute('aria-expanded', 'false');
+      const icon = document.createElement('span');
+      icon.className = 'rs-mobile-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '☰';
+      treeButton.append(icon, document.createTextNode('内容树'));
+      actions.append(treeButton);
+    }
+
+    const menu = document.createElement('details');
+    menu.className = 'rs-shell rs-admin-mobile-menu';
+    const summary = document.createElement('summary');
+    summary.setAttribute('aria-label', '打开后台导航');
+    summary.textContent = '导航';
+    const panel = document.createElement(workbench ? 'div' : 'nav');
+    panel.className = 'rs-shell rs-admin-mobile-menu-panel';
+    if (!workbench) panel.setAttribute('aria-label', '移动后台导航');
+    for (const group of navigation.groups) {
+      panel.append(...makeMobileGroup(group, { standalone: !workbench, currentPage }));
+    }
+    panel.append(makeFrontdoor({ mobile: true, showArrow: workbench }));
+    menu.append(summary, panel);
+    actions.append(menu);
+    return actions;
+  }
+
+  function makeHeader(currentPage, contextLabel, workbench = false) {
+    const header = document.createElement('header');
+    header.className = 'rs-shell rs-admin-nav';
+    header.setAttribute('aria-label', '后台');
+    header.append(makeBrand(currentPage, contextLabel));
+    const desktop = document.createElement('nav');
+    desktop.className = 'rs-shell rs-admin-links';
+    desktop.setAttribute('aria-label', '后台主导航');
+    if (workbench) {
+      for (const group of navigation.groups) {
+        const label = document.createElement('span');
+        label.className = 'rs-shell rs-admin-nav-label';
+        label.textContent = group.label;
+        desktop.append(label, makeDesktopItems(group));
+        if (group.id === 'content') {
+          const divider = document.createElement('span');
+          divider.className = 'rs-shell rs-admin-nav-divider';
+          divider.setAttribute('aria-hidden', 'true');
+          desktop.append(divider);
+        }
+      }
+    } else {
+      desktop.append(makeDesktopSection(navigation.groups[0], currentPage));
+      const divider = document.createElement('span');
+      divider.className = 'rs-shell rs-admin-nav-divider';
+      divider.setAttribute('aria-hidden', 'true');
+      desktop.append(divider, makeDesktopSection(navigation.groups[1], currentPage));
+    }
+    desktop.append(makeFrontdoor({ showArrow: true }));
+    header.append(desktop, makeMobileActions({ workbench, currentPage }));
+    return header;
+  }
+
+  function mountWorkbench() {
+    if (!document.body || document.querySelector('.rs-admin-nav')) return;
+    document.body.insertBefore(makeHeader('workbench', '内容工作台', true), document.body.firstChild);
+  }
+
+  function mountStandalone(slot) {
+    const currentPage = slot?.dataset.adminPage;
+    if (!slot || !['translation', 'turn'].includes(currentPage)) return;
+    const activeItem = navigation.groups.flatMap((group) => group.items).find((item) => item.page === currentPage);
+    if (!activeItem) return;
+    const shell = document.createElement('div');
+    shell.className = 'rs-shell rs-admin-shell';
+    shell.append(makeHeader(currentPage, activeItem.label));
+    slot.replaceWith(shell);
+  }
+
+  window.RSAdminNavigation = Object.freeze({ mountWorkbench });
+  mountStandalone(script?.previousElementSibling);
 })();
