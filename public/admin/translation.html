@@ -7,20 +7,12 @@
     <meta name="color-scheme" content="light" />
     <link rel="icon" href="/favicon.svg" />
     <link rel="stylesheet" href="/admin/translation.css" />
+    <link rel="stylesheet" href="/admin/admin-shell.css" />
     <title>ruansilver · 翻译设置</title>
   </head>
   <body>
-    <header class="translation-nav">
-      <a class="translation-brand" href="/admin/" aria-label="返回内容工作台">
-        <span class="translation-mark" aria-hidden="true">r</span>
-        <span>RUANSILVER</span>
-      </a>
-      <nav aria-label="后台导航">
-        <a href="/admin/">内容工作台</a>
-        <a href="/admin/translation.html" aria-current="page">翻译设置</a>
-        <a href="/admin/turn.html">TURN 流量</a>
-      </nav>
-    </header>
+    <div id="rs-admin-shell-slot" data-admin-page="translation"></div>
+    <script src="/admin/admin-nav.js"></script>
 
     <main class="translation-main">
       <header class="translation-heading">

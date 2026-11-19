@@ -1,0 +1,181 @@
+.rs-shell.rs-admin-shell {
+  --rs-canvas: #f5f7fb;
+  --rs-panel: #ffffff;
+  --rs-panel-muted: #f0f3f7;
+  --rs-ink: #172033;
+  --rs-text: #2a374b;
+  --rs-muted: #718096;
+  --rs-subtle: #9aa6b6;
+  --rs-rule: rgba(28, 43, 64, .12);
+  --rs-rule-soft: rgba(28, 43, 64, .08);
+  --rs-teal: #087f73;
+  --rs-teal-strong: #05665f;
+  --rs-teal-tint: #e9f7f4;
+  --rs-nav-muted: #607187;
+  --rs-nav-height: 68px;
+  display: block;
+  height: var(--rs-nav-height);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  color: var(--rs-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+.rs-shell .rs-admin-nav {
+  position: fixed;
+  z-index: 30;
+  inset: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(205px, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 24px;
+  height: var(--rs-nav-height);
+  padding: 0 28px;
+  border-bottom: 1px solid var(--rs-rule);
+  background: rgba(255, 255, 255, .96);
+  box-shadow: 0 1px 18px rgba(35, 49, 70, .045);
+}
+
+.rs-shell .rs-admin-brand-wrap,
+.rs-shell .rs-admin-brand,
+.rs-shell .rs-admin-links,
+.rs-shell .rs-admin-mobile-actions {
+  display: flex;
+  align-items: center;
+}
+
+.rs-shell .rs-admin-brand-wrap { min-width: 0; gap: 12px; }
+.rs-shell .rs-admin-brand {
+  gap: 9px;
+  color: var(--rs-teal-strong);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .13em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.rs-shell .rs-admin-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #15a49a, #057269);
+  color: #fff;
+  font: 700 17px/1 Georgia, serif;
+  letter-spacing: -.08em;
+}
+.rs-shell .rs-admin-brand-divider { width: 1px; height: 18px; background: var(--rs-rule); }
+.rs-shell .rs-admin-context { color: var(--rs-nav-muted); font-size: 12px; white-space: nowrap; }
+.rs-shell .rs-admin-links { justify-content: center; gap: 5px; min-width: 0; }
+.rs-shell .rs-admin-nav-group { display: flex; align-items: center; gap: 2px; }
+.rs-shell .rs-admin-nav-section { display: flex; align-items: center; gap: 2px; }
+.rs-shell .rs-admin-nav-label { color: var(--rs-nav-muted); font-size: 9px; font-weight: 700; letter-spacing: .08em; white-space: nowrap; }
+.rs-shell .rs-admin-nav-divider { width: 1px; height: 20px; margin-inline: 3px; background: var(--rs-rule); }
+.rs-shell .rs-admin-link,
+.rs-shell .rs-admin-frontdoor {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--rs-nav-muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.rs-shell .rs-admin-link:hover,
+.rs-shell .rs-admin-frontdoor:hover,
+.rs-shell .rs-admin-link[aria-current='page'] {
+  border-color: var(--rs-rule-soft);
+  background: var(--rs-panel-muted);
+  color: var(--rs-teal-strong);
+}
+.rs-shell .rs-admin-frontdoor { margin-left: 8px; color: var(--rs-teal-strong); }
+.rs-shell .rs-admin-frontdoor span { margin-left: 5px; font-size: 13px; }
+.rs-shell a:focus-visible,
+.rs-shell summary:focus-visible,
+.rs-shell button:focus-visible { outline: 2px solid var(--rs-teal); outline-offset: 3px; }
+.rs-shell .rs-admin-mobile-actions,
+.rs-shell .rs-admin-mobile-menu { display: none; }
+
+@media (max-width: 1120px) {
+  .rs-shell .rs-admin-nav { grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; padding-inline: 20px; }
+  .rs-shell .rs-admin-context,
+  .rs-shell .rs-admin-brand-divider { display: none; }
+  .rs-shell .rs-admin-links { justify-content: flex-end; }
+  .rs-shell .rs-admin-link,
+  .rs-shell .rs-admin-frontdoor { padding-inline: 9px; }
+}
+
+@media (max-width: 980px) {
+  .rs-shell.rs-admin-shell { --rs-nav-height: 60px; }
+  .rs-shell .rs-admin-nav { display: flex; justify-content: space-between; padding: 0 16px; }
+  .rs-shell .rs-admin-links { display: none; }
+  .rs-shell .rs-admin-mobile-actions { display: flex; gap: 7px; margin-left: auto; }
+  .rs-shell .rs-admin-mobile-menu { display: block; position: relative; }
+  .rs-shell .rs-admin-mobile-menu summary {
+    display: inline-flex;
+    align-items: center;
+    min-width: 52px;
+    min-height: 44px;
+    justify-content: center;
+    padding: 0 10px;
+    border: 1px solid rgba(8, 127, 115, .25);
+    border-radius: 9px;
+    background: var(--rs-teal-tint);
+    color: var(--rs-teal-strong);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 700;
+    list-style: none;
+  }
+  .rs-shell .rs-admin-mobile-menu summary::-webkit-details-marker { display: none; }
+  .rs-shell .rs-admin-mobile-menu-panel {
+    position: absolute;
+    z-index: 35;
+    top: calc(100% + 9px);
+    right: 0;
+    display: grid;
+    gap: 2px;
+    width: 210px;
+    max-height: calc(100vh - var(--rs-nav-height) - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 8px;
+    border: 1px solid var(--rs-rule);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, .98);
+    box-shadow: 0 16px 40px rgba(28, 43, 64, .14);
+  }
+  .rs-shell .rs-admin-mobile-menu-panel .rs-admin-nav-group { display: grid; gap: 2px; }
+  .rs-shell .rs-admin-menu-label { padding: 6px 9px 4px; color: var(--rs-nav-muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; }
+  .rs-shell .rs-admin-mobile-menu-panel a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 9px;
+    border-radius: 8px;
+    color: var(--rs-text);
+    font-size: 12px;
+    text-decoration: none;
+  }
+  .rs-shell .rs-admin-mobile-menu-panel a:hover,
+  .rs-shell .rs-admin-mobile-menu-panel a[aria-current='page'] { background: var(--rs-teal-tint); color: var(--rs-teal-strong); }
+  .rs-shell .rs-admin-mobile-menu-panel .mobile-frontdoor { margin-top: 4px; border-top: 1px solid var(--rs-rule-soft); color: var(--rs-teal-strong); }
+}
+
+@media (max-width: 560px) {
+  .rs-shell .rs-admin-nav { padding-inline: 12px; }
+  .rs-shell .rs-admin-brand { font-size: 11px; letter-spacing: .1em; }
+  .rs-shell .rs-admin-mark { width: 23px; height: 23px; }
+  .rs-shell .rs-admin-mobile-menu summary { padding-inline: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rs-shell *,
+  .rs-shell *::before,
+  .rs-shell *::after { scroll-behavior: auto !important; transition: none !important; }
+}
