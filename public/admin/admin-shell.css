@@ -1,3 +1,4 @@
+.rs-shell.rs-admin-page,
 .rs-shell.rs-admin-shell {
   --rs-canvas: #f5f7fb;
   --rs-panel: #ffffff;
@@ -13,9 +14,23 @@
   --rs-teal-tint: #e9f7f4;
   --rs-nav-muted: #607187;
   --rs-nav-height: 68px;
+  --rs-font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --rs-font-mono: ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', monospace;
+  --rs-danger: #b42318;
+  --rs-danger-tint: #fff0ee;
+  --rs-warning: #b77610;
+  --rs-warning-ink: #80520c;
+  --rs-warning-tint: #fff3d8;
+  --rs-card-radius: 16px;
+  --rs-control-radius: 9px;
+  --rs-card-shadow: 0 3px 20px rgba(35, 49, 70, .035);
+  --rs-target-size: 44px;
+}
+
+.rs-shell.rs-admin-shell {
   display: block;
-  height: var(--rs-nav-height);
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  height: calc(var(--rs-nav-height) + env(safe-area-inset-top, 0px));
+  font-family: var(--rs-font-ui);
   color: var(--rs-ink);
   -webkit-font-smoothing: antialiased;
 }
@@ -28,8 +43,8 @@
   grid-template-columns: minmax(205px, auto) minmax(0, 1fr) auto;
   align-items: center;
   gap: 24px;
-  height: var(--rs-nav-height);
-  padding: 0 28px;
+  height: calc(var(--rs-nav-height) + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) calc(28px + env(safe-area-inset-right, 0px)) 0 calc(28px + env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--rs-rule);
   background: rgba(255, 255, 255, .96);
   box-shadow: 0 1px 18px rgba(35, 49, 70, .045);
@@ -45,6 +60,7 @@
 
 .rs-shell .rs-admin-brand-wrap { min-width: 0; gap: 12px; }
 .rs-shell .rs-admin-brand {
+  min-height: var(--rs-target-size);
   gap: 9px;
   color: var(--rs-teal-strong);
   font-size: 12px;
@@ -102,7 +118,7 @@
 .rs-shell .rs-admin-mobile-menu { display: none; }
 
 @media (max-width: 1120px) {
-  .rs-shell .rs-admin-nav { grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; padding-inline: 20px; }
+  .rs-shell .rs-admin-nav { grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; padding-inline: calc(20px + env(safe-area-inset-left, 0px)) calc(20px + env(safe-area-inset-right, 0px)); }
   .rs-shell .rs-admin-context,
   .rs-shell .rs-admin-brand-divider { display: none; }
   .rs-shell .rs-admin-links { justify-content: flex-end; }
@@ -112,7 +128,7 @@
 
 @media (max-width: 980px) {
   .rs-shell.rs-admin-shell { --rs-nav-height: 60px; }
-  .rs-shell .rs-admin-nav { display: flex; justify-content: space-between; padding: 0 16px; }
+  .rs-shell .rs-admin-nav { display: flex; justify-content: space-between; padding-inline: calc(16px + env(safe-area-inset-left, 0px)) calc(16px + env(safe-area-inset-right, 0px)); }
   .rs-shell .rs-admin-links { display: none; }
   .rs-shell .rs-admin-mobile-actions { display: flex; gap: 7px; margin-left: auto; }
   .rs-shell .rs-admin-mobile-menu { display: block; position: relative; }
@@ -142,6 +158,7 @@
     gap: 2px;
     width: 210px;
     max-height: calc(100vh - var(--rs-nav-height) - 16px);
+    max-height: calc(100svh - var(--rs-nav-height) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px);
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: 8px;
@@ -168,7 +185,7 @@
 }
 
 @media (max-width: 560px) {
-  .rs-shell .rs-admin-nav { padding-inline: 12px; }
+  .rs-shell .rs-admin-nav { padding-inline: calc(12px + env(safe-area-inset-left, 0px)) calc(12px + env(safe-area-inset-right, 0px)); }
   .rs-shell .rs-admin-brand { font-size: 11px; letter-spacing: .1em; }
   .rs-shell .rs-admin-mark { width: 23px; height: 23px; }
   .rs-shell .rs-admin-mobile-menu summary { padding-inline: 8px; }

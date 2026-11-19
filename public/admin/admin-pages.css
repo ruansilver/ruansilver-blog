@@ -1,0 +1,73 @@
+/* Standalone management pages only; the Sveltia workspace does not load this file. */
+.rs-shell.rs-admin-page {
+  --rs-page-gutter: 28px;
+  --rs-page-padding-bottom: 64px;
+  color-scheme: light;
+  min-width: 0;
+  margin: 0;
+  background: var(--rs-canvas);
+  color: var(--rs-text);
+  font-family: var(--rs-font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+.rs-shell.rs-admin-page,
+.rs-shell.rs-admin-page *,
+.rs-shell.rs-admin-page *::before,
+.rs-shell.rs-admin-page *::after { box-sizing: border-box; }
+.rs-shell.rs-admin-page :where(button, input, select) { font: inherit; }
+.rs-shell.rs-admin-page :where(button, a) { -webkit-tap-highlight-color: transparent; }
+.rs-shell.rs-admin-page :where(button, a, input, select, [tabindex]):focus-visible { outline: 2px solid var(--rs-teal); outline-offset: 3px; }
+
+.rs-shell .rs-page-main {
+  min-width: 0;
+  margin-inline: auto;
+  padding: 48px calc(var(--rs-page-gutter) + env(safe-area-inset-right, 0px)) calc(var(--rs-page-padding-bottom) + env(safe-area-inset-bottom, 0px)) calc(var(--rs-page-gutter) + env(safe-area-inset-left, 0px));
+}
+.rs-shell .rs-page-heading { margin-bottom: 30px; }
+.rs-shell .rs-page-heading h1 { margin: 0 0 12px; color: var(--rs-ink); font-size: clamp(28px, 4vw, 36px); font-weight: 700; letter-spacing: -.035em; }
+.rs-shell .rs-page-heading p { margin: 0; color: var(--rs-nav-muted); font-size: 14px; line-height: 1.8; }
+
+.rs-shell .rs-card { min-width: 0; padding: 28px; border: 1px solid var(--rs-rule); border-radius: var(--rs-card-radius); background: var(--rs-panel); box-shadow: var(--rs-card-shadow); }
+.rs-shell .rs-card fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.rs-shell .rs-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 28px; }
+.rs-shell .rs-card-heading h2 { margin: 0; color: var(--rs-ink); font-size: 18px; }
+.rs-shell .rs-card-heading p { margin: 9px 0 0; color: var(--rs-nav-muted); font-size: 12px; line-height: 1.7; }
+.rs-shell .rs-badge { display: inline-flex; align-items: center; padding: 7px 11px; border-radius: 7px; background: var(--rs-panel-muted); color: var(--rs-nav-muted); font-size: 12px; font-weight: 600; }
+.rs-shell .rs-badge-revision { padding: 5px 8px; border: 1px solid var(--rs-rule); border-radius: 6px; background: var(--rs-panel); font: 11px/1.5 var(--rs-font-mono); white-space: nowrap; }
+
+.rs-shell .rs-field { min-width: 0; margin-bottom: 22px; }
+.rs-shell .rs-field > label { display: block; margin-bottom: 8px; color: var(--rs-text); font-size: 13px; font-weight: 600; line-height: 1.5; }
+.rs-shell .rs-field-control { width: 100%; min-width: 0; min-height: var(--rs-target-size); padding: 10px 12px; border: 1px solid var(--rs-rule); border-radius: var(--rs-control-radius); background: var(--rs-panel); color: var(--rs-ink); font-size: 16px; }
+.rs-shell .rs-field-control:disabled { background: var(--rs-canvas); color: var(--rs-nav-muted); }
+.rs-shell .rs-field-control:focus { border-color: var(--rs-teal); }
+.rs-shell .rs-field-help { margin: 8px 0 0; color: var(--rs-nav-muted); font-size: 12px; line-height: 1.7; }
+.rs-shell .rs-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 28px; }
+.rs-shell .rs-button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--rs-target-size); min-height: var(--rs-target-size); padding: 10px 16px; border: 1px solid var(--rs-rule); border-radius: var(--rs-control-radius); background: var(--rs-panel); color: var(--rs-text); cursor: pointer; font-size: 13px; font-weight: 600; }
+.rs-shell .rs-button:hover:enabled { border-color: var(--rs-teal); color: var(--rs-teal-strong); }
+.rs-shell .rs-button-primary { border-color: var(--rs-teal); background: var(--rs-teal); color: var(--rs-panel); }
+.rs-shell .rs-button-primary:hover:enabled { background: var(--rs-teal-strong); color: var(--rs-panel); }
+.rs-shell .rs-button:disabled { cursor: default; opacity: .5; }
+.rs-shell .rs-status { min-height: 22px; margin: 18px 0 0; color: var(--rs-teal-strong); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.rs-shell .rs-status[data-error='true'] { color: var(--rs-danger); }
+
+.rs-shell .rs-table-scroll { max-width: 100%; overflow: auto; overscroll-behavior: contain; }
+.rs-shell .rs-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.rs-shell .rs-table caption { padding-bottom: 12px; color: var(--rs-nav-muted); font-size: 11px; text-align: left; }
+.rs-shell .rs-table th { font-weight: 600; }
+.rs-shell .rs-table thead th { position: sticky; top: 0; background: var(--rs-panel); }
+.rs-shell .rs-table th,
+.rs-shell .rs-table td { padding: 11px 0; border-bottom: 1px solid var(--rs-rule); text-align: left; }
+.rs-shell .rs-table th:last-child,
+.rs-shell .rs-table td:last-child { text-align: right; }
+.rs-shell .rs-table td { font-family: var(--rs-font-mono); }
+.rs-shell .rs-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.rs-shell .rs-noscript { color: var(--rs-danger); font-size: 14px; }
+
+@media (max-width: 520px) {
+  .rs-shell.rs-admin-page { --rs-page-gutter: 16px; --rs-page-padding-bottom: 32px; }
+  .rs-shell .rs-page-main { padding-top: 32px; }
+  .rs-shell .rs-page-heading { margin-bottom: 24px; }
+  .rs-shell .rs-card { padding: 22px 18px; }
+  .rs-shell .rs-card-heading h2 { font-size: 17px; }
+}

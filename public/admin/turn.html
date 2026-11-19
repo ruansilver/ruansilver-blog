@@ -2,34 +2,34 @@
 <html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="robots" content="noindex, nofollow" />
     <meta name="color-scheme" content="light" />
     <link rel="icon" href="/favicon.svg" />
-    <link rel="stylesheet" href="/admin/translation.css" />
-    <link rel="stylesheet" href="/admin/turn.css" />
     <link rel="stylesheet" href="/admin/admin-shell.css" />
+    <link rel="stylesheet" href="/admin/admin-pages.css" />
+    <link rel="stylesheet" href="/admin/turn.css" />
     <title>ruansilver · TURN 流量</title>
   </head>
-  <body>
+  <body class="rs-shell rs-admin-page rs-turn-page">
     <div id="rs-admin-shell-slot" data-admin-page="turn"></div>
     <script src="/admin/admin-nav.js"></script>
 
-    <main class="translation-main turn-main">
-      <header class="translation-heading turn-heading">
+    <main class="rs-page-main turn-main">
+      <header class="rs-page-heading turn-heading">
         <div><h1>TURN 流量</h1><p>Cloudflare 官方用量与中继额度保护。</p></div>
         <div class="turn-heading-actions">
-          <button class="translation-button" id="turn-reload" type="button">重新加载</button>
-          <button class="translation-button translation-button-primary" id="turn-refresh" type="button" disabled>同步官方用量</button>
+          <button class="rs-button" id="turn-reload" type="button">重新加载</button>
+          <button class="rs-button rs-button-primary" id="turn-refresh" type="button" disabled>同步官方用量</button>
         </div>
       </header>
 
-      <p class="translation-status turn-request-status" id="turn-status" role="status" aria-live="polite" aria-atomic="true">正在加载用量…</p>
+      <p class="rs-status turn-request-status" id="turn-status" role="status" aria-live="polite" aria-atomic="true">正在加载用量…</p>
 
-      <section class="translation-panel turn-budget" aria-labelledby="turn-budget-title">
-        <div class="turn-section-heading">
+      <section class="rs-card turn-budget" aria-labelledby="turn-budget-title">
+        <div class="rs-card-heading turn-section-heading">
           <div><h2 id="turn-budget-title">共享免费额度</h2><p id="turn-cycle">等待获取统计周期</p></div>
-          <span class="turn-state" id="turn-state" data-state="unavailable">正在加载</span>
+          <span class="rs-badge turn-state" id="turn-state" data-state="unavailable">正在加载</span>
         </div>
         <div class="turn-totals">
           <div><span>共享额度估算已用</span><strong id="turn-total">—</strong></div>
@@ -52,8 +52,30 @@
       </section>
 
       <div class="turn-lower-grid">
-        <section class="translation-panel" aria-labelledby="turn-traffic-title">
-          <div class="turn-section-heading"><h2 id="turn-traffic-title">流量明细</h2><span class="turn-unit">十进制 GB</span></div>
+        <form class="rs-card" id="turn-form" autocomplete="off">
+          <div class="rs-card-heading turn-section-heading"><h2>额度保护</h2><span class="rs-badge rs-badge-revision" id="turn-revision">尚未加载</span></div>
+          <fieldset id="turn-fields" disabled>
+            <legend class="rs-visually-hidden">TURN 凭据签发与预警设置</legend>
+            <label class="turn-toggle" for="turn-enabled"><input id="turn-enabled" type="checkbox" /><span>启用 TURN 凭据签发</span></label>
+            <p class="rs-field-help">关闭后停止签发和续签，服务端请求撤销，网页收到保护后停用中继连接，当前中继文件可能中断。</p>
+            <div class="turn-threshold-inputs">
+              <div class="rs-field"><label for="turn-warning">预警阈值（%）</label><input class="rs-field-control" id="turn-warning" type="number" min="50" max="90" step="1" required inputmode="numeric" /></div>
+              <div class="rs-field"><label for="turn-stop">停止阈值（%）</label><input class="rs-field-control" id="turn-stop" type="number" min="51" max="95" step="1" required inputmode="numeric" /></div>
+            </div>
+            <div class="rs-field"><label for="turn-ttl">凭据有效期（秒）</label><input class="rs-field-control" id="turn-ttl" type="number" min="60" max="600" step="1" required inputmode="numeric" /><p class="rs-field-help">60～600 秒。长传输在服务端准许时自动续签。</p></div>
+          </fieldset>
+          <div class="rs-actions"><button class="rs-button rs-button-primary" id="turn-save" type="submit" disabled>保存保护设置</button></div>
+          <p class="turn-note">保护在服务端持续运行。用量查询失败、过期或来源不完整时停止签发和续签。</p>
+          <dl class="turn-connections" aria-label="服务端配置状态">
+            <div><dt>TURN 签发</dt><dd id="turn-config-turn">—</dd></div>
+            <div><dt>Analytics 查询</dt><dd id="turn-config-analytics">—</dd></div>
+            <div><dt>Billing 对账</dt><dd id="turn-config-billing">—</dd></div>
+          </dl>
+          <p class="turn-note">此页复用内容工作台的 GitHub 登录和本站仓库写权限。Cloudflare 密钥由服务端管理。</p>
+        </form>
+
+        <section class="rs-card" aria-labelledby="turn-traffic-title">
+          <div class="rs-card-heading turn-section-heading"><h2 id="turn-traffic-title">流量明细</h2><span class="turn-unit">十进制 GB</span></div>
           <dl class="turn-traffic-totals">
             <div><dt>账号全部 TURN Key</dt><dd id="turn-account-egress">—</dd></div>
             <div><dt>本站专用 TURN Key</dt><dd id="turn-site-egress">—</dd></div>
@@ -63,39 +85,17 @@
           </dl>
           <p class="turn-note">出站流量包含协议开销。文件群发会增加用量，入站数据用于诊断。</p>
           <p class="turn-note">共享估算计入 SFU 原始出站，可能含重复流量并提前保护。账务按日核对。</p>
-          <div class="turn-history" id="turn-history" hidden>
-            <table>
-              <caption>当前周期每日账号 TURN 出站流量 · UTC</caption>
+          <div class="rs-table-scroll turn-history" id="turn-history" role="region" tabindex="0" aria-labelledby="turn-history-caption" hidden>
+            <table class="rs-table">
+              <caption id="turn-history-caption">当前周期每日账号 TURN 出站流量 · UTC</caption>
               <thead><tr><th scope="col">日期</th><th scope="col">出站流量</th></tr></thead>
               <tbody id="turn-history-body"></tbody>
             </table>
           </div>
           <p class="turn-empty" id="turn-history-empty">等待获取每日流量。</p>
         </section>
-
-        <form class="translation-panel" id="turn-form" autocomplete="off">
-          <div class="turn-section-heading"><h2>额度保护</h2><span class="translation-revision" id="turn-revision">尚未加载</span></div>
-          <fieldset id="turn-fields" disabled>
-            <legend class="translation-visually-hidden">TURN 凭据签发与预警设置</legend>
-            <label class="turn-toggle" for="turn-enabled"><input id="turn-enabled" type="checkbox" /><span>启用 TURN 凭据签发</span></label>
-            <p class="translation-help">关闭后停止签发和续签，服务端请求撤销，网页收到保护后停用中继连接，当前中继文件可能中断。</p>
-            <div class="turn-threshold-inputs">
-              <div class="translation-field"><label for="turn-warning">预警阈值（%）</label><input id="turn-warning" type="number" min="50" max="90" step="1" required inputmode="numeric" /></div>
-              <div class="translation-field"><label for="turn-stop">停止阈值（%）</label><input id="turn-stop" type="number" min="51" max="95" step="1" required inputmode="numeric" /></div>
-            </div>
-            <div class="translation-field"><label for="turn-ttl">凭据有效期（秒）</label><input id="turn-ttl" type="number" min="60" max="600" step="1" required inputmode="numeric" /><p class="translation-help">60～600 秒。长传输在服务端准许时自动续签。</p></div>
-          </fieldset>
-          <div class="translation-actions"><button class="translation-button translation-button-primary" id="turn-save" type="submit" disabled>保存保护设置</button></div>
-          <p class="turn-note">保护在服务端持续运行。用量查询失败、过期或来源不完整时停止签发和续签。</p>
-          <dl class="turn-connections" aria-label="服务端配置状态">
-            <div><dt>TURN 签发</dt><dd id="turn-config-turn">—</dd></div>
-            <div><dt>Analytics 查询</dt><dd id="turn-config-analytics">—</dd></div>
-            <div><dt>Billing 对账</dt><dd id="turn-config-billing">—</dd></div>
-          </dl>
-          <p class="turn-note">此页复用内容工作台的 GitHub 登录和本站仓库写权限。Cloudflare 密钥由服务端管理。</p>
-        </form>
       </div>
-      <noscript><p class="translation-noscript">请启用 JavaScript 后查看 TURN 用量和保护设置。</p></noscript>
+      <noscript><p class="rs-noscript">请启用 JavaScript 后查看 TURN 用量和保护设置。</p></noscript>
     </main>
     <script type="module" src="/admin/turn.js"></script>
   </body>
