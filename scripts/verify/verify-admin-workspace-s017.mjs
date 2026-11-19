@@ -181,11 +181,14 @@ try {
     const settingsPage = await context.newPage();
     await settingsPage.goto(baseUrl + '/admin/index.html#/collections/_singletons/entries/' + (route === 'immersive' ? 'immersive_pages' : 'clock_defaults'), { waitUntil: 'domcontentloaded' });
     await settingsPage.getByText(field, { exact: true }).first().waitFor({ state: 'visible', timeout: 12000 });
-    report.singletonForms[route] = { text: (await settingsPage.locator('#nc-root').innerText()).slice(0, 2500), inputs: await settingsPage.locator('#nc-root input').evaluateAll((inputs) => inputs.map((input) => ({ type: input.type, value: input.value, label: input.getAttribute('aria-labelledby') }))), checkboxes: await settingsPage.locator('#nc-root [role=checkbox]').evaluateAll((controls) => controls.map((control) => ({ label: control.getAttribute('aria-label'), checked: control.getAttribute('aria-checked') }))) };
+    report.singletonForms[route] = { text: (await settingsPage.locator('#nc-root').innerText()).slice(0, 2500), inputs: await settingsPage.locator('#nc-root input').evaluateAll((inputs) => inputs.map((input) => ({ type: input.type, value: input.value, label: input.getAttribute('aria-labelledby') }))) };
     if (route === 'immersive') {
-      assert.match(report.singletonForms[route].text, /沉浸页设置/);
-      assert.match(report.singletonForms[route].text, /Clock 默认背景/);
-      pass('Immersive settings load through the actual Sveltia singleton editor');
+      await settingsPage.locator('#nc-root .field-wrapper').nth(0).locator('button[aria-label="remove_image"]').click();
+      const save = settingsPage.waitForResponse((response) => response.url() === API_ORIGIN + '/graphql' && response.request().postData()?.includes('mutation('));
+      await settingsPage.getByRole('button', { name: 'Save', exact: true }).click();
+      await save;
+      assert.equal(JSON.parse(files.get('src/data/immersive-pages.json')).clockDefaultBackground, '');
+      pass('Immersive background setting loads, edits and saves into the in-memory repository fixture');
     } else {
       await settingsPage.locator('#nc-root input[aria-labelledby]').nth(0).fill('10');
       const save = settingsPage.waitForResponse((response) => response.url() === API_ORIGIN + '/graphql' && response.request().postData()?.includes('mutation('));
@@ -199,9 +202,6 @@ try {
   }
   await page.goto(baseUrl + '/admin/index.html#/collections/_singletons/entries/focus_defaults', { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(2500);
-  report.focusDirectText = await page.locator('#nc-root').innerText();
-  report.focusDirectInputs = await page.locator('#nc-root input').evaluateAll((inputs) => inputs.map((input) => ({ type: input.type, value: input.value, label: input.getAttribute('aria-labelledby') })));
-  report.focusEditorHtml = await page.locator('#nc-root .content-editor').innerHTML().catch(() => 'missing editor');
   for (const route of ['home', 'immersive', 'focus', 'clock']) {
     assert.match(report.routeViews[route].text, /Save/);
     assert.match(report.routeViews[route].text, /editing/);
@@ -233,15 +233,12 @@ try {
   const saveResponse = page.waitForResponse((response) => response.url() === API_ORIGIN + '/graphql' && response.request().postData()?.includes('mutation('));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await saveResponse;
-  assert.equal(report.writes.length, 4);
+  assert.equal(report.writes.length, 5);
   assert.match(files.get('src/content/posts/fixture-post.mdoc'), /title: Fixture Post Edited/);
   pass('Sveltia edits and saves a content entry only into the in-memory repository fixture');
-  report.editorText = await page.locator('#nc-root').innerText();
-  report.editorInputs = await page.locator('#nc-root input').evaluateAll((inputs) => inputs.map((input) => ({ name: input.name, type: input.type, value: input.value, aria: input.getAttribute('aria-label') })));
-  report.inputHtml = await page.locator('#nc-root input').evaluateAll((inputs) => inputs.map((input) => input.parentElement?.parentElement?.outerHTML?.slice(0, 900)));
   await screenshot(page, 'post-editor');
 
-  assert.equal(report.writes.length, 4);
+  assert.equal(report.writes.length, 5);
   assert.ok(report.externalRequests.every((item) => item.intercepted && item.method === 'GET'));
   assert.ok(report.requests.every((item) => item.method === 'GET' || item.path === '/graphql'));
   assert.equal(report.pageErrors.length, 0);
