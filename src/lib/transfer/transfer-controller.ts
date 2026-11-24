@@ -1395,6 +1395,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       if (!signal.aborted && operationGeneration === generation) {
         button.disabled = false;
         button.removeAttribute('aria-busy');
+        if (!button.closest('dialog')?.querySelector('[data-share-fallback] input[readonly]')) {
+          button.focus({ preventScroll: true });
+        }
       }
     }
   }

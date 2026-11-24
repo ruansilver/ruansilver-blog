@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
+import { startAndroidVerificationProcess as start } from './android-verification-process.mjs';
 
 const out = resolve(process.argv[2] || 'output/s093/exit-' + Date.now());
 await mkdir(out, { recursive: true });
@@ -13,71 +12,9 @@ const readyPath = join(out, 'room-ready.json');
 const report = { startedAt: new Date().toISOString(), checks: [], files: [], cleanup: {} };
 const save = () => writeFile(join(out, 'matrix.json'), JSON.stringify(report, null, 2) + '\n');
 
-function deferred() {
-  let resolve, reject;
-  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
-async function bounded(promise, ms, label) {
-  let timer;
-  try {
-    return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error('Timeout: ' + label)), ms);
-    })]);
-  } finally { clearTimeout(timer); }
-}
-function start(args, { readyPrefix, replyPrefix, env } = {}) {
-  const child = spawn(process.execPath, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
-  const ready = deferred(), exit = deferred();
-  let pending, log = '', exited = false;
-  child.stdin.on('error', () => {});
-  child.stderr.setEncoding('utf8').on('data', data => { log += data; });
-  createInterface({ input: child.stdout }).on('line', line => {
-    log += line + '\n';
-    if (line.startsWith('TRANSFER_RUN ')) report.backendRun = JSON.parse(line.slice(13));
-    if (readyPrefix !== undefined && !line.startsWith(readyPrefix) && !line.startsWith(replyPrefix)) return;
-    let data;
-    try {
-      data = JSON.parse(readyPrefix !== undefined
-        ? line.slice(line.startsWith(readyPrefix) ? readyPrefix.length : replyPrefix.length) : line);
-    } catch { return; }
-    if (readyPrefix !== undefined ? line.startsWith(readyPrefix) : data.ready) ready.resolve(data);
-    if (pending && typeof data.ok === 'boolean' && (data.op === pending.op || !data.op)) {
-      const item = pending; pending = null;
-      if (data.ok) item.resolve(data.result);
-      else item.reject(Error(item.op + ': ' + (data.error ?? data.name)));
-    }
-  });
-  child.once('close', (code, signal) => {
-    exited = true;
-    pending?.reject(Error('Process exited: ' + (signal ?? code)));
-    exit.resolve({ code, signal });
-  });
-  child.once('error', error => { ready.reject(error); pending?.reject(error); });
-  return {
-    pid: child.pid, get log() { return log; },
-    async ready(ms) {
-      return bounded(Promise.race([ready.promise, exit.promise.then(({code, signal}) => {
-        throw Error('Process exited before ready: ' + (signal ?? code));
-      })]), ms, 'process ready');
-    },
-    async request(command) {
-      assert.ok(!pending && !exited, 'Only one request per running child');
-      const item = pending = { ...deferred(), op: command.op };
-      child.stdin.write(JSON.stringify(command) + '\n');
-      try { return await bounded(item.promise, 35000, command.op); }
-      finally { if (pending === item) pending = null; }
-    },
-    async finish(command, ms) {
-      if (!exited) child.stdin.end(JSON.stringify(command) + '\n');
-      try { return await bounded(exit.promise, ms, 'process cleanup'); }
-      catch (error) { child.kill('SIGTERM'); throw error; }
-    },
-  };
-}
-
 const backend = start(['scripts/verify/verify-transfer-rooms.mjs', '--android-room'], {
   readyPrefix: 'TRANSFER_ANDROID_ROOM ', replyPrefix: 'TRANSFER_ANDROID_PEER ',
+  onRun: run => { report.backendRun = run; },
   env: { ...process.env, TRANSFER_VERIFY_STATE_ROOT: stateRoot },
 });
 report.backendPid = backend.pid;
