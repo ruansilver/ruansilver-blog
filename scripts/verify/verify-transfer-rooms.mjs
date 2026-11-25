@@ -457,7 +457,9 @@ export class TransferRoom extends ProductionTransferRoom {
   const workerBase = `http://127.0.0.1:${workerPort}`;
   await ready(workerBase, worker);
   const pages = start('pages', ['pages', 'dev', 'dist', '--ip', '127.0.0.1', '--port', String(pagesPort), '--inspector-port', String(pagesInspectorPort), '--do', `TRANSFER_ROOM=TransferRoom@${name}`, '--binding', `ACCESS_ISSUER=${issuer}`, '--binding', `ACCESS_AUD=${env.ACCESS_AUD}`, '--persist-to', stateDirectories[1]]);
-  const base = `http://127.0.0.1:${pagesPort}`;
+  const verificationHost = process.env.TRANSFER_VERIFY_HOST ?? '127.0.0.1';
+  assert.match(verificationHost, /^[a-z0-9.-]+$/i, 'verification host must be a plain hostname');
+  const base = `http://${verificationHost}:${pagesPort}`;
   await ready(base, pages);
   if (translationProviderFile) {
     stage = 'configure-live-translation';
