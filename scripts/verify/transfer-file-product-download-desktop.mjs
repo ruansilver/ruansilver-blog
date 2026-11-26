@@ -357,7 +357,10 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
     scene.partial = await snapshot(source);
     const details = scene.partial.rows.find(row => row.id === sourceId).receivers;
     assert.equal(details.length, 2); assert.notEqual(details[0].memberId, details[1].memberId);
-    assert.ok(details.some(detail => detail.transferId === targets[0].transferId && detail.text.trim().split('\n').length === 1 && detail.percent === 100));
+    // The final file card renders receiver details as member, progress, and
+    // path lines. Identity and completion state are the stable assertions.
+    assert.ok(details.some(detail => detail.transferId === targets[0].transferId
+      && detail.percent === 100 && !detail.text.includes('已拒绝')));
     assert.ok(details.some(detail => detail.transferId === targets[1].transferId && detail.text.includes('已拒绝')));
     const kept = await source.evaluate(draft => ({ draft: document.querySelector('textarea').value === draft,
       row: window.__kept.row.isConnected, details: window.__kept.details.open,

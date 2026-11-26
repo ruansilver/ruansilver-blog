@@ -32,7 +32,10 @@ export function observeFileDownloadMeasurement() {
       if (data.length > 2048) { state.invalid++; return; }
       let frame;
       try { frame = JSON.parse(data); } catch { state.invalid++; return; }
-      if (frame.version !== 3) state.nonV3++;
+      // The final product speaks the v4 file protocol while historical
+      // fixtures still exercise v3. Count only frames outside both supported
+      // protocol versions as invalid-version observations.
+      if (frame.version !== 3 && frame.version !== 4) state.nonV3++;
       if (frame.type === 'file-hello') { state.hello[direction]++; return; }
       if (!metadata.transferId || !controls.includes(frame.type)) { state.invalid++; return; }
       const transfer = track(metadata.transferId, channelId); if (!transfer) return;
