@@ -532,7 +532,7 @@ export class TransferRoom extends ProductionTransferRoom {
         command = JSON.parse(raw);
         let result;
         if (command.op === 'status') {
-          result = await page.evaluate(() => ({ screen: document.querySelector('#transfer-app')?.dataset.screen, connection: document.querySelector('#transfer-app')?.dataset.connection, selfId: window.__mesh.selfId, members: window.__mesh.members.map(({ memberId, displayName }) => ({ memberId, displayName })), peers: window.__mesh.pairs.map(({ remoteMemberId, pc, textChannel }) => ({ remoteMemberId, connection: pc.connectionState, signaling: pc.signalingState, textChannel: textChannel?.readyState })), sockets: window.__mesh.sockets.map(({ readyState }) => readyState), errors: window.__mesh.errors }));
+          result = await page.evaluate(() => ({ screen: document.querySelector('#transfer-app')?.dataset.screen, connection: document.querySelector('#transfer-app')?.dataset.connection, selfId: window.__mesh.selfId, members: window.__mesh.members.map(({ memberId, displayName }) => ({ memberId, displayName })), peers: window.__mesh.pairs.map(({ remoteMemberId, pc, textChannel }) => ({ remoteMemberId, connection: pc.connectionState, signaling: pc.signalingState, textChannel: textChannel?.readyState })), sockets: window.__mesh.sockets.map(({ readyState }) => readyState), errors: window.__mesh.errors, textReadFrames: window.__mesh.frames.filter(frame => frame.type === 'text-read') }));
           result.pageErrors = pageErrors;
         } else if (command.op === 'send' && typeof command.text === 'string' && command.text.length > 0 && command.text.length <= 1000) {
           const text = command.text;
@@ -601,6 +601,13 @@ export class TransferRoom extends ProductionTransferRoom {
       }
     }
     assert.equal(pageErrors.length, 0, JSON.stringify(pageErrors));
+    report.passed = true;
+    return;
+  }
+  if (process.argv.includes('--text-read-activity')) {
+    stage = 'textReadActivity';
+    const { verifyTextReadActivityBrowser } = await import('./transfer-text-read-activity-browser.mjs');
+    report.textReadActivity = await verifyTextReadActivityBrowser({ base, signed, out });
     report.passed = true;
     return;
   }

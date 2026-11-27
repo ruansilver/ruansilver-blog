@@ -54,7 +54,7 @@ function host() {
   s.stop = async () => { s.room?.dispose(); await s.rtc?.dispose(); };
 }
 
-async function verifyController({ base, signed, browser, report }) {
+export async function buildObservedTextReadController(report) {
   const source = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = source.match(/<script>([\s\S]*?)<\/script>/)[1];
   const bundle = await build({ stdin: { contents: entry, resolveDir: path.resolve('src/pages'), loader: 'ts' },
@@ -71,13 +71,18 @@ async function verifyController({ base, signed, browser, report }) {
   report.controllerInputs = await Promise.all(Object.keys(bundle.metafile.inputs).filter(file => !file.startsWith('<')).map(async file => ({ file,
     sha256: createHash('sha256').update(await readFile(file)).digest('hex') })));
   report.controllerObserver = 'Test bundle adds read-only closure access to actual view/RTC; original product events and callback path retained.';
+  return bundle.outputFiles[0].text;
+}
+
+async function verifyController({ base, signed, browser, report }) {
+  const controller = await buildObservedTextReadController(report);
   const contexts = [], pages = [];
   try {
     for (let index = 0; index < 2; index++) {
       const context = await browser.newContext({ extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: `read-controller-${process.pid}-${index}` }) } });
       contexts.push(context);
       await context.addInitScript({ content: meshObserverScript });
-      await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text }));
+      await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: controller }));
       const page = await context.newPage(); pages.push(page); page.setDefaultTimeout(20000);
       page.on('pageerror', error => report.errors.push(error.message));
       await page.goto(base + '/transfer/');
@@ -94,8 +99,6 @@ async function verifyController({ base, signed, browser, report }) {
     const before = await sender.evaluate(() => window.__receiptOwner().view.messages.find(message => message.text === 'controller receipt'));
     assert.equal(before.textReceipt.recipients[0].readStatus, 'unread');
     await receiver.mouse.move(400, 300);
-    assert.equal(await receiver.evaluate(() => window.__mesh.frames.some(frame => frame.type === 'text-read')), false);
-    assert.equal(await receiver.evaluate(() => window.__receiptOwner().rtc.textReads.capture()), 1);
     await sender.waitForFunction(() => window.__receiptOwner().view.messages.some(message => message.textReceipt?.recipients.every(target => target.readStatus === 'read')));
     const after = await sender.evaluate(() => window.__receiptOwner().view.messages.find(message => message.text === 'controller receipt'));
     assert.equal(after.delivery, before.delivery);
@@ -110,7 +113,7 @@ async function verifyController({ base, signed, browser, report }) {
 }
 
 export async function verifyTextReadStateBrowser({ base, signed, out }) {
-  const report = { checks: [], inputs: [], errors: [], scope: 'Production read-state rules and RTC public capture API, real signed JWT/Pages/DO/native Chrome. Test-owned message list; no product mouse/touch/icon claim. Explicit ACK drops, send errors, backpressure, held timers and old-channel DOM callbacks.' };
+  const report = { checks: [], inputs: [], errors: [], scope: 'Production read-state rules and RTC public capture API, real signed JWT/Pages/DO/native Chrome. Test-owned message list plus actual controller mouse input; no touch/icon claim. Explicit ACK drops, send errors, backpressure, held timers and old-channel DOM callbacks.' };
   const bundle = await build({ stdin: { contents: `export { createRoomSession } from './src/lib/transfer/room-session.ts';
 export { createRtcSession } from './src/lib/transfer/rtc-session.ts'; export * from './src/lib/transfer/text-receipts.ts';`, resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true });
   for (const file of Object.keys(bundle.metafile.inputs).filter(file => !file.startsWith('<'))) {
@@ -329,7 +332,7 @@ export { createRtcSession } from './src/lib/transfer/rtc-session.ts'; export * f
       check(`native ${name} read frame rejected before state callback`);
     }
     await verifyController({ base, signed, browser, report });
-    check('actual controller stores structured read separately from ACK, installs no activity trigger, and releases message receipts on exit');
+    check('actual controller mouse movement updates structured read separately from ACK and releases message receipts on exit');
     assert.deepEqual(report.errors, []);
     report.passed = true;
     return report;

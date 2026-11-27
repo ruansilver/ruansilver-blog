@@ -1854,6 +1854,20 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.querySelector('[data-drop-overlay]')?.remove();
     if (event.dataTransfer) selectFiles(event.dataTransfer.files);
   }, { signal });
+  const captureTextReadActivity = (event: Event) => {
+    if (!event.isTrusted || signal.aborted || !root.isConnected || document.visibilityState !== 'visible'
+      || view.screen !== 'chat' || !roomSession) return;
+    // Capture now, not in a debounce/RAF: later arrivals must wait for the
+    // next interaction. RTC owns per-peer eligibility, batching and cleanup.
+    rtcSession?.textReads.capture();
+  };
+  // The room page includes the site navigation outside the app subtree.
+  document.addEventListener('pointermove', event => {
+    if (event.pointerType === 'mouse') captureTextReadActivity(event);
+  }, { signal, passive: true, capture: true });
+  // Touch Events continue during native scrolling after pointercancel. A tap
+  // or inertial scroll is not touchmove and must not grant future reads.
+  document.addEventListener('touchmove', captureTextReadActivity, { signal, passive: true, capture: true });
   const markScrollGesture = (event: Event) => {
     if (event.target instanceof Element && event.target.closest('[data-message-stream]')) markMessageScrollGesture(root);
   };
