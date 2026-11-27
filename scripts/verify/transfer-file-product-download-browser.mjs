@@ -326,6 +326,7 @@ async function verifyReceiveActions({ source, receiver, receiverId, sourceDirect
   const senderRetry = source.locator('[data-message-id="file-source:' + firstOffer.sourceId + '"]')
     .getByRole('button', { name: '重试文件', exact: true });
   await senderRetry.waitFor({ state: 'visible' }); await until(() => senderRetry.isEnabled());
+  assert.equal(await row.locator('[data-file-hint]').textContent(), '文件写入失败，请检查浏览器下载记录和保存位置后重试');
   (report.failedReceiveAttempts ??= []).push({ request: failedRequest, offer: failedOffer, receiveAction: failedGesture,
     ...writeFailure, browserItems: await items(),
     scope: 'One controlled QuotaExceededError at receiver WritableStreamDefaultWriter.write; native method restored immediately. Production controller/owner/RTC/SW and canonical cleanup.' });
@@ -880,7 +881,7 @@ async function verifyRequestTimeouts({ source, receiver, row, receiverId, firstO
     }
     await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'failed',
       receiverId, { timeout: 25000, polling: 100 });
-    const hint = failureStage === 'source-wait' ? '原发送者未及时响应，请稍后重试' : '下载准备超时，请稍后重试';
+    const hint = failureStage === 'source-wait' ? '原发送者未及时响应，请稍后重试' : '本机下载流准备超时，请重试下载';
     await row.getByText(hint, { exact: true }).waitFor();
     const retry = row.getByRole('button', { name: '重试文件', exact: true });
     await until(() => retry.isEnabled());
@@ -930,7 +931,7 @@ async function verifyRequestTimeouts({ source, receiver, row, receiverId, firstO
     for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(recovered.request[field], recovered.offer[field]);
     for (const field of ['sourceId', 'sourceGeneration', 'sourceSlot', 'sourceRevision', 'name', 'sizeBytes']) assert.equal(recovered.offer[field], firstOffer[field]);
     assert.equal(recovered.stableRow && recovered.stableTime && recovered.otherRow, true);
-    assert.doesNotMatch(recovered.hint, /未及时响应|下载准备超时/);
+    assert.doesNotMatch(recovered.hint, /未及时响应|下载流准备超时/);
     assert.deepEqual({ action: recovered.click.action, trusted: recovered.click.trusted, active: recovered.click.active },
       { action: 'retry-file', trusted: true, active: true });
     const browserItem = await until(async () => (await items()).find(item => item.state === 2 && !completedBefore.has(item.filePath)), 60000);

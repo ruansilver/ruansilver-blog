@@ -11,7 +11,7 @@ import { createFileDraft } from './file-draft';
 import { sampleFileProgress, type FileProgressSample } from './file-progress';
 import { FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
 import { createFileRequests, type FileRequestSnapshot, type ReceivedFileSource } from './file-requests';
-import { openFileDownload } from './file-download';
+import { openFileDownload, fileDownloadErrorStage } from './file-download';
 import type { FileTransfer } from './file-session';
 import type { ConnectionPath, ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
@@ -22,18 +22,30 @@ export { normalizeRoomCode } from './room-code.mjs';
 const FILE_DOWNLOAD_FAILURE_HINTS = new Map([
   ['NotSupportedError', '当前浏览器不支持流式下载文件'],
   ['NotAllowedError', '浏览器未允许下载，请检查下载设置后重试'],
-  ['QuotaExceededError', '可用空间或存储配额不足，请检查保存位置后重试'],
   ['FileBudgetError', '文件处理容量暂时占用，请等待当前文件清理完成后重试'],
   ['TimeoutError', '此次文件操作超时，请稍后重试'],
 ]);
 function receiveFailureHint(errorName?: string, errorStage?: FileTransfer['errorStage']): string | undefined {
-  const platformHint = FILE_DOWNLOAD_FAILURE_HINTS.get(errorName ?? '');
-  if (platformHint) return platformHint;
-  if (errorStage === 'receive-write') return '文件写入失败，请检查保存位置后重试';
+  const timedOut = errorName === 'TimeoutError';
+  if (errorStage === 'download-capability') return '当前浏览器不支持流式下载文件';
+  if (errorStage === 'download-slot') return '本页下载任务已满，请等待当前下载或清理完成后重试';
+  if (errorStage === 'download-worker-register') return timedOut
+    ? '本机下载服务注册超时，请重试下载' : '本机下载服务注册失败，请检查浏览器权限后重试';
+  if (errorStage === 'download-worker-activate') return timedOut
+    ? '本机下载服务启动超时，请重试下载' : '本机下载服务启动失败，请重试下载';
+  if (errorStage === 'download-stream-register') return timedOut
+    ? '本机下载流准备超时，请重试下载' : '本机下载流准备失败，请重试下载';
+  if (errorStage === 'download-consume') return timedOut
+    ? '浏览器未及时开始接收下载，请检查下载设置和下载记录后重试'
+    : '浏览器未能开始接收下载，请检查下载设置和下载记录后重试';
+  if (errorStage === 'receive-prepare') return timedOut
+    ? '本机下载准备超时，请重试下载' : '本机下载准备失败，请检查下载设置后重试';
+  if (errorStage === 'receive-write') return errorName === 'NotAllowedError'
+    ? '浏览器未允许写入下载，请检查下载设置后重试' : '文件写入失败，请检查浏览器下载记录和保存位置后重试';
   if (errorStage === 'receive-verify') return '接收文件校验失败，请重试下载';
   if (errorStage === 'receive-close') return '文件下载交付未完成，请重试下载并检查浏览器下载记录';
   if (errorStage === 'receive-transfer') return '文件传输确认未完成，请检查浏览器下载记录和传输状态';
-  return undefined;
+  return FILE_DOWNLOAD_FAILURE_HINTS.get(errorName ?? '');
 }
 const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入新的六位房间码加入。';
 const ROOM_KEYBOARD_PREFERENCE_KEY = 'rs-transfer-keyboard';
@@ -88,6 +100,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const fileSources = new Map<string, { name: string; size: number; mediaType: string;
     samples: Map<string, FileProgressSample>; snapshot?: FileDispatchSnapshot }>();
   const incomingProgress = new WeakMap<FileView, FileProgressSample>();
+  // Failure evidence belongs to this attempt, never the source or a later retry.
+  const incomingFailures = new WeakMap<FileView, Pick<FileTransfer, 'errorName' | 'errorStage'>>();
   const incomingCleanups = new Map<string, Promise<void>>();
   let peerStates = new Map<string, ConnectionState>();
   let peerPaths = new Map<string, ConnectionPath>();
@@ -710,11 +724,14 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   }
   function reportFileFailure(stage: string, errorName: string): void {
     // Both fields are closed categories, never messages, filenames or payloads.
-    stage = ['source-read', 'source-transfer', 'receive-write', 'receive-verify', 'receive-close',
+    stage = ['download-capability', 'download-slot', 'download-worker-register', 'download-worker-activate',
+      'download-stream-register', 'download-consume', 'receive-prepare',
+      'source-read', 'source-transfer', 'receive-write', 'receive-verify', 'receive-close',
       'receive-transfer', 'file-cleanup', 'receive-cleanup', 'dispatch-dispose', 'rtc-dispose',
       'member-remove', 'source-close', 'source-cancel', 'receive-accept', 'receive-reject', 'receive-cancel', 'receive-request', 'draft-remove'].includes(stage) ? stage : 'file-transfer';
     const name = ['AbortError', 'NotSupportedError', 'InvalidStateError', 'DataError', 'NotAllowedError',
-      'QuotaExceededError', 'NotFoundError', 'NotReadableError', 'OperationError', 'SecurityError', 'AggregateError', 'TypeError', 'Error'].includes(errorName) ? errorName : 'Error';
+      'QuotaExceededError', 'TimeoutError', 'FileBudgetError', 'DataCloneError',
+      'NotFoundError', 'NotReadableError', 'OperationError', 'SecurityError', 'AggregateError', 'TypeError', 'Error'].includes(errorName) ? errorName : 'Error';
     console.error('Transfer file operation failed', { stage, name });
   }
   function observeFileWork(stage: string, work: () => Promise<unknown>, failed?: (error: unknown) => void): void {
@@ -723,6 +740,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       failed?.(error);
     };
     try { void work().then(undefined, report); } catch (error) { report(error); }
+  }
+  function retainReceiveFailure(file: FileView, errorName?: string, errorStage?: FileTransfer['errorStage']): void {
+    if (!errorName && !errorStage) return;
+    const known = incomingFailures.get(file);
+    // A late generic rejection cannot erase a precise transfer callback.
+    if (known?.errorStage && !errorStage) return;
+    incomingFailures.set(file, { errorName, errorStage });
+    file.saveWarning = receiveFailureHint(errorName, errorStage) ?? file.saveWarning
+      ?? '此次文件操作未完成，请查看传输状态';
   }
   function fileMemberLabel(memberId: string): string {
     if (view.screen !== 'chat') return `ID ${memberId.slice(-8)}`;
@@ -842,6 +868,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const sameAttempt = message.file && sameFileRequest(message.file, event)
       && (message.file.transferId === event.transferId || (event.requestId != null && !message.file.transferId));
     const attempt = sameAttempt ? message.file! : {} as FileView;
+    retainReceiveFailure(attempt, event.errorName, event.errorStage);
     const sample = sampleFileProgress(incomingProgress.get(attempt), event.transferId, event.writtenBytes, event.state, performance.now());
     incomingProgress.set(attempt, sample);
     Object.assign(attempt, { name: event.name, size: event.sizeBytes, memberId: event.memberId,
@@ -851,7 +878,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       requestId: event.requestId, requestSequence: event.requestSequence, requestGeneration: event.requestGeneration,
       transferId: event.transferId, direction: 'receive', phase: event.state,
       progress: fileProgress(event.writtenBytes, event.sizeBytes, event.state === 'delivered'),
-      saveWarning: receiveFailureHint(event.errorName, event.errorStage) ?? attempt.saveWarning });
+      saveWarning: attempt.saveWarning });
     message.file = attempt;
     const cleanupKey = `${event.memberId}:${event.transferId}`;
     if (event.requestId == null && terminalFile(event.state) && !incomingCleanups.has(cleanupKey)) {
@@ -1067,12 +1094,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             if (currentAttempt()) {
               attempt!.phase = snapshot.state;
               if (snapshot.transferId) attempt!.transferId = snapshot.transferId;
-              if (snapshot.errorName === 'TimeoutError') attempt!.saveWarning = snapshot.failureStage === 'source-wait'
-                ? '原发送者未及时响应，请稍后重试' : snapshot.failureStage === 'download-prepare'
-                  ? '下载准备超时，请稍后重试' : FILE_DOWNLOAD_FAILURE_HINTS.get('TimeoutError');
-              else if (snapshot.reason) attempt!.saveWarning = snapshot.reason === 'busy' ? '原发送者正在处理其他传输，请稍后重试'
+              if (snapshot.failureStage === 'source-wait' && snapshot.errorName === 'TimeoutError') {
+                attempt!.saveWarning = '原发送者未及时响应，请稍后重试';
+              } else if (snapshot.reason) attempt!.saveWarning = snapshot.reason === 'busy' ? '原发送者正在处理其他传输，请稍后重试'
                 : '文件源不可用，请原发送者重新发送';
-              else if (snapshot.errorName) attempt!.saveWarning = receiveFailureHint(snapshot.errorName, snapshot.errorStage) ?? '此次文件操作未完成，请查看传输状态';
+              else retainReceiveFailure(attempt!, snapshot.errorName, snapshot.errorStage);
+              if (snapshot.errorStage && snapshot.errorName) reportFileFailure(snapshot.errorStage, snapshot.errorName);
               if (snapshot.reason === 'unavailable' || snapshot.reason === 'metadata') attempt!.sourceUnavailable = true;
             }
             if (terminalFile(snapshot.state) && cleanup) {
@@ -1296,13 +1323,20 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const failed = (error: unknown) => {
       if (operationGeneration !== generation || signal.aborted || view.screen !== 'chat' || !view.messages.includes(message)
         || message.file !== file) return;
-      file.saveWarning = FILE_DOWNLOAD_FAILURE_HINTS.get(error instanceof Error ? error.name : '')
-        ?? '此次文件操作未完成，请查看传输状态';
+      if (action === 'accept-file') {
+        retainReceiveFailure(file, error instanceof Error ? error.name : 'Error', fileDownloadErrorStage(error));
+      } else if (!file.saveWarning) {
+        file.saveWarning = action === 'reject-file' ? '拒绝接收未完成，请检查传输状态后重试'
+          : '取消传输未完成，请等待资源清理后重试';
+      }
       updateFileMessage(root, message);
     };
     // The final click calls accept directly, retaining native user activation.
     // Its default factory starts the production browser download sink.
     if (action === 'accept-file' && file.phase === 'offered') {
+      // A budget refusal leaves this same offer available for another click.
+      incomingFailures.delete(file);
+      file.saveWarning = undefined;
       observeFileWork('receive-accept', () => rtc.files.accept(file.memberId!, file.transferId!), failed);
     }
     if (action === 'reject-file' && file.phase === 'offered') {

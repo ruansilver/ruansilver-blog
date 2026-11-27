@@ -359,6 +359,12 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
       }
     }
   }
+  if (mode === 'request-prepare-failed') {
+    assert.equal(await receiver.locator('[data-direction=receive] [data-file-hint]').textContent(),
+      '本机下载准备失败，请检查下载设置后重试');
+    assert.ok(await receiver.evaluate(() => window.fileActivityFixture.failures.some(error =>
+      error.stage === 'receive-prepare' && error.name === 'NotAllowedError')));
+  }
   const state = await receiver.evaluate(() => ({ events: window.fileActivityFixture.requestEvents,
     activities: window.fileActivityFixture.activitySummary(), aborts: window.fileActivityFixture.requestAborts,
     subscriptions: window.fileActivityFixture.cleanupSubscriptions, cancelInput: window.fileActivityFixture.cancelInput }));

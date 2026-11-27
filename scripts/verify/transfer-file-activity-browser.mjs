@@ -81,6 +81,7 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
       builder.onLoad({ filter: /\/file-download\.ts$/ }, () => ({ contents: `
         export const FILE_DOWNLOAD_WRITE_BYTES_MAX = 256 * 1024;
         export async function prepareFileDownload() {}
+        export function fileDownloadErrorStage() { return undefined; }
         export async function openFileDownload() {
           const s = window.fileActivityFixture;
           const sink = { writes: 0, aborts: 0, closes: 0, bytes: 0 };
@@ -525,6 +526,10 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
           const failed = await receiver.evaluate(() => ({ ...window.fileActivityFixture }));
           assert.ok(failed.failures.some(error => error.name === 'QuotaExceededError'));
           assert.ok(failed.failures.some(error => error.name === 'SecurityError'));
+          const hint = await receiver.locator('[data-direction=receive] [data-file-hint]').textContent();
+          assert.match(hint, /传输资源清理失败/);
+          assert.match(hint, /文件写入失败，请检查浏览器下载记录和保存位置后重试/);
+          assert.doesNotMatch(hint, /可用空间或存储配额不足/);
           const accepted = await verifyConfirmedExit(receiver);
           report.scenarios.push({ mode, failed, retainedProtection: true, failedPanelHistory, failedCancellation, accepted });
           report.checks.push('failed-cleanup-retains-exit-protection-original-and-cleanup-errors');
