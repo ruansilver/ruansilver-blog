@@ -7,6 +7,7 @@ import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
 import { createRtcSession, type TextSend } from './rtc-session';
+import { applyTextRead, mergeTextReceipt } from './text-receipts';
 import { createFileDraft } from './file-draft';
 import { sampleFileProgress, type FileProgressSample } from './file-progress';
 import { FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot, type FileDispatchTarget } from './file-dispatch';
@@ -133,7 +134,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let roomCodeComposing = false;
   let roomCodeDrag: { pointerId: number; start: number } | null = null;
   let roomCodeSelection: { value: string; start: number; end: number } | null = null;
-  const sentMessages = new Map<string, TextSend>();
   let operationGeneration = 0;
   let translationRenderGeneration: number | null = null;
   let currentLanguage: TranslationLanguage = 'original';
@@ -606,7 +606,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     closeDialog();
     clearFeedback();
     fileDraft.clear();
-    sentMessages.clear();
     roomCodeSelection = null;
     roomCodeDrag = null;
     roomCodeComposing = false;
@@ -939,6 +938,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     updateFileActivity();
     const requests = fileRequests, rtc = rtcSession, room = roomSession;
     fileRequests = null; fileDispatch = null; rtcSession = null; roomSession = null;
+    if (view.screen === 'chat') for (const message of view.messages) delete message.textReceipt;
     fileSources.clear(); incomingCleanups.clear();
     fileDraft.clear();
     peerStates.clear();
@@ -1041,9 +1041,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             if (!current() || view.screen !== 'chat') return;
             const item = view.messages.find(({ id }) => id === message.id);
             if (!item) return;
-            sentMessages.set(message.id, message);
+            item.textReceipt = mergeTextReceipt(item.textReceipt, message, textRecipientLabel);
             item.delivery = deliveryText(message, view);
             updateMessageDelivery(root, message.id, item.delivery);
+          },
+          textRead: (receipt) => {
+            if (!current() || view.screen !== 'chat') return;
+            applyTextRead(view.messages.flatMap(message => message.textReceipt ? [message.textReceipt] : []), receipt);
           },
           file: (event) => {
             if (!current()) return;
@@ -1197,7 +1201,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         refreshReceiveFileActions();
         for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
         for (const message of view.messages) {
-          const sent = sentMessages.get(message.id);
+          const sent = message.textReceipt;
           if (!sent) continue;
           message.delivery = deliveryText(sent, view);
           updateMessageDelivery(root, message.id, message.delivery);
@@ -1231,6 +1235,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       return `${member ? memberLabel(member, chat.members) : `ID ${memberId.slice(-8)}`}：${labels[status]}`;
     }).join('；');
   }
+  function textRecipientLabel(memberId: string): string {
+    if (view.screen !== 'chat') return `ID ${memberId.slice(-8)}`;
+    const member = view.members.find(({ id }) => id === memberId);
+    return member ? memberLabel(member, view.members) : `ID ${memberId.slice(-8)}`;
+  }
   function submitMessage(): void {
     if (view.screen !== 'chat') return;
     const input = root.querySelector<HTMLTextAreaElement>('textarea');
@@ -1240,8 +1249,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (hasMessageContent(input.value)) {
       const result = rtcSession?.sendText(input.value);
       if (result?.message) {
-        sentMessages.set(result.message.id, result.message);
         view.messages.push({ id: result.message.id, senderId: view.selfId, senderName: '我', text: input.value, displayedAtMs: Date.now(),
+          textReceipt: mergeTextReceipt(undefined, result.message, textRecipientLabel),
           delivery: deliveryText(result.message, view) });
         renderMessages(root, view);
         input.value = '';
@@ -1888,7 +1897,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.style.removeProperty('--transfer-nav-overlap');
     closeDialog();
     fileDraft.clear();
-    sentMessages.clear();
     view = { screen: 'lobby' };
     root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea').forEach((input) => { input.value = ''; });
     root.replaceChildren();

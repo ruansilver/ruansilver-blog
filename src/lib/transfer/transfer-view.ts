@@ -1,6 +1,7 @@
 import { captureMessageScroll, restoreMessageScroll } from './message-scroll';
 import { memberConnectionLabel, renderConnectionState, type ConnectionPath, type ConnectionState } from './connection-view';
 import type { TranslationDisplay, TranslationTarget } from './translation-client';
+import type { TextMessageReceipt } from './text-receipts';
 import { renderMessageMarkdown } from './message-markdown';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 
@@ -22,7 +23,7 @@ export interface FileView {
     writtenBytes?: number; speedBytesPerSecond?: number; path?: ConnectionPath }[];
   saveWarning?: string;
 }
-export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; translation?: TranslationDisplay; translationTarget?: TranslationTarget; displayedAtMs?: number; system?: 'joined' | 'left'; }
+export interface MessageView { id: string; senderId: string; senderName: string; text?: string; file?: FileView; delivery?: string; textReceipt?: TextMessageReceipt; translation?: TranslationDisplay; translationTarget?: TranslationTarget; displayedAtMs?: number; system?: 'joined' | 'left'; }
 export interface ChatView {
   screen: 'chat'; roomCode: string; selfId: string; connection: ConnectionState;
   members: MemberView[]; messages: MessageView[];

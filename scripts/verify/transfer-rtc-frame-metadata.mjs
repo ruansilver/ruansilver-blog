@@ -11,12 +11,12 @@ export function rtcFrameMetadata(channel, data) {
     try { frame = JSON.parse(data); } catch { /* Invalid wire data is still observable. */ }
   }
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data).byteLength : data.byteLength ?? data.size;
-  const type = channelKind === 'text' ? (['text', 'text-ack'].includes(frame?.type) ? frame.type : frame ? 'unknown' : 'non-json')
+  const type = channelKind === 'text' ? (['text', 'text-ack', 'text-read'].includes(frame?.type) ? frame.type : frame ? 'unknown' : 'non-json')
     : channelKind === 'file' ? (typeof data !== 'string' ? 'file-binary'
       : ['file-offer', 'file-accept', 'file-ack', 'file-end', 'file-saved', 'file-reject', 'file-cancel'].includes(frame?.type) ? frame.type : 'unknown-file')
       : 'unrecognized-channel';
   const metadata = { channelKind, channelLabel: channel.label, channelProtocol: channel.protocol, type,
-    sequence: channelKind === 'text' && ['text', 'text-ack'].includes(type) && Number.isSafeInteger(frame?.sequence) ? frame.sequence : null,
+    sequence: channelKind === 'text' && ['text', 'text-ack', 'text-read'].includes(type) && Number.isSafeInteger(frame?.sequence) ? frame.sequence : null,
     bytes, atMs: Date.now() };
   if (channelKind === 'text' && type === 'text' && typeof frame.text === 'string') {
     metadata.textBytes = new TextEncoder().encode(frame.text).length;

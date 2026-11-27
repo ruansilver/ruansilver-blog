@@ -604,6 +604,13 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
+  if (process.argv.includes('--text-read-state')) {
+    stage = 'textReadState';
+    const { verifyTextReadStateBrowser } = await import('./transfer-text-read-state-browser.mjs');
+    report.textReadState = await verifyTextReadStateBrowser({ base, signed, out });
+    report.passed = true;
+    return;
+  }
   if (process.argv.includes('--text-read-capability') || process.argv.includes('--text-read-legacy-server')) {
     stage = 'textReadCapability';
     const { verifyTextReadCapabilityBrowser } = await import('./transfer-text-read-capability-browser.mjs');
