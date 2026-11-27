@@ -19,8 +19,28 @@
 | 公网站点 | 远端可达 `https://ruansilver.com/transfer/`；匿名访问302到Cloudflare Access。用户完成独立测试Chrome的Access登录后，已实际创建/加入公网房间并做跨机文字/文件测试 |
 | 验证边界 | 已验证跨机双向小文件、实际目标SHA、首页入口反例；具体结果与资源指纹只在2.4 S002证据维护。ICE采样为host/prflx UDP直连，没有relay；不等于TURN中继验收或整套生产部署commit核验 |
 
-使用独立测试profile，远程调试绑定loopback；需要从本机控制时通过SSH本地转发访问。只清理本次拥有的PID/profile，保留用户原有Chrome和桌面状态。网站Access登录与SSH管理员权限是两个独立入口，不修改Access规则来绕过验证。
+浏览器/profile选择按下文用户最新偏好执行；远程调试使用loopback及SSH本地转发。只清理本次拥有的资源，保留用户原有Chrome和桌面状态。网站Access登录与SSH管理员权限是两个独立入口，不修改Access规则来绕过验证。
 
 公网域名只说明站点入口经过公网；文件内容可能走局域网WebRTC直连。若验证要求公网中继，必须记录实际ICE候选/连接路径，不能把访问公网站点直接记为TURN通过。
 
 本次完整诊断及远端临时资源状态见资料仓 `2.4/evidence/S002/` 与 `2.4/当前状态.md`。测试结束已清理自有远端Chrome、profile、下载文件及SSH转发；未保留Access登录态。该设备可以在S003/S011用于跨设备回归；仍以当轮实际授权和验收范围为准。
+
+## 常用Chrome登录态复用（2026-11-27追加偏好）
+
+用户明确希望后续联调优先使用远端常用Chrome账户/现有登录态，以减少反复Cloudflare Access认证。此偏好替代“每轮默认新建并删除远端测试profile”的工作方式，不改变之前S002的实际取证记录。
+
+优先附加到远端已经运行的常用Chrome，在其现有context中新开本任务Transfer标签。复用的是该profile的既有网站会话；单纯在新profile登录同一个Google账号不能作为已有Access登录态的证明。保留常用浏览器、profile及站点会话，结束时只关闭本任务创建的标签和SSH转发，不清理常用profile，不结束用户Chrome进程。
+
+本轮只读核验：常用数据根为 `/home/ruan/.config/google-chrome`；`Local State`的last_used为 `Default`，另有Profile 1、Profile 2、Profile 5，但未读取账号或网站Cookie内容。数据根已有 `DevToolsActivePort`；常用Chrome主进程无额外测试user-data-dir，已启动的临时测试Chrome不再存在。
+
+连接步骤：
+
+1. 使用已授权SSH登录，读取该数据根的 `DevToolsActivePort`。第一行为远端loopback端口，第二行为browser WebSocket路径。每次读取最新值，不固化端口或browser UUID。
+2. 建立SSH本地转发到远端该loopback端口，直接使用 `ws://127.0.0.1:<本地转发端口><第二行路径>` 附加。此次入口的HTTP `/json/version` 返回404，但WebSocket可建立连接，不据HTTP结果认定Chrome不支持附加。
+3. 如Chrome显示远程调试/共享浏览器确认，由用户在Chrome确认。若入口未开启，可由用户在 `chrome://inspect/#remote-debugging` 启用；不重启常用浏览器或替用户绕过其授权提示。
+4. 在已附加context中新开Transfer页，检查实际页面是否已进入应用。若仍在Access登录页，只补网站要求的认证；不把“已附加”当成“已登录”。多profile无法确定时核对实际选中的profile，再向用户确认，不能依据last_used推断当前已登录账号。
+5. 不导出常用profile的整套Cookie或复制数据根。远程控制只操作本任务标签；清理只针对新建标签、自己建立的SSH连接及任务产物。基于现有浏览器的连接关闭须是断开调试客户端，不能发送 `Browser.close` 结束用户Chrome。
+
+本轮结果：SSH与原Chrome的WebSocket连接已建立；Playwright附加在120秒内未完成，尚未确认Chrome端授权，也尚未取得常用profile的Access复用结果。已请求用户在远端允许，不能将此写成登录态复用已成功。后续用户确认后按上述入口继续验证。
+
+只有用例确实需要干净环境时才另建临时profile，并明确它的隔离目的。若现有Chrome附加不适用，可与用户选用固定、持久的联调profile，首次完成Access认证后保留；不能自行退回每轮删profile并重复要求登录。Access会话仍受服务端有效期和撤销约束，不承诺永久免认证，不为此修改Access策略。
