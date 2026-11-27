@@ -598,6 +598,14 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
+  if (process.argv.includes('--file-download-diagnosis')) {
+    stage = 'fileDownloadDiagnosis';
+    const { verifyFileDownloadDiagnosis } = await import('./transfer-file-download-diagnosis.mjs');
+    report.fileDownloadDiagnosis = await verifyFileDownloadDiagnosis({ base, signed, out });
+    report.passed = report.fileDownloadDiagnosis.passed;
+    if (!report.passed) process.exitCode = 1;
+    return;
+  }
   // Run against the fresh allocator before optional browser suites. A burst at
   // the end of an existing global fixed window may legally use both windows.
   await check('creation rate survives separate gateway requests; durable per-subject bounded quota', async () => {
