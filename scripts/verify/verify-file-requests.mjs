@@ -753,7 +753,13 @@ try {
         assert.equal(outcome.request, index === legacyIndex ? 'unsupported-api' : 'InvalidStateError');
         outcomes.push(outcome);
       }
-      report.mixedVersion ??= []; report.mixedVersion.push({ legacyIndex, outcomes });
+      const current = await pages[1 - legacyIndex].evaluate(() => ({
+        failures: window.fixture.capabilities.filter((event) => !event.ready),
+        hellos: window.fixture.controls.filter((event) => event.direction === 'receive' && event.frame.type === 'file-hello').map((event) => event.frame.version),
+      }));
+      assert.deepEqual(current.failures, [{ memberId: ids[legacyIndex], ready: false,
+        reason: current.hellos.includes(3) ? 'version-mismatch' : 'channel-closed' }]);
+      report.mixedVersion ??= []; report.mixedVersion.push({ legacyIndex, outcomes, current });
       await textBothDirections();
     });
   }

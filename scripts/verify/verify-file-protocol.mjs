@@ -156,6 +156,23 @@ try {
     const maxAck = { ...ack, writtenBytes: Number.MAX_SAFE_INTEGER, sendLimitBytes: Number.MAX_SAFE_INTEGER };
     assert.deepEqual(decodeFileControl(encodeFileControl(maxAck)), maxAck);
   });
+  await check('version-diagnostic-keeps-DataError-and-wire-contract', () => {
+    for (const version of [3, 4]) {
+      for (const frame of [{ version: 2, type: 'file-hello' }, { version: 3, type: 'file-hello' },
+        { version: 4, type: 'file-hello', generation: transferId }]) {
+        if (frame.version === version) {
+          assert.equal(encodeFileControl(frame), JSON.stringify(frame));
+          assert.deepEqual(decodeFileControl(JSON.stringify(frame), version), frame);
+        } else assert.throws(() => decodeFileControl(JSON.stringify(frame), version), (error) =>
+          error instanceof protocol.FileProtocolVersionError && error instanceof DOMException && error.name === 'DataError');
+      }
+      for (const frame of [{ version: 2, type: 'file-hello', extra: true }, { version: 5, type: 'file-hello' },
+        { version: 4, type: 'file-hello', generation: 'bad' }, { ...offer, version: version === 3 ? 4 : 3 }]) {
+        assert.throws(() => decodeFileControl(JSON.stringify(frame), version), (error) =>
+          error.name === 'DataError' && !(error instanceof protocol.FileProtocolVersionError));
+      }
+    }
+  });
   await check('legacy-offer-only-identification-without-v1-fallback', () => {
     const legacy = { ...offer, version: 1 };
     for (const chunkBytes of [1, FILE_CHUNK_BYTES_MIN - 1, chunkMax]) {

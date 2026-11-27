@@ -43,6 +43,12 @@ const validId = (value: unknown): value is string => typeof value === 'string' &
 const dataError = () => new DOMException('Invalid file frame', 'DataError');
 const stateError = () => new DOMException('File integrity is not ready', 'InvalidStateError');
 
+// A local diagnostic only: the frame is still rejected as DataError, and no
+// new control or reason is sent to peers that cannot understand this version.
+export class FileProtocolVersionError extends DOMException {
+  constructor() { super('File handshake versions differ', 'DataError'); }
+}
+
 function validOfferFields(frame: Record<string, unknown>, chunkBytesMin: number): boolean {
   return typeof frame.name === 'string' && frame.name.length > 0 && frame.name.length <= 1024
     && unicodePattern.test(frame.name) && !/[/\\\u0000-\u001f\u007f]/.test(frame.name)
@@ -135,6 +141,15 @@ function parseFileControl(text: string): Record<string, unknown> {
 
 export function decodeFileControl(text: string, version: 3 | 4 = 3): Readonly<FileControl> {
   const frame = parseFileControl(text);
+  if (frame.version !== version && frame.type === 'file-hello') {
+    if (frame.version === 3 || frame.version === 4) {
+      validateControl(frame, frame.version);
+      throw new FileProtocolVersionError();
+    }
+    // The historical v2 handshake had exactly these two fields. Unknown or
+    // malformed frames provide no evidence of a supported historical version.
+    if (frame.version === 2 && Object.keys(frame).sort().join(',') === 'type,version') throw new FileProtocolVersionError();
+  }
   validateControl(frame, version);
   return Object.freeze(frame);
 }

@@ -1,6 +1,6 @@
 import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError, RtcSignal } from './room-session';
 import type { ConnectionPath, ConnectionState } from './connection-view';
-import { createFileSession, type FileSinkFactory, type FileTransfer } from './file-session';
+import { createFileSession, type FileSinkFactory, type FileTransfer, type FileChannelFailureReason } from './file-session';
 import type { FileSourceIdentity, FileSourceOffer, FileSourceRequest } from './file-protocol';
 import { createTurnCredentialLease, turnLeaseRequiresStop, type TurnCredentialSource, type TurnState } from './turn-credentials';
 
@@ -44,7 +44,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   text: (message: { id: string; senderId: string; text: string }) => void;
   sent: (message: TextSend) => void;
   file?: (event: FileTransfer) => void;
-  fileCapability?: (event: { memberId: string; ready: boolean }) => void;
+  fileCapability?: (event: { memberId: string; ready: boolean; reason?: FileChannelFailureReason }) => void;
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
   fileStopped?: (memberId: string) => Promise<void>;
   sourceRequests?: {
@@ -355,9 +355,9 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     if (isFile) {
       peer.fileChannel = channel;
       peer.files = createFileSession(peer.id, channel, () => peer.pc.sctp?.maxMessageSize, {
-        capability: (ready) => {
+        capability: (ready, reason) => {
           if (!ready) releaseFiles(peer);
-          if (alive(peer)) callbacks.fileCapability?.({ memberId: peer.id, ready });
+          if (alive(peer)) callbacks.fileCapability?.({ memberId: peer.id, ready, ...(reason ? { reason } : {}) });
         },
         transfer: (event) => { if (!disposed && alive(peer)) callbacks.file?.(event); },
         cleanupError: (event) => {

@@ -1,4 +1,4 @@
-import { createFileIntegrity, decodeFileChunk, decodeFileControl, encodeFileChunk, encodeFileControl,
+import { createFileIntegrity, decodeFileChunk, decodeFileControl, encodeFileChunk, encodeFileControl, FileProtocolVersionError,
   FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX,
   FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX, FILE_INTEGRITY_STATE_BYTES, type FileControl, type FileOffer, type FileSourceIdentity, type FileSourceOffer, type FileSourceRequest } from './file-protocol';
 import { openFileDownload, fileDownloadErrorStage, type FileDownloadErrorStage } from './file-download';
@@ -14,6 +14,8 @@ const READ_BYTES_MAX = 1024 * 1024;
 const HELLO_TIMEOUT_MS = 10_000;
 export type FileTransferState = 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering'
   | 'delivered' | 'rejected' | 'cancelled' | 'failed';
+export type FileChannelFailureReason = 'handshake-timeout' | 'version-mismatch' | 'invalid-frame'
+  | 'channel-closed' | 'channel-error' | 'connection-interrupted' | 'resource-busy' | 'channel-unavailable';
 type FileErrorStage = FileDownloadErrorStage | 'receive-prepare' | 'source-read' | 'source-transfer' | 'receive-write' | 'receive-verify'
   | 'receive-close' | 'receive-transfer';
 export type FileTransfer = {
@@ -60,7 +62,7 @@ export function fileFinalizationTimeoutMs(sizeBytes: number, direction: FileTran
 // remote writes, while the document reservation also covers retired owners.
 export function createFileSession(memberId: string, channel: RTCDataChannel, maxMessageSize: () => number | undefined,
   callbacks: { transfer: (event: FileTransfer) => void; cleanupError: (event: { memberId: string; transferId: string; name: string }) => void;
-    capability?: (ready: boolean) => void }, sourceRequests?: FileSourceSessionOptions) {
+    capability?: (ready: boolean, reason?: FileChannelFailureReason) => void }, sourceRequests?: FileSourceSessionOptions) {
   const version = sourceRequests?.version ?? 3;
   const generation = sourceRequests ? crypto.randomUUID() : null;
   let remoteGeneration: string | null = null;
@@ -585,9 +587,12 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         && t.queueBytes === 0 && t.writtenBytes === t.offer.sizeBytes && frame.sizeBytes === t.offer.sizeBytes) {
         observe(track(t, 'closing', () => finish(t, frame)));
       } else throw invalid();
-    } catch (error) { stop(error); }
+    } catch (error) {
+      stop(error, undefined, error instanceof FileProtocolVersionError ? 'version-mismatch'
+        : error instanceof DOMException && error.name === 'DataError' ? 'invalid-frame' : 'channel-unavailable');
+    }
   }
-  function stop(error?: unknown, sendingOwner?: Transfer): void {
+  function stop(error?: unknown, sendingOwner?: Transfer, reason: FileChannelFailureReason = 'channel-unavailable'): void {
     if (stopped) return;
     stopped = true;
     for (const t of [incoming, outgoing]) if (t && t.live) {
@@ -598,7 +603,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (helloTimer !== null) clearTimeout(helloTimer);
     if (retryTimer !== null) clearTimeout(retryTimer);
     helloTimer = retryTimer = null;
-    controlReservation?.release(); callbacks.capability?.(false);
+    controlReservation?.release();
+    if (!disposed) callbacks.capability?.(false, reason);
     try { channel.close(); } catch { /* Closing an already closed channel is harmless. */ }
   }
   function dispose(): Promise<void> {
@@ -616,8 +622,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   function open(): void {
     if (disposed || stopped || helloSent || helloTimer !== null) return;
-    if (!controlReservation) { stop(unavailable()); return; }
-    helloTimer = setTimeout(() => stop(new DOMException('File handshake timed out', 'TimeoutError')), HELLO_TIMEOUT_MS);
+    if (!controlReservation) { stop(unavailable(), undefined, 'resource-busy'); return; }
+    helloTimer = setTimeout(() => stop(new DOMException('File handshake timed out', 'TimeoutError'), undefined, 'handshake-timeout'), HELLO_TIMEOUT_MS);
     try { control(version === 4 ? { version: 4, type: 'file-hello', generation: generation! }
       : { version: 3, type: 'file-hello' }, undefined, () => { helloSent = true; handshake(); }); }
     catch (error) { stop(error); }
@@ -626,8 +632,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   channel.addEventListener('message', (event) => receive(event.data), { signal: listening.signal });
   channel.addEventListener('open', open, { signal: listening.signal });
   channel.addEventListener('bufferedamountlow', () => { flushControls(); outgoing?.wake?.(); }, { signal: listening.signal });
-  channel.addEventListener('close', () => stop(), { signal: listening.signal });
-  channel.addEventListener('error', () => stop(), { signal: listening.signal });
+  channel.addEventListener('close', () => stop(undefined, undefined, 'channel-closed'), { signal: listening.signal });
+  channel.addEventListener('error', () => stop(undefined, undefined, 'channel-error'), { signal: listening.signal });
   if (channel.readyState === 'open') open();
   function sendSourceControl(frame: FileSourceRequest): () => void {
     if (!sourceRequests || !ready()) throw unavailable();
@@ -636,7 +642,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     const pending = controls.get(key);
     return () => { if (pending && controls.get(key) === pending) controls.delete(key); };
   }
-  return { offer, accept, reject, cancel, sendSourceControl, disconnect: stop, dispose,
+  return { offer, accept, reject, cancel, sendSourceControl,
+    disconnect: () => stop(undefined, undefined, 'connection-interrupted'), dispose,
     hasTransfer: (transferId: string): boolean => [incoming, outgoing].some((t) => t?.offer.transferId === transferId),
     get ready() { return ready(); },
     get generations() { return ready() && generation && remoteGeneration ? { local: generation, remote: remoteGeneration } : null; } };

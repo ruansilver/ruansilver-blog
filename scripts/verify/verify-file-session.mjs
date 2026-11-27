@@ -11,6 +11,7 @@ import { chromium } from 'playwright';
 import { verifyFileSessionLifecycle } from './file-session-lifecycle.mjs';
 import { verifyRtcFileAdmission } from './rtc-file-admission.mjs';
 import { verifyFileDisposalLifecycle } from './file-disposal-lifecycle.mjs';
+import { verifyFileChannelFailures } from './file-channel-failures.mjs';
 
 const out = `output/s165-file-session/run-${process.pid}`;
 await mkdir(out, { recursive: true });
@@ -24,6 +25,7 @@ const check = async (name, work, method = 'two-isolated-Chrome-contexts-native-R
 };
 function setup({ selfId, remoteId }) {
   const s = window.fixture = { selfId, remoteId, events: [], errors: [], text: [], sent: [], pcs: [], channels: [],
+    capabilities: [], receivedHellos: [],
     fault: {}, releases: {}, disposeSettled: false, factoryCalls: 0, credit: {},
     stats: { reads: 0, maxReadBytes: 0, reading: 0, writes: 0, writing: 0, maxWriting: 0, aborts: 0,
       sentChunks: 0, receivedChunks: 0, trustedChunks: 0, maxFrameBytes: 0, maxBufferedAfterSend: 0, closes: 0,
@@ -41,6 +43,7 @@ function setup({ selfId, remoteId }) {
       if (dc.label === 'transfer-file-v1') {
         if (typeof data === 'string') {
           const f = JSON.parse(data);
+          if (s.fault.dropHello && f.type === 'file-hello') return;
           if (f.type === 'file-offer') s.credit[f.transferId] = { sent: 0, written: 0, limit: 0, size: f.sizeBytes };
           if (f.type === 'file-ack') s.stats.ackControls++;
           if (s.fault.badAck && f.type === 'file-ack') data = JSON.stringify({ ...f, writtenBytes: f.writtenBytes + 1 });
@@ -63,6 +66,7 @@ function setup({ selfId, remoteId }) {
         s.stats.receivedChunks++; s.stats.trustedChunks += Number(e.isTrusted);
       } else {
         const frame = JSON.parse(e.data), credit = s.credit[frame.transferId];
+        if (frame.type === 'file-hello') s.receivedHellos.push(frame.version);
         if (!credit || !['file-accept', 'file-ack'].includes(frame.type)) return;
         if (frame.type === 'file-ack' && s.stats.firstAckChunks === null) s.stats.firstAckChunks = s.stats.sentChunks;
         if (frame.writtenBytes < credit.written || frame.writtenBytes > credit.sent || frame.sendLimitBytes < credit.sent
@@ -74,6 +78,7 @@ function setup({ selfId, remoteId }) {
   s.rtc = window.module.createRtcSession(selfId, (target, payload) => { void window.relaySignal(target, payload); return true; }, {
     states: (states) => { s.states = Object.fromEntries(states); }, text: (e) => s.text.push({ id: e.id, senderId: e.senderId }),
     sent: (e) => s.sent.push(e), file: ({ name, ...e }) => s.events.push(e), fileCleanupError: (e) => s.errors.push(e),
+    fileCapability: (event) => s.capabilities.push(event),
   });
   window.showSaveFilePicker = () => {
     s.factoryCalls++;
@@ -130,7 +135,7 @@ function setup({ selfId, remoteId }) {
   };
   s.dispose = () => { s.disposePromise = s.rtc.dispose().then(() => { s.disposeSettled = true; }); };
 }
-async function pair(legacyIndex = null) {
+async function pair(legacyIndex = null, dropHelloIndex = null) {
   if (pages.length) {
     await Promise.all(pages.map((p) => p.evaluate(() => window.fixture.rtc.dispose()).catch(() => {})));
     for (const c of contexts.splice(0)) await c.close();
@@ -150,6 +155,7 @@ async function pair(legacyIndex = null) {
     await page.goto(`http://127.0.0.1:${port}/${i === legacyIndex ? '?legacy=1' : ''}`);
     await page.waitForFunction(() => window.module);
     await page.evaluate(setup, { selfId: ids[i], remoteId: ids[1 - i] });
+    if (i === dropHelloIndex) await page.evaluate(() => { window.fixture.fault.dropHello = true; });
   }
   await Promise.all(pages.map((page) => page.evaluate((ids) => window.fixture.rtc.members(ids.map((memberId) => ({ memberId, name: 'fixture' }))), ids)));
   await Promise.all(pages.map((page) => page.waitForFunction((mixedVersion) => {
@@ -158,7 +164,7 @@ async function pair(legacyIndex = null) {
     return s.states[s.remoteId] === 'connected' && (mixedVersion || s.rtc.files.ready(s.remoteId)) && s.channels.length === 2
       && labels.every((label) => s.channels.filter((dc) => dc.label === label && dc.protocol === label && dc.readyState === 'open').length === 1)
       && s.channels.every((dc) => dc.ordered && dc.maxRetransmits === null && dc.maxPacketLifeTime === null);
-  }, legacyIndex !== null)));
+  }, legacyIndex !== null || dropHelloIndex !== null)));
 }
 const ids = ['12345678-1234-4234-8234-123456789abc', '22345678-1234-4234-8234-123456789abc'];
 const event = (p, id, states) => p.waitForFunction(({ id, states }) => window.fixture.events.some((e) => e.transferId === id && states.includes(e.state)), { id, states });
@@ -213,6 +219,8 @@ async function textBothDirections() {
   }
 }
 try {
+  stage = 'file-channel-failures';
+  results.push(...await verifyFileChannelFailures());
   const lifecycle = await verifyFileSessionLifecycle(); results.push(...lifecycle);
   stage = 'rtc-file-admission';
   results.push(...await verifyRtcFileAdmission());
@@ -389,7 +397,29 @@ try {
     const text = await pages[0].evaluate(() => window.fixture.rtc.sendText('ACK fault isolation'));
     assert.ok(text.message); await pages[0].waitForFunction((id) => window.fixture.sent.some((e) => e.id === id && e.recipients[0].status === 'confirmed'), text.message.id);
     assert.equal(await pages[0].evaluate(() => window.fixture.pcs[0].connectionState), 'connected');
+    await pages[0].waitForFunction(() => window.fixture.capabilities.some((event) => !event.ready));
+    const failure = await pages[0].evaluate(() => window.fixture.capabilities.filter((event) => !event.ready));
+    assert.deepEqual(failure, [{ memberId: ids[1], ready: false, reason: 'invalid-frame' }]);
   }, 'native-RTC-with-injected-invalid-ACK');
+  for (const kind of ['close', 'error', 'timeout']) await check(`file-channel-${kind}-keeps-bidirectional-text-and-local-cause`, async () => {
+    await pair(null, kind === 'timeout' ? 1 : null);
+    if (kind !== 'timeout') await pages[0].evaluate((kind) => {
+      const channel = window.fixture.channels.find((channel) => channel.label === 'transfer-file-v1');
+      if (kind === 'close') channel.close();
+      else channel.dispatchEvent(new Event('error'));
+    }, kind);
+    await Promise.all(pages.map((page) => page.waitForFunction(() => window.fixture.capabilities.some((event) => !event.ready), null, { timeout: 15000 })));
+    const observations = await Promise.all(pages.map((page) => page.evaluate(() => ({
+      capabilities: window.fixture.capabilities.filter((event) => !event.ready),
+      receivedHellos: window.fixture.receivedHellos,
+    }))));
+    assert.deepEqual(observations[0].capabilities, [{ memberId: ids[1], ready: false,
+      reason: kind === 'timeout' ? 'handshake-timeout' : kind === 'error' ? 'channel-error' : 'channel-closed' }]);
+    assert.deepEqual(observations[1].capabilities, [{ memberId: ids[0], ready: false, reason: 'channel-closed' }]);
+    await textBothDirections();
+    (report.channelFailures ??= []).push({ kind, observations });
+  }, kind === 'error' ? 'native-RTC-with-local-error-event-injection' : kind === 'timeout'
+    ? 'native-RTC-with-one-dropped-hello-and-real-handshake-deadline' : 'native-RTC-file-channel-close');
   for (const legacyIndex of [0, 1]) await check(`mixed-v2-v3-legacy-UUID-role-${legacyIndex}-keeps-text`, async () => {
     await pair(legacyIndex);
     await Promise.all(pages.map((page) => page.waitForFunction(() => window.fixture.channels
@@ -404,6 +434,12 @@ try {
       });
       assert.deepEqual(state, { rejected: true, reads: 0, events: 0, factoryCalls: 0, pcState: 'connected', textState: 'open' });
     }
+    const current = await pages[1 - legacyIndex].evaluate(() => ({
+      failures: window.fixture.capabilities.filter((event) => !event.ready), hellos: window.fixture.receivedHellos,
+    }));
+    assert.deepEqual(current.failures, [{ memberId: ids[legacyIndex], ready: false,
+      reason: current.hellos.includes(2) ? 'version-mismatch' : 'channel-closed' }]);
+    (report.mixedVersion ??= []).push({ legacyIndex, current });
     await textBothDirections();
   }, 'native-RTC-v3-versus-read-only-exact-v2-historical-reference-both-UUID-offerer-roles');
   await check('old-v2-hello-closes-file-channel-and-keeps-bidirectional-text', async () => {
@@ -413,6 +449,10 @@ try {
     await Promise.all(pages.map((page) => page.waitForFunction(() => window.fixture.channels
       .find((channel) => channel.label === 'transfer-file-v1')?.readyState === 'closed')));
     await textBothDirections();
+    assert.deepEqual(await pages[1].evaluate(() => window.fixture.capabilities.filter((event) => !event.ready)),
+      [{ memberId: ids[0], ready: false, reason: 'version-mismatch' }]);
+    assert.deepEqual(await pages[0].evaluate(() => window.fixture.capabilities.filter((event) => !event.ready)),
+      [{ memberId: ids[1], ready: false, reason: 'channel-closed' }]);
     for (const page of pages) assert.equal(await page.evaluate(() => window.fixture.pcs[0].connectionState), 'connected');
   }, 'native-RTC-with-v2-hello-against-v3-peer');
   report.passed = true;
