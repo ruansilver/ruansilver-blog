@@ -25,6 +25,8 @@
     "verify:transfer-rtc-mesh": "node scripts/verify/verify-transfer-rooms.mjs --mesh",
     "verify:transfer-rtc-faults": "node scripts/verify/verify-transfer-rooms.mjs --faults",
     "verify:transfer-rtc-limits": "node scripts/verify/verify-transfer-rooms.mjs --limits",
+    "verify:transfer-text-read-capability": "node scripts/verify/verify-transfer-rooms.mjs --text-read-capability",
+    "verify:transfer-text-read-legacy-server": "node scripts/verify/verify-transfer-rooms.mjs --text-read-legacy-server",
     "verify:transfer-rtc-acks": "node scripts/verify/verify-transfer-rooms.mjs --acks",
     "verify:transfer-rtc-ui": "node scripts/verify/verify-transfer-rooms.mjs --rtc-ui",
     "verify:transfer-rtc-lifecycle": "node scripts/verify/verify-transfer-rooms.mjs --rtc-lifecycle",

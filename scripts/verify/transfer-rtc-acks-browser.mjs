@@ -194,10 +194,17 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
       report.fileAdmissionInjection = await blockProductFileOffers(source);
       await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
       await source.getByLabel('输入消息').fill('  retained draft\n🌏  ');
+      // Establish the same reading gesture as a user. A bare scrollTop write
+      // during composer/font resizing can be restored as layout movement.
+      await source.evaluate(() => document.fonts.ready);
+      await source.locator('[data-message-stream]').hover();
+      await source.mouse.wheel(0, -2000);
+      await source.waitForFunction(() => document.querySelector('[data-message-stream]').scrollTop === 0
+        && document.querySelector('[data-action=latest]').hidden === false);
       await source.evaluate(() => {
         const s = window.__mesh; s.retainedRows = [...document.querySelectorAll('[data-message-id]')];
         s.retainedInput = document.querySelector('textarea'); s.retainedFile = document.querySelector('[data-pending-files] li');
-        s.retainedStream = document.querySelector('[data-message-stream]'); s.retainedStream.scrollTop = 0; s.retainedScroll = s.retainedStream.scrollTop;
+        s.retainedStream = document.querySelector('[data-message-stream]'); s.retainedScroll = s.retainedStream.scrollTop;
         s.retainedDistance = s.retainedStream.scrollHeight - s.retainedStream.scrollTop - s.retainedStream.clientHeight;
       });
       assert.ok(await source.evaluate(() => window.__mesh.retainedDistance >= 80), 'Reading fixture must start at least 80px above the latest messages');
@@ -277,8 +284,9 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         await delivery(source, id, { '已确认接收': 4, '未确认接收': 1 });
         const timeoutAtMs = Date.now();
         const sentAtMs = await source.evaluate((number) => window.__mesh.frames.find((f) => f.channelKind === 'text' && f.type === 'text' && f.direction === 'sent' && f.sequence === number).atMs, sequence(id));
-        assert.ok(timeoutAtMs - sentAtMs >= 10000); assert.ok(timeoutAtMs - sentAtMs < 16000);
-        scenario.timeout = { messageId: id, sentAtMs, timeoutAtMs };
+        scenario.timeout = { messageId: id, sentAtMs, timeoutAtMs, elapsedMs: timeoutAtMs - sentAtMs };
+        assert.ok(timeoutAtMs - sentAtMs >= 10000, `ACK timeout must not be early: ${timeoutAtMs - sentAtMs}ms`);
+        assert.ok(timeoutAtMs - sentAtMs < 16000, `ACK timeout observation is delayed: ${timeoutAtMs - sentAtMs}ms`);
       });
       await check('late same-peer ACK stays unconfirmed and cannot settle later sequence', async () => {
         const next = await send(source, group.slice(1), 'later original', { '已确认接收': 4, '等待确认': 1 });

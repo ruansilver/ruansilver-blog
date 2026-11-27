@@ -1,3 +1,4 @@
+import { TEXT_READ_VERSION } from '../../src/lib/transfer/text-read-protocol.mjs';
 import { verifyAccess, failureResponse, hashAccessSubject } from '../../server/transfer/access.mjs';
 import { jsonResponse } from '../../server/transfer/http-response.mjs';
 import { hasEmptyRequestBody } from '../../server/transfer/request-body.mjs';
@@ -44,7 +45,10 @@ export class RoomMembership {
     const onlineIds = new Set(this.members(room).map((socket) => socket.deserializeAttachment().memberId));
     const members = (room?.members ?? []).filter((member) =>
       (member.suspendedUntilAtMs ?? member.authorizationExpiresAtMs) > Date.now())
-      .map(({ memberId, displayName, rtcGeneration }) => ({ memberId, displayName, rtcGeneration, isOnline: onlineIds.has(memberId) }));
+      .map(({ memberId, displayName, rtcGeneration, textRead }) => ({ memberId, displayName, rtcGeneration,
+        isOnline: onlineIds.has(memberId),
+        ...(textRead?.version === TEXT_READ_VERSION && textRead.rtcGeneration === rtcGeneration
+          ? { textReadVersion: TEXT_READ_VERSION } : {}) }));
     return members.map((member) => ({
       ...member,
       label: members.filter(({ displayName }) => displayName === member.displayName).length > 1
@@ -254,12 +258,12 @@ export class RoomMembership {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({
-      kind: 'room', phase: 'pending', subject, connectionId: crypto.randomUUID(), nextTokenHash,
+      kind: 'room', phase: 'pending', subject, connectionId: crypto.randomUUID(), nextTokenHash, textReadNegotiation: TEXT_READ_VERSION,
       authorizationExpiresAtMs: Math.min(identity.expiresAt, now + MEMBER_LEASE_MS),
       expiresAtMs: Math.min(identity.expiresAt, now + PENDING_TIMEOUT_MS), windowAtMs: now, count: 0,
     });
     await this.schedule(room);
-    this.send(server, { type: 'join-required', nextResumeToken }, room);
+    this.send(server, { type: 'join-required', nextResumeToken, textReadVersion: TEXT_READ_VERSION }, room);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -304,6 +308,14 @@ export class RoomMembership {
     const validKeys = (keys) => data && typeof data === 'object' && !Array.isArray(data) &&
       Object.keys(data).every((key) => keys.includes(key));
     if (state.phase === 'pending') {
+      const textReadVersion = data?.textReadVersion;
+      // A pending socket opened before an upgrade never advertised this field.
+      if (textReadVersion !== undefined && (textReadVersion !== TEXT_READ_VERSION
+        || state.textReadNegotiation !== TEXT_READ_VERSION)) {
+        if (data?.type === 'resume') this.send(socket, { type: 'resume-rejected', error: 'invalid-resume' }, room);
+        else this.retire(room, socket, 'join-required');
+        return await this.save(room);
+      }
       const nextResumeToken = data?.nextResumeToken;
       if (nextResumeToken !== undefined && (typeof nextResumeToken !== 'string'
         || !/^[a-f0-9]{64}$/.test(nextResumeToken) || !state.nextTokenHash
@@ -312,15 +324,19 @@ export class RoomMembership {
         else this.retire(room, socket, 'join-required');
         return await this.save(room);
       }
-      if (validKeys(['type', 'resumeToken', 'rebuildRtc', 'nextResumeToken']) && data.type === 'resume'
+      if (validKeys(['type', 'resumeToken', 'rebuildRtc', 'nextResumeToken', 'textReadVersion']) && data.type === 'resume'
         && typeof data.resumeToken === 'string' && /^[a-f0-9]{64}$/.test(data.resumeToken)
         && (data.rebuildRtc === undefined || typeof data.rebuildRtc === 'boolean')) {
         const tokenHash = await hash(data.resumeToken);
         const member = room.members.find((item) => item.tokenHash === tokenHash && item.subject === state.subject);
-        if (!member) this.send(socket, { type: 'resume-rejected', error: 'invalid-resume' }, room);
-        else await this.accept(socket, state, room, member, data.rebuildRtc === true, false, nextResumeToken);
+        const previousTextReadVersion = member?.textRead?.rtcGeneration === member?.rtcGeneration
+          ? member?.textRead?.version : undefined;
+        // An unchanged RTC owner cannot silently gain or lose protocol support.
+        if (!member || (data.rebuildRtc !== true && previousTextReadVersion !== textReadVersion)) {
+          this.send(socket, { type: 'resume-rejected', error: 'invalid-resume' }, room);
+        } else await this.accept(socket, state, room, member, data.rebuildRtc === true, false, nextResumeToken, textReadVersion);
       } else if (data?.type === 'resume') this.send(socket, { type: 'resume-rejected', error: 'invalid-resume' }, room);
-      else if (!validKeys(['type', 'nextResumeToken']) || data.type !== 'join') this.retire(room, socket, 'join-required');
+      else if (!validKeys(['type', 'nextResumeToken', 'textReadVersion']) || data.type !== 'join') this.retire(room, socket, 'join-required');
       else if (room.members.length >= MAX_MEMBERS) {
         this.send(socket, { type: 'error', error: 'room-full' }, room);
         this.retire(room, socket, 'room-full');
@@ -331,7 +347,7 @@ export class RoomMembership {
         const member = { memberId, displayName: `成员 ${memberId.slice(-4)}`, subject: state.subject,
           tokenHash: null, connectionId: null, authorizationExpiresAtMs: state.authorizationExpiresAtMs,
           suspendedUntilAtMs: null, rtcGeneration: crypto.randomUUID(), ...(!state.connectionId ? { legacy: true } : {}) };
-        await this.accept(socket, state, room, member, false, true, nextResumeToken);
+        await this.accept(socket, state, room, member, false, true, nextResumeToken, textReadVersion);
       }
     } else if (validKeys(['type']) && data.type === 'ping') this.send(socket, { type: 'pong' }, room);
     else if (validKeys(['type']) && data.type === 'leave') {
@@ -352,7 +368,7 @@ export class RoomMembership {
     await this.save(room);
   }
 
-  async accept(socket, state, room, member, rebuildRtc, joining = false, nextResumeToken) {
+  async accept(socket, state, room, member, rebuildRtc, joining = false, nextResumeToken, textReadVersion) {
     const resumeToken = member.legacy ? null : nextResumeToken ?? createResumeToken();
     const tokenHash = resumeToken ? nextResumeToken ? state.nextTokenHash : await hash(resumeToken) : null;
     if (state.expiresAtMs <= Date.now()) { this.retire(room, socket, 'join-timeout'); return; }
@@ -367,9 +383,12 @@ export class RoomMembership {
     member.authorizationExpiresAtMs = state.authorizationExpiresAtMs;
     member.suspendedUntilAtMs = null;
     if (rebuildRtc) member.rtcGeneration = crypto.randomUUID();
+    if (textReadVersion === TEXT_READ_VERSION) member.textRead = { version: TEXT_READ_VERSION, rtcGeneration: member.rtcGeneration };
+    else delete member.textRead;
     const joinedState = { ...state, phase: 'joined', memberId: member.memberId, displayName: member.displayName,
       connectionId: member.connectionId, rtcGeneration: member.rtcGeneration, expiresAtMs: member.authorizationExpiresAtMs };
     delete joinedState.nextTokenHash;
+    delete joinedState.textReadNegotiation;
     socket.serializeAttachment(joinedState);
     // Persist the one-time token replacement before exposing the new owner.
     await this.save(room);

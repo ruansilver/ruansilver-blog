@@ -77,8 +77,12 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: expiresAtMs / 1000 }) } });
     contexts.push(context); context.setDefaultTimeout(25000);
     await context.addInitScript({ content: meshObserverScript }); await context.addInitScript(observeLifecycle);
-    const page = await context.newPage(), entry = { page, alias, expiresAtMs, unloads: [] };
+    const page = await context.newPage(), entry = { page, alias, expiresAtMs, unloads: [], authorizationDenials: [] };
     scenario.pages.push(entry);
+    page.on('response', response => {
+      if (/\/api\/transfer\/rooms\/\d{6}\/ws$/.test(new URL(response.url()).pathname)
+        && [401, 403].includes(response.status())) entry.authorizationDenials.push({ status: response.status(), atMs: Date.now() });
+    });
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
       let frame; try { frame = JSON.parse(payload); } catch { errors.push({ alias, name: 'NonJsonWS' }); return; }
@@ -337,6 +341,9 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         const expiresAtMs = scenario.pages.find(({ page }) => page === expiring).expiresAtMs;
         const expiry = await expiring.evaluate(() => ({ authorizationExpiredAtMs: window.__life.authorizationExpiredAtMs,
           wsClosed: window.__life.wsClosed, socketStates: window.__mesh.sockets.map(socket => socket.readyState) }));
+        scenario.expiryObservation = { expiresAtMs, ...expiry,
+          authorizationDenials: scenario.pages.find(({ page }) => page === expiring).authorizationDenials,
+          hostAtMs: Date.now(), browserAtMs: await expiring.evaluate(() => Date.now()) };
         // Signaling may rotate before the JWT deadline. The independent product
         // authorization timer must still expire at that original deadline.
         assert.ok(expiry.authorizationExpiredAtMs >= expiresAtMs);

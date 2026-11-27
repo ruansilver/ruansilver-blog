@@ -1,3 +1,4 @@
+import { TEXT_READ_VERSION, isTextReadFrame } from './text-read-protocol.mjs';
 import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError, RtcSignal } from './room-session';
 import type { ConnectionPath, ConnectionState } from './connection-view';
 import { createFileSession, type FileSinkFactory, type FileTransfer, type FileChannelFailureReason } from './file-session';
@@ -14,10 +15,12 @@ const PATH_SAMPLE_INTERVAL_MS = 1000;
 const PATH_SAMPLE_TIMEOUT_MS = 2000;
 const encoder = new TextEncoder();
 export type TextRecipient = { memberId: string; status: 'queued' | 'confirmed' | 'unconfirmed' | 'unavailable' };
+export type TextRead = { memberId: string; rtcGeneration: string; sequence: number };
 export type TextSend = { id: string; recipients: TextRecipient[] };
 type Peer = {
   id: string; pc: RTCPeerConnection; channel: RTCDataChannel | null; lifetime: AbortController;
   rtcGeneration: string | undefined;
+  textReadVersion: 1 | undefined;
   isOnline: boolean;
   state: ConnectionState; timer: ReturnType<typeof setTimeout> | null;
   tail: Promise<void>; queued: number; candidates: (RTCIceCandidateInit | null)[];
@@ -43,6 +46,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   paths?: (paths: Map<string, ConnectionPath>) => void;
   text: (message: { id: string; senderId: string; text: string }) => void;
   sent: (message: TextSend) => void;
+  textRead?: (receipt: TextRead) => void;
   file?: (event: FileTransfer) => void;
   fileCapability?: (event: { memberId: string; ready: boolean; reason?: FileChannelFailureReason }) => void;
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
@@ -58,6 +62,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   let disposed = false;
   let sequence = 0;
   let memberIds = new Set<string>();
+  let selfTextReadEnabled = false;
   let membersRevision = 0;
   const peers = new Map<string, Peer>();
   let publishedPaths: Map<string, ConnectionPath> | null = null;
@@ -385,7 +390,10 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       try { frame = JSON.parse(event.data); } catch { fail(peer); return; }
       if (!frame || !Number.isSafeInteger(frame.sequence) || frame.sequence <= 0) { fail(peer); return; }
       const fields = Object.keys(frame).sort().join(',');
-      if (frame.type === 'text-ack' && fields === 'sequence,type') {
+      if (frame.type === 'text-read' && isTextReadFrame(frame) && supportsTextReads(peer)
+        && frame.sequence <= sequence) {
+        callbacks.textRead?.({ memberId: peer.id, rtcGeneration: peer.rtcGeneration!, sequence: frame.sequence });
+      } else if (frame.type === 'text-ack' && fields === 'sequence,type') {
         const message = pending.get(frame.sequence);
         const recipient = message?.recipients.find(({ memberId }) => memberId === peer.id);
         if (recipient?.status === 'queued') { recipient.status = 'confirmed'; settle(frame.sequence); }
@@ -410,7 +418,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       // Unsupported native RTC is visible for this member; no fake connected state.
       return;
     }
-    const peer: Peer = { id, rtcGeneration, isOnline: member.isOnline !== false, pc, channel: null, lifetime: new AbortController(), state: 'joined',
+    const peer: Peer = { id, rtcGeneration, textReadVersion: member.textReadVersion, isOnline: member.isOnline !== false, pc, channel: null, lifetime: new AbortController(), state: 'joined',
       timer: null, tail: turnLease?.start() ?? Promise.resolve(), queued: 0, candidates: [], lastSequence: 0,
       windowAtMs: Date.now(), frames: 0, bytes: 0, fileChannel: null, files: null, fileCleanup: null, closing: false,
       awaitingRestart: false, restartAfterAnswer: false, previousIceUsernameFragment: null, restartTimer: null,
@@ -447,6 +455,8 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   function members(members: RoomMember[]): void {
     if (disposed) return;
     const revision = ++membersRevision;
+    selfTextReadEnabled = Boolean(selfRtcGeneration && members.some(member => member.memberId === selfId
+      && member.rtcGeneration === selfRtcGeneration && (selfTextReadEnabled || member.textReadVersion === TEXT_READ_VERSION)));
     const ids = new Set(members.filter(({ memberId }) => memberId !== selfId).map(({ memberId }) => memberId));
     memberIds = ids;
     for (const [id, peer] of Array.from(peers)) {
@@ -456,7 +466,12 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
         closePeer(peer);
         if (disposed || revision !== membersRevision) return;
         if (peers.get(id) === peer) peers.delete(id);
-      } else peer.isOnline = member.isOnline !== false;
+      } else {
+        peer.isOnline = member.isOnline !== false;
+        // A missing field after server rollback does not revoke evidence for
+        // this same RTC owner. Replacement generations get a new Peer.
+        if (member.textReadVersion === TEXT_READ_VERSION) peer.textReadVersion = TEXT_READ_VERSION;
+      }
     }
     for (const member of members) if (ids.has(member.memberId) && member.isOnline !== false && !peers.has(member.memberId)) addPeer(member);
     if (!needsTurnCredentials()) turnLease?.stop();
@@ -559,6 +574,31 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     pending.set(number, { ...message, timer });
     return { message: snapshot(message) };
   }
+  function supportsTextReads(peer: Peer): boolean {
+    return selfTextReadEnabled && Boolean(peer.rtcGeneration) && peer.textReadVersion === TEXT_READ_VERSION && alive(peer);
+  }
+  function canReadText(peer: Peer): boolean {
+    // A received in-flight frame remains valid during a transient disconnect.
+    // Only starting a new send requires the currently connected transport.
+    return supportsTextReads(peer) && peer.state === 'connected' && peer.channel?.readyState === 'open';
+  }
+  const textReads = {
+    ready: (memberId: string): boolean => {
+      const peer = peers.get(memberId);
+      return Boolean(peer && canReadText(peer));
+    },
+    // The caller supplies the captured owner and receive boundary. Transport
+    // never expands it to messages arriving while an interaction is queued.
+    send: (receipt: TextRead): boolean => {
+      const peer = peers.get(receipt.memberId);
+      if (!peer || !canReadText(peer) || receipt.rtcGeneration !== peer.rtcGeneration
+        || !Number.isSafeInteger(receipt.sequence) || receipt.sequence <= 0 || receipt.sequence > peer.lastSequence) return false;
+      const frame = JSON.stringify({ type: 'text-read', sequence: receipt.sequence });
+      const size = encoder.encode(frame).byteLength;
+      if (peer.channel!.bufferedAmount + size > BUFFER_MAX_BYTES || size > (peer.pc.sctp?.maxMessageSize ?? 65536)) return false;
+      try { peer.channel!.send(frame); return true; } catch { fail(peer); return false; }
+    },
+  };
   function filePeer(memberId: string, starting = false) {
     if (starting && (fileCleanups.size >= FILE_RETIRED_PEERS_MAX || fileCleanupFailed)) {
       throw new DOMException('File cleanup capacity is in use', 'InvalidStateError');
@@ -622,6 +662,6 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     }
     publishPaths();
   }, { signal: pathLifetime.signal });
-  return { members, receive, signalFailed, sendText, files, dispose,
+  return { members, receive, signalFailed, sendText, textReads, files, dispose,
     signalingRestored() { void turnLease?.refreshIfUnavailable(); } };
 }

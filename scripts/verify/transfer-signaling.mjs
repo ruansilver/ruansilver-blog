@@ -22,8 +22,10 @@ export async function verifySignaling({ base, signed, out, connect, frame, send,
   const browserErrors = [];
   const codeModule = moduleUrl(await readFile('src/lib/transfer/room-code.mjs', 'utf8'));
   const signalModule = moduleUrl(await readFile('src/lib/transfer/rtc-signal.mjs', 'utf8'));
+  const textReadModule = moduleUrl(await readFile('src/lib/transfer/text-read-protocol.mjs', 'utf8'));
   const sessionModule = moduleUrl(stripTypeScriptTypes(await readFile('src/lib/transfer/room-session.ts', 'utf8'))
-    .replaceAll("'./room-code.mjs'", JSON.stringify(codeModule)).replaceAll("'./rtc-signal.mjs'", JSON.stringify(signalModule)));
+    .replaceAll("'./room-code.mjs'", JSON.stringify(codeModule)).replaceAll("'./rtc-signal.mjs'", JSON.stringify(signalModule))
+    .replaceAll("'./text-read-protocol.mjs'", JSON.stringify(textReadModule)));
   async function browserPage(sub, configure) {
     const context = await browser.newContext({ extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context);

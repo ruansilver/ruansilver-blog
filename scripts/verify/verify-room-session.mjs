@@ -168,6 +168,56 @@ async function check(name, run) {
 await mkdir(output, { recursive: true });
 console.log(`ROOM_SESSION_RUN ${JSON.stringify({ outputRoot: output })}`);
 try {
+  await check('negotiated-inflight-read-during-transient-disconnect-keeps-text-owner', async () => {
+    const f = rtcFixture(); f.rtc.members(members(selfId).map(member => ({ ...member, textReadVersion: 1 })));
+    await flush(); const pc = f.pcs[0]; pc.connect(); f.rtc.sendText('Sent boundary');
+    pc.connectionState = 'disconnected'; pc.dispatchEvent(new Event('connectionstatechange'));
+    pc.channels[0].receive({ type: 'text-read', sequence: 1 });
+    assert.equal(pc.connectionState, 'disconnected');
+    pc.connect(); assert.equal(f.rtc.sendText('After recovery').error, undefined); await f.finishRtc();
+  });
+  for (const mode of ['missing-generation', 'unknown-peer', 'disconnected', 'sctp-limit', 'disposed']) await check(`read-transport-rejects-${mode}`, async () => {
+    const f = rtcFixture(mode === 'missing-generation' ? undefined : selfGeneration);
+    const roster = members(selfId).map(member => ({ ...member, textReadVersion: 1 }));
+    f.rtc.members(roster); await flush(); const pc = f.pcs[0]; pc.connect();
+    pc.channels[0].receive({ type: 'text', sequence: 1, text: 'Received boundary' });
+    const receipt = { memberId: peerId, rtcGeneration: peerGeneration, sequence: 1 };
+    if (mode === 'unknown-peer') receipt.memberId = replacementId;
+    if (mode === 'disconnected') { pc.connectionState = 'disconnected'; pc.dispatchEvent(new Event('connectionstatechange')); }
+    if (mode === 'sctp-limit') pc.sctp.maxMessageSize = 1;
+    if (mode === 'disposed') await f.rtc.dispose();
+    assert.equal(f.rtc.textReads.send(receipt), false);
+    assert.equal(pc.channels[0].sent.some(frame => frame.type === 'text-read'), false);
+    await f.finishRtc();
+  });
+  for (const bad of [{ type: 'text-read', sequence: 1, extra: true }, { type: 'text-read', sequence: 0 }]) await check(`read-transport-rejects-malformed-${bad.sequence}`, async () => {
+    const f = rtcFixture(); f.rtc.members(members(selfId).map(member => ({ ...member, textReadVersion: 1 })));
+    await flush(); const pc = f.pcs[0]; pc.connect(); f.rtc.sendText('Sent boundary');
+    pc.channels[0].receive(bad); assert.equal(pc.connectionState, 'closed'); await f.finishRtc();
+  });
+  for (const initialSupport of [false, true]) await check(`read-capability-owner-freezes-${initialSupport}-across-server-upgrade-and-rollback`, async () => {
+    const f = fixture();
+    let socket = await f.start();
+    socket.readyState = 1;
+    socket.receive({ type: 'join-required', ...(initialSupport ? { textReadVersion: 1 } : {}) });
+    assert.equal(socket.sent[0].textReadVersion, initialSupport ? 1 : undefined);
+    f.accept(socket);
+    for (const advertised of [1, undefined, 1]) {
+      socket.close(4000, 'fixture-reconnect'); await flush(); await f.advance(250);
+      socket = f.sockets.at(-1); socket.readyState = 1;
+      socket.receive({ type: 'join-required', ...(advertised ? { textReadVersion: advertised } : {}) });
+      assert.equal(socket.sent[0].textReadVersion, initialSupport && advertised === 1 ? 1 : undefined);
+      assert.equal(socket.sent[0].rebuildRtc, undefined);
+      f.accept(socket, { resume: true });
+    }
+    f.finish();
+  });
+  await check('unknown-server-read-version-does-not-add-a-join-field', async () => {
+    const f = fixture(), socket = await f.start(); socket.readyState = 1;
+    socket.receive({ type: 'join-required', textReadVersion: 2 });
+    assert.equal(Object.hasOwn(socket.sent[0], 'textReadVersion'), false);
+    f.accept(socket); f.finish();
+  });
   await check('legacy-resume-clears-with-one-notice-and-new-resume-remains-intact', async () => {
     const original = fixture(); await original.join(); original.session.dispose(true);
     for (const oldCode of ['123456789012', 'Room-123456789012']) {

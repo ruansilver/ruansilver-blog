@@ -434,6 +434,12 @@ try {
   for (const directory of stateDirectories) await mkdir(directory, translationProviderFile ? { mode: 0o700 } : undefined);
   const config = JSON.parse(await readFile('workers/transfer-room/wrangler.jsonc', 'utf8'));
   config.name = name; config.main = path.resolve('workers/transfer-room/index.mjs'); config.vars = env;
+  if (process.argv.includes('--text-read-legacy-server')) {
+    const { exportLegacyTextReadInputs } = await import('./transfer-text-read-capability-browser.mjs');
+    const historical = await exportLegacyTextReadInputs(out);
+    config.main = path.join(historical.directory, 'workers/transfer-room/index.mjs');
+    report.legacyServer = { revision: historical.revision, inputs: historical.inputs };
+  }
   if (translationProviderFile) {
     const githubFixturePath = path.join(out, 'worker-github-fixture.mjs');
     const productionModule = JSON.stringify(config.main);
@@ -595,6 +601,14 @@ export class TransferRoom extends ProductionTransferRoom {
       }
     }
     assert.equal(pageErrors.length, 0, JSON.stringify(pageErrors));
+    report.passed = true;
+    return;
+  }
+  if (process.argv.includes('--text-read-capability') || process.argv.includes('--text-read-legacy-server')) {
+    stage = 'textReadCapability';
+    const { verifyTextReadCapabilityBrowser } = await import('./transfer-text-read-capability-browser.mjs');
+    report.textReadCapability = await verifyTextReadCapabilityBrowser({ base, signed, out,
+      legacyServer: process.argv.includes('--text-read-legacy-server'), connect, frame, send, leave, createRoom, check });
     report.passed = true;
     return;
   }

@@ -1,8 +1,9 @@
+import { TEXT_READ_VERSION } from './text-read-protocol.mjs';
 import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { RTC_SIGNAL_MAX_BYTES, isMemberId, isRtcSignalPayload, readRtcSignal } from './rtc-signal.mjs';
 
 export type RoomFailure = 'full' | 'expired' | 'unauthorized' | 'unavailable';
-export interface RoomMember { memberId: string; displayName: string; rtcGeneration?: string; isOnline?: boolean; }
+export interface RoomMember { memberId: string; displayName: string; rtcGeneration?: string; isOnline?: boolean; textReadVersion?: 1; }
 export interface JoinedRoom { roomCode: string; memberId: string; members: RoomMember[]; }
 export type RenameResult = 'accepted' | 'invalid-display-name' | 'timeout' | 'unavailable';
 export type RtcSignalPayload = { description: { type: 'offer' | 'answer'; sdp: string } }
@@ -51,7 +52,8 @@ function readMembers(value: unknown): RoomMember[] | null {
     if (item.isOnline !== undefined && typeof item.isOnline !== 'boolean') return null;
     members.push({ memberId: item.memberId, displayName: item.displayName,
       ...(item.rtcGeneration === undefined ? {} : { rtcGeneration: item.rtcGeneration }),
-      ...(item.isOnline === undefined ? {} : { isOnline: item.isOnline }) });
+      ...(item.isOnline === undefined ? {} : { isOnline: item.isOnline }),
+      ...(item.textReadVersion === TEXT_READ_VERSION ? { textReadVersion: TEXT_READ_VERSION } : {}) });
   }
   return members;
 }
@@ -76,6 +78,7 @@ export function createRoomSession(callbacks: {
   let resumeCandidates: string[] = restoring ? [...restoring.resumeTokens] : [];
   let selfId: string | null = restoring?.memberId ?? null;
   let joined = false;
+  let textReadVersion: 1 | undefined;
   let accepted = false;
   let memberIds = new Set<string>();
   let memberGenerations = new Map<string, string | undefined>();
@@ -232,6 +235,7 @@ export function createRoomSession(callbacks: {
       const resumeToken = resumeCandidates[0] ?? null;
       const resuming = resumeToken !== null;
       let nextResumeToken: string | null = null;
+      let declaredTextReadVersion: 1 | undefined;
       const path = `/api/transfer/rooms/${roomCode}/ws`;
       const url = new URL(path, location.origin);
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -257,9 +261,14 @@ export function createRoomSession(callbacks: {
               resumeCandidates.unshift(candidate);
               saveResume(Math.max(Date.now(), authorizationExpiresAtMs) + RESUME_GRACE_MS);
             }
+            // Freeze capability for a surviving RTC owner. A new page may choose
+            // again because its resume explicitly rebuilds the RTC generation.
+            declaredTextReadVersion = data.textReadVersion === TEXT_READ_VERSION
+              ? joined ? textReadVersion : TEXT_READ_VERSION : undefined;
+            const capabilities = declaredTextReadVersion ? { textReadVersion: declaredTextReadVersion } : {};
             commandSent = true;
             try {
-              currentSocket.send(JSON.stringify({ ...(resuming ? { type: 'resume', resumeToken,
+              currentSocket.send(JSON.stringify({ ...capabilities, ...(resuming ? { type: 'resume', resumeToken,
                 ...(!joined ? { rebuildRtc: true } : {}) } : { type: 'join' }),
               ...(nextResumeToken ? { nextResumeToken } : {}) }));
             } catch { retry(); }
@@ -273,6 +282,7 @@ export function createRoomSession(callbacks: {
             if (resuming && !isResumeToken(data.resumeToken)) return fail('unavailable');
             if (nextResumeToken && data.resumeToken !== nextResumeToken) return fail('unavailable');
             selfId = data.memberId;
+            if (!joined) textReadVersion = declaredTextReadVersion;
             resumeCandidates = data.resumeToken ? [data.resumeToken] : [];
             authorizationExpiresAtMs = data.authorizationExpiresAtMs ?? 0;
             accepted = true;
