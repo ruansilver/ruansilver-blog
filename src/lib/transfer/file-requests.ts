@@ -15,6 +15,7 @@ export type FileRequestSnapshot = {
   memberId: string; sourceId: string; requestId: string; requestSequence: number; requestGeneration: string;
   state: 'waiting' | FileTransferState; transferId?: string; reason?: 'unavailable' | 'busy' | 'metadata'; errorName?: string;
   failureStage?: 'source-wait' | 'download-prepare'; errorStage?: FileTransfer['errorStage'];
+  channelReason?: FileTransfer['channelReason'];
 };
 export type FileRequestSinkFactory = (source: Readonly<ReceivedFileSource>, signal: AbortSignal) => Promise<FileSink>;
 type Request = {
@@ -344,16 +345,20 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     if (request && peers.get(memberId)?.request === request) publish(request);
     return operation;
   }
-  function removeMember(memberId: string): Promise<void> {
+  function removeMember(memberId: string, channelReason?: FileTransfer['channelReason']): Promise<void> {
     const request = peers.get(memberId)?.request;
     const previous = Array.from(cleanups).filter(([, id]) => id === memberId).map(([cleanup]) => cleanup);
     let resolve!: () => void, reject!: (error: unknown) => void;
     const operation = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
     // Revoke matching before cancellation callbacks can replace this owner.
     peers.delete(memberId); received.delete(memberId);
-    if (request) { clearTimer(request); request.snapshot.state = 'cancelled'; }
+    if (request) {
+      clearTimer(request);
+      if (!terminal(request.snapshot.state) && channelReason) request.snapshot.channelReason = channelReason;
+      request.snapshot.state = 'cancelled';
+    }
     const cleanup = request ? cleanupRequest(request) : Promise.resolve();
-    void Promise.allSettled([...previous, cleanup, dispatch.removeMember(memberId)]).then((results) => {
+    void Promise.allSettled([...previous, cleanup, dispatch.removeMember(memberId, channelReason)]).then((results) => {
       for (const result of results) if (result.status === 'rejected') throw result.reason;
     }).then(resolve, reject);
     void operation.catch(() => { cleanupFailure ??= operation; });

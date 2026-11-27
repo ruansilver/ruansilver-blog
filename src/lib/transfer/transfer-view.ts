@@ -18,7 +18,7 @@ export interface FileView {
   retryable?: boolean; cleanup?: 'pending' | 'failed';
   requestable?: boolean; sourceUnavailable?: boolean; requestHint?: string;
   receivers?: { id?: string; transferId?: string; name: string; progress: number; complete: boolean;
-    phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed';
+    phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed'; hint?: string;
     writtenBytes?: number; speedBytesPerSecond?: number; path?: ConnectionPath }[];
   saveWarning?: string;
 }
@@ -228,7 +228,7 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
       let item = existing.get(id);
       if (!item) {
         item = document.createElement('div'); item.className = 'transfer-receiver'; item.dataset.receiverId = id;
-        item.innerHTML = '<span></span><span class="transfer-meta"></span><div class="transfer-receiver-facts"><span data-receiver-bytes></span><span data-receiver-path></span><span data-receiver-speed></span></div><progress max="100"></progress>';
+        item.innerHTML = '<span></span><span class="transfer-meta"></span><div class="transfer-receiver-facts"><span data-receiver-bytes></span><span data-receiver-path></span><span data-receiver-speed></span></div><progress max="100"></progress><p data-receiver-hint></p>';
       }
       setText(item.firstElementChild!, receiver.name);
       if (receiver.transferId) item.dataset.transferId = receiver.transferId; else delete item.dataset.transferId;
@@ -252,6 +252,10 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
       else if (Number.isFinite(receiver.progress)) meter.value = Math.max(0, Math.min(100, receiver.progress));
       else meter.removeAttribute('value');
       meter.setAttribute('aria-label', `${receiver.name}接收进度`);
+      const receiverHint = item.querySelector<HTMLElement>('[data-receiver-hint]')!;
+      const receiverNotes = [receiver.hint, receiver.cleanup === 'failed' ? '本机传输资源清理失败，请退出房间后重试' : ''].filter(Boolean);
+      receiverHint.hidden = !receiverNotes.length;
+      setText(receiverHint, receiverNotes.join('；'));
       if (details.children[index + 1] !== item) details.insertBefore(item, details.children[index + 1] ?? null);
       existing.delete(id);
     }

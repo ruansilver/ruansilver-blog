@@ -73,7 +73,7 @@ export function fileOracle(sizeBytes, seed = 3) {
 }
 
 export function observeProduct() {
-  const probe = window.__downloadProbe = { frames: [], channels: [], clicks: [], downloads: [], binaryBytes: 0, transfers: {}, failures: [], beforeUnload: new Set(), pickerCalls: 0 };
+  const probe = window.__downloadProbe = { frames: [], channels: [], clicks: [], downloads: [], binaryBytes: 0, transfers: {}, failures: [], channelFailures: [], beforeUnload: new Set(), pickerCalls: 0 };
   const workerPostMessage = ServiceWorker.prototype.postMessage;
   ServiceWorker.prototype.postMessage = function(message, ...args) {
     const result = Reflect.apply(workerPostMessage, this, [message, ...args]);
@@ -85,6 +85,7 @@ export function observeProduct() {
   };
   const consoleError = console.error;
   console.error = function(...args) {
+    if (args[0] === 'Transfer file channel unavailable') probe.channelFailures.push(args[1]);
     if (args[0] === 'Transfer file operation failed' && typeof args[1]?.stage === 'string' && typeof args[1]?.name === 'string') {
       probe.failures.push({ stage: args[1].stage, name: args[1].name, atMs: Date.now() });
     }
@@ -1088,7 +1089,7 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
   }
 }
 
-async function verifyMixedProduct({ base, signed }, historicalVersion) {
+async function verifyMixedProduct({ base, signed }, historicalVersion, attempt) {
   stage('mixed-v' + historicalVersion + '-v4-product');
   const revision = historicalVersion === 2 ? '19a17d87f667a1aa4c7a27ede02ff0063c14ddd2'
     : '37deb5688d2230e8b8013e7a47b1631b154c370d';
@@ -1109,7 +1110,7 @@ async function verifyMixedProduct({ base, signed }, historicalVersion) {
   try {
     browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
     for (const version of [4, historicalVersion]) {
-      const context = await browser.newContext({ extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: 'mixed-product-' + historicalVersion + '-' + version }) } });
+      const context = await browser.newContext({ extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: 'mixed-product-' + historicalVersion + '-' + version + '-' + attempt }) } });
       contexts.push(context); await context.addInitScript(observeProduct);
       context.on('request', request => { if (request.url().includes('/transfer/download/')) requests.push(request.url()); });
       if (version === historicalVersion) await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route =>
@@ -1125,11 +1126,24 @@ async function verifyMixedProduct({ base, signed }, historicalVersion) {
     if (historicalVersion === 2) await pages[1].getByLabel('房间码', { exact: true }).press('Enter');
     await Promise.all(pages.map(page => page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
       && window.__downloadProbe.channels.find(channel => channel.label === 'transfer-file-v1')?.readyState === 'closed', null, { polling: 100 })));
-    const hint = '文件协议不兼容或不可用，请双方刷新后重试';
+    await pages[0].locator('[data-action=members]').click();
+    const members = await pages[0].getByRole('dialog', { name: '成员', exact: true }).locator('[data-member-id]').evaluateAll(items =>
+      items.map(item => ({ id: item.dataset.memberId, self: Boolean(item.querySelector('[data-action=edit-name]')) })));
+    await pages[0].keyboard.press('Escape');
+    const currentRole = members.find(member => member.self).id < members.find(member => !member.self).id ? 'initiator' : 'responder';
+    const observation = await pages[0].evaluate(() => ({ reasons: window.__downloadProbe.channelFailures,
+      hellos: window.__downloadProbe.frames.filter(frame => frame.type === 'file-hello') }));
+    assert.equal(observation.reasons.length, 1);
+    const reason = observation.reasons[0].reason;
+    assert.ok(['version-mismatch', 'channel-closed'].includes(reason));
+    if (reason === 'version-mismatch') assert.ok(observation.hellos.some(frame => frame.direction === 'received' && frame.version === historicalVersion));
+    const currentHint = reason === 'version-mismatch' ? '双方文件传输版本不一致，请双方刷新页面后重新加入'
+      : '文件连接已关闭，请双方退出房间后重新加入';
+    const historicalHint = '文件协议不兼容或不可用，请双方刷新后重试';
     for (const [index, page] of pages.entries()) {
       await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'blocked.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([1]) });
       await page.getByRole('button', { name: '发送', exact: true }).click();
-      assert.match(await page.locator('[data-compose-notice]').textContent(), new RegExp(hint));
+      assert.match(await page.locator('[data-compose-notice]').textContent(), new RegExp(index === 0 ? currentHint : historicalHint));
       assert.equal(await page.locator('[data-file-phase]').count(), 0);
       const text = 'mixed-product-text-' + index; await page.getByLabel('输入消息', { exact: true }).fill(text);
       await page.getByRole('button', { name: '发送', exact: true }).click();
@@ -1138,10 +1152,11 @@ async function verifyMixedProduct({ base, signed }, historicalVersion) {
       assert.equal(await page.evaluate(() => window.__downloadProbe.pickerCalls), 0);
     }
     assert.deepEqual(requests, []);
-    (report.mixedProducts ??= []).push({ revision, historicalVersion, inputs, fileUnavailableHint: hint, textAcknowledgedBothDirections: true,
+    (report.mixedProducts ??= []).push({ revision, historicalVersion, inputs, currentRole, observation, currentHint, historicalHint, textAcknowledgedBothDirections: true,
       downloadsStarted: 0, scope: 'Exact historical product module graph versus current v4. Real local Pages/DO and native RTC.' });
-    check('mixed-v' + historicalVersion + '-v4-product-refresh-hint-and-bidirectional-text');
+    check('mixed-v' + historicalVersion + '-v4-product-' + currentRole + '-accurate-hint-and-bidirectional-text');
     for (const page of pages) await exitTransferRoom(page);
+    return currentRole;
   } finally {
     for (const context of contexts) await context.close().catch(() => {});
     await browser?.close();
@@ -1160,7 +1175,11 @@ export async function verifyFileProductDownloadBrowser({ base, signed }) {
     await runPolicy({ base, signed, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
     await runPolicy({ base, signed, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
     await runPolicy({ base, signed, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
-    for (const version of [2, 3]) await verifyMixedProduct({ base, signed }, version);
+    for (const version of [2, 3]) {
+      const roles = new Set();
+      for (let attempt = 0; roles.size < 2 && attempt < 12; attempt++) roles.add(await verifyMixedProduct({ base, signed }, version, attempt));
+      assert.deepEqual([...roles].sort(), ['initiator', 'responder'], 'Both actual RTC UUID roles must be observed');
+    }
     report.stage = 'file-activity';
     report.fileActivity = await verifyFileActivityBrowser({ base, signed, out });
     report.passed = true;

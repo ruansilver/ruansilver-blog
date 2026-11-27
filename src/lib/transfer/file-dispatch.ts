@@ -7,6 +7,7 @@ export const FILE_DISPATCH_PEERS_MAX = 5;
 export type FileDispatchTarget = {
   memberId: string; transferId?: string; state: FileTransferState | 'queued' | 'unavailable';
   writtenBytes: number; cleanup: 'none' | 'pending' | 'complete' | 'failed'; errorName?: string; errorStage?: FileTransfer['errorStage'];
+  channelReason?: FileTransfer['channelReason'];
 };
 export type FileDispatchSnapshot = {
   sourceId: string; submitted: boolean; hasSource: boolean; targets: FileDispatchTarget[];
@@ -100,6 +101,7 @@ export function createFileDispatch(files: Files, callbacks: {
     target.writtenBytes = event.writtenBytes;
     if (event.errorName) target.errorName = event.errorName;
     if (event.errorStage) target.errorStage = event.errorStage;
+    if (event.channelReason) target.channelReason = event.channelReason;
     if (event.state === 'offered') attempt.source.submitted = true;
     if (terminal(event.state)) capture(attempt);
     else if (attempt.cleanup) capture(attempt); // close/dispose reentered before the first ID.
@@ -217,12 +219,16 @@ export function createFileDispatch(files: Files, callbacks: {
     void promise.catch(() => { /* cleanupError and the returned Promise retain failure. */ });
     return promise;
   }
-  function removeMember(memberId: string): Promise<void> {
+  function removeMember(memberId: string, channelReason?: FileTransfer['channelReason']): Promise<void> {
     // First revoke every queued target, so cleanup callbacks cannot start one.
     for (const source of sources.values()) for (const attempt of source.attempts) {
-      if (attempt.target.memberId === memberId && attempt.target.state === 'queued') attempt.target.state = 'unavailable';
+      if (attempt.target.memberId === memberId && attempt.target.state === 'queued') {
+        attempt.target.state = 'unavailable';
+        if (channelReason) attempt.target.channelReason = channelReason;
+      }
     }
     const attempt = active.get(memberId);
+    if (attempt && !terminal(attempt.target.state) && channelReason) attempt.target.channelReason = channelReason;
     const promise = attempt ? cancelAttempt(attempt) : Promise.resolve();
     for (const source of sources.values()) { publish(source); releaseUnsubmitted(source); }
     return promise;

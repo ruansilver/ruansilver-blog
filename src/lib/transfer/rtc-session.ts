@@ -46,7 +46,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   file?: (event: FileTransfer) => void;
   fileCapability?: (event: { memberId: string; ready: boolean; reason?: FileChannelFailureReason }) => void;
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
-  fileStopped?: (memberId: string) => Promise<void>;
+  fileStopped?: (memberId: string, reason?: FileChannelFailureReason) => Promise<void>;
   sourceRequests?: {
     control: (memberId: string, frame: Readonly<FileSourceRequest>) => void;
     offered: (memberId: string, offer: Readonly<FileSourceOffer>) => boolean;
@@ -70,7 +70,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   let turnAvailable = false;
   let turnState: TurnState | null = null;
   let turnStateRevision = 0;
-  function releaseFiles(peer: Peer): void {
+  function releaseFiles(peer: Peer, reason: FileChannelFailureReason = 'connection-interrupted'): void {
     if (peer.fileCleanup) return;
     let resolve!: () => void, reject!: (error: unknown) => void;
     const cleanup = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
@@ -84,7 +84,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     // Capture the coordinator while files.cancel still resolves this old Map owner.
     // Install the root barrier before any synchronous callback can reenter.
     let ownerCleanup: Promise<void>;
-    try { ownerCleanup = callbacks.fileStopped?.(peer.id) ?? Promise.resolve(); }
+    try { ownerCleanup = callbacks.fileStopped?.(peer.id, reason) ?? Promise.resolve(); }
     catch (error) { ownerCleanup = Promise.reject(error); }
     peer.files?.disconnect();
     const nativeCleanup = peer.files?.dispose() ?? Promise.resolve();
@@ -356,7 +356,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       peer.fileChannel = channel;
       peer.files = createFileSession(peer.id, channel, () => peer.pc.sctp?.maxMessageSize, {
         capability: (ready, reason) => {
-          if (!ready) releaseFiles(peer);
+          if (!ready) releaseFiles(peer, reason);
           if (alive(peer)) callbacks.fileCapability?.({ memberId: peer.id, ready, ...(reason ? { reason } : {}) });
         },
         transfer: (event) => { if (!disposed && alive(peer)) callbacks.file?.(event); },

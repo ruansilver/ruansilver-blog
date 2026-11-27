@@ -598,6 +598,13 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
+  if (process.argv.includes('--file-channel-hints')) {
+    stage = 'fileChannelHints';
+    const { verifyFileChannelHintsBrowser } = await import('./transfer-file-channel-hints-browser.mjs');
+    report.fileChannelHints = await verifyFileChannelHintsBrowser({ base, signed, out });
+    report.passed = report.fileChannelHints.passed;
+    return;
+  }
   if (process.argv.includes('--file-download-hints')) {
     stage = 'fileDownloadHints';
     const { verifyFileDownloadHintsBrowser } = await import('./transfer-file-download-hints-browser.mjs');

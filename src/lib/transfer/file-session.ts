@@ -21,6 +21,7 @@ type FileErrorStage = FileDownloadErrorStage | 'receive-prepare' | 'source-read'
 export type FileTransfer = {
   memberId: string; transferId: string; direction: 'send' | 'receive'; state: FileTransferState;
   name: string; sizeBytes: number; mediaType: string; writtenBytes: number; errorName?: string; errorStage?: FileErrorStage;
+  channelReason?: FileChannelFailureReason;
   sourceId?: string; sourceSlot?: number; sourceRevision?: number; sourceGeneration?: string;
   requestId?: string | null; requestSequence?: number | null; requestGeneration?: string | null;
 };
@@ -92,13 +93,13 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (limit < FILE_CONTROL_BYTES_MAX) throw unavailable();
     return Math.floor(limit);
   };
-  function publish(t: Transfer, errorName?: string, errorStage?: FileErrorStage): void {
+  function publish(t: Transfer, errorName?: string, errorStage?: FileErrorStage, channelReason?: FileChannelFailureReason): void {
     if (!disposed) callbacks.transfer({ memberId, transferId: t.offer.transferId, direction: t.direction,
       state: t.state, name: t.offer.name, sizeBytes: t.offer.sizeBytes, mediaType: t.offer.mediaType, writtenBytes: t.writtenBytes,
       ...(t.offer.version === 4 ? { sourceId: t.offer.sourceId, sourceSlot: t.offer.sourceSlot,
         sourceRevision: t.offer.sourceRevision, sourceGeneration: t.offer.sourceGeneration, requestId: t.offer.requestId,
         requestSequence: t.offer.requestSequence, requestGeneration: t.offer.requestGeneration } : {}),
-      ...(errorName ? { errorName } : {}), ...(errorStage ? { errorStage } : {}) });
+      ...(errorName ? { errorName } : {}), ...(errorStage ? { errorStage } : {}), ...(channelReason ? { channelReason } : {}) });
     t.lastPublishedAtMs = performance.now();
   }
   function progress(t: Transfer): void {
@@ -164,7 +165,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (t[key] !== null) clearTimeout(t[key]);
     t[key] = null;
   }
-  function retire(t: Transfer, state: FileTransferState, notify = false, errorName?: string, errorStage?: FileErrorStage): Promise<void> {
+  function retire(t: Transfer, state: FileTransferState, notify = false, errorName?: string, errorStage?: FileErrorStage, channelReason?: FileChannelFailureReason): Promise<void> {
     if (t.cleanup) return t.cleanup;
     t.live = false;
     t.reservation?.cancelGrowth();
@@ -203,7 +204,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         reason: state === 'cancelled' ? 'cancelled' : 'failed' }, t); }
       catch (error) { stop(error); }
     }
-    publish(t, errorName, errorStage);
+    publish(t, errorName, errorStage, channelReason);
     return t.cleanup;
   }
   function failed(t: Transfer, error: unknown, stage?: FileErrorStage): void {
@@ -597,7 +598,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     stopped = true;
     for (const t of [incoming, outgoing]) if (t && t.live) {
       observe(retire(t, 'failed', false, error instanceof Error ? error.name : 'NetworkError',
-        t === sendingOwner ? (t.direction === 'receive' ? 'receive-transfer' : 'source-transfer') : undefined));
+        t === sendingOwner ? (t.direction === 'receive' ? 'receive-transfer' : 'source-transfer') : undefined, reason));
     }
     controls.clear();
     if (helloTimer !== null) clearTimeout(helloTimer);

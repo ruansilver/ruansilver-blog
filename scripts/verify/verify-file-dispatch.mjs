@@ -95,6 +95,22 @@ try {
     assert.equal(s.dispatch.size, 0); assert.equal(s.cancellations.length, 0);
     assert.equal(s.changes.at(-1).submitted, false); assert.equal(a.file.size, 3);
   });
+  await check('member-stop-cause-belongs-to-active-attempt-and-retry-clears-it', async () => {
+    const s = setup(), old = source(), current = source();
+    s.dispatch.submit([old], ['peer']);
+    s.emit('peer', s.offers.at(-1).transferId, 'delivered'); await flush();
+    s.dispatch.submit([current], ['peer']);
+    const interruptedId = s.offers.at(-1).transferId;
+    await s.dispatch.removeMember('peer', 'connection-interrupted'); await flush();
+    assert.equal(s.dispatch.get(old.sourceId).targets[0].channelReason, undefined);
+    assert.equal(s.dispatch.get(current.sourceId).targets[0].channelReason, 'connection-interrupted');
+    assert.equal(s.dispatch.retry(current.sourceId, 'peer'), true);
+    const retried = s.dispatch.get(current.sourceId).targets[0];
+    assert.equal(retried.channelReason, undefined); assert.notEqual(retried.transferId, interruptedId);
+    s.emit('peer', interruptedId, 'failed', { channelReason: 'channel-error' });
+    assert.deepEqual(s.dispatch.get(current.sourceId).targets[0], retried);
+    await s.dispatch.dispose();
+  });
   await check('partial-success-independent-target-results-and-no-replay', async () => {
     const a = source(), ids = ['healthy', 'unavailable'];
     const s = setup({ offer({ memberId, transferId, emit }) {

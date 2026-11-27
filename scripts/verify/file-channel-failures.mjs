@@ -52,6 +52,21 @@ export async function verifyFileChannelFailures() {
   await check('channel-error-keeps-first-cause-through-close', async () => {
     const s = setup(); s.hello(); s.channel.dispatchEvent(new Event('error')); await stopped(s, 'channel-error');
   });
+  await check('interrupted-attempt-retains-cause-before-capability-and-never-relabels-old-result', async () => {
+    const s = setup({ version: 3 }); s.hello();
+    const oldId = s.owner.offer(new File([], 'first.bin'));
+    s.channel.receive({ version: 3, type: 'file-cancel', transferId: oldId, reason: 'failed' });
+    await s.owner.cancel(oldId);
+    const old = s.transfers.at(-1);
+    const nextId = s.owner.offer(new File([], 'second.bin'));
+    s.channel.dispatchEvent(new Event('error'));
+    const event = s.transfers.at(-1);
+    assert.equal(event.transferId, nextId); assert.equal(event.state, 'failed');
+    assert.equal(event.channelReason, 'channel-error');
+    assert.equal(old.channelReason, undefined);
+    assert.equal(s.transfers.filter(event => event.transferId === oldId && event.state === 'failed').length, 1);
+    await stopped(s, 'channel-error');
+  });
   await check('RTC-disconnect-reports-interruption-without-version-guess', async () => {
     const s = setup(); s.hello(); s.owner.disconnect(); await stopped(s, 'connection-interrupted');
   });
@@ -112,6 +127,7 @@ export async function verifyFileChannelFailures() {
     s.channel.receive({ version: 3, type: 'file-cancel', transferId, reason: 'failed' });
     const event = s.transfers.at(-1);
     assert.equal(event.state, 'failed'); assert.equal(event.errorStage, undefined); assert.equal(event.errorName, undefined);
+    assert.equal(event.channelReason, undefined);
     assert.deepEqual(failures(s), []); assert.equal(s.owner.ready, true);
     await s.owner.dispose();
   });

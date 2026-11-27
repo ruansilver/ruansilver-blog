@@ -9,10 +9,10 @@ import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSes
 import { createRtcSession, type TextSend } from './rtc-session';
 import { createFileDraft } from './file-draft';
 import { sampleFileProgress, type FileProgressSample } from './file-progress';
-import { FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot } from './file-dispatch';
+import { FILE_DISPATCH_SOURCES_MAX, type FileDispatchSnapshot, type FileDispatchTarget } from './file-dispatch';
 import { createFileRequests, type FileRequestSnapshot, type ReceivedFileSource } from './file-requests';
 import { openFileDownload, fileDownloadErrorStage } from './file-download';
-import type { FileTransfer } from './file-session';
+import type { FileTransfer, FileChannelFailureReason } from './file-session';
 import type { ConnectionPath, ConnectionState } from './connection-view';
 import { ScreenWakeLockController } from '../immersive-pages/screen-wake-lock';
 import { createTranslationClient, type TranslationLanguage } from './translation-client';
@@ -50,7 +50,29 @@ function receiveFailureHint(errorName?: string, errorStage?: FileTransfer['error
 const LEGACY_ROOM_HINT = '旧版房间码已失效，请创建新房间或输入新的六位房间码加入。';
 const ROOM_KEYBOARD_PREFERENCE_KEY = 'rs-transfer-keyboard';
 const INVALID_ROOM_HINT = '请输入六位数字房间码，检查号码后重试。';
-const FILE_PROTOCOL_UNAVAILABLE_HINT = '文件协议不兼容或不可用，请双方刷新后重试';
+const FILE_CHANNEL_HINTS: Record<FileChannelFailureReason, string> = {
+  'handshake-timeout': '文件连接确认超时，请双方退出房间后重新加入',
+  'version-mismatch': '双方文件传输版本不一致，请双方刷新页面后重新加入',
+  'invalid-frame': '收到的文件传输数据异常，请双方退出房间后重新加入',
+  'channel-closed': '文件连接已关闭，请双方退出房间后重新加入',
+  'channel-error': '文件连接发生错误，请双方退出房间后重新加入',
+  'connection-interrupted': '文件连接已中断，请连接恢复后重新加入房间',
+  'resource-busy': '本页文件处理容量暂时占用，请等待清理完成后重新加入房间',
+  'channel-unavailable': '文件连接暂时不可用，请双方退出房间后重新加入',
+};
+function fileChannelHint(reason?: FileChannelFailureReason): string {
+  return reason && Object.hasOwn(FILE_CHANNEL_HINTS, reason) ? FILE_CHANNEL_HINTS[reason] : FILE_CHANNEL_HINTS['channel-unavailable'];
+}
+function receiverFailureHint(target: FileDispatchTarget): string | undefined {
+  if (target.state === 'delivered') return undefined;
+  if (target.errorStage === 'source-read') return '本机源文件读取失败，请重试；若仍失败，请重新选择文件发送';
+  if (target.channelReason) return fileChannelHint(target.channelReason);
+  if (target.errorName === 'FileBudgetError') return FILE_DOWNLOAD_FAILURE_HINTS.get('FileBudgetError');
+  if (target.state === 'failed') return target.errorStage === 'source-transfer'
+    ? '本机文件发送未完成，请检查连接后重试' : '对方接收未完成，请对方查看此文件的提示后重试';
+  if (target.state === 'unavailable') return '未能通知此接收方，请连接恢复后重试发送';
+  return undefined;
+}
 function fileMediaType(file: File): string {
   try { return file.type; } catch { return ''; }
 }
@@ -105,7 +127,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const incomingCleanups = new Map<string, Promise<void>>();
   let peerStates = new Map<string, ConnectionState>();
   let peerPaths = new Map<string, ConnectionPath>();
-  const fileCapabilities = new Map<string, boolean>();
+  const fileCapabilities = new Map<string, { ready: boolean; reason?: FileChannelFailureReason }>();
+  const peerRtcGenerations = new Map<string, string | undefined>();
   let lastSubmittedRoomCode: string | null = null;
   let roomCodeComposing = false;
   let roomCodeDrag: { pointerId: number; start: number } | null = null;
@@ -614,7 +637,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   root.addEventListener('animationend', finishRoomEntryAnimation, { signal });
   root.addEventListener('animationcancel', finishRoomEntryAnimation, { signal });
   function updateFileCapabilityNotice(): void {
-    notices.set('file-capability', Array.from(fileCapabilities.values()).includes(false) ? FILE_PROTOCOL_UNAVAILABLE_HINT : '', 'warn');
+    const failures = Array.from(fileCapabilities).filter(([, capability]) => !capability.ready);
+    notices.set('file-capability', failures.map(([memberId, capability]) =>
+      `${fileMemberLabel(memberId)}：${fileChannelHint(capability.reason)}`).join('；'), 'warn');
     refreshFileSubmitNotice();
   }
   function refreshFileSubmitNotice(): void {
@@ -624,7 +649,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     } else if (fileSubmitFeedback === 'capability') {
       const selfId = view.screen === 'chat' ? view.selfId : null;
       const ready = view.screen === 'chat' && view.members.some(({ id }) => id !== selfId && rtcSession?.files.ready(id));
-      notices.set('file-submit', ready || Array.from(fileCapabilities.values()).includes(false)
+      notices.set('file-submit', ready || Array.from(fileCapabilities.values()).some(capability => !capability.ready)
         ? '' : '正在确认文件传输能力，请稍后重试', 'warn');
       if (ready) fileSubmitFeedback = 'none';
     } else if (fileSubmitFeedback === 'pending') {
@@ -750,6 +775,14 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     file.saveWarning = receiveFailureHint(errorName, errorStage) ?? file.saveWarning
       ?? '此次文件操作未完成，请查看传输状态';
   }
+  function retainChannelFailure(file: FileView, reason?: FileChannelFailureReason): void {
+    if (!reason || file.phase === 'delivered' || file.phase === 'complete') return;
+    const known = incomingFailures.get(file);
+    // A transport interruption is less specific than a proven local download
+    // failure. Its hint belongs only to this interrupted attempt.
+    if (known?.errorStage && known.errorStage !== 'receive-transfer') return;
+    file.saveWarning = fileChannelHint(reason);
+  }
   function fileMemberLabel(memberId: string): string {
     if (view.screen !== 'chat') return `ID ${memberId.slice(-8)}`;
     const member = view.members.find(({ id }) => id === memberId);
@@ -805,16 +838,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       : active.some(({ state }) => state === 'waiting-delivered') ? 'waiting-delivered' : 'offered'
       : delivered === targets.length ? 'delivered' : targets.every(({ state }) => state === 'rejected') ? 'rejected'
         : targets.every(({ state }) => state === 'cancelled') ? 'cancelled' : 'failed';
-    const saveWarnings = [
-      targets.some(({ state, errorStage }) => state === 'failed' && errorStage === 'source-read')
-        ? '源文件读取失败，请重试；若仍失败，请重新选择文件发送' : '',
-      targets.some(({ memberId, state }) => state !== 'delivered' && peerStates.get(memberId) === 'failed')
-        ? '有接收方连接失败，请对方退出房间后重新加入，再重新发送文件' : '',
-      targets.some(({ memberId, state }) => state !== 'delivered' && fileCapabilities.get(memberId) === false)
-        ? FILE_PROTOCOL_UNAVAILABLE_HINT : '',
-      targets.some(({ errorName }) => errorName === 'FileBudgetError')
-        ? FILE_DOWNLOAD_FAILURE_HINTS.get('FileBudgetError')! : '',
-    ].filter(Boolean);
+    const receiverHints = targets.map(receiverFailureHint);
     const id = sourceMessageId(snapshot.sourceId);
     let message = view.messages.find((message) => message.id === id);
     const isNew = !message;
@@ -832,8 +856,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         && view.screen === 'chat' && view.members.some(({ id }) => id === t.memberId)),
       ...(!active.length && targets.some(({ cleanup }) => cleanup === 'failed') ? { cleanup: 'failed' as const }
         : !active.length && targets.some(({ cleanup }) => cleanup === 'pending') ? { cleanup: 'pending' as const } : {}),
-      saveWarning: saveWarnings.join('；') || undefined,
-      receivers: targets.map((target) => ({ id: target.memberId, transferId: target.transferId,
+      saveWarning: receiverHints.some(Boolean) ? '有接收方未完成，请展开接收详情查看提示' : undefined,
+      receivers: targets.map((target, index) => ({ id: target.memberId, transferId: target.transferId, hint: receiverHints[index],
         name: fileMemberLabel(target.memberId), phase: target.state, cleanup: target.cleanup,
         writtenBytes: target.writtenBytes, speedBytesPerSecond: target.state === 'transferring'
           ? source.samples.get(target.memberId)?.speedBytesPerSecond : undefined, path: filePath(target.memberId),
@@ -879,6 +903,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       transferId: event.transferId, direction: 'receive', phase: event.state,
       progress: fileProgress(event.writtenBytes, event.sizeBytes, event.state === 'delivered'),
       saveWarning: attempt.saveWarning });
+    retainChannelFailure(attempt, event.channelReason);
     message.file = attempt;
     const cleanupKey = `${event.memberId}:${event.transferId}`;
     if (event.requestId == null && terminalFile(event.state) && !incomingCleanups.has(cleanupKey)) {
@@ -919,6 +944,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     peerStates.clear();
     peerPaths.clear();
     fileCapabilities.clear();
+    peerRtcGenerations.clear();
     // Revoke callbacks first, capture outbound cancellation while peers exist,
     // then observe the root barrier including retired incoming owners.
     if (requests) observeFileWork('dispatch-dispose', () => requests.dispose());
@@ -950,6 +976,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         }
         changeView({ screen: 'chat', roomCode: room.roomCode, selfId: room.memberId,
           connection: 'joined', members: memberViews(room.members), messages: [] });
+        for (const member of room.members) peerRtcGenerations.set(member.memberId, member.rtcGeneration);
         // Each RTC mount retains its own coordinator through retired cleanup.
         // Its callbacks must never resolve an owner from a later room mount.
         let owner: ReturnType<typeof createFileRequests>;
@@ -975,7 +1002,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           states: (states) => {
             if (!current() || view.screen !== 'chat') return;
             peerStates = states;
-            for (const [id, state] of states) if (state !== 'connected') { fileCapabilities.delete(id); peerPaths.delete(id); }
+            for (const [id, state] of states) if (state !== 'connected') {
+              // A transient RTC state change does not repair a stopped file
+              // channel. Keep its reason until this peer is replaced or ready.
+              if (fileCapabilities.get(id)?.ready) fileCapabilities.delete(id);
+              peerPaths.delete(id);
+            }
             updateFileCapabilityNotice();
             refreshReceiveFileActions();
             const connected = Array.from(states.values()).filter((state) => state === 'connected').length;
@@ -1020,29 +1052,31 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             // transfer() can accept a prepared request and synchronously reenter.
             owner.transfer(event);
           },
-          fileStopped: (memberId) => {
+          fileStopped: (memberId, reason) => {
             // Channel shutdown can dispose native callbacks before their final
             // event is published. Capture each old activity's actual cleanup
             // now, while its session is still addressable by transfer ID.
             const stopping = current() ? Array.from(fileActivity.values()).filter((activity) => activity.memberId === memberId) : [];
             for (const activity of stopping) {
               if (!current()) break;
-              const stopped = { ...activity, state: 'cancelled' as const };
+              const stopped = { ...activity, state: 'cancelled' as const, channelReason: reason };
               trackFileActivity(stopped, rtc.files);
               if (!current() || view.screen !== 'chat') continue;
               const message = view.messages.find(({ file }) => file?.direction === 'receive'
                 && file.memberId === memberId && file.transferId === activity.transferId);
               if (message?.file && !terminalFile(message.file.phase)) receiveFile(stopped);
             }
-            return owner?.removeMember(memberId) ?? Promise.resolve();
+            return owner?.removeMember(memberId, reason) ?? Promise.resolve();
           },
           sourceRequests: {
             control: (memberId, frame) => owner.control(memberId, frame),
             offered: (memberId, offer) => owner.offered(memberId, offer),
           },
-          fileCapability: ({ memberId, ready }) => {
+          fileCapability: ({ memberId, ready, reason }) => {
             if (!current() || view.screen !== 'chat') return;
-            fileCapabilities.set(memberId, ready);
+            const knownReason = reason && Object.hasOwn(FILE_CHANNEL_HINTS, reason) ? reason : 'channel-unavailable';
+            fileCapabilities.set(memberId, { ready, ...(!ready ? { reason: knownReason } : {}) });
+            if (!ready) console.error('Transfer file channel unavailable', { reason: knownReason });
             updateFileCapabilityNotice();
             refreshReceiveFileActions();
             for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
@@ -1099,6 +1133,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
               } else if (snapshot.reason) attempt!.saveWarning = snapshot.reason === 'busy' ? '原发送者正在处理其他传输，请稍后重试'
                 : '文件源不可用，请原发送者重新发送';
               else retainReceiveFailure(attempt!, snapshot.errorName, snapshot.errorStage);
+              retainChannelFailure(attempt!, snapshot.channelReason);
               if (snapshot.errorStage && snapshot.errorName) reportFileFailure(snapshot.errorStage, snapshot.errorName);
               if (snapshot.reason === 'unavailable' || snapshot.reason === 'metadata') attempt!.sourceUnavailable = true;
             }
@@ -1138,9 +1173,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         const selfId = view.selfId;
         const previousMembers = view.members;
         const departed = previousMembers.filter(({ id }) => id !== selfId && !members.some(({ memberId }) => memberId === id));
-        for (const { id } of departed) fileCapabilities.delete(id);
-        updateFileCapabilityNotice();
+        for (const { id } of departed) { fileCapabilities.delete(id); peerRtcGenerations.delete(id); }
+        for (const member of members) {
+          if (peerRtcGenerations.get(member.memberId) !== member.rtcGeneration) fileCapabilities.delete(member.memberId);
+          peerRtcGenerations.set(member.memberId, member.rtcGeneration);
+        }
         view.members = memberViews(members);
+        updateFileCapabilityNotice();
         const arrived = view.members.filter(({ id }) => id !== selfId && !previousMembers.some((member) => member.id === id));
         for (const [action, changed, snapshot] of [
           ['left', departed, previousMembers], ['joined', arrived, view.members],

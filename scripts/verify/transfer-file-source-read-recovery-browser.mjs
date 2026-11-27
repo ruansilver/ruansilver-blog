@@ -31,6 +31,7 @@ export async function verifyFileSourceReadRecovery({ source, receiver, current, 
     row: element === window.__downloadProbe.sourceReadRow,
     time: element.querySelector('time')?.dateTime === window.__downloadProbe.sourceReadTime,
     phase: element.dataset.filePhase, hint: element.querySelector('[data-file-hint]')?.textContent,
+    receiverHints: [...element.querySelectorAll('[data-receiver-hint]')].map(hint => hint.textContent),
     actions: [...element.querySelectorAll('button[data-action]')].filter(button => !button.hidden).map(button => button.dataset.action),
   }))));
   await clean();
@@ -90,7 +91,8 @@ export async function verifyFileSourceReadRecovery({ source, receiver, current, 
   assert.ok(!failed.failures.some(error => error.stage === 'source-read'));
   const failedRows = await stable();
   for (const row of failedRows) assert.equal(row.row && row.time && row.phase === 'failed', true);
-  assert.equal(failedRows[0].hint, '源文件读取失败，请重试；若仍失败，请重新选择文件发送');
+  assert.equal(failedRows[0].hint, '有接收方未完成，请展开接收详情查看提示');
+  assert.deepEqual(failedRows[0].receiverHints, ['本机源文件读取失败，请重试；若仍失败，请重新选择文件发送']);
   assert.doesNotMatch(failedRows[1].hint, /源文件读取|不可读/);
   assert.ok(failedRows.every(row => row.actions.includes('retry-file')));
   assert.equal(failed.binaryBytes, binaryBefore); assert.deepEqual(await completed(), completedBefore);
@@ -123,6 +125,7 @@ export async function verifyFileSourceReadRecovery({ source, receiver, current, 
   assert.notEqual(transferId, failedTransferId);
   for (const field of ['requestId', 'requestSequence', 'requestGeneration']) assert.equal(ordinary.offer[field], null);
   assert.doesNotMatch((await stable())[0].hint, /源文件读取失败/);
+  assert.deepEqual((await stable())[0].receiverHints, ['']);
   assert.deepEqual(await completed(), beforeSenderRetry);
   assert.equal(requests.filter(url => !url.endsWith('/worker.js')).length, requestCount + 1);
   await receiver.bringToFront(); await incoming.locator('[data-action=accept-file]').click();

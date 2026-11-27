@@ -234,6 +234,7 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-receiver{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;margin-top:12px;overflow-wrap:anywhere}
 .transfer-receiver>.transfer-meta{white-space:normal;text-align:right}
 .transfer-receiver-facts,.transfer-receiver progress{grid-column:1 / -1}
+.transfer-receiver [data-receiver-hint]{grid-column:1 / -1;margin:0;font-size:13px;line-height:1.6;color:var(--transfer-muted);overflow-wrap:anywhere}
 .transfer-file-hint{font-size:14px;margin-top:8px}
 [data-file-phase="failed"] .transfer-file-content{border-color:var(--transfer-warn)}
 .transfer-composer{min-height:0;overflow-y:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;max-height:calc((var(--transfer-viewport-height,100dvh) - var(--transfer-nav-overlap,76px) - 2 * var(--transfer-room-gap) - 56px) / 2);padding:16px 0;padding-bottom:max(16px,env(safe-area-inset-bottom));border-top:1px solid var(--transfer-border);background:var(--bg)}
