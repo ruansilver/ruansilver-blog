@@ -61,6 +61,16 @@ export async function verifyFileSessionLifecycle() {
     gate.reject(new AggregateError([new Error('cleanup fixture')], 'cleanup fixture'));
     await Promise.all([acceptance, cancellation]); assert.equal(s.errors.length, 1); await assert.rejects(s.owner.dispose());
   });
+  await check('immediate-factory-cleanup-error-remains-owned-after-task-settles', async () => {
+    const s = setup(); incoming(s.channel);
+    const cause = new DOMException('Preparation failed', 'SecurityError');
+    const failure = new AggregateError([cause, new Error('Cleanup failed')], 'Download cleanup failed', { cause });
+    await assert.rejects(s.owner.accept(id, async () => { throw failure; }), error => error === failure);
+    assert.equal(s.events.findLast(event => event.state === 'failed').errorStage, 'receive-prepare');
+    await assert.rejects(s.owner.dispose(), error => error === failure);
+    assert.equal(s.errors.length, 1);
+    assert.equal(s.channel.readyState, 'closed');
+  });
   await check('delivery-callback-cancel-never-starts-close', async () => {
     let closing = 0;
     const s = setup((e, owner) => { if (e.state === 'delivering') void owner.cancel(id); }); incoming(s.channel);

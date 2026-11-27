@@ -4,6 +4,7 @@ import type { FileSourceOffer, FileSourceRequest } from './file-protocol';
 import type { FileSinkFactory, FileTransfer, FileTransferState } from './file-session';
 import type { FileSink } from './file-sink';
 import type { createRtcSession } from './rtc-session';
+import { fileDownloadErrorStage } from './file-download';
 
 export const FILE_SOURCE_REQUEST_TIMEOUT_MS = 15_000;
 export type ReceivedFileSource = {
@@ -119,11 +120,12 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
     peers.set(memberId, created);
     return created;
   }
-  function fail(request: Request, errorName: string, details: Pick<FileRequestSnapshot, 'reason' | 'failureStage'> = {}): void {
+  function fail(request: Request, errorName: string, details: Pick<FileRequestSnapshot, 'reason' | 'failureStage' | 'errorStage'> = {}): void {
     clearTimer(request);
     request.snapshot.state = 'failed'; request.snapshot.errorName = errorName;
     if (details.reason) request.snapshot.reason = details.reason;
     if (details.failureStage) request.snapshot.failureStage = details.failureStage;
+    if (details.errorStage) request.snapshot.errorStage = details.errorStage;
     void cleanupRequest(request);
     publish(request);
   }
@@ -229,7 +231,9 @@ export function createFileRequests(files: ReturnType<typeof createRtcSession>['f
       let resolve!: (sink: FileSink) => void, reject!: (error: unknown) => void;
       pending.opening = new Promise<FileSink>((yes, no) => { resolve = yes; reject = no; });
       void pending.opening.catch((error) => {
-        if (!terminal(snapshot.state)) fail(pending, error instanceof Error ? error.name : 'Error', { failureStage: 'download-prepare' });
+        if (!terminal(snapshot.state)) fail(pending, error instanceof Error ? error.name : 'Error', {
+          failureStage: 'download-prepare', errorStage: fileDownloadErrorStage(error) ?? 'receive-prepare',
+        });
       });
       try { Promise.resolve(prepare({ ...source }, pending.lifetime.signal)).then(resolve, reject); }
       catch (error) { reject(error); }

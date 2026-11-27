@@ -201,10 +201,10 @@ async function legacyBundle() {
 try {
   report.inputHead = (await execute('git', ['rev-parse', 'HEAD'])).stdout.trim();
   report.inputs = [];
-  for (const path of ['src/lib/transfer/file-protocol.ts', 'src/lib/transfer/file-session.ts', 'src/lib/transfer/file-dispatch.ts', 'src/lib/transfer/file-requests.ts', 'src/lib/transfer/rtc-session.ts', 'scripts/verify/verify-file-requests.mjs', 'scripts/verify/file-requests-fixture.mjs', 'scripts/verify/file-requests-rtc-lifecycle.mjs']) {
+  for (const path of ['src/lib/transfer/file-download.ts', 'src/lib/transfer/file-protocol.ts', 'src/lib/transfer/file-session.ts', 'src/lib/transfer/file-dispatch.ts', 'src/lib/transfer/file-requests.ts', 'src/lib/transfer/rtc-session.ts', 'scripts/verify/verify-file-requests.mjs', 'scripts/verify/file-requests-fixture.mjs', 'scripts/verify/file-requests-rtc-lifecycle.mjs']) {
     report.inputs.push({ path, sha256: createHash('sha256').update(await readFile(path)).digest('hex') });
   }
-  const compiled = await build({ stdin: { contents: "export {createRtcSession} from './src/lib/transfer/rtc-session.ts'; export {createFileRequests} from './src/lib/transfer/file-requests.ts'; export {fileResources} from './src/lib/transfer/file-resources.ts'; export {encodeFileControl, decodeFileControl, FILE_CHUNK_BYTES_MAX} from './src/lib/transfer/file-protocol.ts';", resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
+  const compiled = await build({ stdin: { contents: "export {createRtcSession} from './src/lib/transfer/rtc-session.ts'; export {openFileDownload} from './src/lib/transfer/file-download.ts'; export {createFileRequests} from './src/lib/transfer/file-requests.ts'; export {fileResources} from './src/lib/transfer/file-resources.ts'; export {encodeFileControl, decodeFileControl, FILE_CHUNK_BYTES_MAX} from './src/lib/transfer/file-protocol.ts';", resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
   const legacy = await legacyBundle();
   server = createServer((request, response) => {
     const script = request.url === '/module.js' || request.url === '/legacy.js';
@@ -613,6 +613,61 @@ try {
     assert.equal(await pages[0].evaluate(requestId => window.fixture.controls.filter(({ direction, frame }) =>
       direction === 'receive' && frame.type === 'file-source-request' && frame.requestId === requestId).length, pending.requestId), 0);
   });
+  for (const action of ['first', 'request-before-offer', 'request-after-offer', 'request-manual-accept']) {
+    await check(`download-preparation-stage-${action}-and-recovery`, async () => {
+      await group();
+      const sourceId = randomUUID();
+      let transferId;
+      if (action === 'first') [transferId] = await submit(0, [1], sourceId);
+      else await first(0, 1, sourceId);
+      await pages[1].evaluate(({ memberId, sourceId, transferId, action }) => {
+        const s = window.fixture;
+        s.restoreRegister = navigator.serviceWorker.register;
+        navigator.serviceWorker.register = () => action === 'request-after-offer'
+          ? new Promise((_resolve, reject) => { s.rejectRegistration = reject; })
+          : Promise.reject(new DOMException('Injected download registration refusal', 'SecurityError'));
+        s.fault.blockSourceRequests = action === 'request-before-offer';
+        if (action === 'first') void s.rtc.files.accept(memberId, transferId).catch(() => {});
+        else s.owner.request(memberId, sourceId, action === 'request-manual-accept' ? undefined
+          : (source, signal) => window.module.openFileDownload(source.name, source.sizeBytes, signal));
+      }, { memberId: ids[0], sourceId, transferId, action });
+      if (action === 'request-after-offer') {
+        await pages[1].waitForFunction(memberId => window.fixture.owner.getRequest(memberId)?.state === 'opening'
+          && window.fixture.rejectRegistration, ids[0]);
+        await pages[1].evaluate(() => window.fixture.rejectRegistration(new DOMException('Injected download registration refusal', 'SecurityError')));
+      } else if (action === 'request-manual-accept') {
+        await pages[1].waitForFunction(memberId => window.fixture.owner.getRequest(memberId)?.state === 'offered', ids[0]);
+        await pages[1].evaluate(memberId => {
+          const s = window.fixture;
+          return s.owner.accept(memberId, s.owner.getRequest(memberId).requestId).catch(() => {});
+        }, ids[0]);
+      }
+      await pages[1].waitForFunction(({ memberId, transferId, action }) => action === 'first'
+        ? window.fixture.events.some(event => event.transferId === transferId && event.state === 'failed')
+        : window.fixture.owner.getRequest(memberId)?.state === 'failed', { memberId: ids[0], transferId, action });
+      const failure = await pages[1].evaluate(({ memberId, transferId, action }) => action === 'first'
+        ? window.fixture.events.findLast(event => event.transferId === transferId && event.state === 'failed')
+        : window.fixture.owner.getRequest(memberId), { memberId: ids[0], transferId, action });
+      assert.equal(failure.errorName, 'SecurityError');
+      assert.equal(failure.errorStage, 'download-worker-register');
+      if (action === 'request-before-offer' || action === 'request-after-offer') assert.equal(failure.failureStage, 'download-prepare');
+      await pages[1].evaluate(async ({ memberId, transferId, action }) => {
+        const s = window.fixture;
+        if (action === 'first') await s.rtc.files.cancel(memberId, transferId);
+        else await s.owner.cancelRequest(memberId, s.owner.getRequest(memberId).requestId);
+        navigator.serviceWorker.register = s.restoreRegister;
+        s.fault.blockSourceRequests = false;
+        s.channels.find(({ channel }) => channel.label === 'transfer-file-v1').channel.dispatchEvent(new Event('bufferedamountlow'));
+      }, { memberId: ids[0], transferId, action });
+      if (action !== 'request-before-offer') await pages[0].waitForFunction(sourceId =>
+        window.fixture.owner.dispatch.get(sourceId).targets[0].cleanup === 'complete', sourceId);
+      const remote = await pages[0].evaluate(sourceId => window.fixture.events.filter(event => event.sourceId === sourceId), sourceId);
+      assert.ok(remote.every(event => !event.errorStage && event.errorName !== 'SecurityError'), 'v4 does not claim the remote download cause');
+      report.preparationFaults ??= []; report.preparationFaults.push({ action, failure, remote });
+      if (action === 'first') await retryFirst(sourceId, 262145, 0);
+      else await again(0, 1, sourceId);
+    });
+  }
   await check('prepared-opening-rejection-after-session-handoff-releases-and-recovers', async () => {
     await group();
     const sourceId = randomUUID();
@@ -625,6 +680,7 @@ try {
     await pages[1].evaluate(() => window.fixture.rejectOpening(new DOMException('Injected opening refusal', 'NotAllowedError')));
     await pages[1].waitForFunction(memberId => window.fixture.owner.getRequest(memberId)?.state === 'failed', ids[0]);
     assert.equal(await pages[1].evaluate(memberId => window.fixture.owner.getRequest(memberId).errorName, ids[0]), 'NotAllowedError');
+    assert.equal(await pages[1].evaluate(memberId => window.fixture.owner.getRequest(memberId).errorStage, ids[0]), 'receive-prepare');
     await pages[1].evaluate(async memberId => {
       const s = window.fixture;
       await s.owner.cancelRequest(memberId, s.owner.getRequest(memberId).requestId);

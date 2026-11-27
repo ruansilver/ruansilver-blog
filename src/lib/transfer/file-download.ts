@@ -10,6 +10,27 @@ export type FileDownload = {
   abort(): Promise<void>;
 };
 
+export type FileDownloadErrorStage = 'download-capability' | 'download-slot' | 'download-worker-register'
+  | 'download-worker-activate' | 'download-stream-register' | 'download-consume';
+class FileDownloadPreparationError extends Error {
+  constructor(readonly stage: FileDownloadErrorStage, cause: unknown) {
+    super('File download preparation failed', { cause });
+    this.name = cause instanceof Error ? cause.name : 'Error';
+  }
+}
+function preparationError(stage: FileDownloadErrorStage, error: unknown): unknown {
+  if (error instanceof FileDownloadPreparationError || error instanceof AggregateError
+    || (error instanceof Error && error.name === 'AbortError')) return error;
+  return new FileDownloadPreparationError(stage, error);
+}
+// Only errors created here carry local preparation evidence. AggregateError
+// remains intact because session/request cleanup treats it as an owned failure.
+export function fileDownloadErrorStage(error: unknown): FileDownloadErrorStage | undefined {
+  if (error instanceof FileDownloadPreparationError) return error.stage;
+  if (error instanceof AggregateError) return fileDownloadErrorStage(error.errors[0]);
+  return undefined;
+}
+
 const DOWNLOAD_SCOPE = '/transfer/download/';
 const OPEN_TIMEOUT_MS = 15_000;
 const FRAME_COUNT_MAX = 6;
@@ -21,16 +42,19 @@ let preparing: Promise<ServiceWorker> | null = null;
 const abortError = () => new DOMException('File download cancelled', 'AbortError');
 const stateError = () => new DOMException('File download is not open', 'InvalidStateError');
 
-function waitFor<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+function waitFor<T>(promise: Promise<T>, signal?: AbortSignal, timeout = true): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new DOMException('Download worker did not respond', 'TimeoutError')), OPEN_TIMEOUT_MS);
+    let settled = false;
+    const timer = timeout ? setTimeout(() => finish(new DOMException('Download worker did not respond', 'TimeoutError')), OPEN_TIMEOUT_MS) : undefined;
     const onAbort = () => finish(abortError());
     const finish = (error?: unknown, value?: T) => {
-      clearTimeout(timer); signal.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer); signal?.removeEventListener('abort', onAbort);
       if (error) reject(error); else resolve(value!);
     };
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
     promise.then(value => finish(undefined, value), finish);
   });
 }
@@ -44,21 +68,26 @@ export function prepareFileDownload(): Promise<void> {
 function checkCapability(): void {
   if (!window.isSecureContext || !navigator.serviceWorker || typeof TransformStream !== 'function'
     || typeof MessageChannel !== 'function' || typeof crypto.randomUUID !== 'function') {
-    throw new DOMException('Streaming downloads are unavailable', 'NotSupportedError');
+    throw preparationError('download-capability', new DOMException('Streaming downloads are unavailable', 'NotSupportedError'));
   }
 }
 
 function downloadWorker(): Promise<ServiceWorker> {
   try { checkCapability(); } catch (error) { return Promise.reject(error); }
   if (!preparing) {
-    preparing = navigator.serviceWorker.register(`${DOWNLOAD_SCOPE}worker.js`, { scope: DOWNLOAD_SCOPE, updateViaCache: 'none' })
+    preparing = waitFor(Promise.resolve().then(() => navigator.serviceWorker.register(`${DOWNLOAD_SCOPE}worker.js`,
+      { scope: DOWNLOAD_SCOPE, updateViaCache: 'none' })))
+      .catch(error => { throw preparationError('download-worker-register', error); })
       .then(registration => new Promise<ServiceWorker>((resolve, reject) => {
+        let settled = false;
         const timer = setTimeout(() => finish(new DOMException('Download worker activation timed out', 'TimeoutError')), OPEN_TIMEOUT_MS);
         const observed = new Set<ServiceWorker>();
         const finish = (error?: unknown, worker?: ServiceWorker) => {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer); registration.removeEventListener('updatefound', check);
           for (const item of observed) item.removeEventListener('statechange', check);
-          if (error) reject(error); else resolve(worker!);
+          if (error) reject(preparationError('download-worker-activate', error)); else resolve(worker!);
         };
         const check = () => {
           const worker = registration.active;
@@ -80,7 +109,7 @@ function downloadWorker(): Promise<ServiceWorker> {
 function acquireFrame(): FrameSlot {
   let slot = frames.find(item => !item.busy);
   if (!slot) {
-    if (frames.length >= FRAME_COUNT_MAX) throw new DOMException('Too many active file downloads', 'QuotaExceededError');
+    if (frames.length >= FRAME_COUNT_MAX) throw preparationError('download-slot', new DOMException('Too many active file downloads', 'QuotaExceededError'));
     const frame = document.createElement('iframe');
     frame.hidden = true; frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
     frame.dataset.transferDownload = '';
@@ -160,7 +189,7 @@ export async function openFileDownload(suggestedName: string, sizeBytes: number,
     error ??= new DOMException('Browser cancelled the file download', 'AbortError');
     if (state === 'open') state = 'failed';
     try { await cleanup(); }
-    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Download cleanup failed'); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Download cleanup failed', { cause: error }); }
     throw error;
   }
   async function track<T>(operation: Promise<T>): Promise<T> {
@@ -174,8 +203,12 @@ export async function openFileDownload(suggestedName: string, sizeBytes: number,
   });
   signal.addEventListener('abort', onAbort, { once: true });
   window.addEventListener('pagehide', onAbort, { once: true });
+  let preparationStage: FileDownloadErrorStage = 'download-worker-register';
   try {
-    worker = await waitFor(downloadWorker(), signal); active();
+    // Shared warmup owns registration/activation deadlines. This caller only
+    // races cancellation, so activation cannot be mislabelled as registration.
+    worker = await waitFor(downloadWorker(), signal, false); active();
+    preparationStage = 'download-stream-register';
     worker.addEventListener('statechange', onWorkerState);
     const channel = new MessageChannel(); port = channel.port1;
     let registered!: () => void, consumed!: () => void;
@@ -190,14 +223,16 @@ export async function openFileDownload(suggestedName: string, sizeBytes: number,
       if (message?.version !== 1 || message.token !== token) { reject(stateError()); return; }
       if (message.type === 'registered') registered();
       else if (message.type === 'consumed') consumed();
-      else reject(new DOMException('Download worker refused the stream', 'NotSupportedError'));
+      else if (message.type === 'error') reject(new DOMException('Download worker refused the stream', 'OperationError'));
+      else reject(new DOMException('Invalid download worker reply', 'DataError'));
     };
     worker.postMessage({ version: 1, type: 'register', token, stream: stream.readable, sizeBytes, name }, [stream.readable, channel.port2]);
     await waitFor(registration, signal); active();
+    preparationStage = 'download-consume';
     slot.frame.src = `${DOWNLOAD_SCOPE}${token}`;
     if (!slot.frame.isConnected) document.body.append(slot.frame);
     await waitFor(consumption, signal); active();
-  } catch (error) { return failed(error); }
+  } catch (error) { return failed(preparationError(preparationStage, error)); }
   return {
     get state() { return state; },
     get writtenBytes() { return writtenBytes; },

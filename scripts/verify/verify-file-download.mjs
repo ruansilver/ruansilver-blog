@@ -14,6 +14,7 @@ import { chromium } from 'playwright';
 import { concurrencyHtml, workerObservation, verifyDownloadConcurrency } from './file-download-concurrency.mjs';
 import { downloadFixtureHtml } from './file-download-fixture.mjs';
 import { verifyDownloadWorker } from './file-download-worker.mjs';
+import { verifyDownloadFailures } from './file-download-failures.mjs';
 
 const exec = promisify(execFile);
 const prompt = process.argv.includes('--prompt');
@@ -76,8 +77,9 @@ try {
   const compiled = await build({ entryPoints: ['src/lib/transfer/file-download.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
   const worker = await readFile('public/transfer/download/worker.js');
   await verifyDownloadWorker(worker, pass);
+  await verifyDownloadFailures(pass);
   report.inputs = {};
-  for (const file of ['src/lib/transfer/file-download.ts', 'src/lib/transfer/file-save.ts', 'public/transfer/download/worker.js', 'scripts/verify/verify-file-download.mjs', 'scripts/verify/file-download-worker.mjs', 'scripts/verify/file-download-concurrency.mjs', 'scripts/verify/file-download-fixture.mjs']) {
+  for (const file of ['src/lib/transfer/file-download.ts', 'src/lib/transfer/file-save.ts', 'public/transfer/download/worker.js', 'scripts/verify/verify-file-download.mjs', 'scripts/verify/file-download-failures.mjs', 'scripts/verify/file-download-worker.mjs', 'scripts/verify/file-download-concurrency.mjs', 'scripts/verify/file-download-fixture.mjs']) {
     report.inputs[file] = createHash('sha256').update(await readFile(file)).digest('hex');
   }
   server = createServer((request, response) => {

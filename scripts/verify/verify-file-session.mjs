@@ -271,7 +271,7 @@ try {
       await Promise.all(pages.map((p) => event(p, id, ['failed'])));
       assert.equal(await pages[1].evaluate((id) => window.fixture.events.some((e) => e.transferId === id && e.state === 'delivered'), id), false);
       const [localIndex, errorName, errorStage] = {
-        factoryFailure: [1, 'NotAllowedError', undefined], readFailure: [0, 'NotReadableError', 'source-read'],
+        factoryFailure: [1, 'NotAllowedError', 'receive-prepare'], readFailure: [0, 'NotReadableError', 'source-read'],
         writeFailure: [1, 'QuotaExceededError', 'receive-write'], closeFailure: [1, 'OperationError', 'receive-close'],
         corruptEnd: [1, 'DataError', 'receive-verify'],
       }[fault];

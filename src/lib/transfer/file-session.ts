@@ -1,7 +1,7 @@
 import { createFileIntegrity, decodeFileChunk, decodeFileControl, encodeFileChunk, encodeFileControl,
   FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX,
   FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX, FILE_INTEGRITY_STATE_BYTES, type FileControl, type FileOffer, type FileSourceIdentity, type FileSourceOffer, type FileSourceRequest } from './file-protocol';
-import { openFileDownload } from './file-download';
+import { openFileDownload, fileDownloadErrorStage, type FileDownloadErrorStage } from './file-download';
 import { FILE_SINK_WRITE_BYTES_MAX, type FileSink } from './file-sink';
 import { fileResources } from './file-resources';
 
@@ -14,7 +14,7 @@ const READ_BYTES_MAX = 1024 * 1024;
 const HELLO_TIMEOUT_MS = 10_000;
 export type FileTransferState = 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering'
   | 'delivered' | 'rejected' | 'cancelled' | 'failed';
-type FileErrorStage = 'source-read' | 'source-transfer' | 'receive-write' | 'receive-verify'
+type FileErrorStage = FileDownloadErrorStage | 'receive-prepare' | 'source-read' | 'source-transfer' | 'receive-write' | 'receive-verify'
   | 'receive-close' | 'receive-transfer';
 export type FileTransfer = {
   memberId: string; transferId: string; direction: 'send' | 'receive'; state: FileTransferState;
@@ -205,7 +205,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     return t.cleanup;
   }
   function failed(t: Transfer, error: unknown, stage?: FileErrorStage): void {
-    if (active(t)) observe(retire(t, 'failed', true, error instanceof Error ? error.name : 'Error', stage));
+    if (active(t)) observe(retire(t, 'failed', true, error instanceof Error ? error.name : 'Error', fileDownloadErrorStage(error) ?? stage));
   }
   function watch(t: Transfer): void {
     if (!active(t)) return;
@@ -248,7 +248,13 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     }, reject); }
     catch (error) { reject(error); }
     void operation.then(() => { if (t.tasks[kind] === operation) t.tasks[kind] = null; },
-      () => { if (t.tasks[kind] === operation) t.tasks[kind] = null; });
+      (error) => {
+        // A failed preparation may still own resources. Keep that rejected
+        // task until retire captures it, even when it settles before accept's
+        // failure handler (rather than after an external cancellation).
+        if (kind === 'opening' && error instanceof AggregateError) return;
+        if (t.tasks[kind] === operation) t.tasks[kind] = null;
+      });
     return operation;
   }
   function wait(t: Transfer, reason: Transfer['waitReason'], yieldTask = false): Promise<void> {
@@ -382,14 +388,17 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     // Reserve synchronously, then start the download sink in the same user action.
     const opened = track(t, 'opening', () => factory(t.offer, t.lifetime.signal), (sink) => { t.sink = sink; });
     const operation = (async () => {
+      let stage: FileErrorStage = 'receive-prepare';
       try {
         await opened;
+        stage = 'receive-verify';
         await t.hash.ready;
         if (!active(t)) return;
         t.state = 'transferring'; t.limitBytes = Math.min(t.offer.sizeBytes, t.windowBytes);
+        stage = 'receive-transfer';
         control({ version, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: t.limitBytes }, t);
         watch(t); publish(t); adapt(t);
-      } catch (error) { failed(t, error); throw error; }
+      } catch (error) { failed(t, error, stage); throw error; }
     })();
     observe(operation); publish(t); return operation;
   }
