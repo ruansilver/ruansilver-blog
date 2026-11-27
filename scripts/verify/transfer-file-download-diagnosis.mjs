@@ -88,13 +88,14 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
       await pages[1 - i].getByText(message, { exact: true }).waitFor();
     }
   }
-  async function scene(entry, sequence) {
+  async function scene(entry, sequence, { source = report.source, reverse = false, reenter = false, cold = false } = {}) {
     const name = entry + '-' + sequence;
-    const result = { name, entry, startedAt: new Date().toISOString(), requests: [], console: [], workerEvents: [], observerErrors: [] };
+    const result = { name, entry, source, reverse, reenter, cold, startedAt: new Date().toISOString(), requests: [], console: [], workerEvents: [], observerErrors: [] };
+    const sceneEndpoints = reverse ? [...endpoints].reverse() : endpoints;
     report.scenes.push(result); stage(name + ':join');
     const pages = [];
     try {
-      for (const endpoint of endpoints) {
+      for (const endpoint of sceneEndpoints) {
         const page = await endpoint.context.newPage(); pages.push(page);
         page.setDefaultTimeout(25000);
         page.on('dialog', dialog => dialog.accept());
@@ -102,9 +103,19 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
         page.on('pageerror', error => result.console.push({ role: endpoint.role, type: 'pageerror', name: error.name, text: error.message }));
         page.on('request', request => { if (request.url().includes('/transfer/download/')) result.requests.push({ role: endpoint.role, atMs: Date.now(), url: request.url(), method: request.method() }); });
         await page.setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': await signed({ sub: name + '-' + endpoint.role }) });
+        if (cold) {
+          result.coldWorkers ??= [];
+          const workerUrls = endpoint.context.serviceWorkers().map(worker => worker.url());
+          result.coldWorkers.push({ role: endpoint.role, workerUrls });
+          assert.equal(workerUrls.filter(url => url === base + '/transfer/download/worker.js').length, 0, 'Cold scene must start without the download SW');
+        }
         const fromHome = entry === 'home-link' || entry === 'home-reload'
           || entry === 'home-' + endpoint.role;
         await page.goto(base + (fromHome ? '/' : '/transfer/'), { waitUntil: 'domcontentloaded' });
+        if (cold) {
+          const registrations = await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map(registration => registration.scope));
+          assert.deepEqual(registrations, [], 'Fresh profile must have no registration for this site');
+        }
         if (fromHome) await page.getByRole('link', { name: 'Transfer', exact: true }).first().click();
         await page.waitForSelector('#transfer-app[data-controller-ready=true]');
         if (entry === 'home-reload') {
@@ -115,16 +126,30 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
         }
       }
       const [sender, receiver] = pages;
-      await sender.bringToFront(); await sender.getByRole('button', { name: '创建房间', exact: true }).click();
-      await sender.waitForSelector('#transfer-app[data-screen=chat]');
-      result.roomCode = await readTransferRoomCode(sender);
-      await receiver.bringToFront(); await receiver.getByLabel('房间码', { exact: true }).fill(result.roomCode);
-      for (const page of pages) await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
-        && window.__downloadProbe.frames.some(frame => frame.type === 'file-hello' && frame.direction === 'received'));
+      async function joinRoom() {
+        const previousHelloCounts = await Promise.all(pages.map(page => page.evaluate(() =>
+          window.__downloadProbe.frames.filter(frame => frame.type === 'file-hello' && frame.direction === 'received').length)));
+        await sender.bringToFront(); await sender.getByRole('button', { name: '创建房间', exact: true }).click();
+        await sender.waitForSelector('#transfer-app[data-screen=chat]');
+        result.roomCode = await readTransferRoomCode(sender);
+        await receiver.bringToFront(); await receiver.getByLabel('房间码', { exact: true }).fill(result.roomCode);
+        for (let i = 0; i < pages.length; i++) await pages[i].waitForFunction(previous => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
+          && window.__downloadProbe.frames.filter(frame => frame.type === 'file-hello' && frame.direction === 'received').length > previous, previousHelloCounts[i]);
+      }
+      await joinRoom();
+      if (reenter) {
+        result.firstRoomCode = result.roomCode;
+        await textRoundTrip(pages, name + '-first-room');
+        for (const page of pages) {
+          await exitTransferRoom(page);
+          await page.waitForFunction(() => window.__downloadProbe.beforeUnload.size === 0);
+        }
+        await joinRoom();
+      }
       await textRoundTrip(pages, name + '-before'); result.textBefore = true;
       result.before = await Promise.all(pages.map(snapshot));
       stage(name + ':offer');
-      await sender.bringToFront(); await sender.getByLabel('选择文件', { exact: true }).setInputFiles(report.source.path);
+      await sender.bringToFront(); await sender.getByLabel('选择文件', { exact: true }).setInputFiles(source.path);
       await sender.getByRole('button', { name: '发送', exact: true }).click();
       const incoming = receiver.locator('[data-direction=receive][data-file-phase=offered]');
       await incoming.waitFor(); result.transferId = await incoming.getAttribute('data-transfer-id');
@@ -139,15 +164,18 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
       result.after = await Promise.all(pages.map(snapshot));
       result.delivered = result.after.every(endpoint => endpoint.rows.length === 1 && endpoint.rows[0].filePhase === 'delivered');
       if (result.delivered) {
+        stage(name + ':disk-download');
         const token = result.after[1].stages.find(event => event.stage === 'stream-register').token;
-        await endpoints[1].downloadsPage.waitForFunction(url => Array.from(document.querySelector('downloads-manager')?.items_ || []).some(item => item.state === 2 && item.url === url), base + '/transfer/download/' + token);
-        const item = (await downloadItems(endpoints[1])).find(item => item.url === base + '/transfer/download/' + token);
-        assert.ok(item && item.state === 2); assert.equal(path.dirname(item.filePath), endpoints[1].downloads);
+        // This diagnostics tab stays in the background. Poll independently of
+        // animation frames, which Chrome can suspend for an invisible tab.
+        await sceneEndpoints[1].downloadsPage.waitForFunction(url => Array.from(document.querySelector('downloads-manager')?.items_ || []).some(item => item.state === 2 && item.url === url), base + '/transfer/download/' + token, { polling: 100 });
+        const item = (await downloadItems(sceneEndpoints[1])).find(item => item.url === base + '/transfer/download/' + token);
+        assert.ok(item && item.state === 2); assert.equal(path.dirname(item.filePath), sceneEndpoints[1].downloads);
         result.target = { item, ...await hashFile(item.filePath) };
-        assert.equal(result.target.sha256, report.source.sha256); assert.equal(result.target.sizeBytes, report.source.sizeBytes);
+        assert.equal(result.target.sha256, source.sha256); assert.equal(result.target.sizeBytes, source.sizeBytes);
       }
       await textRoundTrip(pages, name + '-after'); result.textAfter = true;
-      for (let i = 0; i < pages.length; i++) await pages[i].screenshot({ path: path.join(out, name + '-' + endpoints[i].role + '.png'), fullPage: true });
+      for (let i = 0; i < pages.length; i++) await pages[i].screenshot({ path: path.join(out, name + '-' + sceneEndpoints[i].role + '.png'), fullPage: true });
     } catch (error) { result.error = { name: error.name, message: error.message, stack: error.stack }; }
     finally {
       result.final = await Promise.all(pages.map(page => bounded(snapshot(page), 5000).catch(error => ({ error: error.message }))));
@@ -169,11 +197,26 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
   try {
     const [line] = await bounded(Promise.race([once(lines, 'line'), displayExit.then(exit => { throw new Error('Display exited: ' + JSON.stringify(exit)); })]));
     report.isolation = JSON.parse(line);
-    // A small plain-text file is sufficient to isolate the first receive;
-    // the protocol and default sink do not special-case PDF contents.
     const file = path.join(out, 'receive-probe.txt');
     await writeFile(file, 'Transfer native first receive\n'.repeat(4096));
     report.source = { path: file, mediaType: 'text/plain', ...await hashFile(file) };
+    // A complete, one-page PDF with a real cross-reference table, not a renamed
+    // text file. Contents do not participate in the production receive path.
+    const content = 'BT /F1 18 Tf 72 720 Td (Transfer PDF receive check) Tj ET\n';
+    const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`];
+    let pdf = '%PDF-1.4\n'; const offsets = [];
+    objects.forEach((body, index) => { offsets.push(Buffer.byteLength(pdf)); pdf += `${index + 1} 0 obj\n${body}\nendobj\n`; });
+    const xref = Buffer.byteLength(pdf);
+    pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    report.sources = { text: report.source };
+    for (const [key, name, mediaType, bytes] of [['pdf', 'receive-probe.pdf', 'application/pdf', pdf],
+      ['empty', 'empty.bin', 'application/octet-stream', Buffer.alloc(0)],
+      ['multi', 'multi-block.bin', 'application/octet-stream', Buffer.from(Uint8Array.from({ length: 2 * 1024 * 1024 + 17 }, (_, index) => (index * 31 + Math.floor(index / 251)) & 255))]]) {
+      const sourcePath = path.join(out, name); await writeFile(sourcePath, bytes);
+      report.sources[key] = { path: sourcePath, mediaType, ...await hashFile(sourcePath) };
+    }
     report.inputs = {};
     for (const file of ['dist/transfer/index.html', 'dist/transfer/download/worker.js', 'src/lib/transfer/file-download.ts', 'src/lib/transfer/file-session.ts', 'src/lib/transfer/transfer-controller.ts', 'scripts/verify/transfer-file-download-diagnosis.mjs']) report.inputs[file] = await hashFile(file);
     for (const role of ['sender', 'receiver']) {
@@ -194,12 +237,15 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
       endpoint.downloadsPage = await endpoint.context.newPage(); await endpoint.downloadsPage.goto('chrome://downloads/');
       report.endpoints.push({ role, profile, downloads, chromePid: owned.chromePid, browserVersion: owned.browser.version() });
     }
+    await scene('home-link', 0, { source: report.sources.pdf, cold: true });
     await scene('direct', 1);
     await scene('home-link', 1);
     await scene('home-link', 2);
     await scene('home-sender', 1);
     await scene('home-receiver', 1);
     await scene('home-reload', 1);
+    await scene('home-link', 3, { source: report.sources.empty, reverse: true, reenter: true });
+    await scene('home-link', 4, { source: report.sources.multi, reverse: true, reenter: true });
     report.passed = report.scenes.every(scene => scene.delivered && !scene.error && !scene.observerErrors.length) && !report.observerErrors.length;
   } catch (error) { report.passed = false; report.failure = { stage: report.stage, name: error.name, message: error.message, stack: error.stack }; }
   finally {

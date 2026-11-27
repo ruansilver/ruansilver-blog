@@ -25,8 +25,10 @@ self.addEventListener('message', event => {
   const reply = type => port?.postMessage({ version: 1, type, token: message?.token });
   let sourceUrl;
   try { sourceUrl = new URL(source?.url); } catch { /* Reject non-window senders. */ }
+  // Client.url is the document's creation URL, not its current SPA route.
+  // Trust the same-origin window identity; removal remains bound to its id.
   if (!source || source.type !== 'window' || sourceUrl?.origin !== self.location.origin
-    || !/^\/transfer(?:\/|$)/.test(sourceUrl.pathname) || message?.version !== 1 || !TOKEN.test(message.token)) {
+    || typeof source.id !== 'string' || !source.id || message?.version !== 1 || !TOKEN.test(message.token)) {
     reply('error'); port?.close();
     if (message?.stream instanceof ReadableStream && !message.stream.locked) void message.stream.cancel().catch(() => {});
     return;
