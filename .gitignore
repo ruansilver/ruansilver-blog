@@ -23,6 +23,7 @@ npm-debug.log*
 /.local/dev-model-service.json
 /.local/cloudflare-turn.json
 /.local/transfer-production-secrets.json
+/.local/transfer-test-device.json
 
 # os / editor
 .DS_Store

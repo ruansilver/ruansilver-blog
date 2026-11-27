@@ -11,7 +11,7 @@
 | SSH入口 | `ssh -p 33445 ruan@10.42.0.1`；33445提供OpenSSH，不是HTTP网页端口 |
 | 主机 | `ruan-CQUPT`，Ubuntu 24.04.5 LTS，内核 `7.0.0-30-generic`，x86_64 |
 | 用户与权限 | `ruan`，uid/gid 1000；属于sudo组，`sudo -n true`本次退出0。不能将本次可用性推为永久免密配置 |
-| 认证 | 现有默认SSH密钥的BatchMode登录被拒绝；使用本次用户提供的密码已登录成功。密码不保存在本页、版本证据或仓库文件中；未来使用已有可用认证或向用户索取 |
+| 认证 | 现有默认SSH密钥的BatchMode登录被拒绝；用户提供的密码已登录成功。按用户2026-11-27明确授权，账号密码保存在代码仓Git忽略的 `.local/transfer-test-device.json`，后续优先读取该文件，不重复向用户索取；仅缺失或认证失效时再确认 |
 | 主机密钥 | 本机已有known_hosts，`StrictHostKeyChecking=yes`校验通过；未关闭校验、未更换远端SSH配置 |
 | 桌面会话 | 本次seat0会话2，X11，DISPLAY `:0`；XAUTHORITY `/run/user/1000/gdm/Xauthority`。使用前从gnome-shell的进程环境重新确认，不把SSH空DISPLAY当作无桌面 |
 | 浏览器 | `/usr/bin/google-chrome`，本次 `158.0.8127.36`；Xephyr和xwininfo已有。没有安装、升级浏览器或系统包 |
@@ -20,6 +20,8 @@
 | 验证边界 | 已验证跨机双向小文件、实际目标SHA、首页入口反例；具体结果与资源指纹只在2.4 S002证据维护。ICE采样为host/prflx UDP直连，没有relay；不等于TURN中继验收或整套生产部署commit核验 |
 
 浏览器/profile选择按下文用户最新偏好执行；远程调试使用loopback及SSH本地转发。只清理本次拥有的资源，保留用户原有Chrome和桌面状态。网站Access登录与SSH管理员权限是两个独立入口，不修改Access规则来绕过验证。
+
+本地连接资料绝对路径：`/mnt/ext_drive/workspace/Your workspace/ruan-blog/ruansilver/.local/transfer-test-device.json`，JSON字段为 `host`、`port`、`username`、`password`。目录权限0700、文件权限0600；`.gitignore`显式忽略该文件，凭据文件不得强制暂存或提交。读取后将密码送入SSH认证输入，不拼入命令行、不回显到终端报告；文档和版本证据只记录此路径及验证状态。此持久保存已获用户明确授权，无需每次联调再次征求同一许可；不包含网站Access Cookie。
 
 公网域名只说明站点入口经过公网；文件内容可能走局域网WebRTC直连。若验证要求公网中继，必须记录实际ICE候选/连接路径，不能把访问公网站点直接记为TURN通过。
 
