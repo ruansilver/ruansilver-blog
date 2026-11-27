@@ -81,18 +81,13 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
   }
   async function delivery(page, id, statuses) {
     await page.waitForFunction(({ id, statuses }) => {
-      const parts = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.split('；');
-      return parts?.length === 5 && Object.entries(statuses).every(([status, n]) => parts.filter((p) => p.endsWith(`：${status}`)).length === n);
+      const parts = [...document.querySelectorAll(`[data-message-id="${id}"] [data-receipt-ack]`)].map(item => item.textContent);
+      return parts?.length === 5 && Object.entries(statuses).every(([status, n]) => parts.filter((p) => p === status).length === n);
     }, { id, statuses });
-    const snapshot = await page.evaluate((id) => {
-      const s = window.__mesh, parts = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`).textContent.split('；');
-      return parts.map((part) => {
-        const split = part.lastIndexOf('：'), label = part.slice(0, split);
-        const member = s.members.find((m) => (s.members.filter((x) => x.displayName === m.displayName).length > 1
-          ? `${m.displayName} · ${m.memberId.slice(-4)}` : m.displayName) === label);
-        return { memberId: member?.memberId ?? null, fallbackIdSuffix: label.startsWith('ID ') ? label.slice(3) : null, status: part.slice(split + 1) };
-      });
-    }, id);
+    const snapshot = await page.evaluate(id => [...document.querySelectorAll(`[data-message-id="${id}"] [data-receipt-target]`)].map(item => ({
+      memberId: item.dataset.memberId, label: item.querySelector('.transfer-receipt-name').textContent,
+      status: item.querySelector('[data-receipt-ack]').textContent,
+    })), id);
     (scenario.deliverySnapshots ??= []).push({ messageId: id, atMs: Date.now(), recipients: snapshot });
   }
   async function send(source, recipients, text, statuses) {

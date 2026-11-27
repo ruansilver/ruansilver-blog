@@ -8,6 +8,7 @@ import { chromium } from 'playwright';
 import sharp from 'sharp';
 import { verifyTransferKeyboard } from './transfer-keyboard-ui.mjs';
 import { verifyTransferEntry } from './transfer-entry-ui.mjs';
+import { verifyTransferReceipts } from './transfer-receipts-ui.mjs';
 import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
 import { verifyTransferCodeCopy } from './transfer-code-copy-ui.mjs';
@@ -21,7 +22,8 @@ import { verifyTransferHistory } from './transfer-history-ui.mjs';
 import { messageVisibleText } from './message-markdown-text.mjs';
 
 const DIST = resolve('dist');
-const OUTPUT = resolve('output/playwright/transfer');
+const receiptsOnly = process.argv.includes('--receipts-only');
+const OUTPUT = resolve('output/playwright', receiptsOnly ? 'transfer-receipts' : 'transfer');
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon' };
 const report = { startedAt: new Date().toISOString(), checks: [], screenshots: [], contrast: [], fixtures: 'chat and file progress are isolated UI inputs, not a real room or transfer' };
 let browser;
@@ -124,6 +126,8 @@ try {
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
+  await verifyTransferReceipts({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (!receiptsOnly) {
   await verifyTransferMessageTranslation({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   await verifyTransferCodeCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferMessageCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
@@ -969,8 +973,9 @@ try {
     '页面键盘使用桌面Chrome视口和键盘/可访问名称验证，真实Android/iOS触控、软键盘、安全区、剪贴板及屏幕阅读器由S019及对应专项留证。',
     '工具文本与占位符按浏览器计算前景和合成实色背景测量，导航目标几何、focus与局部品牌装饰由设计专项观察。',
   ];
-  report.status = 'passed';
   await context.close();
+  }
+  report.status = 'passed';
 } catch (error) {
   report.status = 'failed'; report.error = error.stack; throw error;
 } finally {

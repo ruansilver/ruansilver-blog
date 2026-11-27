@@ -11,6 +11,7 @@
     "verify:clock": "npm run build && node scripts/verify/verify-clock.mjs",
     "verify:focus": "npm run build && node scripts/verify/verify-focus.mjs",
     "verify:transfer": "node scripts/verify/verify-transfer.mjs",
+    "verify:transfer-receipts": "node scripts/verify/verify-transfer.mjs --receipts-only",
     "verify:transfer-file-draft": "node scripts/verify/verify-file-draft.mjs",
     "verify:transfer-file-view": "node scripts/verify/verify-transfer-file-view.mjs",
     "verify:transfer-file-progress": "node scripts/verify/verify-file-progress.mjs",

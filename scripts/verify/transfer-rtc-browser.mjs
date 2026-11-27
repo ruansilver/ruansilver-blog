@@ -118,7 +118,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       await assertMessages(b, ['  原文草稿 🌏\ncode();  ', twoWayOriginal]);
       assert.equal(await a.locator('.transfer-message-text img').count(), 0);
       assert.equal(await a.evaluate(() => window.__injected), undefined);
-      await a.waitForFunction(() => document.querySelector('[data-message-delivery]')?.textContent.includes('已确认接收'));
+      await a.waitForFunction(() => document.querySelector('[data-message-delivery] [data-receipt-ack]')?.dataset.receiptAck === 'confirmed');
       assert.match(await a.locator('[data-compose-notice]').textContent(), /附件已提交/);
       assert.equal(await a.locator('[data-pending-files] li').count(), 0);
       assert.equal(await a.locator('[data-direction=send]').count(), 1);
@@ -192,7 +192,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       await b.evaluate(() => { window.__rtc.dropAcks = true; });
       await send(a, 'ack deliberately withheld');
       await b.getByText('ack deliberately withheld', { exact: true }).waitFor();
-      await a.waitForFunction(() => Array.from(document.querySelectorAll('[data-message-delivery]')).at(-1)?.textContent.includes('未确认接收'), null, { timeout: 15000 });
+      await a.waitForFunction(() => Array.from(document.querySelectorAll('[data-message-delivery]')).at(-1)?.querySelector('[data-receipt-ack=unconfirmed]'), null, { timeout: 15000 });
       await b.evaluate(() => { window.__rtc.dropAcks = false; });
     });
     await check('injected native backpressure and negotiated-size constraints preserve completely unsent text', async () => {
@@ -240,7 +240,7 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       await b.waitForSelector('#transfer-app[data-connection="partial"]');
       const before = await b.locator('.transfer-message-text').count();
       await send(a, 'partial result'); await messageCount(b, before + 1);
-      await a.waitForFunction(() => { const note = Array.from(document.querySelectorAll('[data-message-delivery]')).at(-1)?.textContent; return note?.includes('已确认接收') && note.includes('未发送'); });
+      await a.waitForFunction(() => { const note = Array.from(document.querySelectorAll('[data-message-delivery]')).at(-1); return note?.querySelector('[data-receipt-ack=confirmed]') && note.querySelector('[data-receipt-ack=unavailable]'); });
       await assertMessages(c, ['new member only']);
       assert.equal(await a.getByLabel('输入消息').inputValue(), '');
       assert.match(await a.locator('[data-pending-files]').textContent(), /unsent.txt/);

@@ -2,6 +2,7 @@ import { captureMessageScroll, restoreMessageScroll } from './message-scroll';
 import { memberConnectionLabel, renderConnectionState, type ConnectionPath, type ConnectionState } from './connection-view';
 import type { TranslationDisplay, TranslationTarget } from './translation-client';
 import type { TextMessageReceipt } from './text-receipts';
+import { renderTextReceipt } from './text-receipt-view';
 import { renderMessageMarkdown } from './message-markdown';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 
@@ -329,11 +330,7 @@ function updateMessageRow(row: HTMLElement, message: MessageView, chat: ChatView
       more.append(moreIcon, moreTooltip); actions.append(copy, more); row.append(actions);
     }
   } else { actions?.remove(); row.removeAttribute('data-message-actions-open'); }
-  let delivery = row.querySelector<HTMLElement>('[data-message-delivery]');
-  if (message.delivery) {
-    if (!delivery) { delivery = document.createElement('p'); delivery.className = 'transfer-meta'; delivery.dataset.messageDelivery = ''; row.insertBefore(delivery, row.querySelector('[data-file-content]')); }
-    setText(delivery, message.delivery);
-  } else delivery?.remove();
+  renderTextReceipt(row, message.textReceipt, message.delivery);
   let original = row.querySelector<HTMLDetailsElement>('[data-translation-original]');
   if (message.translation?.state === 'translated' && typeof message.text === 'string' && hasMessageContent(message.text)) {
     if (!original) {
@@ -403,7 +400,7 @@ export function renderMessages(root: HTMLElement, chat: ChatView): void {
   const scroll = captureMessageScroll(root);
   const focused = stream.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
   const existing = new Map(Array.from(stream.querySelectorAll<HTMLElement>('[data-message-id],[data-system-id]'), (row) => [row.dataset.messageId ?? row.dataset.systemId, row]));
-  const messages = chat.messages.filter((message) => message.system || message.file || message.delivery
+  const messages = chat.messages.filter((message) => message.system || message.file || message.textReceipt || message.delivery
     || message.translation && message.translation.state !== 'translated'
     || hasMessageContent(message.translation?.state === 'translated' ? message.translation.text : message.text)
     || message.translation?.state === 'translated' && typeof message.text === 'string' && hasMessageContent(message.text));
@@ -588,10 +585,20 @@ export function updateRoomMembers(root: HTMLElement, chat: ChatView): void {
   restoreMessageScroll(root, scroll);
 }
 
+export function updateMessageReceipt(root: HTMLElement, message: MessageView): void {
+  const row = Array.from(root.querySelectorAll<HTMLElement>('[data-message-id]')).find(row => row.dataset.messageId === message.id);
+  if (!row) return;
+  const scroll = captureMessageScroll(root);
+  renderTextReceipt(row, message.textReceipt, message.delivery);
+  restoreMessageScroll(root, scroll);
+}
+
+// Compatibility for isolated legacy display fixtures, never a production
+// source of structured receipt facts.
 export function updateMessageDelivery(root: HTMLElement, id: string, text: string): void {
   const scroll = captureMessageScroll(root);
   const row = Array.from(root.querySelectorAll<HTMLElement>('[data-message-id]')).find((row) => row.dataset.messageId === id);
   const delivery = row?.querySelector<HTMLElement>('[data-message-delivery]');
-  if (delivery) setText(delivery, text);
+  if (delivery && !delivery.querySelector('[data-receipt-trigger]')) setText(delivery, text);
   restoreMessageScroll(root, scroll);
 }

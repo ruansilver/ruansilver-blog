@@ -1063,7 +1063,15 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
       await page.getByLabel('输入消息', { exact: true }).fill(message);
       await page.getByRole('button', { name: '发送', exact: true }).click();
       await pages[1 - index].getByText(message, { exact: true }).waitFor();
-      await page.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
+      await page.waitForFunction(() => {
+        const receipt = [...document.querySelectorAll('[data-message-delivery]')].at(-1);
+        if (receipt?.querySelector('[data-receipt-trigger]')) {
+          const targets = [...receipt.querySelectorAll('[data-receipt-ack]')];
+          return targets.length === 1 && targets.every(target => target.dataset.receiptAck === 'confirmed');
+        }
+        // Fixed historical v2/v3 products retain their original text display.
+        return receipt?.textContent.endsWith('：已确认接收');
+      });
     }
     check(mode + '-bidirectional-text-after-download');
     await source.bringToFront();
@@ -1148,7 +1156,15 @@ async function verifyMixedProduct({ base, signed }, historicalVersion, attempt) 
       const text = 'mixed-product-text-' + index; await page.getByLabel('输入消息', { exact: true }).fill(text);
       await page.getByRole('button', { name: '发送', exact: true }).click();
       await pages[1 - index].getByText(text, { exact: true }).waitFor();
-      await page.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
+      await page.waitForFunction(() => {
+        const receipt = [...document.querySelectorAll('[data-message-delivery]')].at(-1);
+        if (receipt?.querySelector('[data-receipt-trigger]')) {
+          const targets = [...receipt.querySelectorAll('[data-receipt-ack]')];
+          return targets.length === 1 && targets.every(target => target.dataset.receiptAck === 'confirmed');
+        }
+        // Fixed historical v2/v3 products retain their original text display.
+        return receipt?.textContent.endsWith('：已确认接收');
+      });
       assert.equal(await page.evaluate(() => window.__downloadProbe.pickerCalls), 0);
     }
     assert.deepEqual(requests, []);

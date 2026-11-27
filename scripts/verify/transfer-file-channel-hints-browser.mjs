@@ -199,7 +199,7 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
           await page.getByLabel('输入消息', { exact: true }).fill(text);
           await page.getByRole('button', { name: '发送', exact: true }).click();
           await [receiver, source][index].getByText(text, { exact: true }).waitFor();
-          await page.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.textContent.endsWith('：已确认接收'));
+          await page.waitForFunction(() => [...document.querySelectorAll('[data-message-delivery]')].at(-1)?.querySelector('[data-receipt-ack]')?.dataset.receiptAck === 'confirmed');
         }
         report.checks.push({ kind, bidirectionalTextAcknowledged: true });
         await receiver.evaluate(() => window.__channelReservation?.release());

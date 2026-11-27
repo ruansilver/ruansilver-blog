@@ -174,9 +174,9 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       if (page !== source) await verifyRtcOriginal(page, { sequence: Number(id.split(':').at(-1)), remoteMemberId: await selfId(source), text });
     }));
     await source.waitForFunction(({ id, n, offline }) => {
-      const parts = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.split('；');
-      return parts?.length === n + Number(offline) && parts.filter(part => part.endsWith('：已确认接收')).length === n
-        && parts.filter(part => part.endsWith('：未发送')).length === Number(offline);
+      const parts = [...document.querySelectorAll(`[data-message-id="${id}"] [data-receipt-ack]`)].map(item => item.textContent);
+      return parts?.length === n + Number(offline) && parts.filter(part => part === '已确认接收').length === n
+        && parts.filter(part => part === '未发送').length === Number(offline);
     }, { id, n: group.length - 1, offline: !!offlineId });
     const sequence = Number(id.split(':').at(-1));
     if (offlineId) assert.equal(await source.evaluate(({ offlineId, sequence }) => window.__mesh.frames.filter(frame =>

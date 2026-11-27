@@ -1,12 +1,13 @@
 import { createComposerNotices } from './composer-notices';
 import { createMessageCopy } from './message-copy';
+import { createMessageReceiptDetails } from './message-receipt-details';
 import { createPanelHistory } from './panel-history';
 import { captureMessageScroll, restoreMessageScroll, recordMessageScroll, scrollToLatestMessage, markMessageScrollGesture } from './message-scroll';
-import { createMemberDialog, formatFileSize, memberLabel, renderLanguageSegments, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageDelivery, updateRoomConnection, updateRoomMembers, type ChatView, type FileView, type MessageView, type TransferView } from './transfer-view';
+import { createMemberDialog, formatFileSize, memberLabel, renderLanguageSegments, renderMessages, renderTransferView, updateRoomCodeSlots, updateFileMessage, updateMessageReceipt, updateRoomConnection, updateRoomMembers, type ChatView, type FileView, type MessageView, type TransferView } from './transfer-view';
 import { normalizeRoomCode, isLegacyRoomCode } from './room-code.mjs';
 import { hasMessageContent } from './message-markdown-parser.mjs';
 import { createRoomSession, readResumableRoomCode, type RoomMember, type RoomSession } from './room-session';
-import { createRtcSession, type TextSend } from './rtc-session';
+import { createRtcSession } from './rtc-session';
 import { applyTextRead, mergeTextReceipt } from './text-receipts';
 import { createFileDraft } from './file-draft';
 import { sampleFileProgress, type FileProgressSample } from './file-progress';
@@ -97,6 +98,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const messageCopy = createMessageCopy(root, signal);
+  const receiptDetails = createMessageReceiptDetails(root, signal);
   const sharedRoomInput = new URL(location.href).searchParams.get('room');
   const sharedRoomCode = normalizeRoomCode(sharedRoomInput);
   const sharedRoomNotice = sharedRoomInput !== null && !sharedRoomCode
@@ -417,6 +419,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   function openDialog(next: HTMLDialogElement, trigger: HTMLElement, dismiss?: () => void): void {
     const returnFocus = dialog?.contains(trigger) ? dialogTrigger ?? trigger : trigger;
     closeDialog(false);
+    receiptDetails.close();
     dialog = next;
     dialogLifetime = new AbortController();
     dialogTrigger = returnFocus;
@@ -612,6 +615,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     isComposing = false;
     if (view.screen === 'chat' && next.screen === 'lobby') lastSubmittedRoomCode = null;
     const enteringRoom = view.screen !== 'chat' && next.screen === 'chat';
+    receiptDetails.close();
     view = next;
     notices.reset();
     fileSubmitFeedback = 'none';
@@ -927,6 +931,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     refreshReceiveFileActions();
   }
   function stopRoom(preserveResume = false): void {
+    receiptDetails.close();
     operationGeneration++;
     messageCopy.reset();
     notices.reset();
@@ -1042,12 +1047,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
             const item = view.messages.find(({ id }) => id === message.id);
             if (!item) return;
             item.textReceipt = mergeTextReceipt(item.textReceipt, message, textRecipientLabel);
-            item.delivery = deliveryText(message, view);
-            updateMessageDelivery(root, message.id, item.delivery);
+            updateMessageReceipt(root, item);
           },
           textRead: (receipt) => {
             if (!current() || view.screen !== 'chat') return;
-            applyTextRead(view.messages.flatMap(message => message.textReceipt ? [message.textReceipt] : []), receipt);
+            const changed = applyTextRead(view.messages.flatMap(message => message.textReceipt ? [message.textReceipt] : []), receipt);
+            for (const textReceipt of changed) {
+              const message = view.messages.find(message => message.textReceipt === textReceipt);
+              if (message) updateMessageReceipt(root, message);
+            }
           },
           file: (event) => {
             if (!current()) return;
@@ -1203,8 +1211,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         for (const message of view.messages) {
           const sent = message.textReceipt;
           if (!sent) continue;
-          message.delivery = deliveryText(sent, view);
-          updateMessageDelivery(root, message.id, message.delivery);
+          updateMessageReceipt(root, message);
         }
         updateRoomMembers(root, view);
         if (departed.length || arrived.length) renderMessages(root, view);
@@ -1228,13 +1235,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       },
     }, roomCode);
   }
-  function deliveryText(message: TextSend, chat: ChatView): string {
-    const labels = { queued: '等待确认', confirmed: '已确认接收', unconfirmed: '未确认接收', unavailable: '未发送' };
-    return message.recipients.map(({ memberId, status }) => {
-      const member = chat.members.find(({ id }) => id === memberId);
-      return `${member ? memberLabel(member, chat.members) : `ID ${memberId.slice(-8)}`}：${labels[status]}`;
-    }).join('；');
-  }
   function textRecipientLabel(memberId: string): string {
     if (view.screen !== 'chat') return `ID ${memberId.slice(-8)}`;
     const member = view.members.find(({ id }) => id === memberId);
@@ -1250,12 +1250,11 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       const result = rtcSession?.sendText(input.value);
       if (result?.message) {
         view.messages.push({ id: result.message.id, senderId: view.selfId, senderName: '我', text: input.value, displayedAtMs: Date.now(),
-          textReceipt: mergeTextReceipt(undefined, result.message, textRecipientLabel),
-          delivery: deliveryText(result.message, view) });
+          textReceipt: mergeTextReceipt(undefined, result.message, textRecipientLabel) });
         renderMessages(root, view);
         input.value = '';
         fitComposer();
-        notices.set('text-submit', '逐端接收结果见消息下方');
+        notices.set('text-submit', '查看消息下方回执，了解收到与已读状态');
       } else notices.set('text-submit', result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
         ? '等待中的消息较多，请稍后重试' : view.connection === 'failed'
           ? '连接已失效，请退出房间后重新加入再发送' : '暂时无法发送，请稍后重试', 'error');

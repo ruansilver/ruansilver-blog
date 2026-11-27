@@ -98,12 +98,44 @@ async function verifyController({ base, signed, browser, report }) {
     await sender.waitForFunction(() => window.__receiptOwner().view.messages.some(message => message.textReceipt?.recipients.every(target => target.status === 'confirmed')));
     const before = await sender.evaluate(() => window.__receiptOwner().view.messages.find(message => message.text === 'controller receipt'));
     assert.equal(before.textReceipt.recipients[0].readStatus, 'unread');
+    await sender.locator(`[data-message-id="${before.id}"] [data-receipt-trigger]`).focus();
+    await sender.locator(`[data-message-id="${before.id}"] [data-receipt-details]`).waitFor({ state: 'visible' });
+    await sender.evaluate(id => {
+      window.__openReceipt = { row: document.querySelector(`[data-message-id="${id}"]`), trigger: document.activeElement,
+        panel: document.querySelector(`[data-message-id="${id}"] [data-receipt-details]`) };
+    }, before.id);
     await receiver.mouse.move(400, 300);
     await sender.waitForFunction(() => window.__receiptOwner().view.messages.some(message => message.textReceipt?.recipients.every(target => target.readStatus === 'read')));
     const after = await sender.evaluate(() => window.__receiptOwner().view.messages.find(message => message.text === 'controller receipt'));
-    assert.equal(after.delivery, before.delivery);
+    assert.equal(before.delivery, undefined);
+    assert.equal(after.delivery, undefined);
+    const receiptRow = sender.locator(`[data-message-id="${after.id}"]`);
+    assert.equal(await receiptRow.locator('[data-message-delivery]').getAttribute('data-receipt-state'), 'read');
+    assert.equal(await receiptRow.locator('[data-receipt-ack]').textContent(), '已确认接收');
+    assert.equal(await receiptRow.locator('[data-receipt-read]').textContent(), '已读');
+    assert.equal(await sender.evaluate(id => window.__openReceipt.row === document.querySelector(`[data-message-id="${id}"]`)
+      && window.__openReceipt.trigger === document.activeElement && window.__openReceipt.panel.matches(':popover-open'), after.id), true);
     assert.equal(after.textReceipt.recipients[0].status, 'confirmed');
     assert.equal(await receiver.evaluate(() => window.__receiptOwner().rtc.textReads.capture()), 0);
+    // A real lost ACK must not erase a later interactive read in the product UI.
+    const senderId = await sender.evaluate(() => window.__receiptOwner().view.selfId);
+    await receiver.evaluate(id => { window.__mesh.faults[id] = { dropAcks: true }; }, senderId);
+    await sender.getByLabel('输入消息').fill('controller lost ACK read');
+    await sender.getByLabel('输入消息').press('Enter');
+    await receiver.getByText('controller lost ACK read', { exact: true }).waitFor();
+    await sender.waitForFunction(() => window.__receiptOwner().view.messages.find(message => message.text === 'controller lost ACK read')
+      ?.textReceipt.recipients[0].status === 'unconfirmed', null, { timeout: 15000 });
+    await receiver.mouse.move(480, 320);
+    await sender.waitForFunction(() => window.__receiptOwner().view.messages.find(message => message.text === 'controller lost ACK read')
+      ?.textReceipt.recipients[0].readStatus === 'read');
+    const lostId = await sender.evaluate(() => window.__receiptOwner().view.messages.find(message => message.text === 'controller lost ACK read').id);
+    const lostRow = sender.locator(`[data-message-id="${lostId}"]`);
+    assert.equal(await lostRow.locator('[data-message-delivery]').getAttribute('data-receipt-state'), 'unconfirmed');
+    assert.equal(await lostRow.locator('[data-receipt-ack]').textContent(), '未确认接收');
+    assert.equal(await lostRow.locator('[data-receipt-read]').textContent(), '已读');
+    await lostRow.locator('[data-receipt-trigger]').hover();
+    await lostRow.locator('[data-receipt-details]').waitFor({ state: 'visible' });
+
     await sender.evaluate(() => { window.__retainedMessage = window.__receiptOwner().view.messages.find(message => message.textReceipt); });
     await exitTransferRoom(sender);
     await sender.waitForSelector('#transfer-app[data-screen=lobby]');
@@ -113,7 +145,7 @@ async function verifyController({ base, signed, browser, report }) {
 }
 
 export async function verifyTextReadStateBrowser({ base, signed, out }) {
-  const report = { checks: [], inputs: [], errors: [], scope: 'Production read-state rules and RTC public capture API, real signed JWT/Pages/DO/native Chrome. Test-owned message list plus actual controller mouse input; no touch/icon claim. Explicit ACK drops, send errors, backpressure, held timers and old-channel DOM callbacks.' };
+  const report = { checks: [], inputs: [], errors: [], scope: 'Production read-state rules and RTC public capture API, real signed JWT/Pages/DO/native Chrome. Test-owned message list plus actual controller mouse input; no real-device or responsive claim; actual controller icon/details checked, including real ACK timeout + read. Explicit ACK drops, send errors, backpressure, held timers and old-channel DOM callbacks.' };
   const bundle = await build({ stdin: { contents: `export { createRoomSession } from './src/lib/transfer/room-session.ts';
 export { createRtcSession } from './src/lib/transfer/rtc-session.ts'; export * from './src/lib/transfer/text-receipts.ts';`, resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true });
   for (const file of Object.keys(bundle.metafile.inputs).filter(file => !file.startsWith('<'))) {
@@ -332,7 +364,7 @@ export { createRtcSession } from './src/lib/transfer/rtc-session.ts'; export * f
       check(`native ${name} read frame rejected before state callback`);
     }
     await verifyController({ base, signed, browser, report });
-    check('actual controller mouse movement updates structured read separately from ACK and releases message receipts on exit');
+    check('actual controller updates open receipt without losing focus, preserves real ACK timeout + read, and releases receipts on exit');
     assert.deepEqual(report.errors, []);
     report.passed = true;
     return report;

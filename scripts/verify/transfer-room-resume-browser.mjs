@@ -178,8 +178,8 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
       assert.equal(await row.textContent(), text);
     }));
     await source.waitForFunction(({ messageId, total }) => {
-      const note = document.querySelector(`[data-message-id="${messageId}"] [data-message-delivery]`)?.textContent ?? '';
-      return note.split('；').length === total && note.split('；').every(part => part.endsWith('：已确认接收'));
+      const receipts = [...document.querySelectorAll(`[data-message-id="${messageId}"] [data-receipt-ack]`)];
+      return receipts.length === total && receipts.every(target => target.dataset.receiptAck === 'confirmed');
     }, { messageId, total: group.length - 1 });
     const sequence = Number(messageId.split(':').at(-1));
     const observations = await Promise.all(group.map((page, index) => page.evaluate(offset => ({

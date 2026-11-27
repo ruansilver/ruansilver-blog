@@ -321,7 +321,7 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
       await page.getByRole('button', { name: '发送', exact: true }).click();
       for (const other of pages.filter(other => other !== page)) await other.getByText(message, { exact: true }).waitFor();
       await page.waitForFunction(text => [...document.querySelectorAll('[data-message-id]')].some(row => row.querySelector('[data-message-delivery]')
-        && row.textContent.includes(text) && !/等待确认|未确认接收|未发送/.test(row.querySelector('[data-message-delivery]').textContent)), message, { polling: 100 });
+        && row.textContent.includes(text) && row.querySelectorAll('[data-receipt-ack]').length > 0 && [...row.querySelectorAll('[data-receipt-ack]')].every(target => target.dataset.receiptAck === 'confirmed')), message, { polling: 100 });
     }
   }
   async function sourceFixture(directory, name, sizeBytes, seed) {

@@ -110,8 +110,8 @@ export async function verifyRtcMeshBrowser({ base, signed, out }) {
       if (page !== source) await verifyRtcOriginal(page, { sequence: Number(id.split(':').at(-1)), remoteMemberId: await selfId(source), text });
     }));
     await source.waitForFunction(({ id, targets }) => {
-      const note = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent ?? '';
-      return note.split('；').length === targets && note.split('；').every((part) => part.endsWith('：已确认接收'));
+      const receipts = [...document.querySelectorAll(`[data-message-id="${id}"] [data-receipt-ack]`)];
+      return receipts.length === targets && receipts.every(target => target.dataset.receiptAck === 'confirmed');
     }, { id, targets: group.length - 1 });
     const sourceId = await selfId(source);
     for (const page of group.filter((page) => page !== source)) report.directions.push({ sourceId, targetId: await selfId(page), messageId: id, confirmed: true });

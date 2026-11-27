@@ -122,8 +122,8 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
   }
   async function confirmed(page, id, n = 5) {
     await page.waitForFunction(({ id, n }) => {
-      const parts = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.split('；');
-      return parts?.length === 5 && parts.filter((p) => p.endsWith('：已确认接收')).length === n;
+      const parts = [...document.querySelectorAll(`[data-message-id="${id}"] [data-receipt-ack]`)].map(item => item.textContent);
+      return parts?.length === 5 && parts.filter((p) => p === '已确认接收').length === n;
     }, { id, n });
   }
   async function broadcast(source, group, text, wait = true) {
@@ -272,12 +272,13 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     report.pathLanguageFixture = { metadataAvailable: false, requests: unavailableTranslationRequests };
     await watcher.getByRole('button', { name: /^成员，/ }).click(); await watcher.getByRole('button', { name: '修改我的昵称', exact: true }).click();
     await watcher.getByLabel('我的昵称', { exact: true }).fill('unsubmitted editor'); await retain(watcher, true);
-    await check('remote duplicate names refresh old signatures and delivery without disturbing active edit', async () => {
+    await check('remote duplicate names refresh signatures but preserve send-time receipt identities and active edit', async () => {
+      const beforeReceipt = await watcher.locator(`[data-message-id="${ownHistorical}"] .transfer-receipt-name`).allTextContents();
       const name = '相同昵称🌏'; await rename(sender, group, name); await rename(other, group, name);
       const id = await selfId(sender);
       assert.equal(await watcher.locator(`[data-message-id="${historical}"] .transfer-sender`).textContent(), `${name} · ${id.slice(-4)}`);
-      const delivery = await watcher.locator(`[data-message-id="${ownHistorical}"] [data-message-delivery]`).textContent();
-      for (const page of [sender, other]) assert.ok(delivery.includes(`${name} · ${(await selfId(page)).slice(-4)}：已确认接收`));
+      assert.deepEqual(await watcher.locator(`[data-message-id="${ownHistorical}"] .transfer-receipt-name`).allTextContents(), beforeReceipt);
+      for (const page of [sender, other]) assert.equal(await watcher.locator(`[data-message-id="${ownHistorical}"] [data-receipt-target][data-member-id="${await selfId(page)}"] [data-receipt-ack]`).textContent(), '已确认接收');
       await retained(watcher); assert.equal(await watcher.getByLabel('我的昵称', { exact: true }).inputValue(), 'unsubmitted editor');
       assert.equal(await watcher.getByLabel('输入消息').inputValue(), '  retained draft\n🌏  ');
     });
@@ -396,8 +397,8 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     });
     await check('real long five-target delivery and menus fit 390 and 320 in both themes', async () => {
       const id = await broadcast(watcher, group, 'long current recipients');
-      const result = await watcher.locator(`[data-message-id="${id}"] [data-message-delivery]`).textContent();
-      assert.equal(result.split('；').length, 5); assert.ok(result.split('；').every((part) => part.startsWith(`${longName} · `)));
+      const result = await watcher.locator(`[data-message-id="${id}"] .transfer-receipt-name`).allTextContents();
+      assert.equal(result.length, 5); assert.ok(result.every(part => part.startsWith(`${longName} · `)));
       for (const width of [390, 320]) {
         await watcher.setViewportSize({ width, height: 844 });
         for (const theme of ['dark', 'light']) {

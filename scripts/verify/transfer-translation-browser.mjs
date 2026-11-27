@@ -202,8 +202,8 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     }));
     await display(source.page, id, text);
     await source.page.waitForFunction((id) => {
-      const parts = (document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent || '').split('；');
-      return parts.length === 5 && parts.every((part) => part.endsWith('：已确认接收'));
+      const parts = [...document.querySelectorAll(`[data-message-id="${id}"] [data-receipt-ack]`)];
+      return parts.length === 5 && parts.every(part => part.dataset.receiptAck === 'confirmed');
     }, id);
     report.messages.push({ id, sourceIndex: source.index, sourceId, targets, textSha256: sha256(text), bytes: Buffer.byteLength(text) });
     return id;
@@ -405,7 +405,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       const id = await broadcast(endpoints[0], text, { failed: [4, 5] });
       const frames = await textFrames();
       const rows = await Promise.all(endpoints.map(({ page }) => page.locator('[data-message-id]').count()));
-      const delivery = await row(endpoints[0].page, id).locator('[data-message-delivery]').textContent();
+      const delivery = await row(endpoints[0].page, id).locator('[data-receipt-ack]').allTextContents();
       for (const endpoint of endpoints.slice(4)) await row(endpoint.page, id).evaluate((element) => { window.__manualRetryRow = element; });
       const again = hold(endpoints[4], text);
       await retry(endpoints[4], id);
@@ -433,7 +433,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       }
       assert.deepEqual(await textFrames(), frames);
       assert.deepEqual(await Promise.all(endpoints.map(({ page }) => page.locator('[data-message-id]').count())), rows);
-      assert.equal(await row(endpoints[0].page, id).locator('[data-message-delivery]').textContent(), delivery);
+      assert.deepEqual(await row(endpoints[0].page, id).locator('[data-receipt-ack]').allTextContents(), delivery);
       report.manualRetry = { id, sameRow: true, originalPreserved: true, duplicatePosts: 0, extraRtcFrames: 0, repeatedFailureRecoverable: true };
       for (const endpoint of endpoints) assert.doesNotMatch(await endpoint.page.locator('#transfer-app').textContent(), /private fixture service diagnostic/);
     });

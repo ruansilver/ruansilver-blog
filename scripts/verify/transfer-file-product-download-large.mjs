@@ -145,7 +145,7 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
       await endpoint.page.getByRole('button', { name: '发送', exact: true }).click();
       await endpoints[1 - index].page.getByText(text, { exact: true }).waitFor();
       await endpoint.page.waitForFunction(text => [...document.querySelectorAll('[data-message-id]')].some(row => row.textContent.includes(text)
-        && row.querySelector('[data-message-delivery]') && !/等待确认|未确认接收|未发送/.test(row.querySelector('[data-message-delivery]').textContent)), text, { polling: 100 });
+        && row.querySelector('[data-message-delivery]') && row.querySelectorAll('[data-receipt-ack]').length > 0 && [...row.querySelectorAll('[data-receipt-ack]')].every(target => target.dataset.receiptAck === 'confirmed')), text, { polling: 100 });
     }
     check('bidirectional-text-and-ack-after-download');
   }

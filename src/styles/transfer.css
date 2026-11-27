@@ -225,6 +225,23 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-file-meter{grid-column:1 / -1;display:flex;align-items:center;gap:12px}
 .transfer-meta{font-size:13px;color:var(--transfer-muted);white-space:nowrap}
 .transfer-message [data-message-delivery]{white-space:normal}
+.transfer-text-receipt{justify-self:end;line-height:1}
+.transfer-page .transfer-receipt-trigger{display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:12px 10px;color:var(--transfer-muted);touch-action:manipulation}
+.transfer-text-receipt[data-receipt-state="read"] .transfer-receipt-trigger{color:var(--transfer-accent)}
+.transfer-text-receipt:is([data-receipt-state="empty"],[data-receipt-state="unavailable"],[data-receipt-state="unconfirmed"]) .transfer-receipt-trigger{color:var(--transfer-warn)}
+.transfer-receipt-details{position:fixed;inset:auto;margin:0;width:300px;box-sizing:border-box;padding:14px 16px;border:1px solid var(--transfer-border);border-radius:12px;background:var(--bg);color:var(--ink);box-shadow:0 8px 32px #0003;font:13px/1.6 var(--sans);text-align:left;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.transfer-receipt-details::backdrop{background:transparent;pointer-events:none}
+.transfer-receipt-heading{margin:0;font-weight:700;font-size:14px}
+.transfer-receipt-summary{margin:4px 0 10px;color:var(--transfer-muted)}
+.transfer-receipt-details ul{list-style:none;margin:0;padding:0}
+.transfer-receipt-details li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding-block:8px;border-top:1px solid var(--transfer-border)}
+.transfer-receipt-name{font-weight:500}
+.transfer-receipt-member-id{font:11px/1.9 var(--mono);color:var(--transfer-muted)}
+.transfer-receipt-details [data-receipt-ack]{color:var(--transfer-muted)}
+.transfer-receipt-details [data-receipt-read]{text-align:right}
+.transfer-receipt-details [data-receipt-read="read"]{color:var(--transfer-accent)}
+.transfer-receipt-details :is([data-receipt-ack="unavailable"],[data-receipt-ack="unconfirmed"]){color:var(--transfer-warn)}
+
 .transfer-file-meter progress,.transfer-receiver progress{width:100%;height:4px;accent-color:var(--transfer-accent);min-width:0;border:0;border-radius:2px;overflow:hidden;background:var(--transfer-surface-2)}
 .transfer-file-meter progress::-webkit-progress-bar,.transfer-receiver progress::-webkit-progress-bar{background:var(--transfer-surface-2);border-radius:2px}
 .transfer-file-meter progress::-webkit-progress-value,.transfer-receiver progress::-webkit-progress-value{background:var(--transfer-accent);border-radius:2px}

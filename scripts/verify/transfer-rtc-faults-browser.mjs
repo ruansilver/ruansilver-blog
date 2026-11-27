@@ -108,18 +108,13 @@ export async function verifyRtcFaultsBrowser({ base, signed, out }) {
   }
   async function delivery(page, messageId, statuses) {
     await page.waitForFunction(({ messageId, statuses }) => {
-      const note = document.querySelector(`[data-message-id="${messageId}"] [data-message-delivery]`)?.textContent;
-      if (!note) return false;
-      const parts = note.split('；');
-      return parts.length === 5 && Object.entries(statuses).every(([status, n]) => parts.filter((part) => part.endsWith(`：${status}`)).length === n);
+      const parts = [...document.querySelectorAll(`[data-message-id="${messageId}"] [data-receipt-ack]`)];
+      return parts.length === 5 && Object.entries(statuses).every(([status, n]) => parts.filter(part => part.textContent === status).length === n);
     }, { messageId, statuses });
   }
   async function targetDelivery(page, messageId, targetId, status) {
     assert.equal(await page.evaluate(({ messageId, targetId, status }) => {
-      const members = window.__mesh.members, member = members.find(({ memberId }) => memberId === targetId);
-      const label = members.filter(({ displayName }) => displayName === member.displayName).length > 1
-        ? `${member.displayName} · ${targetId.slice(-4)}` : member.displayName;
-      return document.querySelector(`[data-message-id="${messageId}"] [data-message-delivery]`)?.textContent.split('；').includes(`${label}：${status}`);
+      return document.querySelector(`[data-message-id="${messageId}"] [data-receipt-target][data-member-id="${targetId}"] [data-receipt-ack]`)?.textContent === status;
     }, { messageId, targetId, status }), true);
   }
   async function broadcast(source, recipients, text, statuses) {

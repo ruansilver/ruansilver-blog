@@ -189,7 +189,7 @@ export function createMessageCopy(root: HTMLElement, signal: AbortSignal) {
   root.addEventListener('click', (event) => {
     if (!matchMedia('(hover: none)').matches || !(event.target instanceof Element)) return;
     // A dialog may already be removed after restoring its message trigger.
-    if (event.target.closest('dialog,button,a,input,textarea,summary,[role="button"]')) return;
+    if (event.target.closest('dialog,button,a,input,textarea,summary,[role="button"],[data-receipt-details]')) return;
     if (!window.getSelection()?.isCollapsed) return;
     const start = touchStart; touchStart = null;
     if (start && (performance.now() - start.at >= 500 || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10)) return;

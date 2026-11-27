@@ -99,32 +99,24 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
   }
   async function delivery(page, id, statuses) {
     await page.waitForFunction(({ id, statuses }) => {
-      const parts = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.split('；');
-      return parts?.length === 5 && Object.entries(statuses).every(([status, n]) => parts.filter((p) => p.endsWith(`：${status}`)).length === n);
+      const parts = [...document.querySelectorAll(`[data-message-id="${id}"] [data-receipt-ack]`)];
+      return parts.length === 5 && Object.entries(statuses).every(([status, n]) => parts.filter(p => p.textContent === status).length === n);
     }, { id, statuses });
-    const snapshot = await page.evaluate((id) => {
-      const s = window.__mesh, parts = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`).textContent.split('；');
-      return parts.map((part) => {
-        const split = part.lastIndexOf('：'), label = part.slice(0, split);
-        const member = s.members.find((m) => (s.members.filter((x) => x.displayName === m.displayName).length > 1
-          ? `${m.displayName} · ${m.memberId.slice(-4)}` : m.displayName) === label);
-        return { memberId: member?.memberId ?? null, fallbackIdSuffix: label.startsWith('ID ') ? label.slice(3) : null, status: part.slice(split + 1) };
-      });
-    }, id);
+    const snapshot = await page.evaluate(id => [...document.querySelectorAll(`[data-message-id="${id}"] [data-receipt-target]`)].map(item => ({
+      memberId: item.dataset.memberId, label: item.querySelector('.transfer-receipt-name').textContent,
+      status: item.querySelector('[data-receipt-ack]').textContent, read: item.querySelector('[data-receipt-read]').textContent,
+    })), id);
     (scenario.deliverySnapshots ??= []).push({ messageId: id, atMs: Date.now(), recipients: snapshot });
   }
   async function target(page, id, memberId, status) {
     scenario.targetAttempt = { messageId: id, memberId, status, startedAtMs: Date.now() };
     await page.waitForFunction(({ id, memberId, status }) => {
-      const members = window.__mesh.members, member = members.find((m) => m.memberId === memberId);
-      const label = !member ? `ID ${memberId.slice(-8)}` : members.filter((m) => m.displayName === member.displayName).length > 1
-        ? `${member.displayName} · ${memberId.slice(-4)}` : member.displayName;
-      return document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`)?.textContent.split('；').includes(`${label}：${status}`);
-    }, { id, memberId, status }, { timeout: 4000 }).catch(async (error) => {
+      return document.querySelector(`[data-message-id="${id}"] [data-receipt-target][data-member-id="${memberId}"] [data-receipt-ack]`)?.textContent === status;
+    }, { id, memberId, status }, { timeout: 4000 }).catch(async error => {
       scenario.targetAttempt.observation = await page.evaluate(({ id, memberId }) => {
         const note = document.querySelector(`[data-message-id="${id}"] [data-message-delivery]`);
-        return { memberInCurrentRoster: window.__mesh.members.some((m) => m.memberId === memberId), rowExists: Boolean(note),
-          statuses: note?.textContent.split('；').map((p) => p.slice(p.lastIndexOf('：') + 1)) };
+        return { memberInCurrentRoster: window.__mesh.members.some(m => m.memberId === memberId), rowExists: Boolean(note),
+          statuses: [...(note?.querySelectorAll('[data-receipt-ack]') ?? [])].map(p => p.textContent) };
       }, { id, memberId });
       throw error;
     });
@@ -208,13 +200,15 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         s.retainedDistance = s.retainedStream.scrollHeight - s.retainedStream.scrollTop - s.retainedStream.clientHeight;
       });
       assert.ok(await source.evaluate(() => window.__mesh.retainedDistance >= 80), 'Reading fixture must start at least 80px above the latest messages');
-      await check('confirmed and waiting delivery labels refresh on rename and duplicate names', async () => {
+      await check('frozen receipt identities survive rename and duplicate names while message headers refresh', async () => {
+        const beforeLabels = await source.locator('[data-receipt-target] .transfer-receipt-name').allTextContents();
         await rename(victim, group, 'same-name');
         await target(source, confirmed, victimId, '已确认接收'); await target(source, pending, victimId, '等待确认');
         await rename(other, group, 'same-name');
         for (const id of [confirmed, pending]) await target(source, id, otherId, '已确认接收');
         await target(source, confirmed, victimId, '已确认接收'); await target(source, pending, victimId, '等待确认');
         assert.equal(await source.locator(`[data-message-id="${reverse}"] .transfer-sender`).textContent(), `same-name · ${victimId.slice(-4)}`);
+        assert.deepEqual(await source.locator('[data-receipt-target] .transfer-receipt-name').allTextContents(), beforeLabels);
       });
       await check('waiting exit and same-name replacement keep old ID result and no history', async () => {
         // Select by authoritative victim ID, never roster or array position.
@@ -319,7 +313,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         await source.waitForFunction(() => {
           const rows = [...document.querySelectorAll('[data-message-id].is-own [data-message-delivery]')];
           return rows.length === 32 && rows.every((r) => {
-            const p = r.textContent.split('；'); return p.length === 5 && p.filter((s) => s.endsWith('：已确认接收')).length === 4 && p.filter((s) => s.endsWith('：等待确认')).length === 1;
+            const p = [...r.querySelectorAll('[data-receipt-ack]')]; return p.length === 5 && p.filter(s => s.textContent === '已确认接收').length === 4 && p.filter(s => s.textContent === '等待确认').length === 1;
           });
         });
         const burst = await source.evaluate(() => window.__mesh.burst);
@@ -357,7 +351,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         await ack(victim, sourceId, 1); await ack(victim, sourceId, 1000); await target(source, next, victimId, '等待确认');
         for (let n = 2; n <= 33; n++) await ack(victim, sourceId, n);
         await source.waitForFunction(() => [...document.querySelectorAll('[data-message-id].is-own [data-message-delivery]')]
-          .every((r) => r.textContent.split('；').every((p) => p.endsWith('：已确认接收'))));
+          .every((r) => [...r.querySelectorAll('[data-receipt-ack]')].length === 5 && [...r.querySelectorAll('[data-receipt-ack]')].every(p => p.textContent === '已确认接收')));
         scenario.capacity.allConfirmedAtMs = Date.now(); assert.ok(scenario.capacity.allConfirmedAtMs - scenario.capacity.firstSubmitAtMs < 10000);
         for (const page of group.slice(1)) assert.equal(await page.locator('[data-message-id]').count(), 33);
         const frames = await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text'));
