@@ -16,11 +16,11 @@
 | 桌面会话 | 本次seat0会话2，X11，DISPLAY `:0`；XAUTHORITY `/run/user/1000/gdm/Xauthority`。使用前从gnome-shell的进程环境重新确认，不把SSH空DISPLAY当作无桌面 |
 | 浏览器 | `/usr/bin/google-chrome`，本次 `158.0.8127.36`；Xephyr和xwininfo已有。没有安装、升级浏览器或系统包 |
 | 本机到远端网络 | 本次本机 `10.42.0.50`经 `wlx6c1ff78b38f8`直达 `10.42.0.1`；IP和网卡名是当时环境事实 |
-| 公网站点 | 远端可达 `https://ruansilver.com/transfer/`；匿名访问302到Cloudflare Access，独立Chrome实际显示登录页 |
-| 验证边界 | 已证明SSH登录、当前sudo可用、远端桌面Chrome可启动及公网登录页可达。尚未证明Access登录、真实房间、跨机文件收发、两端代码版本一致或实际走TURN中继 |
+| 公网站点 | 远端可达 `https://ruansilver.com/transfer/`；匿名访问302到Cloudflare Access。用户完成独立测试Chrome的Access登录后，已实际创建/加入公网房间并做跨机文字/文件测试 |
+| 验证边界 | 已验证跨机双向小文件、实际目标SHA、首页入口反例；具体结果与资源指纹只在2.4 S002证据维护。ICE采样为host/prflx UDP直连，没有relay；不等于TURN中继验收或整套生产部署commit核验 |
 
 使用独立测试profile，远程调试绑定loopback；需要从本机控制时通过SSH本地转发访问。只清理本次拥有的PID/profile，保留用户原有Chrome和桌面状态。网站Access登录与SSH管理员权限是两个独立入口，不修改Access规则来绕过验证。
 
 公网域名只说明站点入口经过公网；文件内容可能走局域网WebRTC直连。若验证要求公网中继，必须记录实际ICE候选/连接路径，不能把访问公网站点直接记为TURN通过。
 
-本次完整诊断及远端临时资源状态见资料仓 `2.4/evidence/S002/` 与 `2.4/当前状态.md`。该设备可以在S003/S011用于跨设备回归；仍以当轮实际授权和验收范围为准。
+本次完整诊断及远端临时资源状态见资料仓 `2.4/evidence/S002/` 与 `2.4/当前状态.md`。测试结束已清理自有远端Chrome、profile、下载文件及SSH转发；未保留Access登录态。该设备可以在S003/S011用于跨设备回归；仍以当轮实际授权和验收范围为准。
