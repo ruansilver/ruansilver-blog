@@ -51,6 +51,7 @@
     "verify:transfer-file-owner-cleanup": "node scripts/verify/verify-file-owner-cleanup.mjs",
     "verify:transfer-file-native-frames": "node scripts/verify/verify-file-native-frames.mjs",
     "verify:transfer-file-content": "node scripts/verify/verify-file-content.mjs",
+    "verify:transfer-file-receiver": "node scripts/verify/verify-file-receiver.mjs",
     "verify:transfer-file-sender": "node scripts/verify/verify-file-sender.mjs",
     "verify:transfer-file-session": "node scripts/verify/verify-file-session.mjs",
     "verify:transfer-file-window": "node scripts/verify/verify-file-window.mjs",

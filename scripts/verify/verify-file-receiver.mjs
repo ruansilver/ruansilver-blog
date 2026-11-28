@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { build } from 'esbuild';
+import { verifyFileCatalogBrowser } from './file-catalog-browser.mjs';
+
+const out = `output/v24-s044-file-receiver/run-${process.pid}`;
+await mkdir(out, { recursive: true });
+const bundle = await build({ stdin: { contents: `export * from './src/lib/transfer/file-receiver';
+  export * from './src/lib/transfer/file-session'; export * from './src/lib/transfer/file-protocol';
+  export * from './src/lib/transfer/file-resources';`, resolveDir: process.cwd(), loader: 'ts' },
+  bundle: true, write: false, format: 'esm', platform: 'node' });
+const m = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
+const report = { scope: 'Receiver owner with real v5 sessions at deterministic channel boundaries. Captured 15 second request timer, controlled sinks; native three-context tests separately labelled. Not product/SW download.', results: [] };
+const fixtures = [], timers = new Set();
+const setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout;
+globalThis.setTimeout = (callback, ms, ...args) => {
+  if (ms !== 15000) return setTimer(callback, ms, ...args);
+  const timer = { request: true, ms, callback: () => callback(...args) }; timers.add(timer); return timer;
+};
+globalThis.clearTimeout = timer => { if (timer?.request) timers.delete(timer); else clearTimer(timer); };
+const tick = () => new Promise(resolve => setTimer(resolve, 0));
+async function until(condition) { for (let i = 0; i < 100; i++) { if (condition()) return; await tick(); } assert.ok(condition(), 'Boundary did not settle'); }
+const check = async (name, work) => { report.stage = name; await work(); report.results.push({ name, passed: true }); console.log('PASS ' + name); };
+const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+function sink(options = {}) {
+  const s = { aborts: 0, closes: 0, writtenBytes: 0,
+    async write(offset, bytes) { assert.equal(offset, s.writtenBytes); s.writtenBytes += bytes.byteLength; },
+    async close() { s.closes++; return { sizeBytes: s.writtenBytes }; },
+    async abort() { s.aborts++; if (options.abort) await options.abort(); } };
+  return s;
+}
+class Channel extends EventTarget {
+  readyState = 'open'; bufferedAmount = 0; sent = [];
+  send(wire) { this.sent.push(typeof wire === 'string' ? JSON.parse(wire) : wire); }
+  close() { this.readyState = 'closed'; }
+  receive(frame) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) })); }
+  wake() { this.dispatchEvent(new Event('bufferedamountlow')); }
+}
+function fixture(options = {}) {
+  const f = { peers: new Map(), all: [], snapshots: [], errors: [], prepares: 0, accepts: 0, cancels: [] };
+  f.files = {
+    catalog: id => f.peers.get(id)?.session.catalog,
+    content: id => f.peers.get(id)?.session.content,
+    generations: id => f.peers.get(id)?.session.generations ?? null,
+    accept(id, transferId, factory) { f.accepts++; return f.peers.get(id).session.accept(transferId, factory); },
+    cancel(id, transferId) { const p = f.all.find(p => p.id === id && p.session.hasTransfer(transferId));
+      f.cancels.push({ id, transferId, owner: p?.generation }); return p?.session.cancel(transferId) ?? Promise.resolve(); },
+  };
+  f.receiver = m.createFileReceiver(f.files, { changed: e => { f.snapshots.push(e); options.changed?.(e, f); }, cleanupError: e => f.errors.push(e) });
+  f.prepare = async () => { f.prepares++; return sink(); };
+  f.add = id => {
+    const p = { id, channel: new Channel(), remote: crypto.randomUUID(), events: [], changes: [], sequence: 0, catalogSequence: 0 };
+    f.peers.set(id, p); f.all.push(p);
+    p.session = m.createFileSession(id, p.channel, () => 65536, {
+      transfer: e => { p.events.push(e); f.receiver.transfer(e); options.transfer?.(e, f); }, cleanupError: e => f.errors.push(e),
+      capability: (ready, reason) => { if (!ready) f.receiver.stopped(id, reason); },
+    }, { version: 5, received: e => { f.receiver.received(id, e); }, changed: () => {}, stopped: () => f.receiver.stopped(id),
+      requestChanged: e => { p.changes.push(e); f.receiver.requestChanged(id, e); options.requestChanged?.(e, f); } });
+    p.generation = p.channel.sent[0].generation;
+    p.channel.receive({ version: 5, type: 'file-hello', generation: p.remote });
+    p.source = (patch = {}) => { const source = { sourceId: crypto.randomUUID(), sourceSequence: ++p.sequence,
+      sourceGeneration: p.remote, name: 'same.bin', sizeBytes: 0, mediaType: '', ...patch };
+      p.channel.receive({ version: 5, type: 'file-source-add', ...source, catalogSequence: ++p.catalogSequence }); return source; };
+    p.close = source => p.channel.receive({ version: 5, type: 'file-source-close', sourceId: source.sourceId,
+      sourceSequence: source.sourceSequence, sourceGeneration: source.sourceGeneration, catalogSequence: ++p.catalogSequence });
+    p.offer = request => { const offer = { ...request, type: 'file-offer', transferId: crypto.randomUUID(), chunkBytes: m.FILE_CHUNK_BYTES_MAX };
+      p.channel.receive(offer); return offer; };
+    return p;
+  };
+  f.dispose = async () => { await f.receiver.dispose().catch(error => { f.disposalError = error.name;
+    if (error.name !== options.expectedCleanupError) throw error; });
+    for (const p of f.all) await p.session.dispose(); };
+  fixtures.push(f); return f;
+}
+try {
+  await check('33-and-40-complete-identities-same-names-and-duplicate-directory-with-zero-preparation', async () => {
+    const f = fixture(), b = f.add('b'), c = f.add('c');
+    const bSources = Array.from({ length: 33 }, () => b.source()), cSources = Array.from({ length: 40 }, () => c.source());
+    assert.equal(f.receiver.size, 73); assert.equal(new Set(f.receiver.records().map(e => m.fileReceiverKey(e.memberId, e.source))).size, 73);
+    assert.equal(f.receiver.received('b', { operation: 'add', source: bSources[0] }), true);
+    assert.equal(f.receiver.received('b', { operation: 'add', source: { ...bSources[0], sizeBytes: 1 } }), false);
+    assert.equal(f.receiver.received('b', { operation: 'add', source: cSources[0] }), false);
+    assert.equal(f.receiver.size, 73); assert.equal(f.prepares, 0); assert.equal(f.accepts, 0);
+    assert.equal(f.receiver.activeCount, 0); assert.equal(b.events.length + c.events.length, 0);
+    assert.equal(timers.size, 0); assert.equal(m.fileResources.usedBytes, 65536);
+    b.close(bSources[0]); assert.equal(f.receiver.get('b', bSources[0]), undefined);
+    assert.equal(f.receiver.received('b', { operation: 'add', source: bSources[0] }), false);
+    await f.dispose(); assert.equal(f.receiver.size, 0);
+  });
+  await check('explicit-last-source-actual-request-synchronous-accept-zero-byte-delivery-and-reselection', async () => {
+    const f = fixture(), b = f.add('b'), sources = Array.from({ length: 40 }, () => b.source()), source = sources.at(-1);
+    const target = sink(), selection = f.receiver.select('b', source, async () => { f.prepares++; return target; });
+    assert.equal(selection.state, 'waiting'); assert.equal(selection.request.sourceSequence, 40); assert.equal(selection.request.requestSequence, 1);
+    assert.equal(selection.request.requestGeneration, b.generation); assert.equal(f.prepares, 1);
+    assert.throws(() => f.receiver.select('b', sources[0], f.prepare), { name: 'InvalidStateError' }); assert.equal(f.prepares, 1);
+    assert.equal(f.receiver.requestChanged('b', { state: 'rejected', request: { ...selection.request, requestId: crypto.randomUUID() } }), false);
+    const offer = b.offer(selection.request); assert.equal(f.accepts, 1); assert.equal(f.receiver.get('b', source).state, 'opening');
+    await until(() => f.receiver.get('b', source).state === 'transferring');
+    b.channel.receive({ version: 5, type: 'file-end', transferId: offer.transferId, sizeBytes: 0, sha256: createHash('sha256').digest('hex') });
+    await until(() => f.receiver.get('b', source).cleanup === 'complete');
+    assert.equal(f.receiver.get('b', source).state, 'delivered'); assert.equal(target.closes, 1); assert.equal(target.aborts, 1);
+    assert.equal(f.receiver.activeCount, 0); assert.equal(timers.size, 0);
+    const next = f.receiver.select('b', source, f.prepare); assert.equal(next.request.requestSequence, 2);
+    assert.notEqual(next.intentId, selection.intentId); assert.notEqual(next.request.requestId, selection.request.requestId);
+    await f.receiver.cancel('b', selection.intentId); assert.equal(f.receiver.get('b', source).state, 'waiting');
+    assert.equal(f.receiver.transfer(b.events[0]), false); await f.receiver.cancel('b', next.intentId); await f.dispose();
+  });
+  await check('session-busy-null-three-reject-reasons-and-session-owned-15-second-deadline', async () => {
+    const f = fixture(), b = f.add('b'), source = b.source(), other = b.source();
+    const external = b.session.content.request(other);
+    const busy = f.receiver.select('b', source, f.prepare); assert.equal(busy.state, 'rejected'); assert.equal(busy.reason, 'busy');
+    await until(() => f.receiver.activeCount === 0); await b.session.content.cancel(external);
+    for (const reason of ['unavailable', 'busy', 'metadata']) {
+      const s = sink(), choice = f.receiver.select('b', source, async () => s);
+      b.channel.receive({ ...choice.request, type: 'file-source-reject', reason });
+      await until(() => f.receiver.activeCount === 0);
+      assert.equal(f.receiver.get('b', source).state, 'rejected'); assert.equal(f.receiver.get('b', source).reason, reason); assert.equal(s.aborts, 1);
+    }
+    b.channel.bufferedAmount = 32768;
+    const pending = f.receiver.select('b', source, f.prepare); assert.equal(pending.state, 'requesting'); assert.ok(pending.request);
+    assert.equal(timers.size, 1); const [timer] = timers; assert.equal(timer.ms, 15000); timer.callback();
+    await until(() => f.receiver.activeCount === 0);
+    assert.equal(f.receiver.get('b', source).state, 'failed'); assert.equal(f.receiver.get('b', source).failureStage, 'source-wait');
+    assert.equal(f.receiver.get('b', source).errorName, 'TimeoutError'); assert.equal(timers.size, 0);
+    b.channel.bufferedAmount = 0; b.channel.wake();
+    assert.ok(!b.channel.sent.some(e => e.type === 'file-source-request' && e.requestId === pending.request.requestId));
+    await f.dispose();
+  });
+  await check('synchronous-selection-and-sent-cancellation-never-leave-a-request-or-late-sink', async () => {
+    for (const stage of ['preparing', 'waiting']) {
+      const f = fixture({ changed(e, f) { if (e.state === stage) f.cancelled = f.receiver.cancel(e.memberId, e.intentId); } });
+      const b = f.add('b'), source = b.source(), target = sink();
+      const selected = f.receiver.select('b', source, async () => { f.prepares++; return target; });
+      await f.cancelled; assert.equal(selected.state, 'cancelled'); assert.equal(f.receiver.activeCount, 0);
+      assert.equal(f.prepares, stage === 'preparing' ? 0 : 1); assert.equal(target.aborts, stage === 'preparing' ? 0 : 1);
+      assert.equal(timers.size, 0); assert.equal(b.channel.sent.filter(e => e.type === 'file-source-cancel').length, stage === 'preparing' ? 0 : 1);
+      await f.dispose();
+    }
+  });
+  await check('prepare-reentrant-close-installs-opening-before-external-code-and-waits-for-late-abort', async () => {
+    const f = fixture(), b = f.add('b'), source = b.source(), opening = deferred(), aborting = deferred();
+    const target = sink({ abort: () => aborting.promise });
+    const choice = f.receiver.select('b', source, (_source, signal) => { b.close(source); assert.equal(signal.aborted, true); return opening.promise; });
+    assert.equal(choice.available, false); assert.equal(choice.state, 'cancelled'); assert.equal(choice.request, undefined);
+    let done = false; const cancelled = f.receiver.cancel('b', choice.intentId).then(() => { done = true; });
+    await tick(); assert.equal(done, false); assert.equal(f.receiver.activeCount, 1); assert.equal(timers.size, 0);
+    opening.resolve(target); await until(() => target.aborts === 1); assert.equal(done, false);
+    aborting.resolve(); await cancelled; assert.equal(f.receiver.size, 0); assert.equal(f.receiver.activeCount, 0); await f.dispose();
+  });
+  await check('offered-callback-close-or-dispose-cleans-before-first-offered-transfer-publish', async () => {
+    for (const action of ['close', 'dispose']) {
+      const f = fixture({ changed(e, f) { if (e.state === 'offered' && !e.transferId) {
+        if (action === 'close') f.peers.get(e.memberId).close(e.source); else f.disposing = f.receiver.dispose();
+      } } });
+      const b = f.add('b'), source = b.source(), target = sink(), choice = f.receiver.select('b', source, async () => target);
+      b.offer(choice.request); await until(() => f.receiver.activeCount === 0); if (f.disposing) await f.disposing;
+      assert.equal(f.accepts, 0); assert.equal(b.events.filter(e => e.state === 'offered').length, 0);
+      assert.equal(target.aborts, 1); assert.equal(m.fileResources.usedBytes, 32768); await f.dispose();
+    }
+  });
+  await check('session-handoff-owns-late-opening-on-member-removal-and-blocks-reselection-until-abort', async () => {
+    const f = fixture(), b = f.add('b'), source = b.source(), opening = deferred(), aborting = deferred(), target = sink({ abort: () => aborting.promise });
+    const choice = f.receiver.select('b', source, () => opening.promise); b.offer(choice.request);
+    assert.equal(f.accepts, 1); assert.equal(f.receiver.get('b', source).state, 'opening');
+    let done = false; const removed = f.receiver.removeMember('b', 'connection-interrupted').then(() => { done = true; });
+    const visible = f.receiver.get('b', source); assert.equal(visible.available, false); assert.equal(visible.channelReason, 'connection-interrupted');
+    const reserved = m.fileResources.usedBytes; assert.ok(reserved > 32768);
+    opening.resolve(target); await until(() => target.aborts === 1); assert.equal(done, false); assert.equal(m.fileResources.usedBytes, reserved);
+    aborting.resolve(); await removed; assert.equal(target.aborts, 1); assert.equal(f.receiver.size, 0);
+    assert.equal(m.fileResources.usedBytes, 32768); await f.dispose();
+  });
+  await check('preparation-errors-keep-real-download-stage-before-and-after-session-handoff', async () => {
+    globalThis.window = { isSecureContext: false };
+    try {
+      for (const handed of [false, true]) {
+        const f = fixture(), b = f.add('b'), source = b.source(), choice = f.receiver.select('b', source);
+        if (handed) b.offer(choice.request);
+        await until(() => f.receiver.activeCount === 0);
+        const view = f.receiver.get('b', source);
+        assert.equal(view.state, 'failed'); assert.equal(view.errorName, 'NotSupportedError');
+        assert.equal(view.errorStage, 'download-capability'); assert.equal(view.failureStage, 'download-prepare');
+        assert.equal(view.cleanup, 'complete'); await f.dispose();
+      }
+    } finally { delete globalThis.window; }
+  });
+  await check('pre-handoff-abort-and-preparation-AggregateError-preserve-failure-and-seal-admission', async () => {
+    for (const aggregate of [false, true]) {
+      const name = aggregate ? 'AggregateError' : 'ReceiverCleanupError';
+      const f = fixture({ expectedCleanupError: name }), b = f.add('b'), source = b.source();
+      const target = sink({ abort: async () => { throw new DOMException('Injected sink cleanup failure', name); } });
+      const choice = f.receiver.select('b', source, async () => { if (aggregate) throw new AggregateError([new Error('prepare'), new Error('cleanup')]); return target; });
+      if (!aggregate) await assert.rejects(f.receiver.cancel('b', choice.intentId), { name });
+      await until(() => f.errors.length === 1);
+      assert.equal(f.receiver.get('b', source).cleanup, 'failed'); b.close(source);
+      assert.equal(f.receiver.get('b', source).cleanup, 'failed');
+      assert.throws(() => f.receiver.select('b', b.source(), f.prepare), { name: 'InvalidStateError' });
+      await assert.rejects(f.receiver.dispose(), { name }); assert.equal(f.receiver.size, 1); await f.dispose();
+    }
+  });
+  await check('same-source-id-new-native-generation-ignores-old-close-request-transfer-and-intent', async () => {
+    const f = fixture(), old = f.add('b'), source = old.source(), selected = f.receiver.select('b', source, f.prepare);
+    old.offer(selected.request); const oldEvent = old.events[0]; await f.receiver.removeMember('b'); await old.session.dispose();
+    const next = f.add('b'), replacement = next.source({ sourceId: source.sourceId });
+    const before = f.receiver.get('b', replacement);
+    assert.notEqual(replacement.sourceGeneration, source.sourceGeneration);
+    assert.equal(f.receiver.received('b', { operation: 'close', source }), false);
+    assert.equal(f.receiver.requestChanged('b', { state: 'offered', request: selected.request }), false);
+    assert.equal(f.receiver.transfer(oldEvent), false); f.receiver.stopped('b');
+    await f.receiver.cancel('b', selected.intentId); assert.deepEqual(f.receiver.get('b', replacement), before);
+    await f.dispose();
+  });
+  await check('replacement-reentry-does-not-overwrite-already-selected-new-directory-record', async () => {
+    let replacement;
+    const f = fixture({ changed(e, f) {
+      if (replacement && !e.available) {
+        const source = replacement; replacement = null;
+        assert.equal(f.receiver.received('b', { operation: 'add', source }), true);
+        f.innerSelection = f.receiver.select('b', source, f.prepare);
+      }
+    } });
+    const old = f.add('b'), source = old.source(), next = f.add('b');
+    replacement = { sourceId: source.sourceId, sourceSequence: 1, sourceGeneration: next.remote,
+      name: 'same.bin', sizeBytes: 0, mediaType: '' };
+    const current = next.source(replacement);
+    assert.equal(f.receiver.get('b', current).intentId, f.innerSelection.intentId);
+    assert.equal(f.receiver.get('b', current).state, 'waiting');
+    assert.equal(f.receiver.activeCount, 1);
+    await f.receiver.cancel('b', f.innerSelection.intentId); await f.dispose();
+  });
+  assert.equal(m.fileResources.usedBytes, 0); assert.equal(timers.size, 0);
+  globalThis.setTimeout = setTimer; globalThis.clearTimeout = clearTimer;
+  report.native = process.argv.includes('--unit-only') ? null : await verifyFileCatalogBrowser(out, { receiverOwner: true });
+} catch (error) { report.error = { message: error.message, stack: error.stack }; process.exitCode = 1; console.error(error); }
+finally {
+  for (const f of fixtures) await f.dispose();
+  globalThis.setTimeout = setTimer; globalThis.clearTimeout = clearTimer;
+  report.remainingResourceBytes = m.fileResources.usedBytes; report.remainingRequestTimers = timers.size;
+  await writeFile(`${out}/report.json`, JSON.stringify(report, null, 2)); console.log(out);
+}

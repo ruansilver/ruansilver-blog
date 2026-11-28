@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+
+// The sink is a bounded incrementally hashed observer, not a browser download.
+export function setupFileReceiverBrowser() {
+  const s = window.catalogFixture;
+  s.receiverChanges = [];
+  s.receiver = window.catalogModule.createFileReceiver(s.rtc.files, {
+    changed: event => s.receiverChanges.push(event), cleanupError: error => s.errors.push(error),
+  });
+  s.select = (memberId, sourceId) => {
+    const source = s.receiver.records().find(e => e.memberId === memberId && e.source.sourceId === sourceId && e.available)?.source;
+    if (!source) throw new Error('Missing receiver directory entry');
+    return s.receiver.select(memberId, source, async identity => {
+      const intentId = s.receiver.get(memberId, identity).intentId;
+      s.statsContent.sinkCreates++;
+      const hash = window.catalogModule.createFileIntegrity(identity.sizeBytes); await hash.ready;
+      let writtenBytes = 0;
+      return {
+        get writtenBytes() { return writtenBytes; },
+        async write(offset, bytes) {
+          if (offset !== writtenBytes) throw new Error('Noncontiguous receiver sink');
+          if (s.holdWrites) await new Promise(resolve => s.gates.set(intentId, resolve));
+          hash.update(offset, bytes); writtenBytes += bytes.byteLength; s.statsContent.writtenBytes += bytes.byteLength;
+        },
+        async close() {
+          const view = s.receiver.get(memberId, identity), sha256 = hash.finish(); hash.dispose();
+          s.deliveries.push({ intentId, transferId: view.transferId, request: view.request, bytes: writtenBytes, sha256 });
+          return { sizeBytes: writtenBytes };
+        },
+        async abort() { hash.dispose(); s.statsContent.sinkAborts++; },
+      };
+    });
+  };
+}
+
+export async function verifyFileReceiverBrowser({ pages, report, check }) {
+  const [a, b, c] = pages;
+  const snapshot = page => page.evaluate(() => { const s = window.catalogFixture; return { ...s.snapshot(),
+    receiverRecords: s.receiver.records(), receiverActive: s.receiver.activeCount, receiverChanges: s.receiverChanges }; });
+  const select = (page, memberId, sourceId) => page.evaluate(({ memberId, sourceId }) => window.catalogFixture.select(memberId, sourceId), { memberId, sourceId });
+  async function submit(page, count, targets, size) {
+    const ids = await page.evaluate(({ count, targets, size }) => {
+      const s = window.catalogFixture;
+      const batch = Array.from({ length: count }, (_, i) => ({ sourceId: crypto.randomUUID(), file: new File([
+        Uint8Array.from({ length: i === count - 1 ? size : 19 }, (_, j) => (j * 31 + Math.floor(j / 251)) & 255)],
+      i < 2 ? 'same.bin' : `receiver-${count}-${i}.bin`, { type: 'application/octet-stream' }) }));
+      const result = s.sender.submit(batch, targets);
+      if (result.admitted.length !== count || result.retained.length) throw new Error('Sender did not admit batch');
+      return result.admitted;
+    }, { count, targets, size });
+    await page.waitForFunction(({ ids, targets }) => ids.every(id => targets.every(memberId =>
+      window.catalogFixture.sender.get(id)?.targets.some(t => t.memberId === memberId && t.notification === 'notified'))), { ids, targets });
+    return ids;
+  }
+  async function delivered(page, choice) {
+    await page.waitForFunction(choice => { const s = window.catalogFixture, e = s.receiver.get(choice.memberId, choice.source);
+      return e?.intentId === choice.intentId && e.state === 'delivered' && e.cleanup === 'complete'; }, choice);
+    const value = await page.evaluate(choice => window.catalogFixture.deliveries.find(e => e.intentId === choice.intentId), choice);
+    const expected = createHash('sha256').update(Uint8Array.from({ length: choice.source.sizeBytes }, (_, j) => (j * 31 + Math.floor(j / 251)) & 255)).digest('hex');
+    assert.equal(value.bytes, choice.source.sizeBytes); assert.equal(value.sha256, expected);
+    assert.deepEqual(value.request, choice.request); return value;
+  }
+  report.textReceipts = [];
+  async function texts() {
+    for (const [from, to] of [[a, b], [b, a], [a, c], [c, a]]) {
+      const message = await from.evaluate(() => window.catalogFixture.rtc.sendText('receiver owner exact text receipt').message);
+      const memberId = await to.evaluate(() => window.catalogFixture.selfId), recipient = message.recipients.find(r => r.memberId === memberId);
+      assert.ok(Number.isSafeInteger(recipient.peerConnectionId));
+      await from.waitForFunction(({ id, recipient }) => window.catalogFixture.sent.some(e => e.id === id
+        && e.recipients.some(r => r.memberId === recipient.memberId && r.status === 'confirmed'
+          && r.peerConnectionId === recipient.peerConnectionId && r.rtcGeneration === recipient.rtcGeneration)), { id: message.id, recipient });
+      await to.waitForFunction(id => window.catalogFixture.text.some(e => e.id === id), message.id);
+      await to.evaluate(() => window.catalogFixture.rtc.textReads.capture());
+      await from.waitForFunction(({ sequence, recipient }) => window.catalogFixture.reads?.some(e => e.sequence === sequence
+        && e.memberId === recipient.memberId && e.peerConnectionId === recipient.peerConnectionId
+        && e.rtcGeneration === recipient.rtcGeneration), { sequence: message.sequence, recipient });
+      report.textReceipts.push({ messageId: message.id, sequence: message.sequence, ...recipient, status: 'confirmed' });
+    }
+  }
+  const forward = await submit(a, 33, ['b', 'c'], 3 * 1024 * 1024 + 53), reverse = await submit(b, 40, ['a'], 0);
+  report.beforeSelection = await Promise.all(pages.map(snapshot));
+  for (const [index, count] of [40, 33, 33].entries()) {
+    const sample = report.beforeSelection[index];
+    assert.equal(sample.receiverRecords.length, count); assert.equal(sample.receiverActive, 0);
+    assert.equal(sample.stats.reads, 0); assert.equal(sample.stats.wasmInstantiations, 0); assert.equal(sample.stats.binary, 0);
+    assert.equal(sample.content.sinkCreates, 0); assert.equal(sample.transfers, 0); assert.equal(sample.iframes, 0);
+    assert.equal(sample.reservedBytes, 65536); assert.equal(sample.timers.length, 0);
+    assert.equal(sample.receiverRecords.filter(e => e.source.name === 'same.bin').length, 2);
+  }
+  check('native-33-and-40-full-receiver-directories-same-names-zero-read-hash-sink-iframe-before-selection');
+  await b.evaluate(() => { window.catalogFixture.holdWrites = true; });
+  const selected = await select(b, 'a', forward.at(-1)), zero = await select(a, 'b', reverse.at(-1));
+  await b.waitForFunction(() => window.catalogFixture.gates.size === 1);
+  report.zero = await delivered(a, zero);
+  const fast = await select(c, 'a', forward.at(-1)); report.fast = await delivered(c, fast);
+  await texts();
+  assert.equal((await snapshot(b)).deliveries.length, 0);
+  check('native-select-last-source-both-directions-zero-byte-and-fast-peer-SHA-while-other-writer-waits');
+  const blocked = await b.evaluate(id => { const s = window.catalogFixture, before = s.statsContent.sinkCreates;
+    let error; try { s.select('a', id); } catch (e) { error = e.name; } return { before, after: s.statsContent.sinkCreates, error }; }, forward[0]);
+  assert.equal(blocked.error, 'InvalidStateError'); assert.equal(blocked.before, blocked.after);
+  await b.evaluate(() => window.catalogFixture.releaseWrites(true)); report.slow = await delivered(b, selected);
+  for (const page of pages) await page.waitForFunction(() => window.catalogModule.fileResources.usedBytes === 65536);
+  report.afterSelection = await Promise.all(pages.map(snapshot));
+  assert.deepEqual(Object.keys(report.afterSelection[0].fileReads), ['receiver-33-32.bin']);
+  assert.ok(report.afterSelection[1].receiverRecords.slice(0, -1).every(e => e.state === 'idle'));
+  for (const sample of report.afterSelection) {
+    assert.equal(sample.receiverActive, 0); assert.equal(sample.content.sinkCreates, 1); assert.equal(sample.content.sinkAborts, 1);
+    assert.equal(sample.errors.length, 0); assert.equal(sample.timers.length, 0); assert.equal(sample.requests, 0); assert.equal(sample.receiving, 0);
+    assert.ok(sample.frames.filter(e => e.direction === 'receive').every(e => e.trusted));
+    assert.ok(sample.stats.maxPending <= 1 && sample.stats.maxBufferedBytes <= 32768);
+  }
+  check('native-unselected-sources-stay-idle-single-preparation-admission-and-session-cleanup-return-to-control-budget');
+  const again = await select(b, 'a', forward.at(-1)); report.again = await delivered(b, again);
+  assert.notEqual(again.intentId, selected.intentId); assert.notEqual(again.request.requestId, selected.request.requestId);
+  assert.equal(again.request.requestSequence, selected.request.requestSequence + 1);
+  assert.deepEqual(again.source, selected.source);
+  check('native-explicit-reselection-has-new-request-same-full-source-and-independent-SHA');
+  await b.evaluate(() => { window.catalogFixture.holdWrites = true; });
+  const cancelling = await select(b, 'a', forward.at(-1)); await b.waitForFunction(() => window.catalogFixture.gates.size === 1);
+  await b.evaluate(choice => { const s = window.catalogFixture; s.cancelled = false;
+    s.cancellation = s.receiver.cancel(choice.memberId, choice.intentId).then(() => { s.cancelled = true; }); }, cancelling);
+  await b.waitForFunction(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source)?.cleanup === 'pending', cancelling);
+  assert.equal(await b.evaluate(() => window.catalogFixture.cancelled), false);
+  assert.ok((await snapshot(b)).reservedBytes > 65536);
+  await texts(); await b.evaluate(() => window.catalogFixture.releaseWrites(true)); await b.evaluate(() => window.catalogFixture.cancellation);
+  const cancelled = await b.evaluate(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source), cancelling);
+  assert.equal(cancelled.state, 'cancelled'); assert.equal(cancelled.cleanup, 'complete'); assert.equal(cancelled.available, true);
+  check('native-explicit-cancel-waits-for-writer-keeps-source-selectable-and-preserves-exact-text');
+  await a.evaluate(id => window.catalogFixture.sender.close(id), forward.at(-1));
+  for (const page of [b, c]) await page.waitForFunction(id => !window.catalogFixture.receiver.records().some(e => e.source.sourceId === id), forward.at(-1));
+  await a.waitForFunction(id => !window.catalogFixture.sender.get(id), forward.at(-1));
+  for (const page of pages) await page.waitForFunction(() => window.catalogModule.fileResources.usedBytes === 65536);
+  report.samples = await Promise.all(pages.map(snapshot));
+  assert.equal(report.samples[1].receiverRecords.length, 32); assert.equal(report.samples[2].receiverRecords.length, 32);
+  assert.equal(report.samples[1].deliveries.length, 2); assert.equal(report.samples[2].deliveries.length, 1);
+  for (const sample of report.samples) { assert.equal(sample.receiverActive, 0); assert.equal(sample.errors.length, 0); assert.equal(sample.timers.length, 0); }
+  check('native-source-close-removes-both-targets-without-receiving-other-files-or-automatic-retry');
+}

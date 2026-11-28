@@ -9,8 +9,9 @@ import { verifyFileOwnerReplacement } from './file-owner-browser.mjs';
 import { setupFileOwnerCleanup, verifyFileOwnerCleanup } from './file-owner-cleanup-browser.mjs';
 import { verifyFileNativeFrames } from './file-native-frames-browser.mjs';
 import { verifyFileSenderBrowser } from './file-sender-browser.mjs';
+import { setupFileReceiverBrowser, verifyFileReceiverBrowser } from './file-receiver-browser.mjs';
 
-function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFrames, senderOwner }) {
+function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFrames, senderOwner, receiverOwner }) {
   const s = window.catalogFixture = { selfId, ids, received: [], changes: [], stopped: [], capabilities: [],
     transfers: [], sent: [], text: [], frames: [], channels: [], errors: [], fault: {}, jobs: new Map(),
     stats: { reads: 0, wasmInstantiations: 0, binary: 0, maxBufferedBytes: 0, maxFrameBytes: 0, maxPending: 0 },
@@ -20,7 +21,7 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFr
   // Observe real timer lifetimes without changing their deadlines or firing them early.
   const setTimer = window.setTimeout.bind(window), clearTimer = window.clearTimeout.bind(window);
   s.timers = new Map(); s.timerEvents = [];
-  if (pressure || ownerReplacement || ownerCleanup || nativeFrames || senderOwner) {
+  if (pressure || ownerReplacement || ownerCleanup || nativeFrames || senderOwner || receiverOwner) {
     window.setTimeout = (callback, ms, ...args) => {
       let id;
       id = setTimer(() => { if (s.timers.has(id)) { s.timerEvents.push({ ...s.timers.get(id), elapsedMs: performance.now() - s.timers.get(id).atMs }); s.timers.delete(id); }
@@ -101,11 +102,12 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFr
     textRead: event => (s.reads ??= []).push(event), file: event => {
       s.transfers.push(event);
       s.sender?.transfer(event);
+      s.receiver?.transfer(event);
       const key = `${event.memberId}:${event.direction}`;
       if (['delivered', 'rejected', 'cancelled', 'failed'].includes(event.state)) s.active.delete(key); else s.active.set(key, event);
       s.statsContent.maxReservedBytes = Math.max(s.statsContent.maxReservedBytes, window.catalogModule.fileResources.usedBytes);
       if (ownerCleanup && event.direction === 'receive' && event.state === 'offered') s.acceptIncoming(event);
-      else if ((pressure || ownerReplacement || nativeFrames || senderOwner) && event.direction === 'receive' && event.state === 'offered') {
+      else if (!receiverOwner && (pressure || ownerReplacement || nativeFrames || senderOwner) && event.direction === 'receive' && event.state === 'offered') {
         void s.rtc.files.accept(event.memberId, event.transferId, async offer => {
           s.statsContent.sinkCreates++;
           const hash = window.catalogModule.createFileIntegrity(offer.sizeBytes); await hash.ready;
@@ -122,10 +124,10 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFr
         }).catch(error => s.errors.push({ name: error.name }));
       }
     },
-    fileCapability: event => { s.capabilities.push(event); if (!event.ready) s.sender?.stopped(event.memberId, event.reason); },
+    fileCapability: event => { s.capabilities.push(event); if (!event.ready) { s.sender?.stopped(event.memberId, event.reason); s.receiver?.stopped(event.memberId, event.reason); } },
     fileCleanupError: error => s.errors.push(error),
     fileCatalog: {
-      received: (memberId, event) => s.received.push({ memberId, ...event }),
+      received: (memberId, event) => { s.received.push({ memberId, ...event }); s.receiver?.received(memberId, event); },
       changed: (memberId, event) => {
         s.changes.push({ memberId, ...event });
         s.sender?.catalogChanged(memberId, event);
@@ -136,6 +138,7 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFr
       },
       stopped: memberId => { s.stopped.push(memberId);
         s.sender?.stopped(memberId);
+        s.receiver?.stopped(memberId);
         for (const [key, value] of s.requests) if (value.memberId === memberId) s.requests.delete(key);
         for (const [key, value] of s.receiving) if (s.requestChanges.some(e => e.memberId === memberId && e.request.requestId === value.requestId)) s.receiving.delete(key);
       },
@@ -147,12 +150,13 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFr
       requestReleased: (id, request) => { s.requests.delete(request.requestId); s.sender?.requestReleased(id, request); },
       requestChanged: (memberId, event) => {
         s.requestChanges.push({ memberId, ...event });
+        s.receiver?.requestChanged(memberId, event);
         if (event.state === 'sent') s.receiving.set(event.request.requestId, event.request);
         else s.receiving.delete(event.request.requestId);
       },
     },
   }, `room-${selfId}`);
-  if (senderOwner) {
+  if (senderOwner || receiverOwner) {
     s.senderChanges = [];
     s.sender = window.catalogModule.createFileSender(s.rtc.files, {
       changed: event => s.senderChanges.push(event), cleanupError: error => s.errors.push(error),
@@ -194,9 +198,10 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFr
     lowEvents: s.lowEvents, loads: s.loads });
 }
 
-export async function verifyFileCatalogBrowser(out, { pressure = false, ownerReplacement = false, ownerCleanup = null, nativeFrames = false, senderOwner = false } = {}) {
+export async function verifyFileCatalogBrowser(out, { pressure = false, ownerReplacement = false, ownerCleanup = null, nativeFrames = false, senderOwner = false, receiverOwner = false } = {}) {
   const module = await build({ stdin: { contents: `export { createRtcSession } from './src/lib/transfer/rtc-session';
     export { createFileSender } from './src/lib/transfer/file-sender';
+    export { createFileReceiver } from './src/lib/transfer/file-receiver';
     export { fileResources } from './src/lib/transfer/file-resources';
     export { createFileIntegrity, FILE_CHUNK_HEADER_BYTES } from './src/lib/transfer/file-protocol';`, resolveDir: process.cwd(), loader: 'ts' },
     bundle: true, write: false, format: 'esm', platform: 'browser' });
@@ -206,6 +211,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
   if (ownerCleanup) report.scope = 'Production v5 RTC modules, three isolated Chrome contexts, same member/room native replacement. Explicit sink factory/write/abort gates and abort failure injection. Real close ACK, captured cancel promises, exact reservation deltas and current transfer SHA/text receipts. Failed cleanup retains document budget; closing its isolated context is not application cleanup. No private Map, production identity, timer or budget mutation; no SW/product/GC claim.';
   if (nativeFrames) report.scope = 'Production v5 RTC modules in three isolated Chrome contexts; SDP/ICE test bridge. Captured or explicitly transformed frames sent through open native channels after same-room/member replacement. Post-handler observations distinguish idempotence, normal rejection and file-only shutdown, including sender state gaps caused by forged requests. Exact text ACK/read and third peer control; no synthetic MessageEvent, private state mutation, SW/product or GC claim.';
   if (senderOwner) report.scope = 'Production v5 sender owner and RTC/session modules in three isolated Chrome contexts; SDP/ICE test bridge. Explicit ACK send failure and sink write gates; native directory/request/content, independent Node digest, exact text ACK/read. No SW/product download or GC claim.';
+  if (receiverOwner) report.scope = 'Production v5 sender and receiver owners in three isolated system Chrome contexts with native RTC. SDP/ICE test bridge; preparation only on explicit owner selection, bounded incremental hash sinks and independent Node SHA. Exact text ACK/read; no Room/DO, SW download, native replacement or cleanup failure budget claim.';
   const server = createServer((req, res) => {
     if (req.url === '/module.js') { res.setHeader('content-type', 'text/javascript'); res.end(module.outputFiles[0].text); }
     else { res.setHeader('content-type', 'text/html'); res.end('<script type="module">import * as m from "/module.js"; window.catalogModule=m;</script>'); }
@@ -236,8 +242,9 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
         window.catalogFixture.rtc.receive({ fromMemberId, fromRtcGeneration: `room-${fromMemberId}`,
           targetRtcGeneration: `room-${window.catalogFixture.selfId}`, ...payload }), { fromMemberId: selfId, payload }));
       await page.goto(`http://127.0.0.1:${port}/`); await page.waitForFunction(() => window.catalogModule);
-      await page.evaluate(setup, { selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFrames, senderOwner });
+      await page.evaluate(setup, { selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFrames, senderOwner, receiverOwner });
       if (ownerCleanup) await page.evaluate(setupFileOwnerCleanup);
+      if (receiverOwner) await page.evaluate(setupFileReceiverBrowser);
     }
     // Install all owners before fixed offerers can emit SDP.
     for (const page of [...pages].reverse()) await page.evaluate(() => window.catalogFixture.rtc.members(window.catalogFixture.members));
@@ -245,7 +252,9 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
       .every(id => window.catalogFixture.rtc.files.ready(id)));
     for (const page of pages) await page.evaluate(() => { const s = window.catalogFixture;
       for (const id of s.ids) if (id !== s.selfId) s.catalogs.set(id, s.rtc.files.catalog(id)); });
-    if (senderOwner) {
+    if (receiverOwner) {
+      await verifyFileReceiverBrowser({ pages, report, check });
+    } else if (senderOwner) {
       await verifyFileSenderBrowser({ pages, report, check });
     } else if (nativeFrames) {
       await verifyFileNativeFrames({ pages, report, check });
@@ -310,7 +319,12 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
       for (const page of pages) await page.evaluate(async () => {
         const s = window.catalogFixture;
         if (!s) return;
-        try { await s.sender?.dispose(); await s.rtc.dispose(); s.disposalResult = { status: 'fulfilled' }; }
+        try {
+          const results = await Promise.allSettled([s.receiver?.dispose(), s.sender?.dispose(), s.rtc.dispose()]);
+          const failed = results.find(result => result.status === 'rejected');
+          if (failed) throw failed.reason;
+          s.disposalResult = { status: 'fulfilled' };
+        }
         catch (error) { s.disposalResult = { status: 'rejected', name: error.name, message: error.message }; }
       });
       for (const page of pages) {
@@ -323,6 +337,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
           catch { oldOwnerRejected = true; }
           return { memberId: s.selfId, disposal: s.disposalResult, resources: window.catalogModule.fileResources.usedBytes,
             ...(s.sender ? { senderSources: s.sender.size, senderTransfers: s.sender.activeCount } : {}),
+            ...(s.receiver ? { receiverSources: s.receiver.size, receiverTransfers: s.receiver.activeCount } : {}),
             openChannels: s.channels.filter(channel => channel.readyState !== 'closed').length,
             openPeerConnections: s.peerConnections.filter(pc => pc.connectionState !== 'closed').length,
             remainingSources: [...s.catalogs.values()].reduce((sum, catalog) => sum + catalog.localSources.length + catalog.remoteSources.length, 0), oldOwnerRejected,
@@ -344,7 +359,8 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
     const failure = report.expectedCleanupFailure?.memberId === entry.memberId ? report.expectedCleanupFailure : null;
     assert.equal(entry.resources, failure?.reservedBytes ?? 0);
     assert.equal(entry.disposal.status, failure ? 'rejected' : 'fulfilled');
-    if (senderOwner) { assert.equal(entry.senderSources, 0); assert.equal(entry.senderTransfers, 0); }
+    if (senderOwner || receiverOwner) { assert.equal(entry.senderSources, 0); assert.equal(entry.senderTransfers, 0); }
+    if (receiverOwner) { assert.equal(entry.receiverSources, 0); assert.equal(entry.receiverTransfers, 0); }
     if (failure) assert.equal(entry.disposal.name, failure.name);
     assert.ok(entry.openChannels === 0 && entry.openPeerConnections === 0 && entry.remainingSources === 0 && entry.oldOwnerRejected
       && entry.timers === 0 && entry.waitingRequests === 0);
