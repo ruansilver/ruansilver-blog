@@ -659,11 +659,12 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = report.fileCatalogBaseline.passed;
     return;
   }
-  if (process.argv.includes('--file-channel-hints')) {
-    stage = 'fileChannelHints';
+  if (process.argv.includes('--file-channel-hints') || process.argv.includes('--file-channel-active')) {
+    assert.ok(!(process.argv.includes('--file-channel-hints') && process.argv.includes('--file-channel-active')), 'Run channel hints and active suites separately');
+    stage = process.argv.includes('--file-channel-active') ? 'fileChannelActive' : 'fileChannelHints';
     const { verifyFileChannelHintsBrowser } = await import('./transfer-file-channel-hints-browser.mjs');
-    report.fileChannelHints = await verifyFileChannelHintsBrowser({ base, signed, out });
-    report.passed = report.fileChannelHints.passed;
+    report[stage] = await verifyFileChannelHintsBrowser({ base, signed, out, active: process.argv.includes('--file-channel-active') });
+    report.passed = report[stage].passed;
     return;
   }
   if (process.argv.includes('--file-download-hints')) {

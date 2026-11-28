@@ -19,11 +19,52 @@ const cases = [
 ];
 
 function observeChannelReads() {
-  window.__channelCounts = { reads: 0, opens: 0, changes: [] };
+  window.__channelCounts = { reads: 0, opens: 0, changes: [], handoffs: [] };
   for (const method of ['slice', 'arrayBuffer']) {
     const original = File.prototype[method];
     File.prototype[method] = function(...args) { window.__channelCounts.reads++; return Reflect.apply(original, this, args); };
   }
+}
+// Gate settlement only after the actual browser stream operation. The real
+// download/SW and original writer still own bytes, errors and cleanup.
+function observeChannelWriter() {
+  const probe = window.__channelWriter = { armed: null, writers: [], held: false, released: false };
+  const getWriter = WritableStream.prototype.getWriter;
+  const closed = Object.getOwnPropertyDescriptor(WritableStreamDefaultWriter.prototype, 'closed').get;
+  WritableStream.prototype.getWriter = function(...args) {
+    const writer = Reflect.apply(getWriter, this, args);
+    if (!probe.armed) return writer;
+    const mode = probe.armed; probe.armed = null;
+    const item = { mode, writes: 0, nativeWrittenBytes: 0, released: false, settlements: [] };
+    probe.writers.push(item);
+    const gate = new Promise(resolve => { probe.release = () => { probe.released = true; resolve(); }; });
+    const wait = async (operation, label) => {
+      try {
+        const result = await operation;
+        item.settlements.push({ label, status: 'fulfilled' }); probe.held = true;
+        await gate; return result;
+      } catch (error) {
+        item.settlements.push({ label, status: 'rejected', name: error.name }); probe.held = true;
+        await gate; throw error;
+      }
+    };
+    if (mode === 'accept') Object.defineProperty(writer, 'closed', {
+      get() { return wait(Reflect.apply(closed, writer, []), 'closed'); },
+    });
+    const write = writer.write;
+    writer.write = function(bytes) {
+      item.writes++;
+      const operation = Reflect.apply(write, this, [bytes]).then(result => {
+        item.nativeWrittenBytes += bytes.byteLength; return result;
+      });
+      return mode === 'write' ? wait(operation, 'write') : operation;
+    };
+    const release = writer.releaseLock;
+    writer.releaseLock = function(...args) {
+      const result = Reflect.apply(release, this, args); item.released = true; return result;
+    };
+    return writer;
+  };
 }
 async function channelSnapshot(page) {
   return page.evaluate(() => {
@@ -35,6 +76,8 @@ async function channelSnapshot(page) {
       reservedBytes: window.__channelResources.resources.usedBytes, protecting: probe.beforeUnload.size,
       ...window.__channelCounts, frames: probe.frames, downloads: probe.downloads, binaryBytes: probe.binaryBytes,
       transfers: probe.transfers, clicks: probe.clicks, pickerCalls: probe.pickerCalls,
+      writer: window.__channelWriter ? { writers: window.__channelWriter.writers, held: window.__channelWriter.held, released: window.__channelWriter.released } : null,
+      slots: window.__channelSlots?.() ?? [],
       fault: { calls: window.__channelHintProbe.calls, failedFrame: window.__channelHintProbe.failedFrame,
         diagnostics: window.__channelHintProbe.diagnostics } };
   });
@@ -53,8 +96,8 @@ async function waitChannelIdle(page) {
 
 // Exercise the actual controller/RTC/session graph. Only platform boundaries
 // are injected; capability callbacks and UI view models are never fabricated.
-export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
-  out = path.join(out, 'file-channel-hints');
+export async function verifyFileChannelHintsBrowser({ base, signed, out, active = false }) {
+  out = path.join(out, active ? 'file-channel-active' : 'file-channel-hints');
   await mkdir(out, { recursive: true });
   const pageSource = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = pageSource.match(/<script>([\s\S]*?)<\/script>/)[1]
@@ -62,7 +105,7 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
   const bundle = await build({ stdin: { contents: entry, resolveDir: path.resolve('src/pages'), loader: 'ts' },
     bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true,
     plugins: [{ name: 'observe-channel-hints', setup(build) {
-      build.onLoad({ filter: /(?:transfer-controller|file-download)\.ts$/ }, async args => {
+      build.onLoad({ filter: /(?:transfer-controller|file-download|file-receiver)\.ts$/ }, async args => {
         let contents = await readFile(args.path, 'utf8');
         const append = (anchor, observation) => {
           assert.equal(contents.split(anchor).length, 2, anchor);
@@ -71,7 +114,9 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
         if (args.path.endsWith('transfer-controller.ts')) {
           append('const notices = createComposerNotices(root);', '\nwindow.__channelOwner = () => ({ view, fileSender, fileReceiver, fileSources, incomingSources, fileActivity, requestActivity });');
           append('function receiveSourceChanged(snapshot: FileReceiverSnapshot): void {', '\nwindow.__channelCounts.changes.push({ ...snapshot, atMs: Date.now() });');
-        } else append('export async function openFileDownload(suggestedName: string, sizeBytes: number, signal: AbortSignal): Promise<FileDownload> {', '\nwindow.__channelCounts.opens++;');
+        } else if (args.path.endsWith('file-receiver.ts')) {
+          append('attempt.handed = true;', '\nwindow.__channelCounts.handoffs.push({ source: view.source, intentId: view.intentId, request: view.request, transferId: view.transferId });');
+        } else append('export async function openFileDownload(suggestedName: string, sizeBytes: number, signal: AbortSignal): Promise<FileDownload> {', '\nwindow.__channelCounts.opens++; window.__channelSlots = () => frames.map(s => ({ busy: s.busy, src: s.frame.getAttribute("src"), connected: s.frame.isConnected }));');
         return { loader: 'ts', contents };
       });
     } }],
@@ -79,13 +124,13 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
   const inputs = await Promise.all(Object.keys(bundle.metafile.inputs).filter(file => !file.startsWith('<')).map(async file => ({
     path: file, sha256: createHash('sha256').update(await readFile(file)).digest('hex'),
   })));
-  const report = { startedAt: new Date().toISOString(), inputs, checks: [], states: [], pageErrors: [], screenshots: [],
+  const report = { active, startedAt: new Date().toISOString(), inputs, checks: [], states: [], pageErrors: [], screenshots: [],
     scope: 'Actual local Pages/DO and production controller/RTC/session. Browser API failure injection; headless system Chrome with separate contexts. Playwright captures downloads for length/SHA, not independent external Chrome acceptance.' };
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
   report.browser = browser.version();
   try {
-    const selected = process.env.TRANSFER_CHANNEL_HINT_CASES?.split(',');
-    if (selected) assert.ok(selected.every(kind => cases.some(item => item[0] === kind)), 'Unknown channel hint case');
+    const selected = process.env.TRANSFER_CHANNEL_HINT_CASES?.split(',') ?? (active ? cases.slice(3).map(item => item[0]) : undefined);
+    if (selected) assert.ok(selected.every(kind => (active ? cases.slice(3) : cases).some(item => item[0] === kind)), 'Unknown channel hint case for this suite');
     for (const [kind, hint] of cases.filter(item => !selected || selected.includes(item[0]))) {
       report.stage = kind; console.log('CHANNEL_HINT_STAGE ' + kind);
       const contexts = [], pages = [];
@@ -97,6 +142,7 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
           contexts.push(context);
           await context.addInitScript(observeProduct);
           await context.addInitScript(observeChannelReads);
+          if (active) await context.addInitScript(observeChannelWriter);
           await context.addInitScript(({ kind, role }) => {
             const probe = window.__channelHintProbe = { pcs: [], diagnostics: [], calls: 0, startedAtMs: Date.now() };
             const PC = window.RTCPeerConnection;
@@ -139,7 +185,7 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
         for (const page of pages) await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.connection === 'connected');
         const early = ['handshake-timeout', 'version-mismatch', 'resource-busy'].includes(kind);
         let row, outgoing, previous;
-        const bytes = Buffer.from('channel hint real download');
+        const bytes = active ? Buffer.alloc(512 * 1024, 73) : Buffer.from('channel hint real download');
         const download = async page => {
           const incoming = page.locator('[data-direction=receive][data-file-phase=available]');
           const id = await incoming.getAttribute('data-message-id');
@@ -181,7 +227,7 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
           previous = await source.locator('[data-direction=send]').getAttribute('data-message-id');
           report.checks.push({ kind, deliveredBeforeFailure: delivered });
           const beforeNotification = await Promise.all(pages.map(channelSnapshot));
-          await sendFile('unselected-directory.bin');
+          await sendFile(active ? 'selected-download.bin' : 'unselected-directory.bin');
           row = receiver.locator('[data-direction=receive][data-file-phase=available]');
           row = await messageRow(receiver, await row.getAttribute('data-message-id'));
           outgoing = source.locator('[data-direction=send]').last();
@@ -200,8 +246,59 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
               assert.equal(item.intentId, undefined); assert.equal(item.request, undefined); assert.equal(item.transferId, undefined);
             }
           }
-          if (good) report.checks.push({ kind, independentTargetDelivery: await download(good) });
-          await receiver.evaluate(kind => {
+          if (good) {
+            report.checks.push({ kind, independentTargetDelivery: await download(good) });
+            report.states.at(-1).successfulTarget = await channelSnapshot(good);
+          }
+          if (active) {
+            await receiver.evaluate(kind => {
+              window.__channelWriter.armed = kind === 'channel-unavailable' ? 'accept' : 'write';
+              if (kind === 'channel-unavailable') {
+                const add = window.__downloadProbe.frames.filter(f => f.type === 'file-source-add' && f.direction === 'received').at(-1);
+                const channel = window.__downloadProbe.channels[add.channelId], send = channel.send;
+                channel.send = function(data) {
+                  if (typeof data === 'string' && JSON.parse(data).type === 'file-accept') {
+                    window.__channelHintProbe.calls++;
+                    window.__channelHintProbe.failedFrame = JSON.parse(data);
+                    throw new DOMException('private-channel-sentinel', 'NetworkError');
+                  }
+                  return Reflect.apply(send, this, [data]);
+                };
+              }
+            }, kind);
+            await row.getByRole('button', { name: '接收文件', exact: true }).click();
+            await receiver.waitForFunction(() => window.__channelWriter.held);
+            const selectedState = await channelSnapshot(receiver);
+            report.states.at(-1).selected = selectedState;
+            const binding = selectedState.bindings.at(-1), request = binding.request;
+            assert.ok(binding.intentId && request && binding.transferId);
+            assert.equal(selectedState.handoffs.at(-1).intentId, binding.intentId);
+            assert.deepEqual(selectedState.handoffs.at(-1).request, request);
+            assert.deepEqual(selectedState.handoffs.at(-1).source, binding.source);
+            assert.equal(selectedState.handoffs.at(-1).transferId, binding.transferId);
+            const sent = selectedState.frames.find(f => f.type === 'file-source-request' && f.direction === 'sent' && f.requestId === request.requestId);
+            const offer = selectedState.frames.find(f => f.type === 'file-offer' && f.direction === 'received' && f.transferId === binding.transferId);
+            assert.ok(sent && offer);
+            for (const key of ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType', 'requestId', 'requestGeneration', 'requestSequence']) {
+              assert.equal(offer[key], sent[key], key); assert.equal(request[key], sent[key], key);
+            }
+            assert.ok(selectedState.clicks.at(-1).trusted && selectedState.clicks.at(-1).active);
+            assert.equal(selectedState.writer.writers.length, 1);
+            assert.equal(selectedState.slots.filter(s => s.busy).length, 1);
+            assert.ok(selectedState.downloads.some(d => d.type === 'register' && d.name === 'selected-download.bin'));
+            if (kind === 'channel-unavailable') {
+              assert.equal(selectedState.fault.failedFrame.type, 'file-accept');
+              assert.equal(selectedState.fault.failedFrame.transferId, binding.transferId);
+              assert.equal(selectedState.transfers[binding.transferId], undefined);
+              assert.equal(selectedState.writer.writers[0].writes, 0);
+            } else {
+              assert.equal(binding.state, 'transferring');
+              assert.ok(selectedState.writer.writers[0].nativeWrittenBytes > 0);
+              assert.ok(selectedState.transfers[binding.transferId].receivedBytes > 0);
+              assert.ok(selectedState.frames.some(f => f.type === 'file-accept' && f.direction === 'sent' && f.transferId === binding.transferId));
+            }
+          }
+          if (!active || kind !== 'channel-unavailable') await receiver.evaluate(kind => {
             const probe = window.__channelHintProbe;
             const add = window.__downloadProbe.frames.filter(frame => frame.type === 'file-source-add' && frame.direction === 'received').at(-1);
             const channel = window.__downloadProbe.channels[add.channelId];
@@ -223,7 +320,7 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
               probe.failedFrame = 'file-source-ack';
             }
           }, kind);
-          if (kind === 'channel-unavailable') await source.evaluate(() => {
+          if (!active && kind === 'channel-unavailable') await source.evaluate(() => {
             const add = window.__downloadProbe.frames.filter(f => f.type === 'file-source-add' && f.direction === 'sent').at(-1);
             const { channelId, direction, trusted, atMs, ...frame } = add;
             window.__downloadProbe.channels[channelId].send(JSON.stringify(frame));
@@ -231,6 +328,38 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
         }
         report.stage = kind + ':stopped';
         await receiver.waitForFunction(() => window.__downloadProbe.channels.some(item => item.label === 'transfer-file-v1' && item.readyState === 'closed'));
+        if (active) {
+          await receiver.waitForFunction(() => window.__channelOwner().fileReceiver.records().some(r => r.cleanup === 'pending' && r.channelReason));
+          const pending = await channelSnapshot(receiver);
+          report.states.at(-1).pending = pending;
+          const item = pending.received.at(-1);
+          assert.equal(item.state, 'failed'); assert.equal(item.cleanup, 'pending'); assert.equal(item.channelReason, kind);
+          assert.equal(item.available, false); assert.ok(pending.protecting > 0 && pending.activeCount > 0 && pending.fileActivity > 0);
+          assert.ok(pending.reservedBytes > report.states.at(-1).unselected[1].reservedBytes);
+          if (kind !== 'channel-unavailable') assert.equal(pending.reservedBytes, report.states.at(-1).selected.reservedBytes - 32768);
+          assert.equal(pending.requestActivity, 1);
+          assert.deepEqual(item.request, report.states.at(-1).selected.bindings.at(-1).request);
+          assert.equal(pending.writer.writers[0].released, false);
+          assert.equal(pending.slots.filter(s => s.busy).length, 1);
+          assert.ok(pending.downloads.some(d => d.type === 'remove' && d.token === pending.downloads.find(d => d.name === 'selected-download.bin').token));
+          if (kind === 'channel-error') {
+            for (const theme of ['dark', 'light']) for (const width of [320, 359, 360, 640, 1280]) {
+              await receiver.setViewportSize({ width, height: 1000 });
+              await receiver.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+              await row.scrollIntoViewIfNeeded();
+              const file = `channel-pending-${theme}-${width}.png`;
+              await receiver.screenshot({ path: path.join(out, file) });
+              const bounds = await row.evaluate(row => ({ viewport: innerWidth, scroll: document.documentElement.scrollWidth, row: row.getBoundingClientRect().toJSON() }));
+              assert.ok(bounds.scroll <= bounds.viewport && bounds.row.top >= 0 && bounds.row.bottom <= 1000, JSON.stringify(bounds));
+              report.screenshots.push({ file, theme, width, bounds, cleanup: 'pending' });
+            }
+            const held = report.states.at(-1).pendingAfterScreenshots = await channelSnapshot(receiver);
+            assert.equal(held.activeCount, 1); assert.equal(held.reservedBytes, pending.reservedBytes);
+            assert.equal(held.received.at(-1).cleanup, 'pending'); assert.equal(held.writer.writers[0].released, false);
+            assert.equal(held.protecting, 1);
+          }
+          await receiver.evaluate(() => window.__channelWriter.release());
+        }
         await waitChannelIdle(receiver);
         const actual = await receiver.locator('[data-compose-notice]').textContent();
         const diagnostics = await receiver.evaluate(() => window.__channelHintProbe.diagnostics);
@@ -255,23 +384,36 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
           await source.waitForFunction(() => window.__downloadProbe.channelFailures.some(d => d.reason === 'channel-closed'));
           const stopped = report.states.at(-1).stopped = await Promise.all(pages.map(channelSnapshot));
           const before = report.states.at(-1).unselected[1], after = stopped[1];
-          assert.equal(after.reads, before.reads); assert.equal(after.opens, before.opens);
-          assert.equal(after.binaryBytes, before.binaryBytes); assert.equal(after.downloads.length, before.downloads.length);
-          assert.equal(contentFrames(after).length, contentFrames(before).length);
+          if (!active) {
+            assert.equal(after.reads, before.reads); assert.equal(after.opens, before.opens);
+            assert.equal(after.binaryBytes, before.binaryBytes); assert.equal(after.downloads.length, before.downloads.length);
+            assert.equal(contentFrames(after).length, contentFrames(before).length);
+          }
           assert.equal(after.reservedBytes, before.reservedBytes - 32768);
           const oldSource = before.received.at(-1), unavailable = after.bindings.find(b => b.source.sourceId === oldSource.source.sourceId);
-          assert.deepEqual(unavailable.source, oldSource.source); assert.equal(unavailable.state, 'idle');
+          assert.deepEqual(unavailable.source, oldSource.source);
           assert.equal(unavailable.available, false); assert.equal(unavailable.channelReason, kind);
-          assert.equal(unavailable.cleanup, 'none'); assert.equal(unavailable.intentId, undefined);
-          assert.equal(unavailable.request, undefined); assert.equal(unavailable.transferId, undefined);
+          if (active) {
+            assert.equal(unavailable.state, 'failed'); assert.equal(unavailable.cleanup, 'complete');
+            assert.equal(unavailable.intentId, report.states.at(-1).selected.bindings.at(-1).intentId);
+            assert.equal(after.writer.writers[0].released, true);
+            assert.equal(after.slots.filter(s => s.busy).length, 0);
+            assert.equal(after.activeCount, 0); assert.equal(after.fileActivity, 0); assert.equal(after.requestActivity, 0);
+          } else {
+            assert.equal(unavailable.state, 'idle'); assert.equal(unavailable.cleanup, 'none');
+            assert.equal(unavailable.intentId, undefined); assert.equal(unavailable.request, undefined); assert.equal(unavailable.transferId, undefined);
+          }
           assert.equal(await row.getByRole('button', { name: '接收文件', exact: true }).count(), 0);
           assert.ok(stopped[0].reads > 0);
           if (good) {
             assert.equal(stopped[2].reservedBytes, report.states.at(-1).unselected[2].reservedBytes);
             assert.equal(stopped[2].received.at(-1).state, 'delivered');
+            assert.deepEqual(stopped[2].received, report.states.at(-1).successfulTarget.received);
+            assert.deepEqual(contentFrames(stopped[2]), contentFrames(report.states.at(-1).successfulTarget));
+            assert.deepEqual(stopped[2].downloads, report.states.at(-1).successfulTarget.downloads);
           }
           await source.waitForFunction(() => window.__downloadProbe.beforeUnload.size === 0);
-          assert.equal(await row.getAttribute('data-file-phase'), 'unavailable');
+          assert.equal(await row.getAttribute('data-file-phase'), active ? 'failed' : 'unavailable');
           assert.ok((await row.locator('[data-file-hint]').textContent()).includes(hint));
           await outgoing.locator('summary').click();
           const targets = await outgoing.locator('.transfer-receiver').evaluateAll(items => items.map(item => ({
@@ -282,6 +424,7 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
           if (good) assert.ok(targets.some(target => target.status === '已交给对方浏览器' && target.hint === ''));
           const old = await messageRow(source, previous);
           assert.equal(await old.getAttribute('data-file-phase'), 'delivered');
+          for (const state of stopped.slice(1)) assert.equal(state.bindings[0].state, 'delivered');
           assert.equal(await old.locator('[data-file-hint]').textContent(), '');
           assert.ok((await old.locator('[data-receiver-hint]').allTextContents()).every(text => text === ''));
           if (good) {
@@ -347,10 +490,20 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out }) {
           await source.getByRole('button', { name: '发送', exact: true }).click();
           await receiver.locator('[data-direction=receive][data-file-phase=available]').waitFor();
           const recovered = await download(receiver);
+          assert.equal(recovered.record.channelReason, undefined);
+          assert.equal(recovered.record.errorStage, undefined);
+          if (active) {
+            const old = report.states.find(s => s.kind === kind).selected.bindings.at(-1);
+            assert.notEqual(recovered.record.intentId, old.intentId);
+            assert.notEqual(recovered.record.request.requestId, old.request.requestId);
+            assert.notEqual(recovered.record.source.sourceGeneration, old.source.sourceGeneration);
+            assert.notEqual(recovered.record.transferId, old.transferId);
+            assert.equal((await channelSnapshot(receiver)).slots.filter(s => s.busy).length, 0);
+          }
           assert.doesNotMatch(await receiver.locator('[data-compose-notice]').textContent(), /文件连接|版本不一致/);
           report.checks.push({ kind, recovered });
-          // Selected-content and waiting-request interruption are exercised
-          // separately from this unselected-directory suite (2.4 S078).
+          // Unhanded preparation, waiting requests and same-room native replacement
+          // retain their separate acceptance scope (2.4 S081).
           await exitTransferRoom(source);
           await receiver.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.connection === 'joined');
           const afterDeparture = await receiver.locator('[data-compose-notice]').textContent();
