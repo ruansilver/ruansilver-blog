@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 
 export function observeChannelReads() {
-  window.__channelCounts = { reads: 0, opens: 0, changes: [], handoffs: [], preparations: [], requests: [] };
+  window.__channelCounts = { reads: 0, opens: 0, changes: [], handoffs: [], preparations: [], requests: [], slotNavigations: [] };
   for (const method of ['slice', 'arrayBuffer']) {
     const original = File.prototype[method];
     File.prototype[method] = function(...args) { window.__channelCounts.reads++; return Reflect.apply(original, this, args); };
@@ -129,6 +129,8 @@ export async function buildChannelObserver() {
           append('local = p;', '\nwindow.__channelCounts.requests.push({ event: "created", request: p.request });');
           append('p.timer = null; p.revoke?.(); p.revoke = null;', '\nwindow.__channelCounts.requests.push({ event: "released", request: p.request, timerCleared: p.timer === null });');
         } else append('export async function openFileDownload(suggestedName: string, sizeBytes: number, signal: AbortSignal): Promise<FileDownload> {', '\nwindow.__channelCounts.opens++; window.__channelSlots = () => frames.map(s => ({ busy: s.busy, src: s.frame.getAttribute("src"), connected: s.frame.isConnected }));');
+        if (args.path.endsWith('file-download.ts')) append('slot.frame.src = `${DOWNLOAD_SCOPE}${token}`;',
+          '\nwindow.__channelCounts.slotNavigations.push({ token, name, slotIndex: frames.indexOf(slot), busy: frames.map(s => s.busy), connected: slot.frame.isConnected });');
         return { loader: 'ts', contents };
       });
     } }],
