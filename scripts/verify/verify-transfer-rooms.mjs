@@ -659,9 +659,16 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = report.fileCatalogBaseline.passed;
     return;
   }
-  if (['--file-channel-hints', '--file-channel-active', '--file-channel-waiting'].some(flag => process.argv.includes(flag))) {
-    assert.equal(['--file-channel-hints', '--file-channel-active', '--file-channel-waiting'].filter(flag => process.argv.includes(flag)).length, 1,
-      'Run channel hints, active and waiting suites separately');
+  if (['--file-channel-hints', '--file-channel-active', '--file-channel-waiting', '--file-channel-generation'].some(flag => process.argv.includes(flag))) {
+    assert.equal(['--file-channel-hints', '--file-channel-active', '--file-channel-waiting', '--file-channel-generation'].filter(flag => process.argv.includes(flag)).length, 1,
+      'Run channel hints, active, waiting and generation suites separately');
+    if (process.argv.includes('--file-channel-generation')) {
+      stage = 'fileChannelGeneration';
+      const { verifyFileChannelGenerationBrowser } = await import('./transfer-file-channel-generation-browser.mjs');
+      report[stage] = await verifyFileChannelGenerationBrowser({ base, signed, out });
+      report.passed = report[stage].passed;
+      return;
+    }
     stage = process.argv.includes('--file-channel-waiting') ? 'fileChannelWaiting' : process.argv.includes('--file-channel-active') ? 'fileChannelActive' : 'fileChannelHints';
     const { verifyFileChannelHintsBrowser } = await import('./transfer-file-channel-hints-browser.mjs');
     report[stage] = await verifyFileChannelHintsBrowser({ base, signed, out, active: process.argv.includes('--file-channel-active'),
