@@ -519,6 +519,9 @@ async function verifyRequestAsync({ source, receiver, row, identity, original, m
     assert.equal(failure.reservedBytes, evidence.actualNativePending.reservedBytes - baselineReservedBytes,
       'Native cleanup failure already stopped the session and released its control budget');
     assert.ok(failure.failures.some(error => error.stage === 'file-cleanup' && error.name === 'SecurityError'));
+    evidence.nativeFailureHint = await row.locator('[data-file-hint]').textContent();
+    assert.equal(evidence.nativeFailureHint.split('传输资源清理失败，请退出房间后重试').length - 1, 1);
+    await receiver.getByRole('status', { name: '错误，传输资源清理失败，请退出房间后重试', exact: true }).waitFor();
     evidence.admission = await receiver.evaluate(() => {
       const f = window.fileActivityFixture, current = f.receiver.records()[0];
       try { f.receiver.select(current.memberId, current.source); return 'admitted'; } catch (error) { return error.name; }
@@ -764,7 +767,8 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
       assert.equal(failed.files.length + failed.accepts.length, 0);
       assert.equal(failed.reservedBytes, baselineReservedBytes, 'Unhanded sink owns the failure; no native payload reservation was created');
       assert.ok(failed.failures.some(error => error.stage === 'file-cleanup' && error.name === 'SecurityError'));
-      assert.match(await row.locator('[data-file-hint]').textContent(), /传输资源清理失败/);
+      evidence.failureHint = await row.locator('[data-file-hint]').textContent();
+      assert.equal(evidence.failureHint, '传输资源清理失败，请退出房间后重试');
       await receiver.getByRole('status', { name: '错误，传输资源清理失败，请退出房间后重试', exact: true }).waitFor();
       const admission = await receiver.evaluate(() => {
         const f = window.fileActivityFixture, current = f.receiver.records()[0];
@@ -776,6 +780,13 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
       assert.deepEqual(sealed.requests, failed.requests);
       assert.equal(sealed.sinks[0].aborts, 1);
       await capture(receiver, row, out, mode + '-failed.png', evidence);
+      await row.getByRole('button', { name: '关闭文件', exact: true }).click();
+      assert.equal(await row.count(), 0);
+      const hidden = evidence.hiddenAfterFailure = await read(receiver);
+      assert.equal(hidden.incoming, 0);
+      assert.equal(hidden.requests[0].cleanup, 'failed');
+      assert.equal(hidden.protected, true);
+      assert.equal(hidden.reservedBytes, failed.reservedBytes);
       evidence.afterExit = await leave(source, receiver, true);
       assert.equal(evidence.afterExit.receiver.sinks[0].abortFailed, true);
       evidence.failureBoundary = 'Exit clears the retired UI; the unhanded sink still records its rejected abort. Zero native bytes means no payload owner was allocated, not that this cleanup succeeded.';

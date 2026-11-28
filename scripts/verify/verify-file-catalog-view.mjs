@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, relative, extname, join } from 'node:path';
@@ -8,10 +9,14 @@ import { chromium } from 'playwright';
 const baseline = process.argv.includes('--baseline');
 const output = resolve(`output/s054-file-view/run-${process.pid}`), dist = resolve('dist');
 const report = { method: 'production view and v5 snapshot projection in isolated Chrome; controlled snapshots, no real room, RTC or download',
-  baseline, checks: [], failures: [], screenshots: [], pageErrors: [], resources: {} };
+  baseline, checks: [], failures: [], screenshots: [], hintObservations: [], layoutObservations: [], pageErrors: [], resources: {} };
 const bundle = await build({ stdin: { contents: `export { renderTransferView, renderMessages, updateFileMessage } from './src/lib/transfer/transfer-view.ts';
 ${baseline ? '' : "export { senderFileView, receiverFileView } from './src/lib/transfer/file-view.ts';"}`, resolveDir: process.cwd() },
-  bundle: true, write: false, format: 'esm', platform: 'browser' });
+  bundle: true, write: false, metafile: true, format: 'esm', platform: 'browser' });
+const sha256 = data => createHash('sha256').update(data).digest('hex');
+report.inputs = await Promise.all(Object.keys(bundle.metafile.inputs).filter(file => file !== '<stdin>').sort().map(async file =>
+  ({ path: file, sha256: sha256(await readFile(file)) })));
+report.bundleSha256 = sha256(bundle.outputFiles[0].contents);
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp' };
 const server = createServer(async (req, res) => {
   try {
@@ -126,6 +131,104 @@ try {
       assert.equal(observed.blocked.find(item => item.action === 'accept-file').disabled, true);
       assert.equal(observed.blocked.find(item => item.action === 'decline-file').disabled, false);
     });
+    await check('cleanup-failure-and-admission-block-share-one-inline-hint', async () => {
+      const observed = await page.evaluate(() => {
+        const blocked = '传输资源清理失败，请退出房间后重试';
+        const file = incoming({ state: 'cancelled', cleanup: 'failed' }, { blocked });
+        show([file]);
+        return { file, hint: row().querySelector('[data-file-hint]').textContent, actions: visibleActions(row()) };
+      });
+      report.hintObservations.push({ id: 'same-cleanup', ...observed });
+      assert.equal(observed.file.cleanup, 'failed');
+      assert.equal(observed.file.requestHint, '传输资源清理失败，请退出房间后重试');
+      assert.equal(observed.hint.split(observed.file.requestHint).length - 1, 1, observed.hint);
+      assert.equal(observed.hint, observed.file.requestHint);
+      assert.deepEqual(observed.actions.map(action => action.action), ['close-file']);
+    });
+    await check('distinct-download-errors-survive-cleanup-hint-deduplication', async () => {
+      const observed = await page.evaluate(() => ['receive-prepare', 'receive-write', 'receive-verify'].map(errorStage => {
+        const file = incoming({ state: 'failed', cleanup: 'failed', errorStage, errorName: 'NotAllowedError' },
+          { blocked: '传输资源清理失败，请退出房间后重试' });
+        show([file]);
+        return { errorStage, file, hint: row().querySelector('[data-file-hint]').textContent, actions: visibleActions(row()) };
+      }));
+      report.hintObservations.push({ id: 'distinct-errors', cases: observed });
+      for (const { file, hint, actions } of observed) {
+        assert.ok(file.saveWarning); assert.notEqual(file.saveWarning, file.requestHint);
+        assert.equal(hint, `${file.requestHint}；${file.saveWarning}`);
+        assert.deepEqual(actions.map(action => action.action), ['close-file']);
+      }
+      assert.match(observed[0].hint, /本机下载准备失败/);
+      assert.match(observed[1].hint, /浏览器未允许写入下载/);
+      assert.match(observed[2].hint, /接收文件校验失败/);
+    });
+    await check('source-unavailable-is-deduplicated-without-losing-busy-or-cleanup', async () => {
+      const observed = await page.evaluate(() => ['unavailable', 'busy'].map(reason => {
+        const file = incoming({ state: 'rejected', available: false, reason, cleanup: 'failed' });
+        show([file]);
+        return { reason, file, hint: row().querySelector('[data-file-hint]').textContent, actions: visibleActions(row()) };
+      }));
+      report.hintObservations.push({ id: 'unavailable-and-busy', cases: observed });
+      const cleanup = '传输资源清理失败，请退出房间后重试';
+      assert.equal(observed[0].file.saveWarning, observed[0].file.requestHint);
+      assert.equal(observed[0].hint, `${cleanup}；文件源已失效，请原发送者重新发送`);
+      assert.equal(observed[1].hint, `${cleanup}；原发送者正在处理其他文件，请稍后重试；文件源已失效，请原发送者重新发送`);
+      assert.ok(observed.every(item => item.actions.length === 1 && item.actions[0].action === 'close-file'));
+    });
+    await check('cleanup-hint-updates-preserve-focus-and-delivery-history', async () => {
+      const observed = [];
+      for (const state of ['cancelled', 'delivered']) for (const cleanup of ['complete', 'failed']) {
+        await page.evaluate(state => {
+          show([incoming({ state, cleanup: 'pending', writtenBytes: state === 'delivered' ? 4096 : 0 })]); window.savedRow = row();
+        }, state);
+        const close = page.locator('[data-message-id="file-0"]').getByRole('button', { name: '关闭文件', exact: true });
+        await close.focus();
+        const result = await page.evaluate(({ state, cleanup }) => {
+          const before = row().querySelector('[data-file-hint]').textContent;
+          update(incoming({ state, cleanup, writtenBytes: state === 'delivered' ? 4096 : 0 },
+            { blocked: cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : undefined }));
+          const hint = row().querySelector('[data-file-hint]');
+          return { state, cleanup, before, hint: hint.textContent, hidden: hint.hidden,
+            status: row().querySelector('[data-file-status]').textContent, stable: row() === savedRow,
+            actions: visibleActions(row()), focused: document.activeElement?.dataset.action };
+        }, { state, cleanup });
+        observed.push(result);
+      }
+      report.hintObservations.push({ id: 'updates', cases: observed });
+      assert.ok(observed.every(item => item.before === '正在清理传输资源' && item.stable && item.focused === 'close-file'));
+      for (const item of observed) {
+        assert.equal(item.hint, item.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '');
+        assert.equal(item.hidden, item.cleanup === 'complete');
+        if (item.cleanup === 'failed') assert.deepEqual(item.actions.map(action => action.action), ['close-file']);
+        else assert.ok(item.actions.some(action => action.action === (item.state === 'delivered' ? 'redownload-file' : 'retry-file') && !action.disabled));
+        if (item.state === 'delivered') assert.equal(item.status, '已交给浏览器');
+      }
+    });
+    await check('sender-cleanup-keeps-distinct-errors-for-each-target', async () => {
+      const observed = await page.evaluate(() => {
+        const file = outgoing([
+          target({ content: 'failed', cleanup: 'failed', errorStage: 'source-read' }),
+          target({ memberId: 'peer-b', content: 'failed', cleanup: 'failed', errorStage: 'source-read' }),
+          target({ memberId: 'peer-c', content: 'failed', cleanup: 'complete', channelReason: 'channel-closed' }),
+          target({ memberId: 'peer-d', content: 'delivered', cleanup: 'complete', writtenBytes: 4096 }),
+        ], { blocked: '传输资源清理失败，请退出房间后重试' });
+        show([file]); row().querySelector('details').open = true;
+        return { file, hint: row().querySelector('[data-file-hint]').textContent,
+          targets: [...row().querySelectorAll('[data-receiver-id]')].map(item => ({ id: item.dataset.receiverId,
+            hint: item.querySelector('[data-receiver-hint]').textContent, hidden: item.querySelector('[data-receiver-hint]').hidden,
+            status: item.querySelector('.transfer-meta').textContent, actions: visibleActions(item) })) };
+      });
+      report.hintObservations.push({ id: 'separate-targets', ...observed });
+      assert.equal(observed.hint, `${observed.file.requestHint}；有接收方未完成，请展开接收详情查看提示`);
+      for (const item of observed.targets.slice(0, 2)) {
+        assert.equal(item.hint, '本机源文件读取失败，请重试；若仍失败，请重新选择文件发送；本机传输资源清理失败，请退出房间后重试');
+        assert.equal(item.hidden, false); assert.match(item.status, /清理失败/); assert.deepEqual(item.actions, []);
+      }
+      assert.notEqual(observed.targets[0].id, observed.targets[1].id);
+      assert.equal(observed.targets[2].hint, '文件连接已关闭，请双方退出房间后重新加入');
+      assert.equal(observed.targets[3].hint, ''); assert.equal(observed.targets[3].hidden, true);
+      assert.match(observed.targets[3].status, /已交给对方浏览器/);
+    });
     await check('partial-delivery-keeps-per-target-controls-during-other-cleanup', async () => {
       const observed = await page.evaluate(() => {
         const file = outgoing([target({ content: 'delivered', cleanup: 'pending', writtenBytes: 4096 }),
@@ -227,7 +330,8 @@ try {
           document.documentElement.dataset.theme = theme;
           show([incoming(), incoming({ state: 'declined' }), outgoing([target({ content: 'delivered', writtenBytes: 4096, cleanup: 'pending' }),
             target({ memberId: 'peer-b', content: 'failed', cleanup: 'complete', errorStage: 'source-read' }), target({ memberId: 'peer-c' })]),
-            incoming({ state: 'failed', cleanup: 'failed', errorStage: 'receive-verify' })]);
+            incoming({ state: 'failed', cleanup: 'failed', errorStage: 'receive-verify' },
+              { blocked: '传输资源清理失败，请退出房间后重试' })]);
           for (const details of root.querySelectorAll('details')) details.open = true;
         }, theme);
         await page.evaluate(() => document.fonts.ready);
@@ -242,9 +346,22 @@ try {
         assert.equal(metrics.overflow, false); assert.ok(metrics.buttons.every(button => button.width >= 43 && button.height >= 43 && button.inside), JSON.stringify(metrics));
         assert.ok(metrics.names.every(name => name.height < 48 && name.width >= 70), JSON.stringify(metrics.names));
         for (const [label, index] of [['choices', 0], ['targets', 2], ['cleanup', 3]]) {
-          await page.locator(`[data-message-id="file-${index}"]`).scrollIntoViewIfNeeded();
+          const fileRow = page.locator(`[data-message-id="file-${index}"]`);
+          await fileRow.scrollIntoViewIfNeeded();
+          if (label === 'cleanup') await fileRow.getByRole('button', { name: '关闭文件', exact: true }).focus();
           const screenshot = `${theme}-${width}-${label}.png`;
           await page.screenshot({ path: join(output, screenshot), fullPage: true }); report.screenshots.push(screenshot);
+          const bounds = await fileRow.evaluate(element => {
+            const rect = element.getBoundingClientRect(), viewport = root.querySelector('[data-message-stream]').getBoundingClientRect();
+            return { top: rect.top, bottom: rect.bottom, height: rect.height, viewportTop: viewport.top, viewportBottom: viewport.bottom,
+              focused: element.contains(document.activeElement), hint: element.querySelector('[data-file-hint]').textContent };
+          });
+          report.layoutObservations.push({ screenshot, theme, width, ...bounds });
+          assert.ok(bounds.top >= bounds.viewportTop - 1 && bounds.bottom <= bounds.viewportBottom + 1, JSON.stringify(bounds));
+          if (label === 'cleanup') {
+            assert.equal(bounds.focused, true);
+            assert.equal(bounds.hint.split('传输资源清理失败，请退出房间后重试').length - 1, 1, bounds.hint);
+          }
         }
       });
     }

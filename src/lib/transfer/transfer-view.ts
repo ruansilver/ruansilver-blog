@@ -238,8 +238,8 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
     button.disabled = Boolean(file.cleanup) && action !== 'close-file';
   }
   const hint = content.querySelector<HTMLElement>('[data-file-hint]')!;
-  const notes = [receiveOffer ? '' : active ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '',
-    file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? '', file.requestHint ?? ''].filter(Boolean);
+  const notes = [...new Set([receiveOffer ? '' : active ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '',
+    file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? '', file.requestHint ?? ''].filter(Boolean))];
   hint.hidden = !notes.length;
   setText(hint, notes.join('；'));
   let details = content.querySelector<HTMLDetailsElement>('details');
