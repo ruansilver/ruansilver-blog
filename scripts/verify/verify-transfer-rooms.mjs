@@ -68,8 +68,9 @@ const withFileProductDownload = process.argv.includes('--file-product-download')
 const withFileProductDownloadPolicies = process.argv.includes('--file-product-download-policies');
 const withFileProductDownloadActions = process.argv.includes('--file-product-download-actions');
 const withFileProductDownloadTimeouts = process.argv.includes('--file-product-download-timeouts');
-if ([withFileProductDownload, withFileProductDownloadPolicies, withFileProductDownloadActions, withFileProductDownloadTimeouts].filter(Boolean).length > 1)
-  throw new Error('Choose complete download suite, policies-only, receive-actions-only, or timeouts-and-actions-only subset');
+const withFileProductDownloadCancellation = process.argv.includes('--file-product-download-cancellation');
+if ([withFileProductDownload, withFileProductDownloadPolicies, withFileProductDownloadActions, withFileProductDownloadTimeouts, withFileProductDownloadCancellation].filter(Boolean).length > 1)
+  throw new Error('Choose complete download suite, policies-only, receive-actions-only, timeouts-and-actions-only, or cancellation-and-actions-only subset');
 const withFileProductDownloadDesktop = process.argv.includes('--file-product-download-desktop');
 const withFileProductDownloadLarge = process.argv.includes('--file-product-download-large');
 const withFileProductDownloadLargeSmoke = process.argv.includes('--file-product-download-large-smoke');
@@ -760,9 +761,9 @@ export class TransferRoom extends ProductionTransferRoom {
     report.fileActivity = await verifyFileActivityBrowser({ base, signed, out, ...(!withFileActivity ? { selectedModes } : {}) });
   }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
-  if (withFileProductDownloadPolicies || withFileProductDownloadActions || withFileProductDownloadTimeouts) {
-    stage = withFileProductDownloadPolicies ? 'fileProductDownloadPolicies' : withFileProductDownloadActions ? 'fileProductDownloadActions' : 'fileProductDownloadTimeouts';
-    report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed, policiesOnly: withFileProductDownloadPolicies, actionsOnly: withFileProductDownloadActions, timeoutsOnly: withFileProductDownloadTimeouts });
+  if (withFileProductDownloadPolicies || withFileProductDownloadActions || withFileProductDownloadTimeouts || withFileProductDownloadCancellation) {
+    stage = withFileProductDownloadPolicies ? 'fileProductDownloadPolicies' : withFileProductDownloadActions ? 'fileProductDownloadActions' : withFileProductDownloadTimeouts ? 'fileProductDownloadTimeouts' : 'fileProductDownloadCancellation';
+    report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed, policiesOnly: withFileProductDownloadPolicies, actionsOnly: withFileProductDownloadActions, timeoutsOnly: withFileProductDownloadTimeouts, cancellationOnly: withFileProductDownloadCancellation });
     report.passed = report.fileProductDownload.passed;
     return;
   }

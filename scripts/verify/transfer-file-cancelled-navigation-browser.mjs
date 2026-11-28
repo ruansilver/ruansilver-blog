@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 
 // Delay one original 200 response until after cancellation and the next real
-// accept click. A cancelled navigation must never spend that click's native
+// receive action. A cancelled navigation must never spend that click's native
 // download allowance. No response, stream, RTC frame or browser policy changes.
-export async function holdCancelledDownloadNavigation({ source, receiver, until, registerCleanup }) {
+export async function holdCancelledDownloadNavigation({ receiver, until, registerCleanup }) {
   const worker = receiver.context().serviceWorkers().find(item => new URL(item.url()).pathname === '/transfer/download/worker.js');
   assert.ok(worker);
   const session = await receiver.context().newCDPSession(receiver);
@@ -22,7 +22,6 @@ export async function holdCancelledDownloadNavigation({ source, receiver, until,
   const dispose = async () => {
     if (disposed) return; disposed = true;
     await Promise.allSettled([
-      source.evaluate(() => window.__cancelledNavigationSource?.restore()),
       receiver.evaluate(() => window.__cancelledNavigationReceiver?.restore()),
       worker.evaluate(() => self.__cancelledNavigationResponse?.restore()),
     ]);
@@ -44,32 +43,21 @@ export async function holdCancelledDownloadNavigation({ source, receiver, until,
       })]);
     };
   });
-  await source.evaluate(() => {
-    const channel = window.__downloadProbe.channels.findLast(item => item.label === 'transfer-file-v1' && item.readyState === 'open');
-    const send = channel.send;
-    const state = window.__cancelledNavigationSource = {};
-    state.restore = () => { channel.send = send; state.release?.(); };
-    channel.send = function(data) {
-      const frame = typeof data === 'string' ? JSON.parse(data) : null;
-      if (frame?.type !== 'file-source-reject' || frame.reason !== 'unavailable') return Reflect.apply(send, this, [data]);
-      channel.send = send; state.heldAtMs = Date.now();
-      state.release = () => { state.release = null; state.releasedAtMs = Date.now(); return Reflect.apply(send, channel, [data]); };
-    };
-  });
-  let response;
+  let response, cancellation;
   return {
-    async releaseRejection() {
+    async beforeCancellation() {
       response = await until(async () => worker.evaluate(() => {
         const state = self.__cancelledNavigationResponse;
         return state.status === 200 && { url: state.url, status: state.status, heldAtMs: state.heldAtMs };
       }), 15000);
-      await source.waitForFunction(() => typeof window.__cancelledNavigationSource?.release === 'function', null, { polling: 100 });
-      await source.evaluate(() => window.__cancelledNavigationSource.release());
+      return response;
     },
     async afterCleanup() {
       // While the original headers are still held, ERR_ABORTED can only be
       // cancellation, not Chrome's ordinary navigation-to-download handoff.
-      await until(() => events.find(event => event.kind === 'cancelled' && event.url === response.url && event.cancelled), 15000);
+      cancellation = await until(() => events.find(event => event.kind === 'cancelled' && event.url === response.url
+        && event.cancelled && event.errorText === 'net::ERR_ABORTED'), 15000);
+      assert.equal(await worker.evaluate(() => self.__cancelledNavigationResponse.releasedAtMs), undefined);
       await receiver.evaluate(() => {
         const prototype = HTMLIFrameElement.prototype, descriptor = Object.getOwnPropertyDescriptor(prototype, 'src');
         const state = window.__cancelledNavigationReceiver = {};
@@ -82,17 +70,22 @@ export async function holdCancelledDownloadNavigation({ source, receiver, until,
         } });
       });
     },
-    async afterAccept() {
+    async afterAccept(action) {
       await receiver.waitForFunction(() => typeof window.__cancelledNavigationReceiver?.release === 'function', null, { polling: 100 });
       const next = await receiver.evaluate(() => ({ url: window.__cancelledNavigationReceiver.url,
         heldAtMs: window.__cancelledNavigationReceiver.heldAtMs, click: window.__downloadProbe.clicks.at(-1) }));
       assert.deepEqual({ action: next.click.action, trusted: next.click.trusted, active: next.click.active },
-        { action: 'accept-file', trusted: true, active: true });
+        { action, trusted: true, active: true });
+      assert.equal(await worker.evaluate(() => self.__cancelledNavigationResponse.releasedAtMs), undefined);
       await worker.evaluate(() => self.__cancelledNavigationResponse.release());
       const releasedAtMs = await worker.evaluate(() => self.__cancelledNavigationResponse.releasedAtMs);
-      await receiver.evaluate(() => window.__cancelledNavigationReceiver.release());
-      return { response: { ...response, releasedAtMs }, next, native: events,
-        scope: 'Original unavailable response held through cleanup and the next trusted accept; cancellation observed before releasing its headers. Next native navigation and system SHA remain required.' };
+      next.releasedAtMs = await receiver.evaluate(() => {
+        window.__cancelledNavigationReceiver.release(); return window.__cancelledNavigationReceiver.releasedAtMs;
+      });
+      assert.notEqual(next.url, response.url);
+      assert.ok(response.heldAtMs <= next.heldAtMs && next.heldAtMs <= releasedAtMs && releasedAtMs <= next.releasedAtMs);
+      return { response: { ...response, releasedAtMs }, cancellation, next, native: events,
+        scope: 'Original 200 response held through waiting cancellation and the next trusted receive action; cancellation observed before releasing its headers. Next native navigation and system SHA remain required.' };
     },
     dispose,
   };
