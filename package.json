@@ -47,6 +47,7 @@
     "verify:transfer-file-catalog": "node scripts/verify/verify-file-catalog.mjs",
     "verify:transfer-file-catalog-pressure": "node scripts/verify/verify-file-catalog-pressure.mjs",
     "verify:transfer-file-owner": "node scripts/verify/verify-file-owner.mjs",
+    "verify:transfer-file-owner-cleanup": "node scripts/verify/verify-file-owner-cleanup.mjs",
     "verify:transfer-file-content": "node scripts/verify/verify-file-content.mjs",
     "verify:transfer-file-session": "node scripts/verify/verify-file-session.mjs",
     "verify:transfer-file-window": "node scripts/verify/verify-file-window.mjs",
