@@ -74,6 +74,31 @@ function fixture(options = {}) {
   fixtures.push(f); return f;
 }
 try {
+  await check('accept-budget-failure-retains-stage-and-unhanded-cleanup-before-new-selection', async () => {
+    const f = fixture(), peer = f.add('b'), source = peer.source(), opening = deferred(), target = sink();
+    const initialBytes = m.fileResources.usedBytes;
+    const reservation = m.fileResources.reserve(m.FILE_PAGE_PAYLOAD_BYTES_MAX - initialBytes - m.FILE_INTEGRITY_STATE_BYTES);
+    assert.ok(reservation);
+    try {
+      const first = f.receiver.select('b', source, () => opening.promise), offer = peer.offer(first.request);
+      await until(() => f.receiver.get('b', source).state === 'failed');
+      const failed = f.receiver.get('b', source);
+      assert.equal(failed.errorName, 'FileBudgetError'); assert.equal(failed.errorStage, 'receive-accept');
+      assert.equal(failed.transferId, offer.transferId); assert.equal(failed.cleanup, 'pending');
+      assert.equal(failed.writtenBytes, 0); assert.equal(target.aborts, 0);
+      assert.equal(peer.channel.sent.filter(frame => frame.type === 'file-accept').length, 0);
+      assert.throws(() => f.receiver.select('b', source, f.prepare), { name: 'InvalidStateError' });
+      opening.resolve(target);
+      await until(() => f.receiver.get('b', source).cleanup === 'complete');
+      assert.equal(target.aborts, 1); assert.equal(f.receiver.activeCount, 0);
+      reservation.release(); assert.equal(m.fileResources.usedBytes, initialBytes);
+      const next = f.receiver.select('b', source, f.prepare);
+      assert.notEqual(next.intentId, first.intentId); assert.notEqual(next.request.requestId, first.request.requestId);
+      assert.equal(next.errorName, undefined); assert.equal(next.errorStage, undefined);
+      peer.offer(next.request); await until(() => f.receiver.get('b', source).state === 'transferring');
+      await f.receiver.cancel('b', next.intentId);
+    } finally { opening.resolve(target); reservation.release(); await f.dispose(); }
+  });
   await check('settled-attempt-late-accept-rejection-cannot-fail-a-new-selection-of-the-same-source', async () => {
     const f = fixture(), peer = f.add('b'), source = peer.source(), observed = deferred();
     const accept = f.files.accept;

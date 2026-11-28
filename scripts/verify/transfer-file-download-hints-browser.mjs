@@ -43,7 +43,10 @@ async function inject(page, kind, action) {
     };
     if (kind === 'budget') {
       const api = window.__hintDownload;
-      const reservation = api.resources.reserve(api.maxBytes - api.resources.usedBytes);
+      // Leave the real incoming integrity reservation available, then fail
+      // its real accept-time resize. Exhausting everything rejects the offer
+      // earlier as busy and would no longer test the original acceptance fault.
+      const reservation = api.resources.reserve(api.maxBytes - api.resources.usedBytes - api.integrityBytes);
       if (!reservation) throw new Error('Budget reservation failed');
       fault.calls++;
       restorers.push(() => reservation.release());
@@ -58,6 +61,9 @@ async function inject(page, kind, action) {
       const descriptor = Object.getOwnPropertyDescriptor(window, 'TransformStream');
       Object.defineProperty(window, 'TransformStream', { configurable: true, get() {
         fault.calls++;
+        // The current action first checks static capability, then the real
+        // download factory checks again. Fail only that factory boundary.
+        if (fault.calls === 1) return descriptor.value;
         Object.defineProperty(window, 'TransformStream', descriptor);
         return undefined;
       } });
@@ -121,18 +127,63 @@ async function inject(page, kind, action) {
   }, { kind, action });
 }
 
+function observeHintReads() {
+  window.__hintCounters = { reads: 0, opens: 0, changes: [] };
+  for (const method of ['slice', 'arrayBuffer']) {
+    const original = File.prototype[method];
+    File.prototype[method] = function(...args) { window.__hintCounters.reads++; return Reflect.apply(original, this, args); };
+  }
+}
+async function snapshot(page) {
+  return page.evaluate(() => {
+    const owner = window.__hintOwner();
+    return { sources: Array.from(owner.fileSources.keys(), id => owner.fileSender.get(id)),
+      received: owner.fileReceiver.records(), rows: owner.view.messages.filter(m => m.file).map(({ id, file }) => ({ id, file })),
+      activeCount: owner.fileReceiver.activeCount, fileActivity: owner.fileActivity.size, requestActivity: owner.requestActivity.size,
+      reservedBytes: window.__hintDownload.resources.usedBytes, protecting: window.__downloadProbe.beforeUnload.size,
+      reads: window.__hintCounters.reads, opens: window.__hintCounters.opens, changes: window.__hintCounters.changes,
+      frames: window.__downloadProbe.frames, downloads: window.__downloadProbe.downloads, binaryBytes: window.__downloadProbe.binaryBytes,
+      clicks: window.__downloadProbe.clicks, slots: window.__hintSlots(), pickerCalls: window.__downloadProbe.pickerCalls };
+  });
+}
+async function waitPhase(page, id, phase) {
+  await page.waitForFunction(({ id, phase }) => Array.from(document.querySelectorAll('[data-message-id]'))
+    .some(row => row.dataset.messageId === id && row.dataset.filePhase === phase), { id, phase });
+}
+const contentFrames = state => state.frames.filter(frame => ['file-source-request', 'file-offer', 'file-accept', 'file-delivered'].includes(frame.type));
+const requestIdentity = request => Object.fromEntries(['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType',
+  'requestId', 'requestGeneration', 'requestSequence'].map(key => [key, request[key]]));
+
 export async function verifyFileDownloadHintsBrowser({ base, signed, out }) {
   out = path.join(out, 'file-download-hints');
   await mkdir(out, { recursive: true });
   const pageSource = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = pageSource.match(/<script>([\s\S]*?)<\/script>/)[1]
-    + '\nimport { openFileDownload } from "../lib/transfer/file-download"; import { fileResources, FILE_PAGE_PAYLOAD_BYTES_MAX } from "../lib/transfer/file-resources"; window.__hintDownload = { open: openFileDownload, resources: fileResources, maxBytes: FILE_PAGE_PAYLOAD_BYTES_MAX };';
+    + '\nimport { openFileDownload } from "../lib/transfer/file-download"; import { fileResources, FILE_PAGE_PAYLOAD_BYTES_MAX } from "../lib/transfer/file-resources"; import { FILE_INTEGRITY_STATE_BYTES } from "../lib/transfer/file-protocol"; window.__hintDownload = { open: openFileDownload, resources: fileResources, maxBytes: FILE_PAGE_PAYLOAD_BYTES_MAX, integrityBytes: FILE_INTEGRITY_STATE_BYTES };';
   const bundle = await build({ stdin: { contents: entry, resolveDir: path.resolve('src/pages'), loader: 'ts' },
-    bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true });
+    bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true,
+    plugins: [{ name: 'observe-download-hints', setup(build) {
+      build.onLoad({ filter: /(?:transfer-controller|file-download)\.ts$/ }, async args => {
+        let contents = await readFile(args.path, 'utf8');
+        const append = (anchor, observation) => {
+          assert.equal(contents.split(anchor).length, 2, anchor);
+          contents = contents.replace(anchor, anchor + observation);
+        };
+        if (args.path.endsWith('transfer-controller.ts')) {
+          append('const notices = createComposerNotices(root);', '\nwindow.__hintOwner = () => ({ view, fileSender, fileReceiver, fileSources, fileActivity, requestActivity, fileCapabilities });');
+          append('function receiveSourceChanged(snapshot: FileReceiverSnapshot): void {', '\nwindow.__hintCounters.changes.push({ ...snapshot, atMs: Date.now() });');
+        } else {
+          append('const frames: FrameSlot[] = [];', '\nwindow.__hintSlots = () => frames.map(slot => ({ busy: slot.busy, connected: slot.frame.isConnected, src: slot.frame.getAttribute("src") }));');
+          append('export async function openFileDownload(suggestedName: string, sizeBytes: number, signal: AbortSignal): Promise<FileDownload> {', '\nwindow.__hintCounters.opens++;');
+        }
+        return { loader: 'ts', contents };
+      });
+    } }],
+  });
   const inputs = await Promise.all(Object.keys(bundle.metafile.inputs).filter(file => !file.startsWith('<')).map(async file => ({
     path: file, sha256: createHash('sha256').update(await readFile(file)).digest('hex'),
   })));
-  const report = { startedAt: new Date().toISOString(), inputs, checks: [], pageErrors: [], screenshots: [],
+  const report = { startedAt: new Date().toISOString(), inputs, checks: [], initial: [], exits: [], pageErrors: [], screenshots: [],
     scope: 'Actual local Pages/DO, native RTC, production controller and default download module; injected browser APIs and one same-module bridge for six occupied slots. Headless system Chrome downloads are captured by Playwright and hashed; independent external Chrome evidence belongs to the full product/diagnosis suites.' };
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
   report.browser = browser.version();
@@ -150,6 +201,7 @@ export async function verifyFileDownloadHintsBrowser({ base, signed, out }) {
           } });
           contexts.push(context);
           await context.addInitScript(observeProduct);
+          await context.addInitScript(observeHintReads);
           await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route =>
             route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text }));
           const page = await context.newPage(); pages.push(page);
@@ -168,62 +220,105 @@ export async function verifyFileDownloadHintsBrowser({ base, signed, out }) {
         const sha256 = createHash('sha256').update(bytes).digest('hex');
         await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'private-file-sentinel.bin', mimeType: 'application/octet-stream', buffer: bytes });
         await source.getByRole('button', { name: '发送', exact: true }).click();
-        const incoming = receiver.locator('[data-direction=receive][data-file-phase=offered]');
+        const incoming = receiver.locator('[data-direction=receive][data-file-phase=available]');
         await incoming.waitFor();
         const id = await incoming.getAttribute('data-message-id');
-        const row = receiver.locator('[data-message-id="' + id + '"]');
+        const row = receiver.locator('[data-message-id="' + await receiver.evaluate(id => CSS.escape(id), id) + '"]');
         const outgoing = source.locator('[data-direction=send]');
-        const clean = async () => {
-          for (const page of pages) await page.waitForFunction(() => window.__downloadProbe.beforeUnload.size === 0);
+        await source.waitForFunction(() => Array.from(window.__hintOwner().fileSources.keys())
+          .every(id => window.__hintOwner().fileSender.get(id).targets.every(t => t.notification === 'notified')));
+        const initial = await Promise.all(pages.map(snapshot)); report.initial.push({ kind, initial });
+        const baselineBudgets = initial.map(state => state.reservedBytes);
+        for (const state of initial) {
+          assert.equal(state.opens, 0); assert.equal(state.reads, 0); assert.equal(state.binaryBytes, 0);
+          assert.equal(state.downloads.length, 0); assert.equal(state.slots.length, 0); assert.equal(state.pickerCalls, 0);
+          assert.equal(contentFrames(state).length, 0); assert.equal(state.protecting, 0); assert.equal(state.reservedBytes, 32768);
+        }
+        const originalSource = initial[1].received[0].source;
+        assert.equal(initial[1].received[0].state, 'idle');
+        assert.equal(initial[1].received[0].intentId, undefined);
+        assert.equal(initial[1].received[0].request, undefined);
+        assert.equal(initial[1].received[0].transferId, undefined);
+        const clean = async (reserved = baselineBudgets) => {
+          for (const [index, page] of pages.entries()) await page.waitForFunction(bytes => {
+            const owner = window.__hintOwner();
+            return window.__downloadProbe.beforeUnload.size === 0 && owner.fileActivity.size === 0 && owner.requestActivity.size === 0
+              && owner.fileReceiver.activeCount === 0 && window.__hintDownload.resources.usedBytes === bytes;
+          }, reserved[index]);
         };
-        for (const action of kind === 'budget' ? ['accept-file'] : ['accept-file', 'redownload-file']) {
+        const captureHint = async () => {
+          for (const theme of ['dark', 'light']) for (const width of [320, 359, 360, 640, 1280]) {
+            await receiver.setViewportSize({ width, height: 900 });
+            await receiver.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+            await row.scrollIntoViewIfNeeded();
+            const file = `download-hint-${kind}-${theme}-${width}.png`;
+            await receiver.screenshot({ path: path.join(out, file) });
+            const bounds = await row.evaluate(row => ({ viewport: innerWidth, scroll: document.documentElement.scrollWidth,
+              row: row.getBoundingClientRect().toJSON() }));
+            assert.ok(bounds.scroll <= bounds.viewport, JSON.stringify(bounds));
+            assert.ok(bounds.row.top >= 0 && bounds.row.bottom <= 900, JSON.stringify(bounds));
+            report.screenshots.push({ file, theme, width, bounds });
+          }
+        };
+        for (const action of ['accept-file', 'redownload-file']) {
+          report.stage = kind + '-' + action;
+          const before = await Promise.all(pages.map(snapshot));
           await inject(receiver, kind, action);
+          await row.getByRole('button', { name: action === 'accept-file' ? '接收文件' : '再次下载文件', exact: true }).click();
           if (kind === 'capability' && action === 'redownload-file') {
-            // A previously rendered button is rechecked synchronously on click.
-            // Missing static capability must not create a new request or sink.
-            const before = await receiver.evaluate(() => window.__downloadProbe.frames.length);
-            await row.locator('[data-action=redownload-file]').click();
-            assert.equal(await row.getAttribute('data-file-phase'), 'delivered');
-            assert.equal(await row.locator('[data-file-hint]').textContent(), hint);
-            assert.equal(await receiver.evaluate(() => window.__downloadProbe.frames.length), before);
+            const after = await Promise.all(pages.map(snapshot));
+            const evidence = { kind, action, blockedBeforeRequest: true, before, after,
+              actualHint: await row.locator('[data-file-hint]').textContent() };
+            report.checks.push(evidence);
+            assert.equal(after[1].rows[0].file.phase, 'delivered');
+            assert.equal(contentFrames(after[1]).length, contentFrames(before[1]).length);
+            assert.equal(after[1].opens, before[1].opens);
+            assert.deepEqual(after[1].received, before[1].received);
+            assert.equal(evidence.actualHint, hint);
+            assert.equal(await row.getByRole('button', { name: '再次下载文件', exact: true }).isDisabled(), true);
+            await captureHint();
             await receiver.evaluate(() => window.__restoreHintFault());
-            report.checks.push({ kind, action, blockedBeforeRequest: true, hint });
-            continue;
-          }
-          await row.locator('[data-action=' + action + ']').click();
-          if (kind === 'budget') {
-            await receiver.waitForFunction(() => window.__hintFault.diagnostics.some(item => item.name === 'FileBudgetError'));
-            assert.equal(await row.getAttribute('data-file-phase'), 'offered');
+            // A real new directory notification refreshes all current actions.
+            // No test calls a controller update or creates a synthetic UI event.
+            await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'capability-refresh.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('refresh') });
+            await source.getByRole('button', { name: '发送', exact: true }).click();
+            await receiver.waitForFunction(() => window.__hintOwner().fileReceiver.size === 2);
           } else {
-            await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'failed', id);
-            await clean();
+            await waitPhase(receiver, id, 'failed');
+            if (kind !== 'budget' && kind !== 'slot') await clean();
+            const states = await Promise.all(pages.map(snapshot));
+            const fault = await receiver.evaluate(() => window.__hintFault);
+            const actualHint = await row.locator('[data-file-hint]').textContent();
+            const remoteHint = await outgoing.locator('[data-file-hint]').textContent();
+            const evidence = { kind, action, stage, name, actualHint, remoteHint, fault, states };
+            report.checks.push(evidence);
+            assert.ok(actualHint.startsWith(hint), JSON.stringify(evidence));
+            assert.ok(fault.calls > 0);
+            assert.ok(fault.diagnostics.some(item => item.stage === stage && item.name === name), JSON.stringify(evidence));
+            for (const item of fault.diagnostics) assert.deepEqual(Object.keys(item).sort(), ['name', 'stage']);
+            assert.doesNotMatch(JSON.stringify(fault.diagnostics), /private-file-sentinel|private-diagnostic-sentinel|cause|message/);
+            assert.doesNotMatch(remoteHint, /本机下载|存储配额|磁盘|写入失败|校验失败|交付未完成/);
+            const failed = states[1].received[0];
+            assert.deepEqual(failed.source, originalSource); assert.equal(failed.available, true);
+            assert.ok(failed.intentId); assert.notEqual(failed.intentId, before[1].received[0].intentId);
+            assert.ok(failed.request); assert.notEqual(failed.request.requestId, before[1].received[0].request?.requestId);
+            assert.equal(failed.writtenBytes, 0);
+            assert.equal(states[1].binaryBytes, before[1].binaryBytes);
+            assert.equal(states[0].reads, before[0].reads);
+            // A cancelled request may still receive a late native offer. It
+            // must be rejected rather than adopted or accepted for payload.
+            if (!failed.transferId) assert.equal(states[1].frames.filter(f => f.type === 'file-accept').length,
+              before[1].frames.filter(f => f.type === 'file-accept').length);
+            if (name === 'TimeoutError') assert.ok(Date.now() - fault.startedAtMs >= 14500, 'Real preparation deadline');
+            if (kind === 'slot') assert.doesNotMatch(actualHint, /可用空间|磁盘|存储配额/);
+            if (['stream-refused', 'budget'].includes(kind) && action === 'accept-file') await captureHint();
+            await receiver.evaluate(() => window.__restoreHintFault());
           }
-          const actualHint = await row.locator('[data-file-hint]').textContent();
-          const fault = await receiver.evaluate(() => window.__hintFault);
-          const remoteHint = await outgoing.locator('[data-file-hint]').textContent();
-          const evidence = { kind, action, stage, name, actualHint, remoteHint, fault };
-          report.checks.push(evidence);
-          assert.ok(actualHint.startsWith(hint), JSON.stringify(evidence));
-          assert.ok(fault.calls > 0);
-          assert.ok(fault.diagnostics.some(item => item.stage === stage && item.name === name), JSON.stringify(evidence));
-          for (const item of fault.diagnostics) assert.deepEqual(Object.keys(item).sort(), ['name', 'stage']);
-          assert.doesNotMatch(JSON.stringify(fault.diagnostics), /private-file-sentinel|private-diagnostic-sentinel|cause|message/);
-          assert.doesNotMatch(remoteHint, /本机下载|存储配额|磁盘|写入失败|校验失败|交付未完成/);
-          if (kind === 'slot') assert.doesNotMatch(actualHint, /可用空间|磁盘|存储配额/);
-          if (kind === 'stream-refused' && action === 'accept-file') {
-            for (const theme of ['dark', 'light']) for (const width of [320, 1280]) {
-              await receiver.setViewportSize({ width, height: 900 });
-              await receiver.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-              await row.scrollIntoViewIfNeeded();
-              const file = `download-hint-${theme}-${width}.png`;
-              await receiver.screenshot({ path: path.join(out, file) });
-              const bounds = await receiver.evaluate(() => ({ viewport: innerWidth, scroll: document.documentElement.scrollWidth }));
-              assert.ok(bounds.scroll <= bounds.viewport, JSON.stringify(bounds));
-              report.screenshots.push({ file, theme, width, bounds });
-            }
-          }
-          await receiver.evaluate(() => window.__restoreHintFault());
-          const retry = row.locator(kind === 'budget' ? '[data-action=accept-file]' : '[data-action=retry-file]');
+          await clean();
+          const settled = await Promise.all(pages.map(snapshot));
+          for (const state of settled) assert.ok(state.slots.every(slot => !slot.busy));
+          const evidence = report.checks.at(-1); evidence.settled = settled;
+          const retry = row.getByRole('button', { name: kind === 'capability' && action === 'redownload-file' ? '再次下载文件' : '重试接收文件', exact: true });
           await retry.waitFor();
           const downloadPromise = receiver.waitForEvent('download');
           await retry.click();
@@ -232,13 +327,29 @@ export async function verifyFileDownloadHintsBrowser({ base, signed, out }) {
           const target = await readFile(await download.path());
           assert.equal(target.length, bytes.length);
           assert.equal(createHash('sha256').update(target).digest('hex'), sha256);
-          await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'delivered', id);
+          await waitPhase(receiver, id, 'delivered');
+          await source.waitForFunction(sourceId => window.__hintOwner().fileSender.get(sourceId).targets.every(t => t.content === 'delivered'), originalSource.sourceId);
           await clean();
           assert.doesNotMatch(await row.locator('[data-file-hint]').textContent(), /失败|超时|不支持|任务已满|容量暂时占用/);
-          evidence.recovered = { sizeBytes: target.length, sha256, restored: await receiver.evaluate(() => window.__hintFault.restored) };
+          const recovered = await Promise.all(pages.map(snapshot)), received = recovered[1].received[0];
+          assert.deepEqual(received.source, originalSource);
+          assert.notEqual(received.intentId, settled[1].received[0].intentId);
+          assert.notEqual(received.request.requestId, settled[1].received[0].request?.requestId);
+          assert.ok(received.transferId); assert.notEqual(received.transferId, settled[1].received[0].transferId);
+          const offer = recovered[1].frames.find(f => f.type === 'file-offer' && f.direction === 'received' && f.transferId === received.transferId);
+          assert.deepEqual(requestIdentity(offer), requestIdentity(received.request));
+          assert.equal(received.cleanup, 'complete');
+          assert.ok(recovered[1].clicks.at(-1).trusted); assert.ok(recovered[1].clicks.at(-1).active);
+          evidence.recovered = { sizeBytes: target.length, sha256, restored: await receiver.evaluate(() => window.__hintFault.restored), states: recovered };
           console.log('PASS download-hint-' + kind + '-' + action);
         }
         for (const page of pages) await exitTransferRoom(page);
+        for (const page of pages) await page.waitForFunction(() => window.__hintDownload.resources.usedBytes === 0
+          && window.__downloadProbe.beforeUnload.size === 0 && window.__hintSlots().every(slot => !slot.busy));
+        report.exits.push({ kind, resourcesReleased: true });
+      } catch (error) {
+        report.failureStates = await Promise.all(pages.map(page => snapshot(page).catch(e => ({ error: e.message }))));
+        throw error;
       } finally {
         for (const context of contexts) await context.close();
       }
@@ -247,7 +358,7 @@ export async function verifyFileDownloadHintsBrowser({ base, signed, out }) {
     report.passed = true;
     return report;
   } catch (error) {
-    report.failure = { name: error.name, message: error.message };
+    report.failure = { name: error.name, message: error.message, stack: error.stack };
     throw error;
   } finally {
     await browser.close();

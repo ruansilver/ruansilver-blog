@@ -1130,7 +1130,12 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const source = received[1].snapshot, snapshot = receiver.get(source.memberId, source.source);
     if (!snapshot) return;
     const currentView = receiverFileView(snapshot, { blocked: receiveRequestBlock(snapshot) });
-    if (!currentView.actions?.some(item => item.action === action && !item.disabled)) return;
+    if (!currentView.actions?.some(item => item.action === action && !item.disabled)) {
+      // A rendered action may lose admission before this click. Reflect the
+      // current reason while preserving the previous delivery/request facts.
+      updateIncomingSource(snapshot);
+      return;
+    }
     if (action === 'decline-file') receiver.decline(snapshot.memberId, snapshot.source);
     if (action === 'cancel-file' && snapshot.intentId) observeFileWork('receive-cancel', () => receiver.cancel(snapshot.memberId, snapshot.intentId!));
     if (['accept-file', 'retry-file', 'redownload-file'].includes(action)) {

@@ -237,7 +237,9 @@ export function createFileReceiver(files: Files, callbacks: {
       if (signal.aborted) attempt.lifetime.abort();
       return attempt.opening!;
     }); } catch (error) { operation = Promise.reject(error); }
-    void operation.catch(error => fail(attempt, error));
+    // Admission can reject before the session takes the prepared sink (for
+    // example its payload reservation cannot grow). Retain that local stage.
+    void operation.catch(error => fail(attempt, error, { errorStage: 'receive-accept' }));
     // The session invoked its factory synchronously, so callbacks now see the
     // real sink owner even when accept itself publishes opening synchronously.
     if (view.state === 'opening') publish(attempt.source);

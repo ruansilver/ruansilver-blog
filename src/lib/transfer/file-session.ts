@@ -19,7 +19,7 @@ export type FileTransferState = 'offered' | 'opening' | 'transferring' | 'waitin
   | 'delivered' | 'rejected' | 'cancelled' | 'failed';
 export type FileChannelFailureReason = 'handshake-timeout' | 'version-mismatch' | 'invalid-frame'
   | 'channel-closed' | 'channel-error' | 'connection-interrupted' | 'resource-busy' | 'channel-unavailable';
-type FileErrorStage = FileDownloadErrorStage | 'receive-prepare' | 'source-read' | 'source-transfer' | 'receive-write' | 'receive-verify'
+type FileErrorStage = FileDownloadErrorStage | 'receive-accept' | 'receive-prepare' | 'source-read' | 'source-transfer' | 'receive-write' | 'receive-verify'
   | 'receive-close' | 'receive-transfer';
 export type FileTransfer = {
   memberId: string; transferId: string; direction: 'send' | 'receive'; state: FileTransferState;
