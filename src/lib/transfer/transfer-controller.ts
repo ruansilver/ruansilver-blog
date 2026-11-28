@@ -925,7 +925,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
               if (!receiver.received(memberId, event) && registering) incomingSources.delete(key);
             },
             changed: (memberId, event) => { sender.catalogChanged(memberId, event); },
-            stopped: memberId => { sender.stopped(memberId); receiver.stopped(memberId); },
+            stopped: (memberId, reason) => { sender.stopped(memberId, reason); receiver.stopped(memberId, reason); },
             requested: (memberId, request) => { sender.requested(memberId, request); },
             requestChanged: (memberId, event) => { receiver.requestChanged(memberId, event); },
             requestReleased: (memberId, request) => { sender.requestReleased(memberId, request); },

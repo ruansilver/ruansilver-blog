@@ -55,7 +55,7 @@ function fixture(options = {}) {
     p.session = m.createFileSession(id, p.channel, () => 65536, {
       transfer: e => { p.events.push(e); f.receiver.transfer(e); options.transfer?.(e, f); }, cleanupError: e => f.errors.push(e),
       capability: (ready, reason) => { if (!ready) f.receiver.stopped(id, reason); },
-    }, { version: 5, received: e => { f.receiver.received(id, e); }, changed: () => {}, stopped: () => f.receiver.stopped(id),
+    }, { version: 5, received: e => { f.receiver.received(id, e); }, changed: () => {}, stopped: reason => f.receiver.stopped(id, reason),
       requestChanged: e => { p.changes.push(e); f.receiver.requestChanged(id, e); options.requestChanged?.(e, f); } });
     p.generation = p.channel.sent[0].generation;
     p.channel.receive({ version: 5, type: 'file-hello', generation: p.remote });
@@ -74,6 +74,25 @@ function fixture(options = {}) {
   fixtures.push(f); return f;
 }
 try {
+  await check('unselected-revocation-publishes-channel-reason-before-record-collection', async () => {
+    for (const kind of ['invalid-frame', 'channel-error', 'channel-closed', 'connection-interrupted']) {
+      const f = fixture(), peer = f.add('b'), source = peer.source(), bytes = m.fileResources.usedBytes;
+      if (kind === 'invalid-frame') peer.channel.receive({ version: 5, type: 'unknown' });
+      else if (kind === 'connection-interrupted') peer.session.disconnect();
+      else peer.channel.dispatchEvent(new Event(kind === 'channel-error' ? 'error' : 'close'));
+      const last = f.snapshots.at(-1);
+      assert.equal(last.available, false); assert.equal(last.state, 'idle');
+      assert.equal(last.channelReason, kind); assert.equal(last.cleanup, 'none');
+      assert.equal(last.intentId, undefined); assert.equal(last.request, undefined); assert.equal(last.transferId, undefined);
+      assert.equal(f.receiver.size, 0); assert.equal(f.receiver.activeCount, 0); assert.equal(f.prepares, 0);
+      assert.equal(m.fileResources.usedBytes, bytes - 32768);
+      const next = f.add('b'), replacement = next.source({ sourceId: source.sourceId });
+      const before = f.receiver.get('b', replacement);
+      f.receiver.stopped('b', kind);
+      assert.deepEqual(f.receiver.get('b', replacement), before);
+      assert.equal(before.channelReason, undefined); await f.dispose();
+    }
+  });
   await check('accept-budget-failure-retains-stage-and-unhanded-cleanup-before-new-selection', async () => {
     const f = fixture(), peer = f.add('b'), source = peer.source(), opening = deferred(), target = sink();
     const initialBytes = m.fileResources.usedBytes;

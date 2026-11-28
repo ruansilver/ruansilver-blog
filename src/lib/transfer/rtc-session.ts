@@ -66,7 +66,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   fileCatalog?: {
     received: (memberId: string, event: Parameters<FileCatalogCallbacks['received']>[0]) => void;
     changed: (memberId: string, event: Parameters<FileCatalogCallbacks['changed']>[0]) => void;
-    stopped: (memberId: string) => void;
+    stopped: (memberId: string, reason?: FileChannelFailureReason) => void;
     requested?: (memberId: string, request: Parameters<NonNullable<FileContentCallbacks['requested']>>[0]) => void;
     requestChanged?: (memberId: string, event: Parameters<NonNullable<FileContentCallbacks['requestChanged']>>[0]) => void;
     requestReleased?: (memberId: string, request: Parameters<NonNullable<FileContentCallbacks['requestReleased']>>[0]) => void;
@@ -397,7 +397,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       }, callbacks.fileCatalog ? { version: 5,
         received: (event) => { if (alive(peer)) callbacks.fileCatalog!.received(peer.id, event); },
         changed: (event) => { if (alive(peer)) callbacks.fileCatalog!.changed(peer.id, event); },
-        stopped: () => callbacks.fileCatalog!.stopped(peer.id),
+        stopped: reason => callbacks.fileCatalog!.stopped(peer.id, reason),
         requested: callbacks.fileCatalog.requested ? request => { if (alive(peer)) callbacks.fileCatalog!.requested!(peer.id, request); } : undefined,
         requestChanged: event => { if (alive(peer)) callbacks.fileCatalog!.requestChanged?.(peer.id, event); },
         requestReleased: request => { if (alive(peer)) callbacks.fileCatalog!.requestReleased?.(peer.id, request); },

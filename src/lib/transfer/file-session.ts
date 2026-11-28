@@ -32,7 +32,8 @@ export type FileTransfer = {
 export type FileSourceSessionOptions = {
   version: 4; control: (frame: Readonly<FileSourceRequest>) => void; offered: (offer: Readonly<FileSourceOffer>) => boolean;
 };
-export type FileCatalogSessionOptions = { version: 5 } & FileCatalogCallbacks & FileContentCallbacks;
+export type FileCatalogSessionOptions = { version: 5; stopped: (reason?: FileChannelFailureReason) => void }
+  & Omit<FileCatalogCallbacks, 'stopped'> & FileContentCallbacks;
 export type FileSinkFactory = (offer: Readonly<FileOffer>, signal: AbortSignal) => Promise<FileSink>;
 type TaskKind = 'integrity' | 'pump' | 'read' | 'writer' | 'opening' | 'closing';
 type Transfer = {
@@ -75,6 +76,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   let remoteGeneration: string | null = null;
   let disposed = false;
   let stopped = false;
+  let stopReason: FileChannelFailureReason | undefined;
   let helloSent = false;
   let helloReceived = false;
   let transferring = false;
@@ -98,6 +100,8 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     closing: (source) => closeSource(source, 'send'),
   }, {
     ...sourceRequests,
+    // Catalog disposal can collect unselected sources before capability(false).
+    stopped: () => sourceRequests.stopped(stopReason),
     received(event) {
       if (event.operation === 'close') closeSource(event.source, 'receive');
       if (ready()) sourceRequests.received(event);
@@ -677,7 +681,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   function stop(error?: unknown, sendingOwner?: Transfer, reason: FileChannelFailureReason = 'channel-unavailable'): void {
     if (stopped) return;
-    stopped = true;
+    stopped = true; stopReason = reason;
     for (const t of [incoming, outgoing]) if (t && t.live) {
       observe(retire(t, 'failed', false, error instanceof Error ? error.name : 'NetworkError',
         t === sendingOwner ? (t.direction === 'receive' ? 'receive-transfer' : 'source-transfer') : undefined, reason));
