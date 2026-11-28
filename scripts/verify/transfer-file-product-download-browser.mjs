@@ -178,202 +178,257 @@ export async function launchProductDownloadChrome({ profile, downloads, display,
   } catch (error) { error.ownedChrome = await close(); throw error; }
 }
 
-async function verifyReceiveActions({ source, receiver, receiverId, sourceDirectory, sourceHash, downloads, items, requests }) {
-  const row = receiver.locator('[data-message-id="' + receiverId + '"]');
-  const firstTransferId = await row.getAttribute('data-transfer-id');
-  const firstOffer = await receiver.evaluate(transferId => window.__downloadProbe.frames.find(frame =>
-    frame.direction === 'received' && frame.type === 'file-offer' && frame.transferId === transferId), firstTransferId);
-  assert.ok(firstOffer);
-  for (const field of ['requestId', 'requestSequence', 'requestGeneration']) assert.equal(firstOffer[field], null);
-  await row.evaluate(element => { window.__downloadProbe.originalRow = element;
-    window.__downloadProbe.originalTime = element.querySelector('time')?.dateTime; });
-  const completedBefore = new Set((await items()).filter(item => item.state === 2).map(item => item.filePath));
+async function verifyReceiveActions({ source, receiver, receiverId, sourceDirectory, sourceHash, downloads, items, requests, actionsOnly = false }) {
+  const pages = [source, receiver];
+  const rowFor = id => receiver.locator('[data-message-id=' + JSON.stringify(id) + ']');
+  const row = rowFor(receiverId);
+  const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
+  const requestKeys = [...sourceKeys, 'requestId', 'requestSequence', 'requestGeneration'];
+  const completed = async () => (await items()).filter(item => item.state === 2).map(item => item.id).sort();
+  const snapshots = () => Promise.all(pages.map(snapshotFileProduct));
+  const recordFor = (states, id) => {
+    const file = states[1].rows.find(row => row.id === id).file;
+    return states[1].received.find(record => record.memberId === file.memberId
+      && sourceKeys.every(key => record.source[key] === (key === 'sizeBytes' ? file.size : file[key])));
+  };
+  const stable = (element, key) => ({ row: element === window.__downloadProbe[key],
+    time: element.querySelector('time')?.dateTime === window.__downloadProbe[key.replace('Row', 'Time')] });
+  async function remember(element, key) {
+    await element.evaluate((row, key) => { window.__downloadProbe[key] = row; window.__downloadProbe[key.replace('Row', 'Time')] = row.querySelector('time')?.dateTime; }, key);
+  }
+  function assertAttempt(states, id, identity, previous, phase = 'delivered') {
+    const record = recordFor(states, id);
+    assert.ok(record?.intentId && record.request && record.transferId);
+    assert.equal(record.state, phase); assert.equal(record.cleanup, 'complete'); assert.equal(record.available, true);
+    for (const key of sourceKeys) assert.equal(record.source[key], identity[key], key);
+    const offers = states[1].frames.filter(frame => frame.type === 'file-offer'
+      && frame.direction === 'received' && frame.transferId === record.transferId);
+    assert.equal(offers.length, 1); const offer = offers[0];
+    assert.equal(offer.version, 5);
+    const wireRequests = states[1].frames.filter(frame => frame.type === 'file-source-request'
+      && frame.direction === 'sent' && frame.requestId === record.request.requestId);
+    assert.equal(wireRequests.length, 1); const request = wireRequests[0];
+    const remoteRequests = states[0].frames.filter(frame => frame.type === 'file-source-request'
+      && frame.direction === 'received' && frame.requestId === request.requestId);
+    assert.equal(remoteRequests.length, 1);
+    for (const key of requestKeys) {
+      assert.equal(request[key], record.request[key], key); assert.equal(request[key], offer[key], key);
+      assert.equal(remoteRequests[0][key], request[key], key);
+    }
+    assert.equal(request.requestGeneration, states[1].frames.find(frame => frame.type === 'file-hello' && frame.direction === 'sent').generation);
+    assert.ok(Number.isSafeInteger(request.requestSequence) && request.requestSequence > 0);
+    if (previous) {
+      assert.notEqual(record.intentId, previous.intentId); assert.notEqual(record.transferId, previous.transferId);
+      assert.notEqual(request.requestId, previous.request.requestId);
+      assert.equal(request.requestGeneration, previous.request.requestGeneration);
+      assert.ok(request.requestSequence > previous.request.requestSequence);
+    }
+    const target = states[0].sources.find(item => item.sourceId === identity.sourceId).targets[0];
+    assert.equal(target.content, phase); assert.equal(target.cleanup, 'complete'); assert.equal(target.transferId, record.transferId);
+    for (const key of sourceKeys) assert.equal(target.source[key], identity[key], key);
+    for (const state of states) {
+      assert.equal(state.fileActivity, 0); assert.equal(state.requestActivity, 0); assert.equal(state.protecting, 0);
+      assert.equal(state.reservedBytes, 32 * 1024); assert.equal(state.pickerCalls, 0); assert.equal(state.counters.wholeReads, 0);
+    }
+    const register = states[1].downloads.findLast(item => item.type === 'register');
+    assert.ok(register && register.name === identity.name && register.sizeBytes === identity.sizeBytes);
+    assert.equal(states[1].downloads.filter(item => item.type === 'remove' && item.token === register.token).length, 1);
+    if (phase === 'delivered') {
+      assert.equal(record.writtenBytes, identity.sizeBytes);
+      assert.equal(states[0].transfers[record.transferId].sentBytes, identity.sizeBytes);
+      assert.equal(states[1].transfers[record.transferId].receivedBytes, identity.sizeBytes);
+      assert.equal(states[1].frames.filter(frame => frame.type === 'file-delivered'
+        && frame.direction === 'sent' && frame.transferId === record.transferId).length, 1);
+      assert.equal(states[0].frames.filter(frame => frame.type === 'file-delivered'
+        && frame.direction === 'received' && frame.transferId === record.transferId).length, 1);
+    }
+    return { record, request, offer, senderTarget: target, register };
+  }
+  async function waitAttempt(id, previous, phase = 'delivered') {
+    await receiver.waitForFunction(({ id, previous, phase }) => {
+      const row = [...document.querySelectorAll('[data-message-id]')].find(row => row.dataset.messageId === id);
+      return row?.dataset.filePhase === phase && row.dataset.transferId && row.dataset.transferId !== previous;
+    }, { id, previous: previous?.transferId, phase }, { polling: 100 });
+    for (const page of pages) await page.waitForFunction(() => window.__catalogOwner().fileActivity.size === 0
+      && window.__catalogOwner().requestActivity.size === 0 && window.__downloadProbe.beforeUnload.size === 0
+      && window.__catalogResources.usedBytes === 32 * 1024, null, { polling: 100 });
+    return snapshots();
+  }
+  async function verifyDisk(mode, attempt, before, expected, action) {
+    const browserItem = await until(async () => (await items()).find(item => item.state === 2
+      && !before.includes(item.id) && item.url.includes(attempt.register.token)), 60000);
+    assert.equal(path.dirname(browserItem.filePath), downloads);
+    const target = await hashFile(browserItem.filePath); assert.deepEqual(target, expected);
+    const event = await until(() => report.downloadEvents?.find(event => event.url === browserItem.url));
+    await until(() => report.downloadCompletions?.some(item => item.guid === event.guid && item.state === 'completed'));
+    const receiveAction = await receiver.evaluate(() => window.__downloadProbe.clicks.at(-1));
+    assert.deepEqual({ action: receiveAction.action, trusted: receiveAction.trusted, active: receiveAction.active },
+      { action, trusted: true, active: true });
+    report.downloads.push({ mode, source: expected, target, browserItem, browserEvent: event, ...attempt, receiveAction });
+    return { browserItem, target, receiveAction };
+  }
+  const initial = await snapshots(), firstRecord = recordFor(initial, receiverId);
+  const first = assertAttempt(initial, receiverId, firstRecord.source);
+  const firstOffer = first.offer;
+  await remember(row, 'originalRow');
+  const beforeAgain = await completed();
   stage('default:receive-redownload');
   await receiver.bringToFront();
   await row.getByRole('button', { name: '再次下载文件', exact: true }).click();
-  await receiver.waitForFunction(({ id, previous }) => {
-    const element = document.querySelector('[data-message-id="' + id + '"]');
-    return element?.dataset.filePhase === 'delivered' && element.dataset.transferId !== previous;
-  }, { id: receiverId, previous: firstTransferId }, { polling: 100 });
-  const secondTransferId = await row.getAttribute('data-transfer-id');
-  const secondOffer = await receiver.evaluate(transferId => window.__downloadProbe.frames.find(frame =>
-    frame.direction === 'received' && frame.type === 'file-offer' && frame.transferId === transferId), secondTransferId);
-  assert.ok(secondOffer && secondOffer.transferId !== firstOffer.transferId);
-  for (const field of ['sourceId', 'sourceGeneration', 'sourceSlot', 'sourceRevision', 'name', 'sizeBytes']) {
-    assert.equal(secondOffer[field], firstOffer[field]);
-  }
-  const secondRequest = await receiver.evaluate(requestId => window.__downloadProbe.frames.find(frame =>
-    frame.direction === 'sent' && frame.type === 'file-source-request' && frame.requestId === requestId), secondOffer.requestId);
-  assert.ok(secondRequest);
-  for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(secondRequest[field], secondOffer[field]);
-  assert.equal(typeof secondRequest.requestId, 'string');
-  assert.equal(typeof secondRequest.requestGeneration, 'string');
-  assert.ok(Number.isSafeInteger(secondRequest.requestSequence) && secondRequest.requestSequence > 0);
-  const stable = await row.evaluate(element => ({ row: element === window.__downloadProbe.originalRow,
-    time: element.querySelector('time')?.dateTime === window.__downloadProbe.originalTime }));
-  assert.deepEqual(stable, { row: true, time: true });
-  const secondItem = await until(async () => (await items()).find(item => item.state === 2 && !completedBefore.has(item.filePath)), 60000);
-  assert.equal(path.dirname(secondItem.filePath), downloads);
-  const secondHash = await hashFile(secondItem.filePath); assert.deepEqual(secondHash, sourceHash);
-  const redownloadGesture = await receiver.evaluate(() => window.__downloadProbe.clicks.at(-1));
-  assert.deepEqual({ action: redownloadGesture.action, trusted: redownloadGesture.trusted, active: redownloadGesture.active },
-    { action: 'redownload-file', trusted: true, active: true });
-  report.downloads.push({ mode: 'default-redownload', source: sourceHash, target: secondHash,
-    browserItem: secondItem, firstOffer, request: secondRequest, offer: secondOffer, receiveAction: redownloadGesture, stable });
-  check('product-receive-redownload-new-request-transfer-and-system-sha256', { request: secondRequest,
-    transferId: secondTransferId, stable, receiveAction: redownloadGesture, target: secondHash });
+  const againStates = await waitAttempt(receiverId, firstRecord);
+  const again = assertAttempt(againStates, receiverId, firstRecord.source, firstRecord);
+  assert.deepEqual(await row.evaluate(stable, 'originalRow'), { row: true, time: true });
+  const againDisk = await verifyDisk('default-redownload', again, beforeAgain, sourceHash, 'redownload-file');
+  (report.receiveActions ??= []).push({ mode: 'redownload', states: againStates, ...again, ...againDisk });
+  check('product-receive-redownload-new-intent-request-transfer-and-system-sha256');
 
-  // A declined first offer owns no download. Its explicit receiver retry must
-  // create the request and production sink in this new trusted keyboard action.
-  stage('default:receive-declined-retry');
+  stage('default:receive-declined-keyboard-select');
   const retryName = 'product-receive-retry.bin', retrySizeBytes = 262147;
   const retrySourcePath = path.join(sourceDirectory, retryName);
   await writeFixture(retrySourcePath, retrySizeBytes, 17);
   const retrySourceHash = await hashFile(retrySourcePath);
   assert.deepEqual(retrySourceHash, { sizeBytes: retrySizeBytes, sha256: fileOracle(retrySizeBytes, 17) });
-  await source.bringToFront();
-  await source.getByLabel('选择文件', { exact: true }).setInputFiles(retrySourcePath);
+  await source.bringToFront(); await source.getByLabel('选择文件', { exact: true }).setInputFiles(retrySourcePath);
   await source.getByRole('button', { name: '发送', exact: true }).click();
-  const retryOffered = receiver.locator('[data-direction=receive][data-file-phase=offered]').last();
-  await retryOffered.waitFor();
-  const retryId = await retryOffered.getAttribute('data-message-id');
-  const retryRow = receiver.locator('[data-message-id="' + retryId + '"]');
-  const rejectedTransferId = await retryRow.getAttribute('data-transfer-id');
-  const downloadsBeforeReject = requests.filter(url => !url.endsWith('/worker.js')).length;
-  await receiver.bringToFront();
-  await retryRow.getByRole('button', { name: '拒绝文件', exact: true }).click();
-  await receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'rejected', retryId);
-  assert.equal(requests.filter(url => !url.endsWith('/worker.js')).length, downloadsBeforeReject);
-  await retryRow.evaluate(element => { window.__downloadProbe.retryRow = element;
-    window.__downloadProbe.retryTime = element.querySelector('time')?.dateTime; });
-  const retryButton = retryRow.getByRole('button', { name: '重试文件', exact: true });
-  await retryButton.waitFor({ state: 'visible' });
-  await until(() => retryButton.isEnabled());
-  await retryButton.focus(); await retryButton.press('Enter');
-  await receiver.waitForFunction(({ id, previous }) => {
-    const element = document.querySelector('[data-message-id="' + id + '"]');
-    return element?.dataset.filePhase === 'delivered' && element.dataset.transferId !== previous;
-  }, { id: retryId, previous: rejectedTransferId }, { polling: 100 });
-  const retriedTransferId = await retryRow.getAttribute('data-transfer-id');
-  const retryOffer = await receiver.evaluate(transferId => window.__downloadProbe.frames.find(frame =>
-    frame.direction === 'received' && frame.type === 'file-offer' && frame.transferId === transferId), retriedTransferId);
-  const retryRequest = await receiver.evaluate(requestId => window.__downloadProbe.frames.find(frame =>
-    frame.direction === 'sent' && frame.type === 'file-source-request' && frame.requestId === requestId), retryOffer?.requestId);
-  assert.ok(retryRequest && retryOffer && retryOffer.transferId !== rejectedTransferId);
-  assert.notEqual(retryRequest.requestId, secondRequest.requestId);
-  assert.equal(retryRequest.requestGeneration, secondRequest.requestGeneration);
-  assert.ok(retryRequest.requestSequence > secondRequest.requestSequence);
-  for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(retryRequest[field], retryOffer[field]);
-  const retryStable = await retryRow.evaluate(element => ({ row: element === window.__downloadProbe.retryRow,
-    time: element.querySelector('time')?.dateTime === window.__downloadProbe.retryTime,
-    previousRow: window.__downloadProbe.originalRow.isConnected,
-    previousTransferId: window.__downloadProbe.originalRow.dataset.transferId }));
-  assert.deepEqual(retryStable, { row: true, time: true, previousRow: true, previousTransferId: secondTransferId });
-  const retryItem = await until(async () => (await items()).find(item => item.fileName === retryName && item.state === 2), 60000);
-  assert.equal(path.dirname(retryItem.filePath), downloads);
-  const retryHash = await hashFile(retryItem.filePath); assert.deepEqual(retryHash, retrySourceHash);
-  const retryGesture = await receiver.evaluate(() => window.__downloadProbe.clicks.at(-1));
-  assert.deepEqual({ action: retryGesture.action, trusted: retryGesture.trusted, active: retryGesture.active },
-    { action: 'retry-file', trusted: true, active: true });
-  assert.equal(await receiver.evaluate(() => window.__downloadProbe.clicks.filter(item => item.action === 'accept-file').length), 1);
-  assert.equal(requests.filter(url => !url.endsWith('/worker.js')).length, 3);
-  report.downloads.push({ mode: 'default-receive-retry', source: retrySourceHash, target: retryHash,
-    browserItem: retryItem, rejectedTransferId, request: retryRequest, offer: retryOffer, receiveAction: retryGesture, stable: retryStable });
-  check('product-receive-declined-keyboard-retry-new-request-transfer-and-system-sha256', {
-    request: retryRequest, transferId: retriedTransferId, stable: retryStable, receiveAction: retryGesture, target: retryHash });
+  const available = receiver.locator('[data-direction=receive][data-file-phase=available]').last();
+  await available.waitFor(); const retryId = await available.getAttribute('data-message-id');
+  const retryRow = rowFor(retryId); await remember(retryRow, 'retryRow');
+  await source.waitForFunction(() => Array.from(window.__catalogOwner().fileSources.keys()).every(id =>
+    window.__catalogOwner().fileSender.get(id).targets.every(target => target.notification === 'notified')));
+  const beforeDecline = await snapshots(), unselected = recordFor(beforeDecline, retryId);
+  assert.equal(unselected.state, 'idle'); assert.equal(unselected.cleanup, 'none');
+  for (const key of ['intentId', 'request', 'transferId']) assert.equal(unselected[key], undefined);
+  const requestsBeforeDecline = [...requests], completedBeforeDecline = await completed();
+  await receiver.evaluate(() => {
+    const probe = window.__downloadProbe; probe.declineActions = []; probe.receiveKeys = [];
+    document.addEventListener('click', event => {
+      if (event.target.closest?.('[data-action=decline-file]')) probe.declineActions.push({ trusted: event.isTrusted, active: navigator.userActivation.isActive });
+    }, true);
+    document.addEventListener('keydown', event => {
+      if (event.target.closest?.('[data-action=accept-file]')) probe.receiveKeys.push({ key: event.key, trusted: event.isTrusted });
+    }, true);
+  });
+  await receiver.bringToFront(); await retryRow.getByRole('button', { name: '暂不接收文件', exact: true }).click();
+  await receiver.waitForFunction(id => window.__catalogOwner().view.messages.find(row => row.id === id)?.file.phase === 'declined', retryId);
+  const declinedStates = await snapshots(), declined = recordFor(declinedStates, retryId);
+  assert.deepEqual(declined, { ...unselected, state: 'declined' });
+  for (const index of [0, 1]) {
+    for (const key of ['counters', 'frames', 'binaryBytes', 'transfers', 'downloads', 'iframes', 'reservedBytes', 'fileActivity', 'requestActivity', 'protecting'])
+      assert.deepEqual(declinedStates[index][key], beforeDecline[index][key], key);
+  }
+  assert.deepEqual(declinedStates[0].sources, beforeDecline[0].sources);
+  assert.deepEqual(recordFor(declinedStates, receiverId), again.record);
+  assert.deepEqual(requests, requestsBeforeDecline); assert.deepEqual(await completed(), completedBeforeDecline);
+  assert.equal(await retryRow.locator('[data-file-status]').textContent(), '暂不接收，仍可选择接收');
+  assert.deepEqual(await receiver.evaluate(() => window.__downloadProbe.declineActions), [{ trusted: true, active: true }]);
+  await receiver.screenshot({ path: path.join(out, 'product-declined.png') });
+  check('product-unselected-decline-local-only-with-zero-new-requests-or-download-resources');
+  const accept = retryRow.getByRole('button', { name: '接收文件', exact: true });
+  await accept.focus(); await accept.press('Enter');
+  const retryStates = await waitAttempt(retryId);
+  const retry = assertAttempt(retryStates, retryId, unselected.source, again.record);
+  assert.deepEqual(recordFor(retryStates, receiverId), again.record);
+  assert.deepEqual(await retryRow.evaluate(stable, 'retryRow'), { row: true, time: true });
+  assert.deepEqual(await row.evaluate(stable, 'originalRow'), { row: true, time: true });
+  assert.deepEqual(await receiver.evaluate(() => window.__downloadProbe.receiveKeys), [{ key: 'Enter', trusted: true }]);
+  const retryDisk = await verifyDisk('default-declined-keyboard-select', retry, completedBeforeDecline, retrySourceHash, 'accept-file');
+  report.receiveActions.push({ mode: 'declined-keyboard-select', beforeDecline, declinedStates, states: retryStates, ...retry, ...retryDisk });
+  check('product-declined-keyboard-selection-new-request-transfer-and-system-sha256');
 
-  // Keep the production controller, request owner, RTC and SW sink. Only this
-  // first nonempty browser writer call fails, then the native method is restored.
   stage('default:receive-write-failure');
-  const completedBeforeFailure = new Set((await items()).filter(item => item.state === 2).map(item => item.filePath));
+  const completedBeforeFailure = await completed();
   await receiver.evaluate(() => {
     const prototype = WritableStreamDefaultWriter.prototype, write = prototype.write;
     const probe = window.__downloadProbe;
-    probe.injectedWrite = { failures: 0, restored: false };
+    probe.injectedWrite = { failures: 0, restored: false, releaseCalls: 0, released: false };
     prototype.write = function(chunk) {
       if (chunk instanceof Uint8Array && chunk.byteLength > 0) {
         prototype.write = write;
-        probe.injectedWrite = { failures: 1, restored: true, sizeBytes: chunk.byteLength };
+        Object.assign(probe.injectedWrite, { failures: 1, restored: true, sizeBytes: chunk.byteLength, atMs: Date.now() });
+        // Production cleanup errors both stream ends, waits for writer.closed,
+        // then releases the lock. Observe those native operations without gating them.
+        void this.closed.catch(error => {
+          probe.injectedWrite.closedError = error.name; probe.injectedWrite.closedAtMs = Date.now();
+        });
+        const release = this.releaseLock;
+        this.releaseLock = function(...args) {
+          this.releaseLock = release; probe.injectedWrite.releaseCalls++;
+          const result = Reflect.apply(release, this, args);
+          probe.injectedWrite.released = true; probe.injectedWrite.releasedAtMs = Date.now(); return result;
+        };
         return Promise.reject(new DOMException('Injected one-shot receiver write failure', 'QuotaExceededError'));
       }
       return Reflect.apply(write, this, [chunk]);
     };
   });
-  await receiver.bringToFront();
-  await row.getByRole('button', { name: '再次下载文件', exact: true }).click();
-  await receiver.waitForFunction(({ id, previous }) => {
-    const element = document.querySelector('[data-message-id="' + id + '"]');
-    return element?.dataset.filePhase === 'failed' && element.dataset.transferId !== previous;
-  }, { id: receiverId, previous: secondTransferId }, { polling: 100 });
-  const failedTransferId = await row.getAttribute('data-transfer-id');
-  const failedOffer = await receiver.evaluate(transferId => window.__downloadProbe.frames.find(frame =>
-    frame.direction === 'received' && frame.type === 'file-offer' && frame.transferId === transferId), failedTransferId);
-  const failedRequest = await receiver.evaluate(requestId => window.__downloadProbe.frames.find(frame =>
-    frame.direction === 'sent' && frame.type === 'file-source-request' && frame.requestId === requestId), failedOffer?.requestId);
+  await receiver.bringToFront(); await row.getByRole('button', { name: '再次下载文件', exact: true }).click();
+  const failedStates = await waitAttempt(receiverId, again.record, 'failed');
+  const failed = assertAttempt(failedStates, receiverId, firstRecord.source, retry.record, 'failed');
+  assert.notEqual(failed.record.intentId, again.record.intentId);
+  assert.notEqual(failed.record.intentId, firstRecord.intentId);
+  assert.equal(failed.record.errorName, 'QuotaExceededError'); assert.equal(failed.record.errorStage, 'receive-write');
+  assert.equal(failed.record.writtenBytes, 0); assert.equal(failed.senderTarget.errorName, undefined); assert.equal(failed.senderTarget.errorStage, undefined);
+  assert.deepEqual(recordFor(failedStates, retryId), retry.record);
+  assert.deepEqual(failedStates[0].sources.find(item => item.sourceId === retry.record.source.sourceId),
+    retryStates[0].sources.find(item => item.sourceId === retry.record.source.sourceId));
   const writeFailure = await receiver.evaluate(() => ({ injection: window.__downloadProbe.injectedWrite,
-    errors: window.__downloadProbe.failures.filter(error => error.stage === 'receive-write' && error.name === 'QuotaExceededError') }));
-  assert.equal(writeFailure.injection.failures, 1); assert.equal(writeFailure.injection.restored, true);
-  assert.ok(writeFailure.errors.length > 0 && failedRequest && failedOffer);
-  assert.notEqual(failedRequest.requestId, retryRequest.requestId);
-  assert.equal(failedRequest.requestGeneration, retryRequest.requestGeneration);
-  assert.ok(failedRequest.requestSequence > retryRequest.requestSequence);
-  for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(failedRequest[field], failedOffer[field]);
-  const failedGesture = await receiver.evaluate(() => window.__downloadProbe.clicks.at(-1));
-  assert.deepEqual({ action: failedGesture.action, trusted: failedGesture.trusted, active: failedGesture.active },
+    errors: window.__downloadProbe.failures.filter(error => error.stage === 'receive-write' && error.name === 'QuotaExceededError'),
+    receiveAction: window.__downloadProbe.clicks.at(-1) }));
+  assert.deepEqual({ action: writeFailure.receiveAction.action, trusted: writeFailure.receiveAction.trusted, active: writeFailure.receiveAction.active },
     { action: 'redownload-file', trusted: true, active: true });
-  const recoverButton = row.getByRole('button', { name: '重试文件', exact: true });
-  await recoverButton.waitFor({ state: 'visible' }); await until(() => recoverButton.isEnabled());
-  // The remote source must also finish its actual failed-attempt cleanup before
-  // this test requests another transfer; no test-controlled cleanup barrier.
-  const senderRetry = source.locator('[data-message-id="file-source:' + firstOffer.sourceId + '"]')
-    .getByRole('button', { name: '重试文件', exact: true });
-  await senderRetry.waitFor({ state: 'visible' }); await until(() => senderRetry.isEnabled());
+  assert.equal(writeFailure.injection.failures, 1); assert.equal(writeFailure.injection.restored, true);
+  assert.equal(writeFailure.injection.releaseCalls, 1); assert.equal(writeFailure.injection.released, true);
+  assert.equal(writeFailure.injection.closedError, 'AbortError');
+  assert.ok(writeFailure.injection.releasedAtMs >= writeFailure.injection.closedAtMs);
+  // Failure and cleanup completion both publish the same diagnostic category.
+  assert.ok(writeFailure.errors.length > 0);
+  for (const state of failedStates) {
+    assert.equal(state.frames.filter(frame => frame.type === 'file-delivered' && frame.transferId === failed.record.transferId).length, 0);
+    const cancel = state.frames.filter(frame => frame.type === 'file-cancel' && frame.transferId === failed.record.transferId);
+    assert.equal(cancel.length, 1); assert.equal(cancel[0].reason, 'failed');
+  }
   assert.equal(await row.locator('[data-file-hint]').textContent(), '文件写入失败，请检查浏览器下载记录和保存位置后重试');
-  (report.failedReceiveAttempts ??= []).push({ request: failedRequest, offer: failedOffer, receiveAction: failedGesture,
-    ...writeFailure, browserItems: await items(),
-    scope: 'One controlled QuotaExceededError at receiver WritableStreamDefaultWriter.write; native method restored immediately. Production controller/owner/RTC/SW and canonical cleanup.' });
+  const senderView = failedStates[0].rows.find(row => row.file.sourceId === firstRecord.source.sourceId).file;
+  assert.equal(senderView.receivers[0].hint, '对方接收未完成，请对方查看此文件的提示后重试');
+  const recoverButton = row.getByRole('button', { name: '重试接收文件', exact: true });
+  assert.equal(await recoverButton.isEnabled(), true);
+  const failedEvent = await until(() => report.downloadEvents?.find(event => event.url.includes(failed.register.token)));
+  await until(() => report.downloadCompletions?.some(item => item.guid === failedEvent.guid && item.state === 'canceled'));
+  assert.deepEqual(await completed(), completedBeforeFailure);
+  const failureDisk = await inspectPhysicalDownloads(downloads);
+  assert.equal(failureDisk.length, completedBeforeFailure.length);
+  for (const file of failureDisk) assert.ok(!file.error && [sourceHash.sha256, retrySourceHash.sha256].includes(file.sha256));
+  assert.doesNotMatch(await row.textContent(), /已保存|已交给浏览器/);
+  assert.deepEqual(await row.evaluate(stable, 'originalRow'), { row: true, time: true });
+  assert.deepEqual(await retryRow.evaluate(stable, 'retryRow'), { row: true, time: true });
+  await receiver.screenshot({ path: path.join(out, 'product-write-failed.png') });
+  (report.failedReceiveAttempts ??= []).push({ ...failed, ...writeFailure, states: failedStates,
+    browserEvent: failedEvent, browserItems: await items(), physicalTargets: failureDisk,
+    scope: 'One controlled QuotaExceededError at the first nonempty native writer.write; actual errored writer.closed, releaseLock, production cleanup and system download cancellation observed.' });
+  check('product-write-failure-local-stage-remote-generic-cancel-and-actual-cleanup');
   stage('default:receive-failed-retry');
   await recoverButton.click();
-  await receiver.waitForFunction(({ id, previous }) => {
-    const element = document.querySelector('[data-message-id="' + id + '"]');
-    return element?.dataset.filePhase === 'delivered' && element.dataset.transferId !== previous;
-  }, { id: receiverId, previous: failedTransferId }, { polling: 100 });
-  const recoveredTransferId = await row.getAttribute('data-transfer-id');
-  const recoveredOffer = await receiver.evaluate(transferId => window.__downloadProbe.frames.find(frame =>
-    frame.direction === 'received' && frame.type === 'file-offer' && frame.transferId === transferId), recoveredTransferId);
-  const recoveredRequest = await receiver.evaluate(requestId => window.__downloadProbe.frames.find(frame =>
-    frame.direction === 'sent' && frame.type === 'file-source-request' && frame.requestId === requestId), recoveredOffer?.requestId);
-  assert.ok(recoveredRequest && recoveredOffer && recoveredTransferId !== failedTransferId);
-  assert.notEqual(recoveredRequest.requestId, failedRequest.requestId);
-  assert.equal(recoveredRequest.requestGeneration, failedRequest.requestGeneration);
-  assert.ok(recoveredRequest.requestSequence > failedRequest.requestSequence);
-  for (const field of ['sourceId', 'requestId', 'requestSequence', 'requestGeneration']) assert.equal(recoveredRequest[field], recoveredOffer[field]);
-  for (const field of ['sourceId', 'sourceGeneration', 'sourceSlot', 'sourceRevision', 'name', 'sizeBytes']) {
-    assert.equal(recoveredOffer[field], firstOffer[field]); assert.equal(failedOffer[field], firstOffer[field]);
-  }
-  const recoveredStable = await row.evaluate(element => ({ row: element === window.__downloadProbe.originalRow,
-    time: element.querySelector('time')?.dateTime === window.__downloadProbe.originalTime,
-    otherRow: window.__downloadProbe.retryRow.isConnected,
-    otherTransferId: window.__downloadProbe.retryRow.dataset.transferId }));
-  assert.deepEqual(recoveredStable, { row: true, time: true, otherRow: true, otherTransferId: retriedTransferId });
-  const recoveredItem = await until(async () => (await items()).find(item => item.state === 2
-    && !completedBeforeFailure.has(item.filePath)), 60000);
-  assert.equal(path.dirname(recoveredItem.filePath), downloads);
-  const recoveredHash = await hashFile(recoveredItem.filePath); assert.deepEqual(recoveredHash, sourceHash);
-  const recoveredGesture = await receiver.evaluate(() => window.__downloadProbe.clicks.at(-1));
-  assert.deepEqual({ action: recoveredGesture.action, trusted: recoveredGesture.trusted, active: recoveredGesture.active },
-    { action: 'retry-file', trusted: true, active: true });
-  await until(() => requests.filter(url => !url.endsWith('/worker.js')).length === 5);
-  report.downloads.push({ mode: 'default-receive-failed-retry', source: sourceHash, target: recoveredHash,
-    browserItem: recoveredItem, failedRequest, failedTransferId, request: recoveredRequest, offer: recoveredOffer,
-    receiveAction: recoveredGesture, stable: recoveredStable });
-  check('product-receive-write-failed-retry-new-identities-and-system-sha256', {
-    failedRequest, failedTransferId, request: recoveredRequest, transferId: recoveredTransferId,
-    receiveAction: recoveredGesture, stable: recoveredStable, target: recoveredHash, controlledBoundary: writeFailure.injection });
+  const recoveredStates = await waitAttempt(receiverId, failed.record);
+  const recovered = assertAttempt(recoveredStates, receiverId, firstRecord.source, failed.record);
+  assert.deepEqual(recordFor(recoveredStates, retryId), retry.record);
+  assert.deepEqual(recoveredStates[0].sources.find(item => item.sourceId === retry.record.source.sourceId),
+    retryStates[0].sources.find(item => item.sourceId === retry.record.source.sourceId));
+  for (const [element, key] of [[row, 'originalRow'], [retryRow, 'retryRow']])
+    assert.deepEqual(await element.evaluate(stable, key), { row: true, time: true });
+  const recoveredDisk = await verifyDisk('default-receive-failed-retry', recovered, completedBeforeFailure, sourceHash, 'retry-file');
+  assert.equal(await row.locator('[data-file-status]').textContent(), '已交给浏览器');
+  assert.equal(recoveredStates[1].rows.find(row => row.id === receiverId).file.saveWarning, undefined);
+  assert.equal(requests.filter(url => !url.endsWith('/worker.js')).length, 5);
+  assert.equal(recoveredStates[1].downloads.filter(item => item.type === 'register').length, 5);
+  assert.equal(recoveredStates[1].downloads.filter(item => item.type === 'remove').length, 5);
+  await receiver.screenshot({ path: path.join(out, 'product-write-recovered.png') });
+  report.receiveActions.push({ mode: 'write-failure-retry', states: recoveredStates, ...recovered, ...recoveredDisk });
+  check('product-receive-write-failed-retry-new-identities-and-system-sha256');
+  if (actionsOnly) return;
   await verifyRequestTimeouts({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items });
   await verifyWaitingCancellation({ source, receiver, row, receiverId, firstOffer, sourceHash, downloads, items, requests });
   await verifyRequestAdmission({ source, receiver, row, receiverId, firstOffer, sourceHash, sourceDirectory, downloads, items, requests });
-  await verifySourceClosure({ source, receiver, row: retryRow, receiverId: retryId, previousOffer: retryOffer,
+  await verifySourceClosure({ source, receiver, row: retryRow, receiverId: retryId, previousOffer: retry.offer,
     sourcePath: retrySourcePath, sourceHash: retrySourceHash, downloads, items, requests });
 }
 
@@ -947,7 +1002,7 @@ async function verifyRequestTimeouts({ source, receiver, row, receiverId, firstO
   }
 }
 
-async function runPolicy({ base, signed, display, script, prompt, action = 'save', name, sizeBytes, verifyActions = true }) {
+async function runPolicy({ base, signed, display, script, prompt, action = 'save', name, sizeBytes, verifyActions = true, actionsOnly = false }) {
   const mode = prompt ? 'prompt-' + action : 'default';
   const profile = '/tmp/ruansilver-product-download-' + process.pid + '-' + mode;
   const downloads = path.join(nativeRoot, mode + '-downloads');
@@ -1135,7 +1190,7 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
       check('product-' + mode + '-exact-size-and-sha256', { sizeBytes, sha256: sourceHash.sha256, acceptance });
     }
     if (!prompt && verifyActions) await verifyReceiveActions({ source, receiver, receiverId, sourceDirectory,
-      sourceHash, downloads, items, requests });
+      sourceHash, downloads, items, requests, actionsOnly });
     assert.deepEqual(report.pageErrors, []);
     stage(mode + ':text-after-download');
     for (const [index, page] of pages.entries()) {
@@ -1161,6 +1216,7 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
       visibility: document.visibilityState, text: document.body.innerText,
       phases: [...document.querySelectorAll('[data-file-phase]')].map(row => ({ id: row.dataset.messageId, phase: row.dataset.filePhase })),
       frames: window.__downloadProbe?.frames, binaryBytes: window.__downloadProbe?.binaryBytes,
+      writeFailure: window.__downloadProbe?.injectedWrite,
     })), 3000).catch(failure => ({ error: failure.message }))));
     throw error;
   } finally {
@@ -1254,9 +1310,11 @@ async function verifyMixedProduct({ base, signed }, historicalVersion, attempt) 
   }
 }
 
-export async function verifyFileProductDownloadBrowser({ base, signed, policiesOnly = false }) {
-  Object.assign(report, { startedAt: new Date().toISOString(), base, suite: policiesOnly ? 'policies-only' : 'complete',
-    selectedCoverage: { policies: true, receiveActions: !policiesOnly, recoveryModules: !policiesOnly, mixedV2V3: !policiesOnly, activity28: !policiesOnly } });
+export async function verifyFileProductDownloadBrowser({ base, signed, policiesOnly = false, actionsOnly = false }) {
+  assert.ok(!(policiesOnly && actionsOnly), 'Select one download subset');
+  const complete = !policiesOnly && !actionsOnly;
+  Object.assign(report, { startedAt: new Date().toISOString(), base, suite: policiesOnly ? 'policies-only' : actionsOnly ? 'receive-actions-only' : 'complete',
+    selectedCoverage: { policies: !actionsOnly, defaultPolicy: true, receiveActions: !policiesOnly, remainingActions: complete, recoveryModules: complete, mixedV2V3: complete, activity28: complete } });
   await mkdir(out, { recursive: true });
   const script = await buildObservedFileProduct(report, false);
   report.bundleSha256 = createHash('sha256').update(script).digest('hex');
@@ -1266,7 +1324,8 @@ export async function verifyFileProductDownloadBrowser({ base, signed, policiesO
   const lines = createInterface({ input: displayOwner.stdout });
   try {
     const [line] = await bounded(once(lines, 'line'), 30000); const isolation = JSON.parse(line); report.isolation = isolation;
-    await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
+    await runPolicy({ base, signed, script, verifyActions: !policiesOnly, actionsOnly, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
+    if (actionsOnly) { report.passed = true; return report; }
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
     if (policiesOnly) { report.passed = true; return report; }
