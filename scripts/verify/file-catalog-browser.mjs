@@ -4,12 +4,28 @@ import { connect } from 'node:net';
 import { writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { verifyCatalogPressure } from './file-catalog-pressure-browser.mjs';
 
-function setup({ selfId, ids }) {
+function setup({ selfId, ids, pressure }) {
   const s = window.catalogFixture = { selfId, ids, received: [], changes: [], stopped: [], capabilities: [],
     transfers: [], sent: [], text: [], frames: [], channels: [], errors: [], fault: {}, jobs: new Map(),
     stats: { reads: 0, wasmInstantiations: 0, binary: 0, maxBufferedBytes: 0, maxFrameBytes: 0, maxPending: 0 },
-    pending: new Map() };
+    pending: new Map(), catalogs: new Map(), files: new Map(), deliveries: [], requestChanges: [], requests: new Map(),
+    receiving: new Map(), active: new Map(), fileReads: {}, lowEvents: [], loads: [], gates: new Map(), receivedBinaryBytes: 0,
+    statsContent: { sinkCreates: 0, sinkAborts: 0, writtenBytes: 0, maxReservedBytes: 0 } };
+  // Observe real timer lifetimes without changing their deadlines or firing them early.
+  const setTimer = window.setTimeout.bind(window), clearTimer = window.clearTimeout.bind(window);
+  s.timers = new Map(); s.timerEvents = [];
+  if (pressure) {
+    window.setTimeout = (callback, ms, ...args) => {
+      let id;
+      id = setTimer(() => { if (s.timers.has(id)) { s.timerEvents.push({ ...s.timers.get(id), elapsedMs: performance.now() - s.timers.get(id).atMs }); s.timers.delete(id); }
+        callback(...args); }, ms);
+      if (ms === 15000 || ms === 30000) s.timers.set(id, { ms, atMs: performance.now() });
+      return id;
+    };
+    window.clearTimeout = id => { s.timers.delete(id); clearTimer(id); };
+  }
   const nativePC = window.RTCPeerConnection;
   window.RTCPeerConnection = class extends nativePC {
     constructor(...args) { super(...args); this.addEventListener('datachannel', event => observe(event.channel)); }
@@ -17,21 +33,23 @@ function setup({ selfId, ids }) {
   };
   function observe(channel) {
     s.channels.push(channel);
+    channel.addEventListener('bufferedamountlow', event => s.lowEvents.push({ trusted: event.isTrusted, atMs: performance.now(),
+      bytes: channel.bufferedAmount, label: channel.label, remoteGeneration: channel.remoteGeneration }));
     const send = channel.send.bind(channel);
     channel.send = data => {
       if (channel.label === 'transfer-file-v1') {
         const frame = typeof data === 'string' ? JSON.parse(data) : null;
         if (!frame) s.stats.binary++;
-        if (s.fault.ack && frame?.type === 'file-source-ack') {
+        if ((s.fault.ack && frame?.type === 'file-source-ack') || (s.fault.type && s.fault.type === frame?.type)) {
           s.fault.attempts = (s.fault.attempts ?? 0) + 1;
-          throw new DOMException('Injected ACK backpressure', 'OperationError');
+          throw new DOMException('Injected control send failure', s.fault.name ?? 'OperationError');
         }
         send(data);
         const bytes = typeof data === 'string' ? new TextEncoder().encode(data).byteLength : data.byteLength;
         s.stats.maxFrameBytes = Math.max(s.stats.maxFrameBytes, bytes);
         s.stats.maxBufferedBytes = Math.max(s.stats.maxBufferedBytes, channel.bufferedAmount);
         if (frame) {
-          s.frames.push({ direction: 'send', frame });
+          s.frames.push({ direction: 'send', frame, atMs: performance.now() });
           if (frame.type === 'file-source-add' || frame.type === 'file-source-close') {
             const pending = (s.pending.get(frame.sourceGeneration) ?? 0) + 1;
             s.pending.set(frame.sourceGeneration, pending); s.stats.maxPending = Math.max(s.stats.maxPending, pending);
@@ -41,14 +59,33 @@ function setup({ selfId, ids }) {
     };
     channel.addEventListener('message', event => {
       if (channel.label !== 'transfer-file-v1') return;
-      if (typeof event.data !== 'string') { s.stats.binary++; return; }
+      if (typeof event.data !== 'string') { s.stats.binary++; s.receivedBinaryBytes += event.data.byteLength - window.catalogModule.FILE_CHUNK_HEADER_BYTES; return; }
       const frame = JSON.parse(event.data);
       s.frames.push({ direction: 'receive', frame, trusted: event.isTrusted });
       if (frame.type === 'file-source-ack') s.pending.set(frame.sourceGeneration, Math.max(0, (s.pending.get(frame.sourceGeneration) ?? 0) - 1));
     });
+    // A load probe uses the native send implementation and only a previously
+    // accepted, now duplicate ACK. Whitespace pads each valid frame to 2 KiB.
+    // Neither bufferedAmount nor bufferedamountlow is replaced or synthesized.
+    channel.fillNativeQueue = () => {
+      const ack = s.frames.findLast(e => e.direction === 'send' && e.frame.type === 'file-source-ack'
+        && e.frame.sourceGeneration === channel.remoteGeneration)?.frame;
+      if (!ack || channel.bufferedAmount !== 0) throw new Error('Native load requires an idle acknowledged channel');
+      const wire = JSON.stringify(ack), padded = wire + ' '.repeat(2048 - new TextEncoder().encode(wire).byteLength);
+      const sample = { before: channel.bufferedAmount, atMs: performance.now(), frameType: ack.type, frames: 16 };
+      for (let i = 0; i < 16; i++) send(padded);
+      sample.after = channel.bufferedAmount; s.loads.push(sample); return sample;
+    };
+    channel.addEventListener('message', event => {
+      if (channel.label === 'transfer-file-v1' && typeof event.data === 'string') {
+        const frame = JSON.parse(event.data);
+        if (frame.type === 'file-hello') channel.remoteGeneration = frame.generation;
+      }
+    });
   }
   const nativeSlice = File.prototype.slice;
-  File.prototype.slice = function(...args) { s.stats.reads++; return Reflect.apply(nativeSlice, this, args); };
+  File.prototype.slice = function(...args) { s.stats.reads++; s.fileReads[this.name] = (s.fileReads[this.name] ?? 0) + 1;
+    return Reflect.apply(nativeSlice, this, args); };
   for (const method of ['arrayBuffer', 'stream', 'text']) {
     const native = File.prototype[method];
     File.prototype[method] = function(...args) { s.stats.reads++; return Reflect.apply(native, this, args); };
@@ -57,7 +94,28 @@ function setup({ selfId, ids }) {
   WebAssembly.instantiate = (...args) => { s.stats.wasmInstantiations++; return Reflect.apply(nativeCreate, WebAssembly, args); };
   s.rtc = window.catalogModule.createRtcSession(selfId, (target, payload) => { void window.relaySignal(target, payload); return true; }, {
     states: states => { s.states = Object.fromEntries(states); }, text: event => s.text.push(event), sent: event => s.sent.push(event),
-    textRead: event => (s.reads ??= []).push(event), file: event => s.transfers.push(event),
+    textRead: event => (s.reads ??= []).push(event), file: event => {
+      s.transfers.push(event);
+      const key = `${event.memberId}:${event.direction}`;
+      if (['delivered', 'rejected', 'cancelled', 'failed'].includes(event.state)) s.active.delete(key); else s.active.set(key, event);
+      s.statsContent.maxReservedBytes = Math.max(s.statsContent.maxReservedBytes, window.catalogModule.fileResources.usedBytes);
+      if (pressure && event.direction === 'receive' && event.state === 'offered') {
+        void s.rtc.files.accept(event.memberId, event.transferId, async offer => {
+          s.statsContent.sinkCreates++;
+          const hash = window.catalogModule.createFileIntegrity(offer.sizeBytes); await hash.ready;
+          let bytes = 0;
+          return {
+            async write(offset, chunk) {
+              if (offset !== bytes) throw new Error('Noncontiguous pressure sink');
+              if (s.holdWrites) await new Promise(resolve => s.gates.set(event.transferId, resolve));
+              hash.update(offset, chunk); bytes += chunk.byteLength; s.statsContent.writtenBytes += chunk.byteLength;
+            },
+            async close() { const sha256 = hash.finish(); hash.dispose(); s.deliveries.push({ transferId: offer.transferId, bytes, sha256 }); return { sizeBytes: bytes }; },
+            async abort() { hash.dispose(); s.statsContent.sinkAborts++; },
+          };
+        }).catch(error => s.errors.push({ name: error.name }));
+      }
+    },
     fileCapability: event => s.capabilities.push(event), fileCleanupError: error => s.errors.push(error),
     fileCatalog: {
       received: (memberId, event) => s.received.push({ memberId, ...event }),
@@ -68,7 +126,20 @@ function setup({ selfId, ids }) {
           if (job && event.operation === 'add') { job.confirmed++; pump(memberId); }
         }
       },
-      stopped: memberId => s.stopped.push(memberId),
+      stopped: memberId => { s.stopped.push(memberId);
+        for (const [key, value] of s.requests) if (value.memberId === memberId) s.requests.delete(key);
+        for (const [key, value] of s.receiving) if (s.requestChanges.some(e => e.memberId === memberId && e.request.requestId === value.requestId)) s.receiving.delete(key);
+      },
+      requested: (memberId, request) => {
+        s.requests.set(request.requestId, { memberId, request });
+        if (!s.holdOffers) s.rtc.files.content(memberId).offer(s.files.get(request.sourceId), request);
+      },
+      requestReleased: (_id, request) => s.requests.delete(request.requestId),
+      requestChanged: (memberId, event) => {
+        s.requestChanges.push({ memberId, ...event });
+        if (event.state === 'sent') s.receiving.set(event.request.requestId, event.request);
+        else s.receiving.delete(event.request.requestId);
+      },
     },
   }, `room-${selfId}`);
   s.members = ids.map(memberId => ({ memberId, rtcGeneration: `room-${memberId}`, isOnline: true, textReadVersion: 1 }));
@@ -85,19 +156,35 @@ function setup({ selfId, ids }) {
       file: new File([String(index)], index < 2 ? 'same-name.bin' : `catalog-${index}.bin`, { type: 'application/octet-stream' }) }));
     s.jobs.set(memberId, { sources, next: 0, confirmed: 0, identities: [] }); pump(memberId);
   };
+  s.payload = (memberId, size) => {
+    const sourceId = crypto.randomUUID(), bytes = Uint8Array.from({ length: size }, (_, i) => (i * 31 + Math.floor(i / 251)) & 255);
+    const file = new File([bytes], `payload-${sourceId}.bin`, { type: 'application/octet-stream' }); s.files.set(sourceId, file);
+    return s.rtc.files.catalog(memberId).publish({ sourceId, name: file.name, sizeBytes: file.size, mediaType: file.type });
+  };
+  s.channelFor = memberId => {
+    const remote = s.rtc.files.catalog(memberId).remoteSources[0]?.sourceGeneration;
+    return s.channels.find(c => c.label === 'transfer-file-v1' && c.remoteGeneration === remote && c.readyState === 'open');
+  };
+  s.releaseWrites = (all = false) => { if (all) s.holdWrites = false;
+    for (const [id, resolve] of s.gates) { s.gates.delete(id); resolve(); } };
   s.snapshot = () => ({ stats: s.stats, transfers: s.transfers.length, received: s.received, changes: s.changes,
     sources: Object.fromEntries(ids.filter(id => id !== selfId).map(id => [id, {
-      local: s.rtc.files.catalog(id).localSources, remote: s.rtc.files.catalog(id).remoteSources, busy: s.rtc.files.catalog(id).busy }])),
+      local: s.catalogs.get(id).localSources, remote: s.catalogs.get(id).remoteSources, busy: s.catalogs.get(id).busy }])),
     jobs: Object.fromEntries([...s.jobs].map(([id, job]) => [id, { next: job.next, confirmed: job.confirmed }])),
     reservedBytes: window.catalogModule.fileResources.usedBytes, iframes: document.querySelectorAll('iframe').length,
-    frames: s.frames, errors: s.errors });
+    frames: s.frames, errors: s.errors, content: s.statsContent, active: [...s.active.values()], receivedBinaryBytes: s.receivedBinaryBytes,
+    requests: s.requests.size, receiving: s.receiving.size, requestChanges: s.requestChanges,
+    deliveries: s.deliveries, fileReads: s.fileReads, timers: [...s.timers.values()], timerEvents: s.timerEvents,
+    lowEvents: s.lowEvents, loads: s.loads });
 }
 
-export async function verifyFileCatalogBrowser(out) {
+export async function verifyFileCatalogBrowser(out, { pressure = false } = {}) {
   const module = await build({ stdin: { contents: `export { createRtcSession } from './src/lib/transfer/rtc-session';
-    export { fileResources } from './src/lib/transfer/file-resources';`, resolveDir: process.cwd(), loader: 'ts' },
+    export { fileResources } from './src/lib/transfer/file-resources';
+    export { createFileIntegrity, FILE_CHUNK_HEADER_BYTES } from './src/lib/transfer/file-protocol';`, resolveDir: process.cwd(), loader: 'ts' },
     bundle: true, write: false, format: 'esm', platform: 'browser' });
   const report = { scope: 'Three isolated system Chrome contexts; production RTC/session/catalog and native reliable channels. Test bridge relays SDP/ICE without Room/DO. ACK OperationError is explicit API-boundary injection. No product UI or payload claim.', checks: [], errors: [] };
+  if (pressure) report.scope = 'Production v5 RTC modules in three isolated Chrome contexts, SDP/ICE bridge, bounded hash sink with explicit write gates. Native 32 KiB load uses 16 duplicate valid ACK frames padded to 2 KiB via native send; no bufferedAmount override or synthetic low event. Separate OperationError/NetworkError injections. Real 15/30 second deadlines. Not SW/product download.';
   const server = createServer((req, res) => {
     if (req.url === '/module.js') { res.setHeader('content-type', 'text/javascript'); res.end(module.outputFiles[0].text); }
     else { res.setHeader('content-type', 'text/html'); res.end('<script type="module">import * as m from "/module.js"; window.catalogModule=m;</script>'); }
@@ -128,12 +215,17 @@ export async function verifyFileCatalogBrowser(out) {
         window.catalogFixture.rtc.receive({ fromMemberId, fromRtcGeneration: `room-${fromMemberId}`,
           targetRtcGeneration: `room-${window.catalogFixture.selfId}`, ...payload }), { fromMemberId: selfId, payload }));
       await page.goto(`http://127.0.0.1:${port}/`); await page.waitForFunction(() => window.catalogModule);
-      await page.evaluate(setup, { selfId, ids });
+      await page.evaluate(setup, { selfId, ids, pressure });
     }
     // Install all owners before fixed offerers can emit SDP.
     for (const page of [...pages].reverse()) await page.evaluate(() => window.catalogFixture.rtc.members(window.catalogFixture.members));
     for (const page of pages) await page.waitForFunction(() => window.catalogFixture.ids.filter(id => id !== window.catalogFixture.selfId)
       .every(id => window.catalogFixture.rtc.files.ready(id)));
+    for (const page of pages) await page.evaluate(() => { const s = window.catalogFixture;
+      for (const id of s.ids) if (id !== s.selfId) s.catalogs.set(id, s.rtc.files.catalog(id)); });
+    if (pressure) {
+      await verifyCatalogPressure({ pages, report, check, waitBatch });
+    } else {
     await pages[0].evaluate(() => window.catalogFixture.batch('b', 33)); await waitBatch(0, 'b', 33);
     await pages[1].waitForFunction(() => window.catalogFixture.rtc.files.catalog('a').remoteSources.length === 33);
     check('native-33-sources-before-any-content-selection');
@@ -171,14 +263,18 @@ export async function verifyFileCatalogBrowser(out) {
     }
     assert.equal(report.errors.length, 0);
     check('zero-unselected-payload-resources-native-trusted-frames-and-fixed-control-budget');
-  } catch (error) { report.error = { message: error.message, stack: error.stack }; throw error; } finally {
+    }
+  } catch (error) {
+    report.error = { message: error.message, stack: error.stack };
+    report.failureSamples = await Promise.all(pages.map(page => page.evaluate(() => window.catalogFixture?.snapshot()).catch(() => null)));
+    throw error;
+  } finally {
     report.cleanup = [];
     try {
       for (const page of pages) await page.evaluate(() => {
         const s = window.catalogFixture;
-        if (s) s.oldCatalog = s.ids.filter(id => id !== s.selfId).map(id => {
-          try { return s.rtc.files.catalog(id); } catch { return null; }
-        }).find(Boolean);
+        s?.releaseWrites(true);
+        if (s) s.oldCatalog = [...s.catalogs.values()][0];
       });
       for (const page of pages) await page.evaluate(async () => { await window.catalogFixture?.rtc.dispose(); });
       for (const page of pages) {
@@ -191,7 +287,8 @@ export async function verifyFileCatalogBrowser(out) {
           catch { oldOwnerRejected = true; }
           return { resources: window.catalogModule.fileResources.usedBytes,
             openChannels: s.channels.filter(channel => channel.readyState !== 'closed').length,
-            remainingSources: old ? old.localSources.length + old.remoteSources.length : 0, oldOwnerRejected };
+            remainingSources: [...s.catalogs.values()].reduce((sum, catalog) => sum + catalog.localSources.length + catalog.remoteSources.length, 0), oldOwnerRejected,
+            timers: s.timers.size, waitingRequests: s.requests.size + s.receiving.size };
         }));
       }
     } catch (error) { report.cleanupError = { message: error.message }; } finally {
@@ -205,7 +302,8 @@ export async function verifyFileCatalogBrowser(out) {
     }
   }
   assert.equal(report.cleanupError, undefined);
-  assert.ok(report.cleanup.every(e => e.resources === 0 && e.openChannels === 0 && e.remainingSources === 0 && e.oldOwnerRejected));
+  assert.ok(report.cleanup.every(e => e.resources === 0 && e.openChannels === 0 && e.remainingSources === 0 && e.oldOwnerRejected
+    && e.timers === 0 && e.waitingRequests === 0));
   assert.equal(report.portClosed, true);
   check('native-disposal-clears-catalog-reservations-channels-and-test-port');
   return report;
