@@ -5,18 +5,19 @@ import { writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { verifyCatalogPressure } from './file-catalog-pressure-browser.mjs';
+import { verifyFileOwnerReplacement } from './file-owner-browser.mjs';
 
-function setup({ selfId, ids, pressure }) {
+function setup({ selfId, ids, pressure, ownerReplacement }) {
   const s = window.catalogFixture = { selfId, ids, received: [], changes: [], stopped: [], capabilities: [],
     transfers: [], sent: [], text: [], frames: [], channels: [], errors: [], fault: {}, jobs: new Map(),
     stats: { reads: 0, wasmInstantiations: 0, binary: 0, maxBufferedBytes: 0, maxFrameBytes: 0, maxPending: 0 },
     pending: new Map(), catalogs: new Map(), files: new Map(), deliveries: [], requestChanges: [], requests: new Map(),
     receiving: new Map(), active: new Map(), fileReads: {}, lowEvents: [], loads: [], gates: new Map(), receivedBinaryBytes: 0,
-    statsContent: { sinkCreates: 0, sinkAborts: 0, writtenBytes: 0, maxReservedBytes: 0 } };
+    peerConnections: [], statsContent: { sinkCreates: 0, sinkAborts: 0, writtenBytes: 0, maxReservedBytes: 0 } };
   // Observe real timer lifetimes without changing their deadlines or firing them early.
   const setTimer = window.setTimeout.bind(window), clearTimer = window.clearTimeout.bind(window);
   s.timers = new Map(); s.timerEvents = [];
-  if (pressure) {
+  if (pressure || ownerReplacement) {
     window.setTimeout = (callback, ms, ...args) => {
       let id;
       id = setTimer(() => { if (s.timers.has(id)) { s.timerEvents.push({ ...s.timers.get(id), elapsedMs: performance.now() - s.timers.get(id).atMs }); s.timers.delete(id); }
@@ -28,7 +29,7 @@ function setup({ selfId, ids, pressure }) {
   }
   const nativePC = window.RTCPeerConnection;
   window.RTCPeerConnection = class extends nativePC {
-    constructor(...args) { super(...args); this.addEventListener('datachannel', event => observe(event.channel)); }
+    constructor(...args) { super(...args); s.peerConnections.push(this); this.addEventListener('datachannel', event => observe(event.channel)); }
     createDataChannel(...args) { const channel = super.createDataChannel(...args); observe(channel); return channel; }
   };
   function observe(channel) {
@@ -99,7 +100,7 @@ function setup({ selfId, ids, pressure }) {
       const key = `${event.memberId}:${event.direction}`;
       if (['delivered', 'rejected', 'cancelled', 'failed'].includes(event.state)) s.active.delete(key); else s.active.set(key, event);
       s.statsContent.maxReservedBytes = Math.max(s.statsContent.maxReservedBytes, window.catalogModule.fileResources.usedBytes);
-      if (pressure && event.direction === 'receive' && event.state === 'offered') {
+      if ((pressure || ownerReplacement) && event.direction === 'receive' && event.state === 'offered') {
         void s.rtc.files.accept(event.memberId, event.transferId, async offer => {
           s.statsContent.sinkCreates++;
           const hash = window.catalogModule.createFileIntegrity(offer.sizeBytes); await hash.ready;
@@ -178,13 +179,14 @@ function setup({ selfId, ids, pressure }) {
     lowEvents: s.lowEvents, loads: s.loads });
 }
 
-export async function verifyFileCatalogBrowser(out, { pressure = false } = {}) {
+export async function verifyFileCatalogBrowser(out, { pressure = false, ownerReplacement = false } = {}) {
   const module = await build({ stdin: { contents: `export { createRtcSession } from './src/lib/transfer/rtc-session';
     export { fileResources } from './src/lib/transfer/file-resources';
     export { createFileIntegrity, FILE_CHUNK_HEADER_BYTES } from './src/lib/transfer/file-protocol';`, resolveDir: process.cwd(), loader: 'ts' },
     bundle: true, write: false, format: 'esm', platform: 'browser' });
   const report = { scope: 'Three isolated system Chrome contexts; production RTC/session/catalog and native reliable channels. Test bridge relays SDP/ICE without Room/DO. ACK OperationError is explicit API-boundary injection. No product UI or payload claim.', checks: [], errors: [] };
   if (pressure) report.scope = 'Production v5 RTC modules in three isolated Chrome contexts, SDP/ICE bridge, bounded hash sink with explicit write gates. Native 32 KiB load uses 16 duplicate valid ACK frames padded to 2 KiB via native send; no bufferedAmount override or synthetic low event. Separate OperationError/NetworkError injections. Real 15/30 second deadlines. Not SW/product download.';
+  if (ownerReplacement) report.scope = 'Production v5 RTC modules, three isolated Chrome contexts, same member/room generation replacement through members API only. Six normal replacement rounds, captured old handles, closed native send and explicit old-channel event injection recorded separately. Bounded hash sink and independent Node digest. No private Map or identity rewrite, no SW/product/GC claim. Late asynchronous cleanup and invalid new-channel frames remain separate acceptance work.';
   const server = createServer((req, res) => {
     if (req.url === '/module.js') { res.setHeader('content-type', 'text/javascript'); res.end(module.outputFiles[0].text); }
     else { res.setHeader('content-type', 'text/html'); res.end('<script type="module">import * as m from "/module.js"; window.catalogModule=m;</script>'); }
@@ -215,7 +217,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false } = {}) {
         window.catalogFixture.rtc.receive({ fromMemberId, fromRtcGeneration: `room-${fromMemberId}`,
           targetRtcGeneration: `room-${window.catalogFixture.selfId}`, ...payload }), { fromMemberId: selfId, payload }));
       await page.goto(`http://127.0.0.1:${port}/`); await page.waitForFunction(() => window.catalogModule);
-      await page.evaluate(setup, { selfId, ids, pressure });
+      await page.evaluate(setup, { selfId, ids, pressure, ownerReplacement });
     }
     // Install all owners before fixed offerers can emit SDP.
     for (const page of [...pages].reverse()) await page.evaluate(() => window.catalogFixture.rtc.members(window.catalogFixture.members));
@@ -223,7 +225,9 @@ export async function verifyFileCatalogBrowser(out, { pressure = false } = {}) {
       .every(id => window.catalogFixture.rtc.files.ready(id)));
     for (const page of pages) await page.evaluate(() => { const s = window.catalogFixture;
       for (const id of s.ids) if (id !== s.selfId) s.catalogs.set(id, s.rtc.files.catalog(id)); });
-    if (pressure) {
+    if (ownerReplacement) {
+      await verifyFileOwnerReplacement({ pages, report, check });
+    } else if (pressure) {
       await verifyCatalogPressure({ pages, report, check, waitBatch });
     } else {
     await pages[0].evaluate(() => window.catalogFixture.batch('b', 33)); await waitBatch(0, 'b', 33);
@@ -287,6 +291,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false } = {}) {
           catch { oldOwnerRejected = true; }
           return { resources: window.catalogModule.fileResources.usedBytes,
             openChannels: s.channels.filter(channel => channel.readyState !== 'closed').length,
+            openPeerConnections: s.peerConnections.filter(pc => pc.connectionState !== 'closed').length,
             remainingSources: [...s.catalogs.values()].reduce((sum, catalog) => sum + catalog.localSources.length + catalog.remoteSources.length, 0), oldOwnerRejected,
             timers: s.timers.size, waitingRequests: s.requests.size + s.receiving.size };
         }));
@@ -302,7 +307,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false } = {}) {
     }
   }
   assert.equal(report.cleanupError, undefined);
-  assert.ok(report.cleanup.every(e => e.resources === 0 && e.openChannels === 0 && e.remainingSources === 0 && e.oldOwnerRejected
+  assert.ok(report.cleanup.every(e => e.resources === 0 && e.openChannels === 0 && e.openPeerConnections === 0 && e.remainingSources === 0 && e.oldOwnerRejected
     && e.timers === 0 && e.waitingRequests === 0));
   assert.equal(report.portClosed, true);
   check('native-disposal-clears-catalog-reservations-channels-and-test-port');
