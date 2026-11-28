@@ -9,6 +9,7 @@ import sharp from 'sharp';
 import { verifyTransferKeyboard } from './transfer-keyboard-ui.mjs';
 import { verifyTransferEntry } from './transfer-entry-ui.mjs';
 import { verifyTransferReceipts } from './transfer-receipts-ui.mjs';
+import { verifyTransferMessageLayout } from './transfer-message-layout-ui.mjs';
 import { verifyTransferReading } from './transfer-reading-ui.mjs';
 import { verifyTransferComposer } from './transfer-composer-ui.mjs';
 import { verifyTransferCodeCopy } from './transfer-code-copy-ui.mjs';
@@ -23,7 +24,8 @@ import { messageVisibleText } from './message-markdown-text.mjs';
 
 const DIST = resolve('dist');
 const receiptsOnly = process.argv.includes('--receipts-only');
-const OUTPUT = resolve('output/playwright', receiptsOnly ? 'transfer-receipts' : 'transfer');
+const layoutOnly = process.argv.includes('--message-layout-only');
+const OUTPUT = resolve('output/playwright', layoutOnly ? 'transfer-message-layout' : receiptsOnly ? 'transfer-receipts' : 'transfer');
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon' };
 const report = { startedAt: new Date().toISOString(), checks: [], screenshots: [], contrast: [], fixtures: 'chat and file progress are isolated UI inputs, not a real room or transfer' };
 let browser;
@@ -126,8 +128,9 @@ try {
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
-  await verifyTransferReceipts({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
-  if (!receiptsOnly) {
+  if (!receiptsOnly) await verifyTransferMessageLayout({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (!layoutOnly) await verifyTransferReceipts({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (!receiptsOnly && !layoutOnly) {
   await verifyTransferMessageTranslation({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   await verifyTransferCodeCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferMessageCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
@@ -653,7 +656,14 @@ try {
       const beforeRetry = retryPosts.filter(({ text }) => text === retryOriginal).length;
       await screenshot(page, `translation-retry-${width}-${theme}-failed`, 'isolated-translation-retry-failed');
       const failedReply = holdRetryReply();
-      await retryButton.focus(); await page.keyboard.press('Enter');
+      await retryButton.focus();
+      // Focusing an offscreen retry is a browser scroll. Preserve the reading
+      // position established by that action, not the earlier artificial zero.
+      const retryReading = await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return document.querySelector('[data-message-stream]').scrollTop;
+      });
+      await page.keyboard.press('Enter');
       await waitForRetryReply(failedReply.began);
       await page.waitForFunction(() => window.__retryButton.disabled && document.activeElement === window.__retryRow);
       await retryButton.evaluate((button) => { for (let i = 0; i < 3; i++) button.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
@@ -666,10 +676,16 @@ try {
       await screenshot(page, `translation-retry-${width}-${theme}-pending`, 'isolated-translation-retry-pending');
       failedReply.release();
       await page.waitForFunction(() => !window.__retryButton.disabled && window.__retryButton.textContent === '重试');
+      assert.equal(await page.locator('[data-message-stream]').evaluate(stream => stream.scrollTop), retryReading);
       assert.equal(await page.evaluate(() => document.querySelector('[data-message-id="translation-retry"] [data-action="retry-translation"]') === window.__retryButton), true);
       retryStatus = 200;
       const successReply = holdRetryReply();
-      await retryButton.focus(); await page.keyboard.press('Enter');
+      await retryButton.focus();
+      const successReading = await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return document.querySelector('[data-message-stream]').scrollTop;
+      });
+      await page.keyboard.press('Enter');
       await waitForRetryReply(successReply.began);
       await page.waitForFunction(() => window.__retryButton.disabled && document.activeElement === window.__retryRow);
       successReply.release();
@@ -685,7 +701,7 @@ try {
         && window.__retryDraft?.isConnected && document.querySelector('[data-pending-files] li') === window.__retryDraft), true);
       assert.equal(await page.getByLabel('输入消息', { exact: true }).inputValue(), '重试不影响输入草稿');
       assert.equal(await stableOriginal.evaluate((details) => details.open), true);
-      assert.equal(await page.locator('[data-message-stream]').evaluate((stream) => stream.scrollTop), 0);
+      assert.equal(await page.locator('[data-message-stream]').evaluate((stream) => stream.scrollTop), successReading);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       const geometry = await retryRow.evaluate((row) => ({ row: row.getBoundingClientRect().toJSON(), width: innerWidth }));
       assert.ok(geometry.row.left >= 0 && geometry.row.right <= geometry.width);
@@ -694,7 +710,7 @@ try {
       const samples = await textContrast(page);
       assert.deepEqual(samples.filter(({ ratio }) => ratio < 4.5), []);
       await screenshot(page, `translation-retry-${width}-${theme}-translated`, 'isolated-translation-retry-success');
-      report.translationRetry.push({ width, theme, rowCount, originalPreserved: true, retries: 2, focusAndDraftPreserved: true });
+      report.translationRetry.push({ width, theme, rowCount, retryReading, successReading, originalPreserved: true, retries: 2, focusAndDraftPreserved: true });
     }
   }
   await page.unroute('**/api/transfer/translation', retryMetadata);

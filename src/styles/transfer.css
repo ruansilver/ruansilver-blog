@@ -125,16 +125,22 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-message{width:100%;max-width:var(--transfer-column-width);margin-inline:auto;padding:0 var(--transfer-column-padding);margin-top:4px;display:grid;grid-template-columns:28px minmax(0,calc(78% - 40px));column-gap:12px;overflow-wrap:anywhere;font-size:15.5px;line-height:1.7}
 .transfer-message>:not(.transfer-message-avatar){grid-column:2;min-width:0}
 .transfer-message{position:relative}
-.transfer-message:has(>.transfer-message-actions){padding-bottom:48px}
-.transfer-message-actions{position:absolute;inset-inline-start:calc(var(--transfer-column-padding) + 40px);bottom:0;display:flex;border-radius:8px;background:var(--bg);opacity:0;pointer-events:none;user-select:none;z-index:1}
-.transfer-page .transfer-message>.transfer-message-actions{grid-column:auto}
+.transfer-message:has(>.transfer-message-actions){grid-template-columns:28px fit-content(calc(78% - 40px)) 88px}
+.transfer-message:has(>.transfer-message-actions)>.transfer-message-header{grid-row:1}
+.transfer-message:has(>.transfer-message-actions)>.transfer-message-text{grid-row:2}
+.transfer-message:has(>.transfer-message-actions)>[data-message-delivery]{grid-row:3}
+.transfer-message:has(>.transfer-message-actions)>.transfer-translation-original{grid-row:4}
+.transfer-message:has(>.transfer-message-actions)>.transfer-translation-feedback{grid-row:5}
+.transfer-message:has(>.transfer-message-actions)>[data-file-content]{grid-row:6}
+.transfer-message-actions{display:flex;align-self:start;border-radius:8px;background:var(--bg);opacity:0;pointer-events:none;user-select:none;z-index:1}
+.transfer-page .transfer-message>.transfer-message-actions{grid-column:3;grid-row:2}
 .transfer-page .transfer-message-copy{position:relative;width:44px;height:44px;padding:12px;touch-action:manipulation}
-.transfer-message-more .transfer-code-copy-icon::before{content:"···";inset:0;width:auto;height:auto;border:0;transform:none;font:bold 20px/16px var(--mono);letter-spacing:1px}
+.transfer-message-more .transfer-code-copy-icon::before{content:"⋯";inset:0;width:auto;height:auto;border:0;transform:none;font:bold 20px/16px var(--sans);white-space:nowrap}
 .transfer-message-more .transfer-code-copy-icon::after{display:none}
 .transfer-message-more[data-copy-result="success"] .transfer-code-copy-icon::after{display:block}
 .transfer-message-copy[data-copy-result="success"] .transfer-code-copy-icon::before{display:none}
 .transfer-message-copy[data-copy-result="success"] .transfer-code-copy-icon::after{content:"✓";inset:0;width:auto;height:auto;border:0;background:none;font:18px/16px var(--sans)}
-.transfer-message-actions .transfer-copy-tooltip{max-width:none;right:calc(100% + 8px)}
+.transfer-message-actions .transfer-copy-tooltip{max-width:none;right:0;top:100%;transform:none}
 @media(hover:hover) and (pointer:fine){.transfer-message:is(:hover,:focus-within)>.transfer-message-actions{opacity:1;pointer-events:auto}.transfer-message-copy:is(:hover,:focus-visible) .transfer-copy-tooltip{visibility:visible;opacity:1}.transfer-message-copy[data-copy-result] .transfer-copy-tooltip{visibility:visible;opacity:1;transition:none}}
 @media(hover:none){.transfer-message-actions{opacity:0;pointer-events:none}.transfer-message[data-message-actions-open]>.transfer-message-actions{opacity:1;pointer-events:auto}}
 .transfer-message[data-group-start="true"]{margin-top:24px}
@@ -143,7 +149,8 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-message-header[hidden],.transfer-message-avatar[hidden],.transfer-sender[hidden]{display:none}
 .transfer-message-time{font-size:12px;color:var(--transfer-muted);font-family:var(--mono)}
 .transfer-message-avatar{grid-column:1;grid-row:1 / span 6;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;font-size:13px;font-weight:500;line-height:1;color:#0B0F0E;user-select:none}
-.transfer-message-text{min-width:0;max-width:100%;white-space:normal}
+.transfer-message-text{min-width:0;max-width:100%;white-space:normal;padding:10px 14px;border:1px solid var(--transfer-border);border-radius:18px;background:var(--transfer-surface-2)}
+.transfer-message>.transfer-message-text{border-bottom-left-radius:6px}
 .transfer-message-text p{white-space:pre-wrap}
 .transfer-message-text>:first-child{margin-top:0}
 .transfer-message-text>:last-child{margin-bottom:0}
@@ -186,6 +193,7 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 :root[data-theme="light"] .transfer-syntax-function{color:#245D87}
 .transfer-message-text a{color:var(--transfer-accent);text-decoration:underline;text-decoration-color:var(--transfer-accent);text-underline-offset:3px;text-decoration-thickness:2px}
 .transfer-message-text a:hover{text-decoration-color:currentColor}
+:root[data-theme="light"] .transfer-message-text a{color:color-mix(in srgb,var(--transfer-accent) 90%,var(--ink));text-decoration-color:currentColor}
 .transfer-message-text blockquote{border-inline-start:2px solid var(--transfer-border);padding-inline-start:14px;text-align:left}
 .transfer-message-text hr{margin-block:16px;border:0;border-top:1px solid var(--transfer-border)}
 .transfer-translation-original{margin-top:8px;font-size:14px;color:var(--transfer-muted)}
@@ -199,10 +207,12 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-message.is-own{grid-template-columns:minmax(0,78%);justify-content:end;text-align:left}
 .transfer-message.is-own>:not(.transfer-message-avatar){grid-column:1}
 .transfer-message.is-own>.transfer-message-header{justify-content:flex-end}
-.transfer-message.is-own>.transfer-message-text{justify-self:end;width:fit-content;padding:10px 14px;border-radius:18px 18px 6px 18px;background:color-mix(in oklab,var(--teal) 14%,var(--transfer-surface))}
+.transfer-message.is-own:has(>.transfer-message-actions){grid-template-columns:88px fit-content(78%)}
+.transfer-message.is-own:has(>.transfer-message-actions)>:not(.transfer-message-avatar){grid-column:2}
+.transfer-message.is-own>.transfer-message-text{border-radius:18px 18px 6px 18px;background:color-mix(in oklab,var(--teal) 14%,var(--transfer-surface))}
 .transfer-message.is-own>[data-message-delivery]{text-align:right}
-.transfer-message.is-own>.transfer-message-actions{grid-column:auto;inset-inline-start:auto;inset-inline-end:var(--transfer-column-padding)}
-.transfer-message:not(.is-own)>.transfer-message-actions .transfer-copy-tooltip{right:auto;left:calc(100% + 8px)}
+.transfer-page .transfer-message.is-own>.transfer-message-actions{grid-column:1}
+.transfer-message-actions .transfer-message-copy:first-child .transfer-copy-tooltip{right:auto;left:0}
 .transfer-system-message{display:block;text-align:center;font-size:12px;color:var(--transfer-muted);user-select:none}
 .transfer-empty{color:var(--transfer-muted);font-size:16px;text-align:center;margin-top:32px}
 .transfer-empty>span{display:block;margin-top:8px;font-size:14px}
@@ -339,7 +349,9 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
   .transfer-chat{width:100%;border:0;border-radius:0}
   .transfer-message-stream{padding-block:16px}
   .transfer-message{grid-template-columns:24px minmax(0,calc(85% - 32px));column-gap:8px;font-size:16px;line-height:1.65}
-  .transfer-message:not(.is-own)>.transfer-message-actions{inset-inline-start:calc(var(--transfer-column-padding) + 32px)}
+  /* Both actions remain beside the bubble without reserving an empty row. */
+  .transfer-message:has(>.transfer-message-actions){grid-template-columns:24px fit-content(calc(100% - 128px)) 88px}
+  .transfer-message.is-own:has(>.transfer-message-actions){grid-template-columns:88px fit-content(calc(100% - 96px))}
   .transfer-message[data-group-start="true"]{margin-top:20px}
   .transfer-message:first-child{margin-top:0}
   .transfer-message-avatar{width:24px;height:24px;font-size:12px}

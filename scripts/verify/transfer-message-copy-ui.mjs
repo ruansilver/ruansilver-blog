@@ -228,9 +228,10 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
     const rect = await copy().boundingBox(); assert.ok(rect.width >= 44 && rect.height >= 44);
     details.alignment = await copy().evaluate(button => {
       const row = button.closest('article'), box = row.getBoundingClientRect(), body = row.querySelector(':scope > .transfer-message-text').getBoundingClientRect(), action = button.getBoundingClientRect();
-      return { bodyLeft: body.left, actionLeft: action.left, actionBottom: action.bottom, rowBottom: box.bottom, bodyBottom: body.bottom, actionTop: action.top };
+      return { bodyRight: body.right, bodyTop: body.top, actionLeft: action.left, actionBottom: action.bottom, rowBottom: box.bottom, actionTop: action.top };
     });
-    assert.ok(Math.abs(details.alignment.bodyLeft - details.alignment.actionLeft) < 1); assert.ok(details.alignment.actionTop >= details.alignment.bodyBottom);
+    assert.ok(details.alignment.actionLeft >= details.alignment.bodyRight && details.alignment.actionLeft - details.alignment.bodyRight <= 16);
+    assert.ok(Math.abs(details.alignment.actionTop - details.alignment.bodyTop) < 1);
     assert.ok(details.alignment.actionBottom <= details.alignment.rowBottom + 1);
     await copy().click(); await result();
     await page.waitForFunction(() => document.querySelector('[data-message-id="rich-main"] [data-action="copy-message"]').dataset.copyResult === 'success');

@@ -108,9 +108,17 @@ export async function verifyTransferCodeCopy({ browser, baseUrl, fixture, chatFi
     await button.hover();
     await page.waitForFunction(() => performance.now() - window.__copyHoverAt >= 250);
     assert.equal(await button.locator('.transfer-copy-tooltip').evaluate(node => getComputedStyle(node).visibility), 'hidden');
+    // CSS transitions start on the document timeline, before pointerenter may
+    // be delivered. Measure against that clock rather than event dispatch lag.
+    report.codeCopy.timing.tooltipTransition = await button.locator('.transfer-copy-tooltip').evaluate(node => {
+      const transition = node.getAnimations().find(animation => animation.transitionProperty === 'visibility');
+      return { startTime: transition?.startTime, delay: transition?.effect.getTiming().delay };
+    });
+    assert.equal(report.codeCopy.timing.tooltipTransition.delay, 400);
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-timing="tooltip"]')).visibility === 'visible');
-    report.codeCopy.timing.tooltipMs = await page.evaluate(() => performance.now() - window.__copyHoverAt);
-    assert.ok(report.codeCopy.timing.tooltipMs >= 390);
+    report.codeCopy.timing.tooltipMs = await page.evaluate(startTime => document.timeline.currentTime - startTime,
+      report.codeCopy.timing.tooltipTransition.startTime);
+    assert.ok(report.codeCopy.timing.tooltipMs >= 400);
     await button.focus();
     await page.keyboard.press('Tab');
     assert.equal(await button.evaluate(node => document.activeElement === node.closest('.transfer-code').querySelector('pre')), true);
