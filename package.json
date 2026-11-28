@@ -92,7 +92,8 @@
     "verify:turn-admin": "node scripts/verify/verify-turn-admin.mjs",
     "verify:transfer-markdown": "node scripts/verify/verify-message-markdown.mjs",
     "verify:transfer-file-request-lifecycle": "node scripts/verify/verify-file-request-lifecycle.mjs",
-    "verify:transfer-file-request-download": "node scripts/verify/verify-file-request-download.mjs"
+    "verify:transfer-file-request-download": "node scripts/verify/verify-file-request-download.mjs",
+    "verify:transfer-file-catalog-product": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product"
   },
   "dependencies": {
     "@astrojs/markdoc": "^0.15.11",
