@@ -534,6 +534,12 @@ export class TransferRoom extends ProductionTransferRoom {
         if (command.op === 'status') {
           result = await page.evaluate(() => ({ screen: document.querySelector('#transfer-app')?.dataset.screen, connection: document.querySelector('#transfer-app')?.dataset.connection, selfId: window.__mesh.selfId, members: window.__mesh.members.map(({ memberId, displayName }) => ({ memberId, displayName })), peers: window.__mesh.pairs.map(({ remoteMemberId, pc, textChannel }) => ({ remoteMemberId, connection: pc.connectionState, signaling: pc.signalingState, textChannel: textChannel?.readyState })), sockets: window.__mesh.sockets.map(({ readyState }) => readyState), errors: window.__mesh.errors, textReadFrames: window.__mesh.frames.filter(frame => frame.type === 'text-read') }));
           result.pageErrors = pageErrors;
+        } else if (command.op === 'read-text') {
+          const stream = await page.locator('[data-message-stream]').boundingBox();
+          await page.mouse.move(stream.x + 20, stream.y + 20);
+          await page.mouse.move(stream.x + 60, stream.y + 40, { steps: 5 });
+          await page.waitForFunction(() => window.__mesh.frames.some(frame => frame.type === 'text-read' && frame.direction === 'sent'));
+          result = { input: 'Playwright mouse movement in desktop room', frames: await page.evaluate(() => window.__mesh.frames.filter(frame => frame.type === 'text-read' && frame.direction === 'sent')) };
         } else if (command.op === 'send' && typeof command.text === 'string' && command.text.length > 0 && command.text.length <= 1000) {
           const text = command.text;
           const composer = page.getByLabel('输入消息', { exact: true });

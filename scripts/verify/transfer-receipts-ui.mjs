@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { verifyResponsiveReceipts } from './transfer-receipts-responsive.mjs';
 
 export async function verifyTransferReceipts({ browser, baseUrl, fixture, chatFixture, output, report, pass, textContrast }) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
@@ -191,5 +192,6 @@ export async function verifyTransferReceipts({ browser, baseUrl, fixture, chatFi
       await touchPage.waitForFunction(() => document.querySelector('[data-receipt-trigger]')?.getAttribute('aria-expanded') === 'false');
       pass('receipt UI: emulated tap pins/toggles details and reading the panel does not toggle message actions (not a physical-device claim)');
     } finally { await touchContext.close(); }
+    await verifyResponsiveReceipts({ browser, baseUrl, fixture, chatFixture, output, report, pass });
   } finally { await context.close(); }
 }

@@ -202,7 +202,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     const ownHistorical = await broadcast(watcher, group, 'old five-target result');
     async function memberStatuses() {
       assert.equal(await watcher.evaluate(() => {
-        const s = window.__mesh, rows = [...document.querySelectorAll('[data-member-id]')];
+        const s = window.__mesh, rows = [...document.querySelectorAll('.transfer-member-dialog [data-member-id]')];
         return rows.length === 6 && rows.every((row) => {
           const id = row.dataset.memberId, label = row.querySelector('[data-member-status]').textContent;
           return id === s.selfId ? label === '本机' : label === '直连'
@@ -217,7 +217,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
         await page.getByRole('button', { name: /^成员，/ }).click();
         await page.waitForFunction(() => [...document.querySelectorAll('[data-member-status]')].filter((node) => node.textContent === '直连').length === 5);
         const observation = await page.evaluate(async () => ({ selfId: window.__mesh.selfId, candidates: await window.__mesh.nativeSelectedPaths(),
-          rows: [...document.querySelectorAll('[data-member-id]')].map((row) => ({ memberId: row.dataset.memberId, status: row.querySelector('[data-member-status]').textContent })),
+          rows: [...document.querySelectorAll('.transfer-member-dialog [data-member-id]')].map((row) => ({ memberId: row.dataset.memberId, status: row.querySelector('[data-member-status]').textContent })),
           summary: document.querySelector('[data-connection-label]').textContent,
           detail: document.querySelector('#transfer-connection-detail').textContent }));
         assert.equal(observation.candidates.length, 5);
@@ -288,7 +288,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
         const state = window.__mesh, stream = document.querySelector('[data-message-stream]');
         const tree = document.createTreeWalker(stream, NodeFilter.SHOW_ALL), nodes = [];
         while (tree.nextNode()) nodes.push(tree.currentNode);
-        state.pathRetained = { nodes, members: [...document.querySelectorAll('[data-member-id]')],
+        state.pathRetained = { nodes, members: [...document.querySelectorAll('.transfer-member-dialog [data-member-id]')],
           pairs: state.pairs.map((pair) => ({ pair, pc: pair.pc, channels: [...pair.channels] })), sockets: [...state.sockets],
           streamMutations: [], observer: new MutationObserver((changes) => state.pathRetained.streamMutations.push(...changes)) };
         state.pathRetained.observer.observe(stream, { subtree: true, childList: true, characterData: true, attributes: true });
@@ -317,7 +317,7 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
         assert.equal(await watcher.evaluate(() => {
           const state = window.__mesh, retained = state.pathRetained;
           return retained.streamMutations.length === 0 && retained.nodes.every((node) => node.isConnected)
-            && retained.members.every((node) => document.querySelector('[data-member-id="' + node.dataset.memberId + '"]') === node)
+            && retained.members.every((node) => document.querySelector('.transfer-member-dialog [data-member-id="' + node.dataset.memberId + '"]') === node)
             && retained.pairs.length === state.pairs.length && retained.pairs.every(({ pair, pc, channels }) =>
               state.pairs.includes(pair) && pair.pc === pc && channels.every((channel, index) => pair.channels[index] === channel)
               && pc.connectionState === 'connected' && channels.every((channel) => channel.readyState === 'open'))
@@ -395,16 +395,56 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
     await check('all five real recipients accept legal twenty-four-codepoint names', async () => {
       for (const p of group.slice(1)) await rename(p, group, longName);
     });
-    await check('real long five-target delivery and menus fit 390 and 320 in both themes', async () => {
+    await check('real five-target receipt details and menus fit 320/359/360/640 in both themes', async () => {
       const id = await broadcast(watcher, group, 'long current recipients');
       const result = await watcher.locator(`[data-message-id="${id}"] .transfer-receipt-name`).allTextContents();
       assert.equal(result.length, 5); assert.ok(result.every(part => part.startsWith(`${longName} · `)));
-      for (const width of [390, 320]) {
+      const receipt = watcher.locator(`[data-message-id="${id}"] [data-receipt-trigger]`);
+      const details = watcher.locator(`[data-message-id="${id}"] [data-receipt-details]`);
+      await watcher.locator(`[data-message-id="${id}"]`).evaluate(async row => {
+        await document.fonts.ready;
+        await Promise.all(row.getAnimations().map(animation => animation.finished.catch(() => {})));
+      });
+      // Establish the reading position through the product action before
+      // focusing an offscreen row; focus() alone is not a scroll gesture.
+      if (await watcher.locator('[data-action="latest"]').isVisible()) await watcher.locator('[data-action="latest"]').click();
+      await watcher.waitForFunction(() => { const s = document.querySelector('[data-message-stream]'); return s.scrollHeight - s.scrollTop - s.clientHeight < 2; });
+      await receipt.focus(); await details.waitFor({ state: 'visible' });
+      await watcher.evaluate(id => {
+        const row = document.querySelector(`[data-message-id="${id}"]`);
+        window.__nativeReceipt = { row, button: row.querySelector('[data-receipt-trigger]'), panel: row.querySelector('[data-receipt-details]'),
+          members: [...row.querySelectorAll('[data-receipt-target]')], top: document.querySelector('[data-message-stream]').scrollTop };
+      }, id);
+      await sender.locator('[data-message-stream]').hover();
+      const readerId = await selfId(sender);
+      await watcher.waitForFunction(({ id, readerId }) => document.querySelector(`[data-message-id="${id}"] [data-receipt-target][data-member-id="${readerId}"] [data-receipt-read]`)?.dataset.receiptRead === 'read', { id, readerId });
+      report.liveReceiptRetention = await watcher.evaluate(() => {
+        const saved = window.__nativeReceipt;
+        return { row: saved.row.isConnected, panel: saved.panel.matches(':popover-open'), focus: saved.button === document.activeElement,
+          members: saved.members.every(item => item.isConnected), before: saved.top, after: document.querySelector('[data-message-stream]').scrollTop };
+      });
+      const kept = report.liveReceiptRetention;
+      assert.ok(kept.row && kept.panel && kept.focus && kept.members && kept.before === kept.after, JSON.stringify(kept));
+      report.liveReceiptUpdate = { messageId: id, readerId, openPanelAndDomFocusScrollRetained: true };
+      await watcher.keyboard.press('Escape');
+      for (const width of [320, 359, 360, 640]) {
         await watcher.setViewportSize({ width, height: 844 });
         for (const theme of ['dark', 'light']) {
           await watcher.evaluate((theme) => document.documentElement.dataset.theme = theme, theme);
           await watcher.locator('[data-message-stream]').evaluate((s) => { s.scrollTop = s.scrollHeight; });
           await layout(watcher, 'chat'); await screenshot(watcher, `native-ui-${width}-${theme}`);
+          await receipt.click(); await details.waitFor({ state: 'visible' });
+          const receiptBounds = await details.evaluate(panel => {
+            const b = panel.getBoundingClientRect();
+            return { x: b.x, y: b.y, right: b.right, bottom: b.bottom,
+              fits: b.x >= 0 && b.y >= 0 && b.right <= innerWidth && b.bottom <= innerHeight,
+              noHorizontalOverflow: panel.scrollWidth <= panel.clientWidth };
+          });
+          assert.ok(receiptBounds.fits && receiptBounds.noHorizontalOverflow, JSON.stringify(receiptBounds));
+          assert.equal(await details.locator('[data-receipt-target]').count(), 5);
+          report.layouts.push({ kind: 'native-receipt-details', width, theme, bounds: receiptBounds });
+          await screenshot(watcher, `native-receipt-${width}-${theme}`);
+          await watcher.keyboard.press('Escape'); await details.waitFor({ state: 'hidden' });
           await watcher.getByRole('button', { name: /^成员，/ }).click(); await memberStatuses(); await layout(watcher, 'members');
           await screenshot(watcher, `native-members-${width}-${theme}`); await watcher.getByRole('button', { name: '关闭成员', exact: true }).click();
           await watcher.getByRole('button', { name: '更多', exact: true }).click(); await layout(watcher, 'more');

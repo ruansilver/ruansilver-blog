@@ -22,9 +22,17 @@ export function createMessageReceiptDetails(root: HTMLElement, signal: AbortSign
     if (!button.isConnected || !panel.isConnected || !anchor.width || !anchor.height
       || stream && (anchor.bottom <= stream.top || anchor.top >= stream.bottom)) { close(); return; }
     panel.style.maxWidth = `${Math.max(0, width - 16)}px`;
-    panel.style.maxHeight = `${Math.max(0, height - 16)}px`;
+    const above = Math.max(0, anchor.top - top - 12);
+    const below = Math.max(0, top + height - anchor.bottom - 12);
+    // Measure the content without temporarily expanding the scrolling panel:
+    // expansion would clamp scrollTop on every captured scroll event.
+    const contentHeight = panel.scrollHeight + panel.offsetHeight - panel.clientHeight;
+    const placeAbove = contentHeight <= above || above >= below;
+    // Long member lists scroll on the roomier side of the trigger. Clamping a
+    // viewport-height panel alone could cover its own toggle on short screens.
+    panel.style.maxHeight = `${placeAbove ? above : below}px`;
     const bounds = panel.getBoundingClientRect();
-    const y = anchor.top - bounds.height - 4 >= top + 8 ? anchor.top - bounds.height - 4 : anchor.bottom + 4;
+    const y = placeAbove ? anchor.top - bounds.height - 4 : anchor.bottom + 4;
     panel.style.left = `${Math.max(left + 8, Math.min(anchor.right - bounds.width, left + width - bounds.width - 8))}px`;
     panel.style.top = `${Math.max(top + 8, Math.min(y, top + height - bounds.height - 8))}px`;
   }
