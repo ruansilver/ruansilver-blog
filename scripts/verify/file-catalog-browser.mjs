@@ -7,8 +7,9 @@ import { chromium } from 'playwright';
 import { verifyCatalogPressure } from './file-catalog-pressure-browser.mjs';
 import { verifyFileOwnerReplacement } from './file-owner-browser.mjs';
 import { setupFileOwnerCleanup, verifyFileOwnerCleanup } from './file-owner-cleanup-browser.mjs';
+import { verifyFileNativeFrames } from './file-native-frames-browser.mjs';
 
-function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup }) {
+function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFrames }) {
   const s = window.catalogFixture = { selfId, ids, received: [], changes: [], stopped: [], capabilities: [],
     transfers: [], sent: [], text: [], frames: [], channels: [], errors: [], fault: {}, jobs: new Map(),
     stats: { reads: 0, wasmInstantiations: 0, binary: 0, maxBufferedBytes: 0, maxFrameBytes: 0, maxPending: 0 },
@@ -18,7 +19,7 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup }) {
   // Observe real timer lifetimes without changing their deadlines or firing them early.
   const setTimer = window.setTimeout.bind(window), clearTimer = window.clearTimeout.bind(window);
   s.timers = new Map(); s.timerEvents = [];
-  if (pressure || ownerReplacement || ownerCleanup) {
+  if (pressure || ownerReplacement || ownerCleanup || nativeFrames) {
     window.setTimeout = (callback, ms, ...args) => {
       let id;
       id = setTimer(() => { if (s.timers.has(id)) { s.timerEvents.push({ ...s.timers.get(id), elapsedMs: performance.now() - s.timers.get(id).atMs }); s.timers.delete(id); }
@@ -102,7 +103,7 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup }) {
       if (['delivered', 'rejected', 'cancelled', 'failed'].includes(event.state)) s.active.delete(key); else s.active.set(key, event);
       s.statsContent.maxReservedBytes = Math.max(s.statsContent.maxReservedBytes, window.catalogModule.fileResources.usedBytes);
       if (ownerCleanup && event.direction === 'receive' && event.state === 'offered') s.acceptIncoming(event);
-      else if ((pressure || ownerReplacement) && event.direction === 'receive' && event.state === 'offered') {
+      else if ((pressure || ownerReplacement || nativeFrames) && event.direction === 'receive' && event.state === 'offered') {
         void s.rtc.files.accept(event.memberId, event.transferId, async offer => {
           s.statsContent.sinkCreates++;
           const hash = window.catalogModule.createFileIntegrity(offer.sizeBytes); await hash.ready;
@@ -181,7 +182,7 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup }) {
     lowEvents: s.lowEvents, loads: s.loads });
 }
 
-export async function verifyFileCatalogBrowser(out, { pressure = false, ownerReplacement = false, ownerCleanup = null } = {}) {
+export async function verifyFileCatalogBrowser(out, { pressure = false, ownerReplacement = false, ownerCleanup = null, nativeFrames = false } = {}) {
   const module = await build({ stdin: { contents: `export { createRtcSession } from './src/lib/transfer/rtc-session';
     export { fileResources } from './src/lib/transfer/file-resources';
     export { createFileIntegrity, FILE_CHUNK_HEADER_BYTES } from './src/lib/transfer/file-protocol';`, resolveDir: process.cwd(), loader: 'ts' },
@@ -190,6 +191,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
   if (pressure) report.scope = 'Production v5 RTC modules in three isolated Chrome contexts, SDP/ICE bridge, bounded hash sink with explicit write gates. Native 32 KiB load uses 16 duplicate valid ACK frames padded to 2 KiB via native send; no bufferedAmount override or synthetic low event. Separate OperationError/NetworkError injections. Real 15/30 second deadlines. Not SW/product download.';
   if (ownerReplacement) report.scope = 'Production v5 RTC modules, three isolated Chrome contexts, same member/room generation replacement through members API only. Six normal replacement rounds, captured old handles, closed native send and explicit old-channel event injection recorded separately. Bounded hash sink and independent Node digest. No private Map or identity rewrite, no SW/product/GC claim. Late asynchronous cleanup and invalid new-channel frames remain separate acceptance work.';
   if (ownerCleanup) report.scope = 'Production v5 RTC modules, three isolated Chrome contexts, same member/room native replacement. Explicit sink factory/write/abort gates and abort failure injection. Real close ACK, captured cancel promises, exact reservation deltas and current transfer SHA/text receipts. Failed cleanup retains document budget; closing its isolated context is not application cleanup. No private Map, production identity, timer or budget mutation; no SW/product/GC claim.';
+  if (nativeFrames) report.scope = 'Production v5 RTC modules in three isolated Chrome contexts; SDP/ICE test bridge. Captured or explicitly transformed frames sent through open native channels after same-room/member replacement. Post-handler observations distinguish idempotence, normal rejection and file-only shutdown, including sender state gaps caused by forged requests. Exact text ACK/read and third peer control; no synthetic MessageEvent, private state mutation, SW/product or GC claim.';
   const server = createServer((req, res) => {
     if (req.url === '/module.js') { res.setHeader('content-type', 'text/javascript'); res.end(module.outputFiles[0].text); }
     else { res.setHeader('content-type', 'text/html'); res.end('<script type="module">import * as m from "/module.js"; window.catalogModule=m;</script>'); }
@@ -220,7 +222,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
         window.catalogFixture.rtc.receive({ fromMemberId, fromRtcGeneration: `room-${fromMemberId}`,
           targetRtcGeneration: `room-${window.catalogFixture.selfId}`, ...payload }), { fromMemberId: selfId, payload }));
       await page.goto(`http://127.0.0.1:${port}/`); await page.waitForFunction(() => window.catalogModule);
-      await page.evaluate(setup, { selfId, ids, pressure, ownerReplacement, ownerCleanup });
+      await page.evaluate(setup, { selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFrames });
       if (ownerCleanup) await page.evaluate(setupFileOwnerCleanup);
     }
     // Install all owners before fixed offerers can emit SDP.
@@ -229,7 +231,9 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
       .every(id => window.catalogFixture.rtc.files.ready(id)));
     for (const page of pages) await page.evaluate(() => { const s = window.catalogFixture;
       for (const id of s.ids) if (id !== s.selfId) s.catalogs.set(id, s.rtc.files.catalog(id)); });
-    if (ownerCleanup) {
+    if (nativeFrames) {
+      await verifyFileNativeFrames({ pages, report, check });
+    } else if (ownerCleanup) {
       await verifyFileOwnerCleanup({ pages, report, check, scenario: ownerCleanup });
     } else if (ownerReplacement) {
       await verifyFileOwnerReplacement({ pages, report, check });
