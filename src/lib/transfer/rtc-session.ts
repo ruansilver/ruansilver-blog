@@ -1,4 +1,5 @@
 import type { FileCatalogCallbacks } from './file-catalog';
+import type { FileContentCallbacks } from './file-content';
 import { TEXT_READ_VERSION, isTextReadFrame } from './text-read-protocol.mjs';
 import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError, RtcSignal } from './room-session';
 import type { ConnectionPath, ConnectionState } from './connection-view';
@@ -66,6 +67,9 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     received: (memberId: string, event: Parameters<FileCatalogCallbacks['received']>[0]) => void;
     changed: (memberId: string, event: Parameters<FileCatalogCallbacks['changed']>[0]) => void;
     stopped: (memberId: string) => void;
+    requested?: (memberId: string, request: Parameters<NonNullable<FileContentCallbacks['requested']>>[0]) => void;
+    requestChanged?: (memberId: string, event: Parameters<NonNullable<FileContentCallbacks['requestChanged']>>[0]) => void;
+    requestReleased?: (memberId: string, request: Parameters<NonNullable<FileContentCallbacks['requestReleased']>>[0]) => void;
   };
   sourceRequests?: {
     control: (memberId: string, frame: Readonly<FileSourceRequest>) => void;
@@ -394,6 +398,9 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
         received: (event) => { if (alive(peer)) callbacks.fileCatalog!.received(peer.id, event); },
         changed: (event) => { if (alive(peer)) callbacks.fileCatalog!.changed(peer.id, event); },
         stopped: () => callbacks.fileCatalog!.stopped(peer.id),
+        requested: callbacks.fileCatalog.requested ? request => { if (alive(peer)) callbacks.fileCatalog!.requested!(peer.id, request); } : undefined,
+        requestChanged: event => { if (alive(peer)) callbacks.fileCatalog!.requestChanged?.(peer.id, event); },
+        requestReleased: request => { if (alive(peer)) callbacks.fileCatalog!.requestReleased?.(peer.id, request); },
       } : callbacks.sourceRequests ? { version: 4,
         control: (frame) => { if (alive(peer)) callbacks.sourceRequests!.control(peer.id, frame); },
         offered: (offer) => alive(peer) && callbacks.sourceRequests!.offered(peer.id, offer),
@@ -662,6 +669,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   }
   const files = {
     catalog: (memberId: string) => filePeer(memberId, true).catalog,
+    content: (memberId: string) => filePeer(memberId, true).content,
     ready: (memberId: string): boolean => {
       const peer = peers.get(memberId);
       return Boolean(peer && alive(peer) && !peer.fileCleanup && peer.state === 'connected' && peer.files?.ready

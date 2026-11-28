@@ -1,4 +1,4 @@
-import { encodeFileControl, type FileCatalogMetadata, type FileCatalogSource,
+import { encodeFileControl, sameFileCatalogIdentity, sameFileCatalogMetadata, type FileCatalogMetadata, type FileCatalogSource,
   type FileCatalogOperation, type FileCatalogControl } from './file-protocol';
 
 // A deadline belongs to the one admitted operation, including local backpressure.
@@ -15,16 +15,15 @@ type Pending = { frame: FileCatalogOperation; source: Readonly<FileCatalogSource
   revoke: (() => void) | null; timer: ReturnType<typeof setTimeout> | null };
 const invalid = () => new DOMException('Invalid file catalog operation', 'DataError');
 const unavailable = () => new DOMException('File catalog is unavailable', 'InvalidStateError');
-const sameIdentity = (a: FileCatalogSource, b: Pick<FileCatalogSource, 'sourceId' | 'sourceGeneration' | 'sourceSequence'>) =>
-  a.sourceId === b.sourceId && a.sourceGeneration === b.sourceGeneration && a.sourceSequence === b.sourceSequence;
-const sameMetadata = (a: FileCatalogSource, b: FileCatalogMetadata) =>
-  a.name === b.name && a.sizeBytes === b.sizeBytes && a.mediaType === b.mediaType;
+const sameIdentity = sameFileCatalogIdentity;
+const sameMetadata = sameFileCatalogMetadata;
 
 // Only current records and scalar high-water marks survive an ACK/close. This
 // owner is native-session scoped; it never remembers all past IDs or operations.
 export function createFileCatalog(transport: {
   generations: () => { local: string; remote: string } | null;
   send: (frame: FileCatalogControl, sent?: () => void) => () => void;
+  closing?: (source: Readonly<FileCatalogSource>) => void;
   failed: (error: unknown) => void;
 }, callbacks: FileCatalogCallbacks) {
   let disposed = false;
@@ -63,6 +62,8 @@ export function createFileCatalog(transport: {
       if (pending === p && !disposed) transport.failed(new DOMException('File catalog acknowledgement timed out', 'TimeoutError'));
     }, FILE_CATALOG_TIMEOUT_MS);
     try {
+      if (frame.type === 'file-source-close') transport.closing?.(source);
+      if (disposed || pending !== p) return;
       const revoke = transport.send(frame, () => {
         if (disposed || pending !== p) return;
         p.sent = true;
@@ -153,6 +154,11 @@ export function createFileCatalog(transport: {
     callbacks.stopped();
   }
   return { publish, close, cancelPending, receive, dispose,
+    localSource(sourceId: string) {
+      if (disposed || (pending?.source.sourceId === sourceId && (pending.frame.type === 'file-source-close' || !pending.sent))) return undefined;
+      return local.get(sourceId);
+    },
+    remoteSource: (sourceId: string) => remote.get(sourceId),
     get busy() { return pending !== null; },
     get localSources() { return Array.from(local.values()); },
     get remoteSources() { return Array.from(remote.values()); } };

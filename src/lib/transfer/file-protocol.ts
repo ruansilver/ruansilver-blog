@@ -18,26 +18,32 @@ const transferIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{
 const digestPattern = /^[0-9a-f]{64}$/;
 const unicodePattern = /^(?:[^\uD800-\uDFFF]|[\uD800-\uDBFF][\uDC00-\uDFFF])*$/;
 
-type FileEnvelope = { version: 3 | 4; transferId: string };
+type FileEnvelope = { version: 3 | 4 | 5; transferId: string };
 export type FileSourceIdentity = {
   sourceId: string; sourceSlot: number; sourceRevision: number;
   requestId: string | null; requestSequence: number | null; requestGeneration: string | null;
 };
 type FileOfferFields = { type: 'file-offer'; name: string; sizeBytes: number; mediaType: string; chunkBytes: number };
 export type FileSourceOffer = { version: 4; transferId: string; sourceGeneration: string } & FileOfferFields & FileSourceIdentity;
-export type FileOffer = ({ version: 3; transferId: string } & FileOfferFields) | FileSourceOffer;
+export type FileOffer = ({ version: 3; transferId: string } & FileOfferFields) | FileSourceOffer | FileCatalogOffer;
 export type FileSourceRequest = { version: 4; sourceId: string; requestId: string; requestSequence: number; requestGeneration: string }
   & ({ type: 'file-source-request' } | { type: 'file-source-reject'; reason: 'unavailable' | 'busy' | 'metadata' });
 export type LegacyFileOffer = { version: 1; transferId: string } & FileOfferFields;
 export type FileCatalogMetadata = { sourceId: string; name: string; sizeBytes: number; mediaType: string };
 export type FileCatalogSource = FileCatalogMetadata & { sourceGeneration: string; sourceSequence: number };
+type FileRequestIdentity = { requestId: string; requestSequence: number; requestGeneration: string };
+export type FileContentRequest = { version: 5; type: 'file-source-request' } & FileCatalogSource & FileRequestIdentity;
+export type FileContentControl = FileContentRequest
+  | ({ version: 5; type: 'file-source-reject'; reason: 'unavailable' | 'busy' | 'metadata' } & FileCatalogSource & FileRequestIdentity)
+  | ({ version: 5; type: 'file-source-cancel' } & FileCatalogSource & FileRequestIdentity);
+export type FileCatalogOffer = { version: 5; transferId: string } & FileOfferFields & FileCatalogSource & FileRequestIdentity;
 export type FileCatalogOperation = { version: 5; catalogSequence: number } & (
   | ({ type: 'file-source-add' } & FileCatalogSource)
   | { type: 'file-source-close'; sourceGeneration: string; sourceId: string; sourceSequence: number });
 export type FileCatalogControl = FileCatalogOperation
   | { version: 5; type: 'file-source-ack'; sourceGeneration: string; catalogSequence: number };
 export type FileHello = { version: 3; type: 'file-hello' } | { version: 4 | 5; type: 'file-hello'; generation: string };
-export type FileControl = FileHello | FileOffer | FileSourceRequest | FileCatalogControl
+export type FileControl = FileHello | FileOffer | FileSourceRequest | FileCatalogControl | FileContentControl
   | (FileEnvelope & { type: 'file-accept'; writtenBytes: 0; sendLimitBytes: number })
   | (FileEnvelope & { type: 'file-ack'; writtenBytes: number; sendLimitBytes: number })
   | (FileEnvelope & { type: 'file-window'; windowBytes: number })
@@ -74,6 +80,30 @@ function validRequest(frame: Record<string, unknown>): boolean {
     && safeSize(frame.requestSequence) && frame.requestSequence > 0;
 }
 
+function validCatalogIdentity(frame: Record<string, unknown>): boolean {
+  return validId(frame.sourceId) && validId(frame.sourceGeneration)
+    && safeSize(frame.sourceSequence) && frame.sourceSequence > 0;
+}
+
+function fitsCatalogContent(frame: Record<string, unknown>): boolean {
+  // A directory entry must remain requestable when both monotonic sequences
+  // reach their largest encoding. Escaped JSON names can cost more than UTF-8.
+  const id = '00000000-0000-4000-8000-000000000000';
+  const offer = { version: 5, type: 'file-offer', transferId: id, sourceId: id, sourceGeneration: id,
+    sourceSequence: Number.MAX_SAFE_INTEGER, requestId: id, requestGeneration: id,
+    requestSequence: Number.MAX_SAFE_INTEGER, chunkBytes: FILE_CHUNK_BYTES_MAX,
+    name: frame.name, sizeBytes: frame.sizeBytes, mediaType: frame.mediaType };
+  return encoder.encode(JSON.stringify(offer)).byteLength <= FILE_CONTROL_BYTES_MAX;
+}
+
+export const sameFileCatalogIdentity = (a: Pick<FileCatalogSource, 'sourceId' | 'sourceGeneration' | 'sourceSequence'>, b: Pick<FileCatalogSource, 'sourceId' | 'sourceGeneration' | 'sourceSequence'>) =>
+  a.sourceId === b.sourceId && a.sourceGeneration === b.sourceGeneration && a.sourceSequence === b.sourceSequence;
+export const sameFileCatalogMetadata = (a: FileCatalogMetadata, b: FileCatalogMetadata) =>
+  a.name === b.name && a.sizeBytes === b.sizeBytes && a.mediaType === b.mediaType;
+export const sameFileContentRequest = (a: FileCatalogSource & FileRequestIdentity, b: FileCatalogSource & FileRequestIdentity) =>
+  sameFileCatalogIdentity(a, b) && sameFileCatalogMetadata(a, b) && a.requestId === b.requestId
+    && a.requestGeneration === b.requestGeneration && a.requestSequence === b.requestSequence;
+
 function validateControl(value: unknown, version: 3 | 4 | 5): asserts value is FileControl {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw dataError();
   const frame = value as Record<string, unknown>;
@@ -83,7 +113,7 @@ function validateControl(value: unknown, version: 3 | 4 | 5): asserts value is F
     if (Object.keys(frame).sort().join(',') !== fields || (version >= 4 && !validId(frame.generation))) throw dataError();
     return;
   }
-  if (version === 5) {
+  if (version === 5 && ['file-source-add', 'file-source-close', 'file-source-ack'].includes(frame.type as string)) {
     const fields = ['version', 'type', 'sourceGeneration', 'catalogSequence'];
     let valid = validId(frame.sourceGeneration) && safeSize(frame.catalogSequence) && frame.catalogSequence > 0;
     if (frame.type === 'file-source-add' || frame.type === 'file-source-close') {
@@ -91,16 +121,19 @@ function validateControl(value: unknown, version: 3 | 4 | 5): asserts value is F
       valid = valid && validId(frame.sourceId) && safeSize(frame.sourceSequence) && frame.sourceSequence > 0;
       if (frame.type === 'file-source-add') {
         fields.push('name', 'sizeBytes', 'mediaType');
-        valid = valid && validMetadata(frame);
+        valid = valid && validMetadata(frame) && fitsCatalogContent(frame);
       }
     } else if (frame.type !== 'file-source-ack') valid = false;
     if (!valid || Object.keys(frame).sort().join(',') !== fields.sort().join(',')) throw dataError();
     return;
   }
-  if (version === 4 && (frame.type === 'file-source-request' || frame.type === 'file-source-reject')) {
+  if ((version === 4 || version === 5) && (frame.type === 'file-source-request' || frame.type === 'file-source-reject'
+    || (version === 5 && frame.type === 'file-source-cancel'))) {
     const fields = ['version', 'type', 'sourceId', 'requestId', 'requestSequence', 'requestGeneration'];
+    if (version === 5) fields.push('sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType');
     if (frame.type === 'file-source-reject') fields.push('reason');
     if (!validId(frame.sourceId) || !validRequest(frame)
+      || (version === 5 && (!validCatalogIdentity(frame) || !validMetadata(frame)))
       || (frame.type === 'file-source-reject' && !['unavailable', 'busy', 'metadata'].includes(frame.reason as string))
       || Object.keys(frame).sort().join(',') !== fields.sort().join(',')) throw dataError();
     return;
@@ -118,6 +151,10 @@ function validateControl(value: unknown, version: 3 | 4 | 5): asserts value is F
           && safeSize(frame.sourceSlot) && frame.sourceSlot < FILE_SOURCE_SLOTS_MAX
           && safeSize(frame.sourceRevision) && frame.sourceRevision > 0 && (validRequest(frame)
           || (frame.requestId === null && frame.requestSequence === null && frame.requestGeneration === null));
+      }
+      if (version === 5) {
+        fields.push('sourceId', 'sourceGeneration', 'sourceSequence', 'requestId', 'requestSequence', 'requestGeneration');
+        valid = valid && validCatalogIdentity(frame) && validRequest(frame);
       }
       break;
     case 'file-accept':
