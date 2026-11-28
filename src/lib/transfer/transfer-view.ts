@@ -9,18 +9,26 @@ import { hasMessageContent } from './message-markdown-parser.mjs';
 // UI presentation inputs. The controller maps confirmed room membership here;
 // message/file transport remains separate from isolated presentation fixtures.
 export interface MemberView { id: string; name: string; connection: ConnectionState; path?: ConnectionPath; }
+export interface FileActionView {
+  action: 'accept-file' | 'decline-file' | 'cancel-file' | 'retry-file' | 'redownload-file' | 'close-file';
+  label: string; text: string; disabled?: boolean;
+}
 export interface FileView {
   name: string; size: number; progress: number;
   mediaType?: string; writtenBytes?: number; totalBytes?: number; speedBytesPerSecond?: number; path?: ConnectionPath | 'mixed';
   // complete is retained for older isolated display fixtures; transport uses delivered.
-  phase: 'waiting' | 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering' | 'delivered' | 'rejected' | 'failed' | 'complete' | 'cancelled';
+  phase: 'waiting' | 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering' | 'delivered' | 'rejected' | 'failed' | 'complete' | 'cancelled'
+    | 'notifying' | 'available' | 'declined' | 'withdrawing' | 'unavailable' | 'partial';
+  // Explicit presentation separates catalog notification from content activity.
+  status?: string; active?: boolean; actions?: FileActionView[];
   memberId?: string; transferId?: string; direction?: 'send' | 'receive';
   sourceId?: string; sourceGeneration?: string; sourceSlot?: number; sourceRevision?: number;
+  sourceSequence?: number; intentId?: string;
   requestId?: string | null; requestSequence?: number | null; requestGeneration?: string | null;
   retryable?: boolean; cleanup?: 'pending' | 'failed';
   requestable?: boolean; sourceUnavailable?: boolean; requestHint?: string;
   receivers?: { id?: string; transferId?: string; name: string; progress: number; complete: boolean;
-    phase?: string; cleanup?: 'none' | 'pending' | 'complete' | 'failed'; hint?: string;
+    phase?: string; status?: string; actions?: FileActionView[]; cleanup?: 'none' | 'pending' | 'complete' | 'failed'; hint?: string;
     writtenBytes?: number; speedBytesPerSecond?: number; path?: ConnectionPath }[];
   saveWarning?: string;
 }
@@ -154,10 +162,28 @@ function createFileContent(): HTMLElement {
   return content;
 }
 
+function updateFileActions(container: Element, actions: FileActionView[], memberId?: string): void {
+  const existing = new Map(Array.from(container.querySelectorAll<HTMLButtonElement>('[data-action]'), button => [button.dataset.action, button]));
+  for (const [index, action] of actions.entries()) {
+    let button = existing.get(action.action);
+    if (!button) { button = document.createElement('button'); button.type = 'button'; button.dataset.action = action.action; }
+    button.hidden = false; button.disabled = Boolean(action.disabled);
+    button.className = action.action === 'close-file' ? 'transfer-icon-button' : 'transfer-text-button';
+    button.setAttribute('aria-label', action.label); button.title = action.label; setText(button, action.text);
+    if (memberId) button.dataset.memberId = memberId; else delete button.dataset.memberId;
+    if (container.children[index] !== button) container.insertBefore(button, container.children[index] ?? null);
+    existing.delete(action.action);
+  }
+  // Retain hidden buttons so rapid progress updates preserve DOM identity.
+  for (const button of existing.values()) button.hidden = true;
+}
+
 function updateFileRow(row: HTMLElement, file: FileView): void {
   const focused = row.contains(document.activeElement) ? document.activeElement : null;
+  const focusedTarget = focused?.closest<HTMLElement>('[data-receiver-id]')?.dataset.receiverId;
   row.classList.add('transfer-file-message');
   row.dataset.filePhase = file.phase;
+  if (file.actions) row.dataset.filePresentation = 'catalog'; else delete row.dataset.filePresentation;
   for (const key of ['memberId', 'transferId', 'direction'] as const) {
     if (file[key]) row.dataset[key] = file[key]; else delete row.dataset[key];
   }
@@ -194,15 +220,17 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   setText(content.querySelector('[data-file-percent]')!, Number.isFinite(file.progress) ? `${Math.round(progress.value)}%` : '等待进度');
   content.querySelector<HTMLElement>('.transfer-file-meter')!.hidden = file.phase !== 'transferring';
   const status = content.querySelector<HTMLElement>('[data-file-status]')!;
-  status.hidden = file.phase === 'transferring' || file.phase === 'delivered';
-  setText(status, { waiting: '等待原发送者响应', offered: file.direction === 'send' ? '等待对方接收' : '等待接收', opening: '正在准备下载',
+  status.hidden = file.status === undefined && (file.phase === 'transferring' || file.phase === 'delivered');
+  setText(status, file.status ?? { waiting: '等待原发送者响应', offered: file.direction === 'send' ? '等待对方接收' : '等待接收', opening: '正在准备下载',
     transferring: '传输中', 'waiting-delivered': '等待对端接收确认', delivering: '正在交给浏览器',
-    delivered: '', complete: '已完成', rejected: '已拒绝', failed: '传输失败', cancelled: '已取消' }[file.phase]);
-  const active = ['waiting', 'offered', 'opening', 'transferring', 'waiting-delivered', 'delivering'].includes(file.phase);
+    delivered: '', complete: '已完成', rejected: '已拒绝', failed: '传输失败', cancelled: '已取消',
+    notifying: '正在通知', available: '等待选择接收', declined: '暂不接收', withdrawing: '正在撤回通知', unavailable: '文件不可用', partial: '各接收方状态不同' }[file.phase]);
+  const active = file.active ?? ['waiting', 'offered', 'opening', 'transferring', 'waiting-delivered', 'delivering'].includes(file.phase);
   const receiveOffer = file.phase === 'offered' && file.direction === 'receive';
-  for (const button of content.querySelectorAll<HTMLButtonElement>('[data-action]')) {
+  if (file.actions) updateFileActions(content.querySelector('.transfer-file-actions')!, file.actions);
+  else for (const button of content.querySelectorAll<HTMLButtonElement>('.transfer-file-actions [data-action]')) {
     const action = button.dataset.action;
-    button.hidden = action === 'accept-file' || action === 'reject-file' ? !receiveOffer
+    button.hidden = action === 'decline-file' ? true : action === 'accept-file' || action === 'reject-file' ? !receiveOffer
       : action === 'cancel-file' ? !active || receiveOffer
         : action === 'retry-file' ? !((file.direction === 'send' ? file.retryable : file.requestable) && ['failed', 'cancelled', 'rejected'].includes(file.phase))
           : action === 'redownload-file' ? !(file.direction === 'receive' && file.phase === 'delivered' && file.requestable)
@@ -237,7 +265,7 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
       const state = receiver.phase && ({ queued: '等待发送', unavailable: '未发送', offered: '等待接收', opening: '正在准备下载',
         transferring: `${Math.round(receiver.progress)}%`, 'waiting-delivered': '等待接收确认', delivering: '正在交给浏览器',
         delivered: '', rejected: '已拒绝', cancelled: '已取消', failed: '传输失败' } as Record<string, string>)[receiver.phase];
-      setText(item.querySelector('.transfer-meta')!, (state ?? (receiver.complete ? '' : Number.isFinite(receiver.progress)
+      setText(item.querySelector('.transfer-meta')!, (receiver.status ?? state ?? (receiver.complete ? '' : Number.isFinite(receiver.progress)
         ? `${Math.round(Math.max(0, Math.min(100, receiver.progress)))}%` : '等待进度'))
         + (receiver.cleanup === 'pending' ? ' · 正在清理' : receiver.cleanup === 'failed' ? ' · 清理失败' : ''));
       const receiverBytes = item.querySelector<HTMLElement>('[data-receiver-bytes]')!;
@@ -250,6 +278,7 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
       receiverSpeed.hidden = !receiverSpeedText; setText(receiverSpeed, receiverSpeedText);
       item.querySelector<HTMLElement>('.transfer-receiver-facts')!.hidden = receiverBytes.hidden && receiverPath.hidden && receiverSpeed.hidden;
       const meter = item.querySelector('progress')!;
+      meter.hidden = receiver.actions !== undefined && receiver.phase !== 'transferring';
       if (receiver.complete) meter.value = 100;
       else if (Number.isFinite(receiver.progress)) meter.value = Math.max(0, Math.min(100, receiver.progress));
       else meter.removeAttribute('value');
@@ -258,13 +287,21 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
       const receiverNotes = [receiver.hint, receiver.cleanup === 'failed' ? '本机传输资源清理失败，请退出房间后重试' : ''].filter(Boolean);
       receiverHint.hidden = !receiverNotes.length;
       setText(receiverHint, receiverNotes.join('；'));
+      let actions = item.querySelector<HTMLElement>('.transfer-receiver-actions');
+      if (receiver.actions && !actions) {
+        actions = document.createElement('div'); actions.className = 'transfer-receiver-actions'; item.append(actions);
+      }
+      if (actions) { actions.hidden = !receiver.actions?.length; updateFileActions(actions, receiver.actions ?? [], id); }
       if (details.children[index + 1] !== item) details.insertBefore(item, details.children[index + 1] ?? null);
       existing.delete(id);
     }
     for (const item of existing.values()) item.remove();
   }
-  if (focused instanceof HTMLButtonElement && (focused.hidden || focused.disabled)) {
-    const next = Array.from(content.querySelectorAll<HTMLButtonElement>('[data-action]')).find((button) => !button.hidden && !button.disabled);
+  if (focused instanceof HTMLButtonElement && (!focused.isConnected || focused.hidden || focused.disabled)) {
+    const usable = (button: HTMLButtonElement) => !button.hidden && !button.disabled && !button.closest('[hidden]');
+    const target = Array.from(content.querySelectorAll<HTMLElement>('[data-receiver-id]')).find(item => item.dataset.receiverId === focusedTarget);
+    const next = (target && Array.from(target.querySelectorAll<HTMLButtonElement>('[data-action]')).find(usable))
+      || Array.from(content.querySelectorAll<HTMLButtonElement>('.transfer-file-actions [data-action]')).find(usable);
     if (next) next.focus({ preventScroll: true });
     else { row.tabIndex = -1; row.focus({ preventScroll: true }); }
   }

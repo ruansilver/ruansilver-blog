@@ -231,6 +231,8 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-file-facts .transfer-meta{white-space:normal}
 .transfer-file-actions{grid-column:3;grid-row:1;display:flex;gap:4px;align-self:center}
 .transfer-file-actions>button{min-width:44px;touch-action:manipulation}
+[data-file-presentation="catalog"] .transfer-file-actions{grid-column:1 / -1;grid-row:auto;justify-self:end;flex-wrap:wrap}
+[data-file-presentation="catalog"] .transfer-file-actions>button{padding-inline:6px}
 .transfer-file-phase{color:var(--ink)}
 .transfer-file-meter{grid-column:1 / -1;display:flex;align-items:center;gap:12px}
 .transfer-meta{font-size:13px;color:var(--transfer-muted);white-space:nowrap}
@@ -262,6 +264,9 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-receiver>.transfer-meta{white-space:normal;text-align:right}
 .transfer-receiver-facts,.transfer-receiver progress{grid-column:1 / -1}
 .transfer-receiver [data-receiver-hint]{grid-column:1 / -1;margin:0;font-size:13px;line-height:1.6;color:var(--transfer-muted);overflow-wrap:anywhere}
+.transfer-receiver-actions{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}
+.transfer-receiver-actions>button{min-width:44px;min-height:44px;touch-action:manipulation}
+[data-file-presentation="catalog"] .transfer-receiver>span{grid-column:1 / -1;text-align:left}
 .transfer-file-hint{font-size:14px;margin-top:8px}
 [data-file-phase="failed"] .transfer-file-content{border-color:var(--transfer-warn)}
 .transfer-composer{min-height:0;overflow-y:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;max-height:calc((var(--transfer-viewport-height,100dvh) - var(--transfer-nav-overlap,76px) - 2 * var(--transfer-room-gap) - 56px) / 2);padding:16px 0;padding-bottom:max(16px,env(safe-area-inset-bottom));border-top:1px solid var(--transfer-border);background:var(--bg)}

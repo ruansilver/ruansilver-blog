@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { resolve, relative, extname, join } from 'node:path';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+
+const baseline = process.argv.includes('--baseline');
+const output = resolve(`output/s054-file-view/run-${process.pid}`), dist = resolve('dist');
+const report = { method: 'production view and v5 snapshot projection in isolated Chrome; controlled snapshots, no real room, RTC or download',
+  baseline, checks: [], failures: [], screenshots: [], pageErrors: [], resources: {} };
+const bundle = await build({ stdin: { contents: `export { renderTransferView, renderMessages, updateFileMessage } from './src/lib/transfer/transfer-view.ts';
+${baseline ? '' : "export { senderFileView, receiverFileView } from './src/lib/transfer/file-view.ts';"}`, resolveDir: process.cwd() },
+  bundle: true, write: false, format: 'esm', platform: 'browser' });
+const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp' };
+const server = createServer(async (req, res) => {
+  try {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path === '/catalog-view.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(bundle.outputFiles[0].text); return; }
+    const file = resolve(dist, '.' + (path.endsWith('/') ? path + 'index.html' : path));
+    if (relative(dist, file).startsWith('..')) throw new Error('Path outside dist');
+    const data = await readFile(file); res.writeHead(200, { 'content-type': mime[extname(file)] ?? 'application/octet-stream' }); res.end(data);
+  } catch { res.writeHead(404); res.end(); }
+});
+async function check(id, run) {
+  try { await run(); report.checks.push(id); console.log('PASS ' + id); }
+  catch (error) { report.failures.push({ id, name: error.name, message: error.message, stack: error.stack }); console.log('FAIL ' + id + ': ' + error.message); }
+}
+let browser;
+try {
+  await mkdir(output, { recursive: true });
+  await new Promise(done => server.listen(0, '127.0.0.1', done)); report.resources.port = server.address().port;
+  browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
+  report.browser = browser.version();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, hasTouch: true });
+  const page = await context.newPage(); page.on('pageerror', error => report.pageErrors.push({ name: error.name, message: error.message }));
+  await page.goto(`http://127.0.0.1:${server.address().port}/transfer/`);
+  await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.controllerReady === 'true');
+  await page.evaluate(async () => {
+    document.dispatchEvent(new Event('astro:before-swap'));
+    window.api = await import('/catalog-view.js'); window.root = document.querySelector('#transfer-app');
+    window.chat = { screen: 'chat', roomCode: '000001', selfId: 'self', connection: 'connected',
+      members: [{ id: 'self', name: '我', connection: 'connected' }, { id: 'peer-a', name: '同名 · er-a', connection: 'connected' },
+        { id: 'peer-b', name: '同名 · er-b', connection: 'connected' }], messages: [] };
+    window.show = (files) => {
+      chat.messages = [{ id: 'text-before', senderId: 'peer-a', senderName: '同名', text: '先看资料，按需要选择文件。' },
+        ...files.map((file, index) => ({ id: `file-${index}`, senderId: file.direction === 'send' ? 'self' : 'peer-a', senderName: '同名', file })),
+        { id: 'text-after', senderId: 'self', senderName: '我', text: '已收到通知，稍后选择。' }];
+      api.renderTransferView(root, chat);
+    };
+    window.update = (file, index = 0) => { const message = chat.messages.find(message => message.id === `file-${index}`); message.file = file; api.updateFileMessage(root, message); };
+    window.target = (overrides = {}) => ({ memberId: 'peer-a', retrying: false, notification: 'notified', closure: 'none', content: 'idle', writtenBytes: 0, cleanup: 'none', ...overrides });
+    window.outgoing = (targets = [target()], options = {}, snapshot = {}) => api.senderFileView(
+      { sourceId: 'source-1', hasSource: true, closing: false, targets, ...snapshot }, { name: '实验记录.pdf', size: 4096, mediaType: 'application/pdf' },
+      { peer: id => ({ name: `同名 · ${id.slice(-4)}`, ready: true, path: 'direct', speedBytesPerSecond: 1024 }), ...options });
+    window.incoming = (overrides = {}, options = {}) => api.receiverFileView({ memberId: 'peer-a',
+      source: { sourceId: 'source-1', sourceGeneration: 'generation-1', sourceSequence: 1, name: '实验记录.pdf', sizeBytes: 4096, mediaType: 'application/pdf' },
+      available: true, state: 'idle', writtenBytes: 0, cleanup: 'none', ...overrides }, options);
+    window.row = (index = 0) => root.querySelector(`[data-message-id="file-${index}"]`);
+    window.visibleActions = (element) => [...element.querySelectorAll('[data-action]')].filter(button => !button.hidden)
+      .map(button => ({ action: button.dataset.action, memberId: button.dataset.memberId, label: button.getAttribute('aria-label'), disabled: button.disabled }));
+    window.__forbidden = 0;
+    const forbid = () => { window.__forbidden++; throw new Error('Unexpected file/download work in presentation'); };
+    File.prototype.arrayBuffer = forbid; File.prototype.stream = forbid; File.prototype.slice = forbid;
+    URL.createObjectURL = forbid; window.showSaveFilePicker = forbid;
+    navigator.serviceWorker.register = forbid; crypto.subtle.digest = forbid;
+  });
+  await check('view-expresses-notification-without-content-success', async () => {
+    const observed = await page.evaluate(() => {
+      show([{ name: 'notice.pdf', size: 4096, direction: 'send', progress: 0, phase: 'notifying', status: '等待对方确认通知', active: false,
+        actions: [{ action: 'cancel-file', label: '取消通知', text: '取消通知' }, { action: 'close-file', label: '关闭文件', text: '×' }] }]);
+      return { text: row().querySelector('[data-file-status]').textContent, hidden: row().querySelector('[data-file-status]').hidden,
+        actions: visibleActions(row()), hint: row().querySelector('[data-file-hint]').textContent, meter: row().querySelector('.transfer-file-meter').hidden };
+    });
+    assert.equal(observed.text, '等待对方确认通知'); assert.equal(observed.hidden, false);
+    assert.ok(observed.actions.some(action => action.label === '取消通知'));
+    assert.ok(observed.meter); assert.doesNotMatch(observed.hint, /传输中|保持前台|已保存/);
+  });
+  if (!baseline) {
+    await check('notification-and-withdrawal-states-are-distinct', async () => {
+      const observed = await page.evaluate(() => {
+        const inputs = [target({ notification: 'queued' }), target({ notification: 'pending' }), target({ notification: 'sent' }), target(),
+          target({ closure: 'queued' }), target({ closure: 'pending' }), target({ closure: 'sent' }), target({ closure: 'acknowledged' }),
+          target({ notification: 'cancelled', closure: 'cancelled' }), target({ notification: 'unavailable', closure: 'unavailable' })];
+        return inputs.map(t => { const file = outgoing([t]); show([file]); return { status: file.status, phase: file.phase,
+          bytes: row().querySelector('[data-file-bytes]').hidden, meter: row().querySelector('[data-receiver-id] progress').hidden,
+          actions: file.receivers[0].actions.map(item => item.action), text: row().textContent }; });
+      });
+      assert.deepEqual(observed.map(item => item.status), ['等待通知对方', '正在通知对方', '等待对方确认通知', '已通知，等待对方选择',
+        '正在撤回通知', '正在撤回通知', '等待对方确认撤回', '通知已撤回', '通知已取消', '文件连接不可用']);
+      assert.ok(observed.every(item => item.bytes && item.meter && !/NaN|Infinity|保持前台|已保存|已完成/.test(item.text)));
+      assert.ok(observed.slice(0, 4).every(item => item.actions.includes('cancel-file') && !item.actions.includes('retry-file')));
+      assert.ok(observed.slice(4).every(item => !item.actions.includes('cancel-file') && item.actions.includes('retry-file')));
+    });
+    await check('local-decline-selection-and-unavailable-directory', async () => {
+      const observed = await page.evaluate(() => ['idle', 'declined', 'delivered', 'cancelled', 'rejected', 'failed'].map(state => {
+        const file = incoming({ state, cleanup: state === 'idle' || state === 'declined' ? 'none' : 'complete' });
+        show([file]); return { state, status: row().querySelector('[data-file-status]').textContent, actions: visibleActions(row()),
+          identity: [file.memberId, file.sourceId, file.sourceGeneration, file.sourceSequence] };
+      }));
+      assert.ok(observed[0].actions.some(item => item.action === 'decline-file' && item.label === '暂不接收文件'));
+      assert.ok(observed[1].actions.some(item => item.action === 'accept-file')); assert.ok(!observed[1].actions.some(item => item.action === 'decline-file'));
+      assert.match(observed[1].status, /暂不接收/); assert.match(observed[4].status, /请求被拒绝/);
+      assert.ok(observed[2].actions.some(item => item.action === 'redownload-file'));
+      assert.ok(observed.slice(3).every(item => item.actions.some(action => action.action === 'retry-file')));
+      assert.ok(observed.every(item => JSON.stringify(item.identity) === JSON.stringify(['peer-a', 'source-1', 'generation-1', 1])));
+      const unavailable = await page.evaluate(() => { show([incoming({ available: false })]); return { actions: visibleActions(row()), text: row().textContent,
+        phase: row().dataset.filePhase, status: row().querySelector('[data-file-status]').textContent }; });
+      assert.deepEqual(unavailable.actions.map(item => item.action), ['close-file']); assert.match(unavailable.text, /源已失效/);
+      assert.equal(unavailable.phase, 'unavailable'); assert.equal(unavailable.status, '文件源已失效');
+    });
+    await check('receive-active-cleanup-and-global-blocks', async () => {
+      const observed = await page.evaluate(() => {
+        const phases = ['preparing', 'requesting', 'waiting', 'offered', 'opening', 'transferring', 'waiting-delivered', 'delivering'];
+        const states = phases.map(state => { show([incoming({ state, intentId: 'intent-1', transferId: 'transfer-1', writtenBytes: 1024 })]);
+          return { state, status: row().querySelector('[data-file-status]').textContent, actions: visibleActions(row()),
+            meter: !row().querySelector('.transfer-file-meter').hidden }; });
+        const blocks = ['pending', 'failed'].map(cleanup => { show([incoming({ state: 'cancelled', cleanup })]); return { actions: visibleActions(row()), text: row().textContent }; });
+        show([incoming({}, { blocked: '此发送者仍有文件待处理，请等待清理完成' })]);
+        return { states, blocks, blocked: visibleActions(row()) };
+      });
+      assert.ok(observed.states.every(item => item.status && item.actions.some(action => action.action === 'cancel-file')));
+      assert.deepEqual(observed.states.filter(item => item.meter).map(item => item.state), ['transferring']);
+      assert.ok(observed.blocks.every(item => item.actions.length === 1 && item.actions[0].action === 'close-file'));
+      assert.match(observed.blocks[0].text, /正在清理/); assert.match(observed.blocks[1].text, /清理失败/);
+      assert.equal(observed.blocked.find(item => item.action === 'accept-file').disabled, true);
+      assert.equal(observed.blocked.find(item => item.action === 'decline-file').disabled, false);
+    });
+    await check('partial-delivery-keeps-per-target-controls-during-other-cleanup', async () => {
+      const observed = await page.evaluate(() => {
+        const file = outgoing([target({ content: 'delivered', cleanup: 'pending', writtenBytes: 4096 }),
+          target({ memberId: 'peer-b' }), target({ memberId: 'peer-c', content: 'failed', cleanup: 'complete' })]);
+        show([file]); row().querySelector('details').open = true;
+        return { phase: file.phase, status: file.status, cleanup: file.cleanup,
+          targets: file.receivers.map(receiver => ({ id: receiver.id, actions: receiver.actions, complete: receiver.complete })),
+          actions: visibleActions(row()), texts: [...row().querySelectorAll('[data-receiver-id]')].map(item => item.textContent) };
+      });
+      assert.equal(observed.phase, 'partial'); assert.equal(observed.cleanup, 'pending');
+      assert.equal(observed.targets[0].complete, true); assert.deepEqual(observed.targets[0].actions, []);
+      assert.ok(observed.actions.some(item => item.memberId === 'peer-b' && item.action === 'cancel-file' && !item.disabled));
+      assert.ok(observed.actions.some(item => item.memberId === 'peer-c' && item.action === 'retry-file' && !item.disabled));
+      assert.match(observed.texts[0], /正在清理/); assert.match(observed.texts[1], /等待对方选择/); assert.match(observed.texts[2], /传输失败/);
+    });
+    await check('retry-cancel-close-and-success-eligibility', async () => {
+      const observed = await page.evaluate(() => {
+        const targets = [target({ retrying: true, closure: 'sent', content: 'failed', cleanup: 'complete' }),
+          target({ content: 'cancelled', cleanup: 'pending' }), target({ content: 'failed', cleanup: 'failed' }),
+          target({ content: 'transferring' }), target({ content: 'delivered', cleanup: 'complete', closure: 'unavailable' })];
+        const views = targets.map(t => outgoing([t]).receivers[0]);
+        return { views, closed: outgoing([targets[3]], {}, { closing: true, hasSource: false }).receivers[0].actions,
+          blocked: outgoing([target({ content: 'failed', cleanup: 'complete' })], { blocked: '清理失败' }).actions,
+          noTargets: outgoing([]) };
+      });
+      assert.deepEqual(observed.views[0].actions.map(item => item.label), ['取消重试']);
+      assert.match(observed.views[0].status, /旧通知/); assert.deepEqual(observed.views[1].actions, []); assert.deepEqual(observed.views[2].actions, []);
+      assert.deepEqual(observed.views[3].actions.map(item => item.label), ['取消传输']);
+      assert.deepEqual(observed.views[4].actions, []); assert.match(observed.views[4].status, /已交给/);
+      assert.deepEqual(observed.closed, []); assert.deepEqual(observed.blocked.map(item => item.action), ['close-file']);
+      assert.equal(observed.noTargets.phase, 'unavailable'); assert.equal(observed.noTargets.progress, 0);
+    });
+    await check('precise-download-source-and-channel-errors', async () => {
+      const observed = await page.evaluate(() => {
+        const stages = ['download-capability', 'download-slot', 'download-worker-register', 'download-worker-activate', 'download-stream-register',
+          'download-consume', 'receive-prepare', 'receive-write', 'receive-verify', 'receive-close', 'receive-transfer'];
+        return { errors: stages.map(errorStage => incoming({ state: 'failed', cleanup: 'complete', errorName: 'TimeoutError', errorStage }).saveWarning),
+          source: incoming({ state: 'failed', cleanup: 'complete', failureStage: 'source-wait', errorName: 'TimeoutError' }).saveWarning,
+          busy: incoming({ state: 'rejected', reason: 'busy', cleanup: 'complete' }).saveWarning,
+          metadata: incoming({ state: 'rejected', reason: 'metadata', cleanup: 'complete' }).saveWarning,
+          channel: incoming({ state: 'failed', errorStage: 'receive-transfer', channelReason: 'version-mismatch', cleanup: 'complete' }).saveWarning,
+          precise: incoming({ state: 'failed', errorStage: 'receive-verify', channelReason: 'channel-closed', cleanup: 'complete' }).saveWarning,
+          sent: outgoing([target({ content: 'failed', errorStage: 'source-read', cleanup: 'complete' })]).receivers[0].hint };
+      });
+      assert.equal(observed.errors.length, 11); assert.ok(observed.errors.every(Boolean));
+      assert.match(observed.errors[2], /注册超时/); assert.match(observed.errors[3], /启动超时/); assert.match(observed.errors[4], /流准备超时/);
+      assert.match(observed.errors[5], /未及时开始/); assert.match(observed.errors[7], /写入失败/); assert.match(observed.errors[8], /校验失败/);
+      assert.match(observed.errors[9], /交付未完成/); assert.match(observed.source, /原发送者响应超时/);
+      assert.match(observed.busy, /其他文件/); assert.match(observed.metadata, /信息已变化/); assert.match(observed.channel, /版本不一致/);
+      assert.match(observed.precise, /校验失败/); assert.match(observed.sent, /源文件读取失败/);
+    });
+    await check('zero-byte-completion-does-not-claim-disk-save', async () => {
+      const observed = await page.evaluate(() => {
+        const source = { sourceId: 'empty', sourceGeneration: 'generation-1', sourceSequence: 2, name: 'empty.txt', sizeBytes: 0, mediaType: 'text/plain' };
+        return ['idle', 'transferring', 'delivered'].map(state => { const file = incoming({ state, source }); show([file]); return { progress: file.progress, text: row().textContent }; });
+      });
+      assert.deepEqual(observed.map(item => item.progress), [0, 0, 100]); assert.ok(observed.every(item => !/NaN|Infinity|已保存|下载成功|已完成/.test(item.text)));
+      assert.match(observed[2].text, /已交给浏览器/);
+    });
+    await check('keyboard-target-identity-and-stable-details-focus', async () => {
+      await page.evaluate(() => {
+        show([outgoing([target(), target({ memberId: 'peer-b' })])]); row().querySelector('details').open = true;
+        window.clicked = []; root.addEventListener('click', event => {
+          const button = event.target.closest('[data-action]'); if (button) clicked.push({ action: button.dataset.action, memberId: button.dataset.memberId });
+        });
+        window.savedRow = row(); window.savedDetails = row().querySelector('details');
+      });
+      const button = page.locator('[data-receiver-id="peer-b"]').getByRole('button', { name: '取消通知' });
+      await button.focus(); await page.keyboard.press('Enter');
+      assert.deepEqual(await page.evaluate(() => clicked.at(-1)), { action: 'cancel-file', memberId: 'peer-b' });
+      await button.tap();
+      assert.deepEqual(await page.evaluate(() => clicked.at(-1)), { action: 'cancel-file', memberId: 'peer-b' });
+      await page.evaluate(() => update(outgoing([target({ notification: 'sent' }), target({ memberId: 'peer-b' })])));
+      assert.equal(await button.evaluate(element => document.activeElement === element), true);
+      assert.equal(await page.evaluate(() => savedRow === row() && savedDetails === row().querySelector('details') && savedDetails.open), true);
+      await page.evaluate(() => update(outgoing([target({ notification: 'sent' }), target({ memberId: 'peer-b', closure: 'acknowledged' })])));
+      assert.equal(await page.evaluate(() => document.activeElement?.isConnected && !document.activeElement.hidden && !document.activeElement.disabled), true);
+      assert.equal(await page.evaluate(() => document.activeElement?.dataset.memberId), 'peer-b');
+    });
+    await check('touch-local-decline-dispatches-a-distinct-action', async () => {
+      await page.evaluate(() => { show([incoming()]); window.clicked = []; });
+      await page.locator('[data-message-id="file-0"]').getByRole('button', { name: '暂不接收文件' }).tap();
+      assert.deepEqual(await page.evaluate(() => clicked), [{ action: 'decline-file', memberId: undefined }]);
+    });
+    await check('same-name-sources-remain-distinct-on-updates', async () => {
+      const observation = await page.evaluate(() => {
+        const first = incoming(), second = incoming({ source: { sourceId: 'source-1', sourceGeneration: 'generation-1', sourceSequence: 2,
+          name: '实验记录.pdf', sizeBytes: 4096, mediaType: 'application/pdf' } });
+        show([first, second]); const untouched = row(1); update(incoming({ state: 'declined' }));
+        return { ids: chat.messages.filter(message => message.file).map(message => [message.file.sourceId, message.file.sourceSequence]),
+          unchanged: row(1) === untouched && row(1).querySelector('[data-file-status]').textContent === '等待选择接收' };
+      });
+      assert.deepEqual(observation.ids, [['source-1', 1], ['source-1', 2]]); assert.ok(observation.unchanged);
+    });
+    for (const theme of ['dark', 'light']) for (const width of [320, 359, 360, 640, 1280]) {
+      await check(`visual-and-touch-targets-${theme}-${width}`, async () => {
+        await page.setViewportSize({ width, height: 1000 });
+        await page.evaluate(theme => {
+          document.documentElement.dataset.theme = theme;
+          show([incoming(), incoming({ state: 'declined' }), outgoing([target({ content: 'delivered', writtenBytes: 4096, cleanup: 'pending' }),
+            target({ memberId: 'peer-b', content: 'failed', cleanup: 'complete', errorStage: 'source-read' }), target({ memberId: 'peer-c' })]),
+            incoming({ state: 'failed', cleanup: 'failed', errorStage: 'receive-verify' })]);
+          for (const details of root.querySelectorAll('details')) details.open = true;
+        }, theme);
+        await page.evaluate(() => document.fonts.ready);
+        const metrics = await page.evaluate(() => {
+          const controls = [...root.querySelectorAll('[data-file-content] button')].filter(button => !button.hidden);
+          return { overflow: document.documentElement.scrollWidth > innerWidth + 1,
+            names: [...root.querySelectorAll('[data-receiver-id]>span:first-child')].map(name => {
+              const bounds = name.getBoundingClientRect(); return { width: bounds.width, height: bounds.height }; }),
+            buttons: controls.map(button => { const rect = button.getBoundingClientRect(); const card = button.closest('[data-file-content]').getBoundingClientRect();
+              return { label: button.getAttribute('aria-label'), width: rect.width, height: rect.height, inside: rect.left >= card.left - 1 && rect.right <= card.right + 1 }; }) };
+        });
+        assert.equal(metrics.overflow, false); assert.ok(metrics.buttons.every(button => button.width >= 43 && button.height >= 43 && button.inside), JSON.stringify(metrics));
+        assert.ok(metrics.names.every(name => name.height < 48 && name.width >= 70), JSON.stringify(metrics.names));
+        for (const [label, index] of [['choices', 0], ['targets', 2], ['cleanup', 3]]) {
+          await page.locator(`[data-message-id="file-${index}"]`).scrollIntoViewIfNeeded();
+          const screenshot = `${theme}-${width}-${label}.png`;
+          await page.screenshot({ path: join(output, screenshot), fullPage: true }); report.screenshots.push(screenshot);
+        }
+      });
+    }
+    await check('no-file-work-download-frames-or-page-errors', async () => {
+      assert.deepEqual(await page.evaluate(() => ({ forbidden: window.__forbidden, frames: document.querySelectorAll('iframe').length })), { forbidden: 0, frames: 0 });
+      assert.deepEqual(report.pageErrors, []);
+    });
+  }
+} catch (error) { report.failures.push({ id: 'setup', name: error.name, message: error.message, stack: error.stack }); }
+finally {
+  await browser?.close(); report.resources.browserConnected = browser?.isConnected() ?? false;
+  await new Promise(done => server.close(done)); report.resources.serverListening = server.listening;
+  await writeFile(join(output, 'report.json'), JSON.stringify(report, null, 2));
+}
+console.log(JSON.stringify({ checks: report.checks.length, failures: report.failures, output }));
+if (report.failures.length) process.exitCode = 1;

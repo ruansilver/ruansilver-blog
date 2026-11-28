@@ -13,6 +13,7 @@
     "verify:transfer": "node scripts/verify/verify-transfer.mjs",
     "verify:transfer-receipts": "node scripts/verify/verify-transfer.mjs --receipts-only",
     "verify:transfer-file-draft": "node scripts/verify/verify-file-draft.mjs",
+    "verify:transfer-file-catalog-view": "node scripts/verify/verify-file-catalog-view.mjs",
     "verify:transfer-file-view": "node scripts/verify/verify-transfer-file-view.mjs",
     "verify:transfer-file-progress": "node scripts/verify/verify-file-progress.mjs",
     "verify:transfer-file-save": "node scripts/verify/verify-file-save.mjs",
