@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 function setup({ selfId, ids }) {
   const s = window.catalogFixture = { selfId, ids, received: [], changes: [], stopped: [], capabilities: [],
     transfers: [], sent: [], text: [], frames: [], channels: [], errors: [], fault: {}, jobs: new Map(),
-    stats: { reads: 0, hashCreates: 0, sinkCreates: 0, binary: 0, maxBufferedBytes: 0, maxFrameBytes: 0, maxPending: 0 },
+    stats: { reads: 0, wasmInstantiations: 0, binary: 0, maxBufferedBytes: 0, maxFrameBytes: 0, maxPending: 0 },
     pending: new Map() };
   const nativePC = window.RTCPeerConnection;
   window.RTCPeerConnection = class extends nativePC {
@@ -54,7 +54,7 @@ function setup({ selfId, ids }) {
     File.prototype[method] = function(...args) { s.stats.reads++; return Reflect.apply(native, this, args); };
   }
   const nativeCreate = WebAssembly.instantiate;
-  WebAssembly.instantiate = (...args) => { s.stats.hashCreates++; return Reflect.apply(nativeCreate, WebAssembly, args); };
+  WebAssembly.instantiate = (...args) => { s.stats.wasmInstantiations++; return Reflect.apply(nativeCreate, WebAssembly, args); };
   s.rtc = window.catalogModule.createRtcSession(selfId, (target, payload) => { void window.relaySignal(target, payload); return true; }, {
     states: states => { s.states = Object.fromEntries(states); }, text: event => s.text.push(event), sent: event => s.sent.push(event),
     textRead: event => (s.reads ??= []).push(event), file: event => s.transfers.push(event),
@@ -162,7 +162,7 @@ export async function verifyFileCatalogBrowser(out) {
     check('native-close-removes-remote-selection-before-confirmation');
     report.samples = await Promise.all(pages.map(page => page.evaluate(() => window.catalogFixture.snapshot())));
     for (const sample of report.samples) {
-      assert.equal(sample.stats.reads, 0); assert.equal(sample.stats.hashCreates, 0); assert.equal(sample.stats.binary, 0);
+      assert.equal(sample.stats.reads, 0); assert.equal(sample.stats.wasmInstantiations, 0); assert.equal(sample.stats.binary, 0);
       assert.equal(sample.transfers, 0); assert.equal(sample.iframes, 0); assert.equal(sample.reservedBytes, 2 * 32768);
       assert.ok(sample.stats.maxFrameBytes <= 2048); assert.ok(sample.stats.maxBufferedBytes <= 32768);
       assert.ok(sample.stats.maxPending <= 1); assert.equal(sample.errors.length, 0);
