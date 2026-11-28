@@ -22,7 +22,7 @@ import { verifyRtcAcksBrowser } from './transfer-rtc-acks-browser.mjs';
 import { verifyRtcLifecycleBrowser } from './transfer-rtc-lifecycle-browser.mjs';
 import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
 import { verifyFileProtectionBrowser } from './transfer-file-protection-browser.mjs';
-import { verifyFileActivityBrowser, fileActivityLifecycleModes, fileActivitySourceModes, requestActivityBasicModes, requestActivityReplacementModes } from './transfer-file-activity-browser.mjs';
+import { verifyFileActivityBrowser, fileActivityLifecycleModes, fileActivitySourceModes, requestActivityBasicModes, requestActivityReplacementModes, requestActivityAsyncModes } from './transfer-file-activity-browser.mjs';
 import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
 import { verifyFileProductNativeBrowser } from './transfer-file-product-native-browser.mjs';
 import { verifyFileProductDownloadBrowser } from './transfer-file-product-download-browser.mjs';
@@ -62,6 +62,7 @@ const withFileActivityS066 = process.argv.includes('--file-activity-s066'); // H
 const withFileActivitySources = process.argv.includes('--file-activity-sources');
 const withFileActivityRequestsBasic = process.argv.includes('--file-activity-requests-basic');
 const withFileActivityRequestsReplacement = process.argv.includes('--file-activity-requests-replacement');
+const withFileActivityRequestsAsync = process.argv.includes('--file-activity-requests-async');
 const withFileProduct = process.argv.includes('--file-product');
 const withFileProductDownload = process.argv.includes('--file-product-download');
 const withFileProductDownloadDesktop = process.argv.includes('--file-product-download-desktop');
@@ -724,13 +725,14 @@ export class TransferRoom extends ProductionTransferRoom {
   if (withFileProductNativeFaults) { stage = 'fileProductNativeFaults'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'faults' }); }
   if (withFileProductNativeCancel) { stage = 'fileProductNativeCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'cancel' }); }
   if (withFileProtection) { stage = 'fileProtection'; report.fileProtection = await verifyFileProtectionBrowser({ base, signed, out }); }
-  if (withFileActivity || withFileActivityS066 || withFileActivityLifecycle || withFileActivitySources || withFileActivityRequestsBasic || withFileActivityRequestsReplacement) {
+  if (withFileActivity || withFileActivityS066 || withFileActivityLifecycle || withFileActivitySources || withFileActivityRequestsBasic || withFileActivityRequestsReplacement || withFileActivityRequestsAsync) {
     stage = 'fileActivity';
     const selectedModes = [...new Set([
       ...(withFileActivityLifecycle ? fileActivityLifecycleModes : []),
       ...(withFileActivitySources ? fileActivitySourceModes : []),
       ...(withFileActivityRequestsBasic ? requestActivityBasicModes : []),
       ...(withFileActivityRequestsReplacement ? requestActivityReplacementModes : []),
+      ...(withFileActivityRequestsAsync ? requestActivityAsyncModes : []),
       ...(withFileActivityS066 ? ['button-generation', 'button-new-mount', 'button-new-mount-failed'] : []),
     ])];
     report.fileActivity = await verifyFileActivityBrowser({ base, signed, out, ...(!withFileActivity ? { selectedModes } : {}) });

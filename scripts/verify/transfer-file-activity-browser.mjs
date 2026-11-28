@@ -8,9 +8,9 @@ import { chromium } from 'playwright';
 import { verifyProtectedPanelHistory } from './transfer-history-ui.mjs';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { openExitConfirmation, verifyExitCancellation, verifyConfirmedExit, verifyNativeExitNavigation } from './transfer-exit-browser.mjs';
-import { verifyRequestActivity, requestActivityModes, requestActivityBasicModes, requestActivityReplacementModes, requestActivityFixture } from './transfer-request-activity-browser.mjs';
+import { verifyRequestActivity, requestActivityModes, requestActivityBasicModes, requestActivityReplacementModes, requestActivityAsyncModes, requestActivityFixture } from './transfer-request-activity-browser.mjs';
 import { verifyFileSourceActivity, fileActivitySourceModes } from './transfer-file-source-activity-browser.mjs';
-export { fileActivitySourceModes, requestActivityBasicModes, requestActivityReplacementModes };
+export { fileActivitySourceModes, requestActivityBasicModes, requestActivityReplacementModes, requestActivityAsyncModes };
 
 export const fileActivityLifecycleModes = ['held', 'failed', 'settled', 'stopped', 'link', 'traverse', 'reload'];
 
@@ -24,12 +24,11 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
     'button-generation', 'button-new-mount', 'button-new-mount-failed'];
   report.selectedModes = selectedModes ?? allModes;
   report.pendingMigration = report.selectedModes.filter(mode => !fileActivityLifecycleModes.includes(mode) && !fileActivitySourceModes.includes(mode)
-    && !requestActivityBasicModes.includes(mode) && !requestActivityReplacementModes.includes(mode));
-  // Never turn the original full matrix (or its old button selector) into a
-  // passing lifecycle subset. The request scenarios still await v5 migration.
+    && !requestActivityModes.includes(mode));
+  // Validate selections against the full migrated matrix; keep semantic subsets explicit.
   if (!report.selectedModes.length || report.pendingMigration.length) {
     report.failure = { stage: 'fixture-migration', modes: report.pendingMigration,
-      message: 'v5 activity modes still require migration; --file-activity-lifecycle, --file-activity-sources, --file-activity-requests-basic and --file-activity-requests-replacement run the migrated subsets' };
+      message: 'File activity selection is empty or contains unknown modes' };
     await writeFile(path.join(out, 'file-activity-report.json'), JSON.stringify(report, null, 2));
     throw new Error(report.failure.message + ': ' + report.pendingMigration.join(', '));
   }
@@ -193,8 +192,11 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
               ...(mode === 'button-generation' ? { nextSourceId: 'a0000000-0000-4000-8000-000000000066' } : {}),
               ...(mode === 'request-generation' ? { nextSourceId: 'a0000000-0000-4000-8000-000000000069' } : {}) };
             state.subscribeCleanup = (promise, key, settled, rejected) => {
-              state.cleanupObservers.push({ key, settled, rejected });
-              return promise.then(settled, rejected);
+              const observer = { key, settled, rejected, nativeOutcome: 'pending' };
+              state.cleanupObservers.push(observer);
+              return promise.then(() => { observer.nativeOutcome = 'complete'; settled(); }, error => {
+                observer.nativeOutcome = error.name; rejected(error);
+              });
             };
             const nativeSend = RTCDataChannel.prototype.send;
             RTCDataChannel.prototype.send = function(data) {

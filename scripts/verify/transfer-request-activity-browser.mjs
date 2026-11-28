@@ -6,19 +6,20 @@ import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls
 export const requestActivityBasicModes = ['request-cancel', 'request-close', 'request-stop', 'request-remove',
   'request-timeout', 'request-failed', 'request-prepare-failed', 'request-handoff'];
 export const requestActivityReplacementModes = ['request-replacement', 'request-generation', 'request-new-mount', 'request-new-mount-failed'];
-export const requestActivityModes = [...requestActivityBasicModes, ...requestActivityReplacementModes, 'request-old-accept',
-  'request-old-cleanup-success', 'request-old-cleanup-failed', 'request-start-failed'];
+export const requestActivityAsyncModes = ['request-old-accept', 'request-old-cleanup-success', 'request-old-cleanup-failed', 'request-start-failed'];
+export const requestActivityModes = [...requestActivityBasicModes, ...requestActivityReplacementModes, ...requestActivityAsyncModes];
 
 // Appended only to the controlled browser bundle, after the current owners exist.
-// The accept wrapper keeps this, the original Promise, and synchronous factory
-// invocation. It never changes which owner is responsible for the opening sink.
+// The accept wrapper keeps this and synchronous factory invocation. Only the
+// old-accept case replaces the observation Promise, after native accept starts;
+// the native result and actual cleanup are recorded separately.
 export const requestActivityFixture = `
   fixture.receiver = receiver;
   fixture.rtc = rtc;
   if (fixture.mode.startsWith('request-')) {
     const accept = rtc.files.accept;
     rtc.files.accept = function(memberId, transferId, factory) {
-      const observation = { memberId, transferId, factoryCalls: 0, beforeReturn: [], returned: false };
+      const observation = { memberId, transferId, factoryCalls: 0, beforeReturn: [], returned: false, nativeOutcome: 'pending' };
       fixture.accepts.push(observation);
       const operation = Reflect.apply(accept, this, [memberId, transferId, function(...args) {
         observation.factoryCalls++;
@@ -26,6 +27,13 @@ export const requestActivityFixture = `
         return Reflect.apply(factory, this, args);
       }]);
       observation.returned = true;
+      void operation.then(() => { observation.nativeOutcome = 'complete'; }, error => { observation.nativeOutcome = error.name; });
+      if (fixture.holdAcceptObservation) {
+        fixture.holdAcceptObservation = false;
+        return new Promise((_resolve, reject) => {
+          fixture.rejectAcceptObservation = () => reject(new DOMException('Old accept observation only', 'NotAllowedError'));
+        });
+      }
       return operation;
     };
   }
@@ -38,6 +46,7 @@ const read = page => page.evaluate(() => {
     heldRequests: f.heldRequests.map(({ release, ...record }) => record),
     sentFrames: f.sentFrames, subscriptions: f.cleanupSubscriptions,
     wakeRequests: f.wakeRequests, wakeReleases: f.wakeReleases,
+    notices: [...document.querySelectorAll('[data-notice-source]')].map(node => ({ source: node.dataset.noticeSource, text: node.textContent })),
     signalAborted: f.prepareSignal?.aborted,
     protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) };
 });
@@ -328,8 +337,228 @@ async function verifyRequestReplacement({ source, receiver, row, original, ident
   assert.equal(evidence.afterExit.receiver.sinks[0].aborts, 1);
 }
 
+async function chooseRequest(row, name, keyboard = false) {
+  const button = row.getByRole('button', { name, exact: true });
+  await button.evaluate(button => button.addEventListener('click', event => {
+    window.fileActivityFixture.asyncGesture = { action: button.dataset.action, trusted: event.isTrusted, active: navigator.userActivation.isActive };
+  }, { once: true }));
+  if (keyboard) await button.press('Enter'); else await button.click();
+}
+async function stableRow(receiver, row, identity) {
+  assert.equal(await row.evaluate(element => element === window.fileActivityFixture.selectedRow), true);
+  assert.equal(await row.locator('time').getAttribute('datetime'), identity.time);
+}
+async function expandNotices(receiver) {
+  const toggle = receiver.locator('[data-action=toggle-notices][aria-expanded=false]');
+  if (await toggle.isVisible()) await toggle.click();
+}
+function synchronousAccept(state, count) {
+  assert.equal(state.accepts.length, count);
+  for (const observation of state.accepts) {
+    assert.equal(observation.factoryCalls, 1);
+    assert.deepEqual(observation.beforeReturn, [true]);
+    assert.equal(observation.returned, true);
+  }
+}
+async function verifyRequestStartFailure({ source, receiver, row, identity, evidence, out, baselineReservedBytes }) {
+  evidence.startFailures = [];
+  for (const [name, action] of [['接收文件', 'accept-file'], ['再次下载文件', 'redownload-file'], ['重试接收文件', 'retry-file']]) {
+    if (action === 'retry-file') {
+      await receiver.evaluate(() => { window.fileActivityFixture.rejectPrepare = true; });
+      await chooseRequest(row, '再次下载文件');
+      await phase(receiver, identity.id, 'failed');
+      await released(source, receiver);
+    }
+    const entry = { action, before: await read(receiver) }; evidence.startFailures.push(entry);
+    await receiver.evaluate(() => {
+      const f = window.fileActivityFixture, owner = f.receiver, select = owner.select;
+      f.restoreSelection = () => { owner.select = select; };
+      f.failedStarts = [];
+      owner.select = function(...args) {
+        f.failedStarts.push({ memberId: args[0], source: structuredClone(args[1]), sameThis: this === owner });
+        throw new DOMException('Injected before receiver.select', 'InvalidStateError');
+      };
+    });
+    await chooseRequest(row, name, action !== 'accept-file');
+    entry.gesture = await receiver.evaluate(() => window.fileActivityFixture.asyncGesture);
+    assert.deepEqual(entry.gesture, { action, trusted: true, active: true });
+    entry.after = await read(receiver);
+    sameCurrent(entry.before, entry.after);
+    for (const key of ['events', 'requestEvents', 'sinks', 'wakeRequests', 'wakeReleases'])
+      assert.deepEqual(entry.after[key], entry.before[key], 'Synchronous start failure changed ' + key);
+    // The preceding real prepare failure can still receive an already-sent
+    // offer. Its native rejection is unrelated to this synchronous selection.
+    assert.deepEqual(entry.after.sentFrames.slice(0, entry.before.sentFrames.length), entry.before.sentFrames);
+    entry.lateNativeFrames = entry.after.sentFrames.slice(entry.before.sentFrames.length);
+    const sourceEvents = (await read(source)).events;
+    for (const frame of entry.lateNativeFrames) {
+      assert.equal(action, 'retry-file');
+      assert.equal(frame.type, 'file-reject'); assert.equal(frame.reason, 'declined');
+      const offered = sourceEvents.find(event => event.direction === 'send' && event.transferId === frame.transferId);
+      assert.equal(offered?.catalogRequest?.requestId, entry.before.receiver[0].request.requestId);
+    }
+    assert.equal(entry.after.failures.length, entry.before.failures.length + 1);
+    assert.deepEqual(entry.after.failures.at(-1), { stage: 'receive-request', name: 'InvalidStateError' });
+    entry.boundary = await receiver.evaluate(() => window.fileActivityFixture.failedStarts);
+    assert.deepEqual(entry.boundary, [{ memberId: entry.before.receiver[0].memberId, source: entry.before.receiver[0].source, sameThis: true }]);
+    assert.ok(entry.after.notices.some(notice => notice.text === '此次文件请求未能开始，请等待当前传输清理完成后重试'));
+    await stableRow(receiver, row, identity);
+    await expandNotices(receiver);
+    await capture(receiver, row, out, 'request-start-failed-' + action + '.png', evidence);
+    await receiver.evaluate(() => window.fileActivityFixture.restoreSelection());
+    await chooseRequest(row, name, true);
+    await phase(receiver, identity.id, 'delivered');
+    await released(source, receiver);
+    entry.recovered = await read(receiver);
+    const sink = entry.recovered.sinks.at(-1);
+    assert.equal(entry.recovered.prepares.length, entry.before.prepares.length + 1);
+    assert.equal(entry.recovered.reservedBytes, baselineReservedBytes);
+    assert.equal(sink.bytes, 32769); assert.equal(sink.wrongBytes, 0); assert.equal(sink.closes, 1);
+    synchronousAccept(entry.recovered, entry.before.accepts.length + 1);
+    await stableRow(receiver, row, identity);
+    entry.recoveryNotice = entry.recovered.notices;
+  }
+  await expandNotices(receiver);
+  await capture(receiver, row, out, 'request-start-failed-recovered.png', evidence);
+  evidence.afterExit = await leave(source, receiver);
+}
+async function verifyRequestAsync({ source, receiver, row, identity, original, mode, evidence, baselineReservedBytes, out }) {
+  evidence.scope = 'Real native accept/factory and cleanup. Old-accept replaces only its consumer observation; old-cleanup replays only captured controller observers after native and receiver cleanup succeeded. Native abort failure is a separate retained responsibility.';
+  if (mode === 'request-start-failed') {
+    await verifyRequestStartFailure({ source, receiver, row, identity, evidence, out, baselineReservedBytes });
+    return;
+  }
+  await receiver.evaluate(mode => {
+    const f = window.fileActivityFixture;
+    f.holdAbort = true; f.holdAcceptObservation = mode === 'request-old-accept';
+  }, mode);
+  await chooseRequest(row, '接收文件');
+  await phase(receiver, identity.id, 'delivered');
+  await receiver.waitForFunction(() => window.fileActivityFixture.sinks[0].abortPending);
+  await receiver.evaluate(() => {
+    const f = window.fileActivityFixture, old = f.receiver.records()[0];
+    f.oldNativeCleanup = 'pending';
+    f.receiver.cancel(old.memberId, old.intentId).then(() => { f.oldNativeCleanup = 'complete'; }, error => { f.oldNativeCleanup = error.name; });
+  });
+  const pending = evidence.oldCleanupPending = await read(receiver);
+  synchronousAccept(pending, 1);
+  assert.equal(pending.accepts[0].nativeOutcome, 'complete');
+  assert.equal(pending.receiver[0].cleanup, 'pending');
+  assert.equal(pending.sinks[0].aborts, 1); assert.equal(pending.sinks[0].closes, 1);
+  assert.equal(pending.sinks[0].bytes, 32769); assert.equal(pending.sinks[0].wrongBytes, 0);
+  assert.equal(pending.subscriptions.length, 1);
+  assert.equal(pending.protected, true);
+  assert.ok(pending.reservedBytes > baselineReservedBytes);
+  assert.equal(await row.getByRole('button', { name: '再次下载文件', exact: true }).count(), 0);
+  await receiver.evaluate(() => { const f = window.fileActivityFixture; f.holdAbort = false; f.releaseAbort(); });
+  await released(source, receiver);
+  await receiver.waitForFunction(() => {
+    const f = window.fileActivityFixture;
+    return f.oldNativeCleanup === 'complete' && f.cleanupObservers[0].nativeOutcome === 'complete' && f.receiver.activeCount === 0;
+  });
+  const complete = evidence.oldActualCleanupComplete = await read(receiver);
+  assert.equal(complete.receiver[0].cleanup, 'complete');
+  assert.equal(complete.reservedBytes, baselineReservedBytes);
+  assert.equal(complete.requests.length + complete.files.length, 0);
+  await receiver.evaluate(() => { window.fileActivityFixture.holdOpen = true; });
+  await chooseRequest(row, '再次下载文件', true);
+  await receiver.waitForFunction(() => window.fileActivityFixture.accepts[1]?.returned);
+  const active = evidence.newActive = await read(receiver), current = active.receiver[0], old = complete.receiver[0];
+  synchronousAccept(active, 2);
+  assert.equal(active.prepares.length, 2);
+  assert.equal(current.state, 'opening');
+  assert.deepEqual(current.source, original.source);
+  assert.notEqual(current.intentId, old.intentId);
+  assert.notEqual(current.request.requestId, old.request.requestId);
+  assert.ok(current.request.requestSequence > old.request.requestSequence);
+  assert.notEqual(current.transferId, old.transferId);
+  assert.equal(current.cleanup, 'none');
+  assert.equal(active.requests.length, 1); assert.equal(active.files.length, 1);
+  assert.equal(active.protected, true);
+  assert.equal(active.subscriptions.length, 1);
+  await receiver.evaluate(async mode => {
+    const f = window.fileActivityFixture;
+    if (mode === 'request-old-accept') f.rejectAcceptObservation();
+    else if (mode === 'request-old-cleanup-success') f.cleanupObservers[0].settled();
+    else f.cleanupObservers[0].rejected(new DOMException('Old controller observation only', 'SecurityError'));
+    // Drain the injected Promise observation, without delaying native cleanup.
+    await Promise.resolve(); await Promise.resolve();
+  }, mode);
+  const after = evidence.afterOldObservation = await read(receiver);
+  sameCurrent(active, after);
+  for (const key of ['notices', 'failures', 'requestEvents', 'events', 'subscriptions', 'wakeRequests', 'wakeReleases'])
+    assert.deepEqual(after[key], active[key], 'Old observation changed ' + key);
+  await stableRow(receiver, row, identity);
+  await capture(receiver, row, out, mode + '-new-active.png', evidence);
+  await receiver.evaluate(mode => {
+    const f = window.fileActivityFixture;
+    f.holdAbort = mode === 'request-old-cleanup-failed'; f.holdOpen = false; f.releaseOpen();
+  }, mode);
+  await phase(receiver, identity.id, 'delivered');
+  if (mode === 'request-old-cleanup-failed') {
+    await receiver.waitForFunction(() => window.fileActivityFixture.sinks[1].abortPending);
+    evidence.actualNativePending = await read(receiver);
+    await receiver.evaluate(() => {
+      const f = window.fileActivityFixture, current = f.receiver.records()[0];
+      f.nativeFailureCleanup = 'pending';
+      f.receiver.cancel(current.memberId, current.intentId).then(() => { f.nativeFailureCleanup = 'complete'; }, error => { f.nativeFailureCleanup = error.name; });
+      f.rejectAbort();
+    });
+    await receiver.waitForFunction(() => {
+      const f = window.fileActivityFixture;
+      return f.nativeFailureCleanup === 'SecurityError' && f.receiver.records()[0].cleanup === 'failed';
+    });
+    const failure = evidence.actualNativeFailure = await read(receiver);
+    assert.equal(failure.cleanupFailed, true); assert.equal(failure.protected, true);
+    assert.equal(failure.receiver[0].intentId, current.intentId);
+    assert.equal(failure.receiver[0].errorName, 'SecurityError');
+    assert.equal(failure.sinks[1].abortFailed, true); assert.equal(failure.sinks[1].aborts, 1);
+    assert.equal(failure.subscriptions.length, 2);
+    assert.ok(failure.reservedBytes > baselineReservedBytes);
+    assert.equal(failure.receiver[0].channelReason, 'channel-unavailable');
+    assert.equal(failure.reservedBytes, evidence.actualNativePending.reservedBytes - baselineReservedBytes,
+      'Native cleanup failure already stopped the session and released its control budget');
+    assert.ok(failure.failures.some(error => error.stage === 'file-cleanup' && error.name === 'SecurityError'));
+    evidence.admission = await receiver.evaluate(() => {
+      const f = window.fileActivityFixture, current = f.receiver.records()[0];
+      try { f.receiver.select(current.memberId, current.source); return 'admitted'; } catch (error) { return error.name; }
+    });
+    assert.equal(evidence.admission, 'InvalidStateError');
+    const sealed = await read(receiver); sameCurrent(failure, sealed);
+    await capture(receiver, row, out, mode + '-native-failed.png', evidence);
+    await verifyConfirmedExit(receiver);
+    await receiver.waitForSelector('#transfer-app[data-screen=lobby]');
+    evidence.failedDisposal = await receiver.evaluate(async () => {
+      const f = window.fileActivityFixture;
+      try { await f.receiver.dispose(); return { outcome: 'complete' }; }
+      catch (error) { return { outcome: error.name, records: f.receiver.records(), activeCount: f.receiver.activeCount }; }
+    });
+    assert.equal(evidence.failedDisposal.outcome, 'SecurityError');
+    assert.equal(evidence.failedDisposal.records[0].cleanup, 'failed');
+    assert.equal(evidence.failedDisposal.activeCount, 0);
+    await exitTransferRoom(source);
+    await source.waitForSelector('#transfer-app[data-screen=lobby]');
+    await source.waitForFunction(() => window.__activityResources.usedBytes === 0);
+    evidence.afterExit = { source: await read(source), receiver: await read(receiver) };
+    assert.equal(evidence.afterExit.receiver.reservedBytes, failure.reservedBytes);
+    assert.ok(evidence.afterExit.receiver.reservedBytes > 0, 'Retired native failure must retain its payload reservation');
+    assert.equal(evidence.afterExit.receiver.protected, false, 'Retired room UI has ended, but its failed native owner remains above');
+    evidence.failureBoundary = 'Old observer-only rejection left the new attempt intact. Its later actual native abort rejection sealed selection and retained records, rejected cancel/dispose and payload budget before context close.';
+    return;
+  }
+  await released(source, receiver);
+  const delivered = evidence.newDelivered = await read(receiver);
+  assert.equal(delivered.receiver[0].cleanup, 'complete');
+  assert.equal(delivered.sinks[1].bytes, 32769); assert.equal(delivered.sinks[1].wrongBytes, 0);
+  assert.equal(delivered.sinks[1].closes, 1); assert.equal(delivered.sinks[1].aborts, 1);
+  assert.equal(delivered.subscriptions.length, 2); assert.equal(new Set(delivered.subscriptions).size, 2);
+  assert.equal(delivered.reservedBytes, baselineReservedBytes);
+  await capture(receiver, row, out, mode + '-delivered.png', evidence);
+  evidence.afterExit = await leave(source, receiver);
+}
+
 export async function verifyRequestActivity({ source, receiver, mode, report, blocked, out, baselineReservedBytes, unselected }) {
-  assert.ok([...requestActivityBasicModes, ...requestActivityReplacementModes].includes(mode), 'Unmigrated request mode must remain guarded: ' + mode);
+  assert.ok(requestActivityModes.includes(mode), 'Unknown request activity mode: ' + mode);
   const original = unselected.receiver[0];
   const identity = await receiver.locator('[data-direction=receive]').evaluate(row => ({ id: row.dataset.messageId,
     time: row.querySelector('time')?.dateTime }));
@@ -337,6 +566,11 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
   const evidence = { mode, identity, original,
     scope: 'Real v5 page/controller/receiver/sender/local room/native RTC; trusted selection. Only source requested callback, sink prepare/abort and Wake Lock are controlled. No clock replacement or production SW disk assertion.' };
   report.scenarios.push(evidence);
+  if (requestActivityAsyncModes.includes(mode)) {
+    await verifyRequestAsync({ source, receiver, row, identity, original, mode, evidence, baselineReservedBytes, out });
+    report.checks.push(mode + '-current-selection-isolated-from-old-observations-and-start-failure');
+    return;
+  }
   await source.evaluate(() => { window.fileActivityFixture.holdRequests = true; });
   await receiver.evaluate(mode => {
     const f = window.fileActivityFixture;

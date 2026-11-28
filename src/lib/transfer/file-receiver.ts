@@ -156,7 +156,9 @@ export function createFileReceiver(files: Files, callbacks: {
     sources.set(key, source); publish(source); return true;
   }
   function fail(attempt: Attempt, error: unknown, details: Partial<Pick<FileReceiverSnapshot, 'reason' | 'failureStage' | 'errorStage'>> = {}): void {
-    if (terminal(attempt.source.view.state)) return;
+    // An accept result can arrive after cleanup and a new selection has
+    // replaced this source's view. Only a still-owned attempt may change it.
+    if (!active.has(attempt) || terminal(attempt.source.view.state)) return;
     Object.assign(attempt.source.view, { state: 'failed', errorName: nameOf(error) }, details);
     void cleanup(attempt); publish(attempt.source);
   }

@@ -74,6 +74,32 @@ function fixture(options = {}) {
   fixtures.push(f); return f;
 }
 try {
+  await check('settled-attempt-late-accept-rejection-cannot-fail-a-new-selection-of-the-same-source', async () => {
+    const f = fixture(), peer = f.add('b'), source = peer.source(), observed = deferred();
+    const accept = f.files.accept;
+    let nativeAccept;
+    f.files.accept = function(...args) {
+      const operation = Reflect.apply(accept, this, args);
+      nativeAccept = operation;
+      return observed.promise; // Only delay the consumer's observation, never its factory or native work.
+    };
+    const first = f.receiver.select('b', source, f.prepare);
+    peer.offer(first.request);
+    await nativeAccept;
+    await f.receiver.cancel('b', first.intentId);
+    await until(() => f.receiver.activeCount === 0);
+    assert.equal(f.receiver.get('b', source).cleanup, 'complete');
+    f.files.accept = accept;
+    const second = f.receiver.select('b', source, f.prepare), bytes = m.fileResources.usedBytes;
+    const changes = f.snapshots.length;
+    observed.reject(new DOMException('Old accept observer only', 'NotAllowedError'));
+    await tick();
+    assert.deepEqual(f.receiver.get('b', source), second);
+    assert.equal(f.snapshots.length, changes);
+    assert.equal(f.receiver.activeCount, 1);
+    assert.equal(m.fileResources.usedBytes, bytes);
+    await f.receiver.cancel('b', second.intentId); await f.dispose();
+  });
   await check('33-and-40-complete-identities-same-names-and-duplicate-directory-with-zero-preparation', async () => {
     const f = fixture(), b = f.add('b'), c = f.add('c');
     const bSources = Array.from({ length: 33 }, () => b.source()), cSources = Array.from({ length: 40 }, () => c.source());
