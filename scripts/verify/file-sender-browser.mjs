@@ -89,6 +89,65 @@ export async function verifyFileSenderBrowser({ pages, report, check }) {
   }
   assert.ok(!report.afterSelection[0].frames.some(e => e.frame.type === 'file-offer' && [first.ids[0], second.ids[0]].includes(e.frame.sourceId)));
   check('native-unselected-first-files-never-read-no-extra-sinks-single-pending-and-control-budget');
+  const cancelId = first.ids[0];
+  const originalTargets = await a.evaluate(id => window.catalogFixture.sender.get(id).targets, cancelId);
+  const statsBeforeCancel = await Promise.all(pages.map(snapshot));
+  await a.evaluate(id => window.catalogFixture.sender.cancel(id, 'b'), cancelId);
+  await a.waitForFunction(id => window.catalogFixture.sender.get(id).targets[0].closure === 'acknowledged', cancelId);
+  assert.equal(await b.evaluate(id => window.catalogFixture.rtc.files.catalog('a').remoteSources.some(s => s.sourceId === id), cancelId), false);
+  assert.deepEqual(await a.evaluate(id => window.catalogFixture.sender.get(id).targets[1], cancelId), originalTargets[1]);
+  assert.equal(await a.evaluate(id => window.catalogFixture.sender.retry(id, 'b'), cancelId), true);
+  await notified(a, [cancelId], 'b');
+  assert.ok(await a.evaluate(({ id, sequence }) => window.catalogFixture.sender.get(id).targets[0].source.sourceSequence > sequence,
+    { id: cancelId, sequence: originalTargets[0].source.sourceSequence }));
+  const statsAfterCancel = await Promise.all(pages.map(snapshot));
+  for (let i = 0; i < pages.length; i++) {
+    assert.equal(statsAfterCancel[i].stats.reads, statsBeforeCancel[i].stats.reads);
+    assert.equal(statsAfterCancel[i].content.sinkCreates, statsBeforeCancel[i].content.sinkCreates);
+  }
+  check('native-unselected-target-cancel-closes-remote-directory-and-explicit-retry-alone-restores-it-with-zero-content');
+  report.cancelRetryDelivery = await delivery(b, await select(b, 'a', cancelId));
+  await a.waitForFunction(id => window.catalogFixture.sender.get(id).targets[0].cleanup === 'complete', cancelId);
+  const delivered = await a.evaluate(id => window.catalogFixture.sender.get(id).targets[0], cancelId);
+  await a.evaluate(id => window.catalogFixture.sender.cancel(id, 'b'), cancelId);
+  assert.deepEqual(await a.evaluate(id => window.catalogFixture.sender.get(id).targets[0], cancelId), delivered);
+  check('native-explicit-selection-after-cancel-retry-delivers-independent-SHA-and-delivered-cancel-keeps-facts', report.cancelRetryDelivery);
+  // Stall a real ACK through the existing explicit send-failure seam. Only the
+  // sender's first add has entered SCTP; the remaining sources have no frames.
+  await b.evaluate(() => { window.catalogFixture.fault.ack = true; });
+  const withdrawn = await submit(a, 3, ['b', 'c'], 123);
+  await notified(a, withdrawn.ids, 'c');
+  assert.equal(await a.evaluate(id => window.catalogFixture.sender.get(id).targets[0].notification, withdrawn.ids[0]), 'sent');
+  await a.evaluate(async ids => { for (const id of ids) await window.catalogFixture.sender.cancel(id, 'b'); }, withdrawn.ids);
+  assert.ok(await a.evaluate(ids => ids.slice(1).every(id => window.catalogFixture.sender.get(id).targets[0].notification === 'cancelled'), withdrawn.ids));
+  await b.evaluate(() => { window.catalogFixture.fault.ack = false; });
+  await a.waitForFunction(id => window.catalogFixture.sender.get(id).targets[0].closure === 'acknowledged', withdrawn.ids[0]);
+  assert.equal(await b.evaluate(ids => window.catalogFixture.rtc.files.catalog('a').remoteSources.some(s => ids.includes(s.sourceId)), withdrawn.ids), false);
+  assert.equal(await c.evaluate(ids => window.catalogFixture.rtc.files.catalog('a').remoteSources.filter(s => ids.includes(s.sourceId)).length, withdrawn.ids), 3);
+  assert.equal(await a.evaluate(ids => window.catalogFixture.frames.filter(e => e.direction === 'send' && e.frame.type === 'file-source-add'
+    && ids.slice(1).includes(e.frame.sourceId)).length, withdrawn.ids), 2); // c only.
+  check('native-sent-and-queued-cancel-waits-original-ACK-removes-only-one-target-and-never-replays-queued-adds');
+  // Stop retry first while its close is sent, then while its new add is sent.
+  for (const stage of ['close', 'add']) {
+    const id = first.ids[1];
+    await b.evaluate(() => { window.catalogFixture.fault.ack = true; });
+    await a.evaluate(id => window.catalogFixture.sender.cancel(id, 'b'), id);
+    if (stage === 'add') {
+      await b.evaluate(() => { window.catalogFixture.fault.ack = false; });
+      await a.waitForFunction(id => window.catalogFixture.sender.get(id).targets[0].closure === 'acknowledged', id);
+      await b.evaluate(() => { window.catalogFixture.fault.ack = true; });
+    }
+    assert.equal(await a.evaluate(id => window.catalogFixture.sender.retry(id, 'b'), id), true);
+    await a.evaluate(id => window.catalogFixture.sender.cancel(id, 'b'), id);
+    assert.equal(await a.evaluate(id => window.catalogFixture.sender.get(id).targets[0].retrying, id), false);
+    await b.evaluate(() => { window.catalogFixture.fault.ack = false; });
+    await a.waitForFunction(id => window.catalogFixture.sender.get(id).targets[0].closure === 'acknowledged', id);
+    assert.equal(await b.evaluate(id => window.catalogFixture.rtc.files.catalog('a').remoteSources.some(s => s.sourceId === id), id), false);
+    assert.equal(await a.evaluate(id => window.catalogFixture.sender.retry(id, 'b'), id), true);
+    await notified(a, [id], 'b');
+  }
+  await texts();
+  check('native-cancel-stops-close-and-new-add-retry-without-late-ACK-resurrection-and-keeps-exact-text');
   // Selected transfer cancellation and directory closure are separate facts.
   await b.evaluate(() => { window.catalogFixture.holdWrites = true; });
   const cancelRequest = await select(b, 'a', first.ids.at(-1));
@@ -144,7 +203,7 @@ export async function verifyFileSenderBrowser({ pages, report, check }) {
   assert.equal(isolated.ack, false); assert.equal(isolated.request, 'unavailable'); assert.deepEqual(isolated.before, isolated.after);
   const newRequest = await select(b, 'a', replacement.ids.at(-1)); report.newDelivery = await delivery(b, newRequest);
   await texts();
-  for (const i of [0, 1]) assert.notEqual(report.textReceipts[i].peerConnectionId, report.textReceipts[i + 4].peerConnectionId);
+  for (const i of [0, 1]) assert.notEqual(report.textReceipts[i].peerConnectionId, report.textReceipts[report.textReceipts.length - 4 + i].peerConnectionId);
   check('native-replacement-has-no-old-target-replay-old-callbacks-isolated-new-selected-SHA-and-text', report.newDelivery);
   report.samples = await Promise.all(pages.map(snapshot));
   report.sender = await a.evaluate(() => { const s = window.catalogFixture; return { size: s.sender.size, active: s.sender.activeCount,

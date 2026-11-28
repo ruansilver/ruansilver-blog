@@ -63,6 +63,170 @@ function fixture(options = {}) {
   fixtures.push(f); return f;
 }
 try {
+  await check('repeated-unselected-cancel-from-changed-is-idempotent-without-recursive-publication', async () => {
+    const batch = entries(2), id = batch[1].sourceId; let publications = 0;
+    const f = fixture({ changed(e, f) { if (e.sourceId === id && e.targets[0].closure === 'cancelled') {
+      assert.equal(++publications, 1, 'duplicate cancel must not republish identical state');
+      f.nestedCancel = f.sender.cancel(id, 'b');
+    } } });
+    const b = f.add('b'); f.sender.submit(batch, ['b']);
+    await f.sender.cancel(id, 'b'); await f.nestedCancel;
+    await f.sender.cancel(id, 'b'); b.drain(); assert.equal(publications, 1); await f.dispose();
+  });
+  await check('cancel-unselected-queued-pending-sent-and-notified-preserves-other-targets', async () => {
+    const f = fixture(), b = f.add('b'), c = f.add('c'), batch = entries(4);
+    b.channel.bufferedAmount = 32768;
+    f.sender.submit(batch, ['b', 'c']); c.drain();
+    const cBefore = batch.map(e => f.sender.get(e.sourceId).targets[1]);
+    const view = i => f.sender.get(batch[i].sourceId).targets[0];
+    assert.equal(view(0).notification, 'pending'); assert.equal(view(3).notification, 'queued');
+    await f.sender.cancel(batch[3].sourceId, 'b');
+    assert.equal(view(3).notification, 'cancelled'); assert.equal(view(3).closure, 'cancelled');
+    await f.sender.cancel(batch[0].sourceId, 'b');
+    assert.equal(view(0).notification, 'cancelled'); assert.equal(view(0).source, undefined);
+    b.channel.bufferedAmount = 0; b.channel.wake();
+    assert.equal(view(1).notification, 'sent');
+    await f.sender.cancel(batch[1].sourceId, 'b');
+    assert.equal(view(1).notification, 'sent'); assert.equal(view(1).closure, 'queued');
+    b.request(batch[1].sourceId); assert.equal(b.channel.sent.at(-1).reason, 'unavailable');
+    b.ack(); assert.equal(b.channel.sent.at(-1).type, 'file-source-close'); b.drain();
+    assert.equal(view(1).notification, 'notified'); assert.equal(view(1).closure, 'acknowledged');
+    assert.equal(view(2).notification, 'notified');
+    await f.sender.cancel(batch[2].sourceId, 'b'); b.drain();
+    const frames = b.channel.sent.length;
+    for (const entry of batch) {
+      await f.sender.cancel(entry.sourceId, 'b');
+      const source = f.sender.get(entry.sourceId);
+      assert.equal(source.hasSource, true); assert.equal(source.closing, false);
+      assert.equal(source.targets[0].content, 'idle'); assert.equal(source.targets[0].cleanup, 'none');
+    }
+    assert.equal(b.channel.sent.length, frames); assert.equal(b.session.catalog.localSources.length, 0);
+    assert.deepEqual(batch.map(e => f.sender.get(e.sourceId).targets[1]), cBefore);
+    assert.equal(f.sender.activeCount, 0); assert.equal(f.cancels.length, 0); assert.equal(b.events.length, 0);
+    assert.equal(m.fileResources.usedBytes, 65536); await f.dispose();
+  });
+  await check('cancelled-notifications-retry-before-and-after-close-ACK-without-closing-missing-source', async () => {
+    for (const stage of ['queued', 'pending', 'sent', 'notified', 'closed']) {
+      const f = fixture(), b = f.add('b'), batch = entries(stage === 'queued' ? 2 : 1), id = batch.at(-1).sourceId;
+      if (stage === 'pending') b.channel.bufferedAmount = 32768;
+      f.sender.submit(batch, ['b']);
+      if (['notified', 'closed'].includes(stage)) b.drain();
+      const previous = f.sender.get(id).targets[0].source;
+      await f.sender.cancel(id, 'b');
+      if (stage === 'closed') b.drain();
+      const closes = b.channel.sent.filter(e => e.type === 'file-source-close').length;
+      assert.equal(f.sender.retry(id, 'b'), true); assert.equal(f.sender.retry(id, 'b'), false);
+      b.channel.bufferedAmount = 0; b.channel.wake(); b.drain();
+      const view = f.sender.get(id).targets[0];
+      assert.equal(view.notification, 'notified'); assert.equal(view.closure, 'none'); assert.equal(view.retrying, false);
+      assert.equal(view.content, 'idle'); assert.equal(view.cleanup, 'none'); assert.equal(b.events.length, 0);
+      if (previous) assert.ok(view.source.sourceSequence > previous.sourceSequence);
+      if (stage === 'closed') assert.equal(b.channel.sent.filter(e => e.type === 'file-source-close').length, closes);
+      assert.equal(b.session.catalog.localSources.filter(s => s.sourceId === id).length, 1);
+      if (previous) for (const operation of ['add', 'close']) {
+        const before = f.sender.get(id);
+        assert.equal(f.sender.catalogChanged('b', { operation, state: 'acknowledged', source: previous }), false);
+        assert.deepEqual(f.sender.get(id), before);
+      }
+      await f.dispose();
+    }
+  });
+  await check('cancel-retry-at-every-close-and-new-add-boundary-never-revives-without-new-action', async () => {
+    for (const stage of ['close-queued', 'close-pending', 'close-sent', 'add-pending', 'add-sent']) {
+      const f = fixture(), b = f.add('b'), batch = entries(1), id = batch[0].sourceId;
+      f.sender.submit(batch, ['b']); b.drain(); b.request(id); await f.sender.cancel(id, 'b');
+      if (stage === 'close-queued') f.sender.submit(entries(1), ['b']);
+      if (stage === 'close-pending') b.channel.bufferedAmount = 32768;
+      assert.equal(f.sender.retry(id, 'b'), true);
+      if (stage.startsWith('add-')) {
+        if (stage === 'add-pending') b.channel.bufferedAmount = 32768;
+        b.ack();
+        assert.equal(f.sender.get(id).targets[0].notification, stage === 'add-pending' ? 'pending' : 'sent');
+      } else assert.equal(f.sender.get(id).targets[0].closure, stage.slice(6));
+      const old = f.sender.get(id).targets[0].source;
+      await f.sender.cancel(id, 'b'); await f.sender.cancel(id, 'b');
+      assert.equal(f.sender.get(id).targets[0].retrying, false);
+      const adds = b.channel.sent.filter(e => e.type === 'file-source-add' && e.sourceId === id).length;
+      b.channel.bufferedAmount = 0; b.channel.wake(); b.drain();
+      assert.equal(b.channel.sent.filter(e => e.type === 'file-source-add' && e.sourceId === id).length, adds);
+      assert.equal(b.session.catalog.localSources.some(s => s.sourceId === id), false);
+      assert.equal(f.sender.get(id).hasSource, true);
+      assert.equal(f.sender.retry(id, 'b'), true); b.drain();
+      const view = f.sender.get(id).targets[0];
+      assert.ok(view.source.sourceSequence > old.sourceSequence); assert.equal(view.notification, 'notified');
+      assert.equal(f.sender.activeCount, 0); assert.equal(view.content, 'idle'); await f.dispose();
+    }
+  });
+  await check('cancel-reentry-during-retry-binding-wins-and-newer-retry-is-not-overwritten', async () => {
+    for (const again of [false, true]) {
+      let reenter = false; const batch = entries(1), id = batch[0].sourceId;
+      const f = fixture({ changed(e, f) { if (reenter && e.sourceId === id && e.targets[0].retrying) {
+        reenter = false; f.cancelled = f.sender.cancel(id, 'b');
+        if (again) f.nextRetry = f.sender.retry(id, 'b');
+      } } });
+      const old = f.add('b'); f.sender.submit(batch, ['b']); old.drain();
+      const next = f.add('b'); reenter = true;
+      assert.equal(f.sender.retry(id, 'b'), false); await f.cancelled;
+      assert.equal(next.channel.sent.filter(e => e.type === 'file-source-add').length, again ? 1 : 0);
+      if (again) { assert.equal(f.nextRetry, true); next.drain(); }
+      else {
+        assert.equal(f.sender.get(id).targets[0].retrying, false);
+        assert.equal(f.sender.retry(id, 'b'), true); next.drain();
+      }
+      assert.equal(f.sender.get(id).targets[0].source.sourceGeneration, next.generation);
+      assert.equal(f.sender.get(id).targets[0].notification, 'notified'); await f.dispose();
+    }
+  });
+  await check('cancel-notification-callbacks-can-close-dispose-or-explicitly-retry', async () => {
+    for (const action of ['close', 'dispose', 'retry']) {
+      let reenter = false; const batch = entries(1), id = batch[0].sourceId;
+      const f = fixture({ changed(e, f) { if (reenter && e.targets[0].notification === 'cancelled') {
+        reenter = false;
+        f.action = action === 'close' ? f.sender.close(id) : action === 'dispose' ? f.sender.dispose() : f.sender.retry(id, 'b');
+      } } });
+      const b = f.add('b'); b.channel.bufferedAmount = 32768; f.sender.submit(batch, ['b']); reenter = true;
+      await f.sender.cancel(id, 'b'); await f.action;
+      b.channel.bufferedAmount = 0; b.channel.wake();
+      if (action === 'retry') {
+        assert.equal(f.action, true); b.drain(); assert.equal(f.sender.get(id).targets[0].notification, 'notified');
+        assert.equal(b.channel.sent.filter(e => e.type === 'file-source-add').length, 1);
+      } else {
+        assert.equal(f.sender.get(id), undefined);
+        assert.equal(b.channel.sent.filter(e => e.type === 'file-source-add').length, 0);
+      }
+      await f.dispose();
+    }
+  });
+  await check('cancel-reentry-closing-and-reusing-id-retains-new-source-and-other-target', async () => {
+    let reenter = false; const batch = entries(1), id = batch[0].sourceId;
+    const f = fixture({ changed(e, f) { if (reenter && e.targets[0].closure === 'cancelled') {
+      reenter = false; f.closed = f.sender.close(id);
+      assert.deepEqual(f.sender.submit(batch, ['b']).admitted, [id]);
+    } } });
+    const b = f.add('b'); b.channel.bufferedAmount = 32768; f.sender.submit(batch, ['b']); reenter = true;
+    await f.sender.cancel(id, 'b'); await f.closed;
+    b.channel.bufferedAmount = 0; b.channel.wake(); b.drain();
+    assert.equal(f.sender.get(id).hasSource, true); assert.equal(f.sender.get(id).targets[0].notification, 'notified');
+    assert.equal(b.session.catalog.localSources.length, 1); await f.dispose();
+  });
+  await check('notification-cancel-does-not-erase-pending-or-failed-selected-cleanup', async () => {
+    let release; const gate = new Promise(resolve => { release = resolve; });
+    const f = fixture({ expectedCleanupError: 'CancelCleanupError', cancel: async actual => {
+      await actual; await gate; throw new DOMException('Injected cleanup failure', 'CancelCleanupError'); } });
+    const b = f.add('b'), batch = entries(2), selected = batch[0].sourceId, idle = batch[1].sourceId;
+    f.sender.submit(batch, ['b']); b.drain(); b.request(selected);
+    const cancelled = f.sender.cancel(selected, 'b');
+    assert.equal(f.sender.cancel(selected, 'b'), cancelled);
+    const before = f.sender.get(selected);
+    await f.sender.cancel(idle, 'b'); b.drain();
+    assert.deepEqual(f.sender.get(selected), before);
+    release(); await assert.rejects(cancelled, { name: 'CancelCleanupError' });
+    const failure = f.sender.get(selected);
+    await f.sender.cancel(idle, 'b'); await f.sender.cancel(selected, 'b');
+    assert.deepEqual(f.sender.get(selected), failure); assert.equal(f.cancels.length, 1);
+    assert.equal(f.errors.length, 1); assert.equal(f.sender.retry(idle, 'b'), false);
+    await assert.rejects(f.sender.close(selected), { name: 'CancelCleanupError' }); await f.dispose();
+  });
   await check('explicit-retry-replaces-only-failed-original-target-after-close-ACK', async () => {
     const f = fixture(), b = f.add('b'), c = f.add('c'), batch = entries(1), id = batch[0].sourceId;
     f.sender.submit(batch, ['b', 'c']); b.drain(); c.drain();

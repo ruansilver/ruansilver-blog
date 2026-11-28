@@ -275,7 +275,25 @@ export function createFileSender(files: Files, callbacks: {
   }
   function cancel(sourceId: string, memberId: string): Promise<void> {
     const attempt = Array.from(active).find(a => a.target.source.sourceId === sourceId && a.target.view.memberId === memberId);
-    return attempt ? cancelAttempt(attempt) : Promise.resolve();
+    if (attempt) return cancelAttempt(attempt); // Selected content keeps its catalog for another selection.
+    const source = sources.get(sourceId), target = source?.targets.find(t => t.view.memberId === memberId);
+    if (!disposed && source && target && (target.view.content === 'idle' || target.view.retrying) && revokeNotification(target)) {
+      publish(source); collect(source); pump();
+    }
+    return Promise.resolve(); // Directory close ACK is a separate observable responsibility.
+  }
+  function revokeNotification(target: Target): boolean {
+    const view = target.view, peer = target.peer, retrying = view.retrying;
+    // Seal the intent before cancelPending can synchronously publish and reenter.
+    view.retrying = false;
+    if (!peer?.live || view.closure === 'unavailable') {
+      const changed = retrying || view.closure !== 'unavailable'; view.closure = 'unavailable'; return changed;
+    }
+    if (view.closure !== 'none') return retrying;
+    view.closure = 'queued';
+    if (peer.pending?.target === target && peer.pending.operation === 'add') peer.catalog.cancelPending();
+    else if (!view.source) { view.notification = 'cancelled'; view.closure = 'cancelled'; }
+    return true;
   }
   function queueRetry(target: Target): void {
     // The previous identity has either been closed and ACKed or belongs to a
@@ -292,7 +310,7 @@ export function createFileSender(files: Files, callbacks: {
     if (view.retrying || view.content === 'delivered' || view.cleanup === 'pending' || view.cleanup === 'failed'
       || Array.from(active).some(a => a.target === target)) return false;
     const unavailable = !oldPeer || !current(oldPeer) || view.closure === 'unavailable';
-    if (!unavailable && view.notification !== 'cancelled' && view.notification !== 'unavailable'
+    if (!unavailable && view.closure === 'none' && view.notification !== 'cancelled' && view.notification !== 'unavailable'
       && !(terminal(view.content) && view.cleanup === 'complete')) return false;
     // binding() can revoke an old peer and synchronously reenter the owner.
     // Reserve this action and detach it before that revocation publishes.
@@ -303,9 +321,13 @@ export function createFileSender(files: Files, callbacks: {
       view.retrying = false; view.notification = 'unavailable'; view.closure = 'unavailable';
       view.errorName = nameOf(error); publish(source); collect(source); return false;
     }
-    if (disposed || cleanupFailure || source.closing || sources.get(sourceId) !== source) { collect(source); return false; }
+    if (disposed || cleanupFailure || source.closing || sources.get(sourceId) !== source
+      || !view.retrying || target.peer !== null) { collect(source); return false; }
     target.peer = peer;
-    if (peer === oldPeer && view.source) view.closure = 'queued';
+    if (peer === oldPeer && view.source && view.closure !== 'acknowledged') {
+      // Keep an already pending/sent close. Its ACK, not a second close, resumes the retry.
+      if (view.closure === 'none') view.closure = 'queued';
+    }
     else queueRetry(target);
     publish(source); pump(); return true;
   }
@@ -313,15 +335,7 @@ export function createFileSender(files: Files, callbacks: {
     const source = sources.get(sourceId);
     if (!source) return cleanupFailure ?? Promise.resolve();
     source.file = null; source.closing = true;
-    for (const target of source.targets) {
-      target.view.retrying = false;
-      const peer = target.peer;
-      if (!peer?.live || target.view.closure === 'unavailable') { target.view.closure = 'unavailable'; continue; }
-      if (target.view.closure !== 'none') continue;
-      target.view.closure = 'queued';
-      if (peer.pending?.target === target && peer.pending.operation === 'add') peer.catalog.cancelPending();
-      else if (!target.view.source) { target.view.notification = 'cancelled'; target.view.closure = 'cancelled'; }
-    }
+    for (const target of source.targets) revokeNotification(target);
     const promises = Array.from(active).filter(a => a.target.source === source).map(cancelAttempt);
     publish(source); collect(source); pump();
     // Resolves content cleanup only. Closure ACK is separately observable.
