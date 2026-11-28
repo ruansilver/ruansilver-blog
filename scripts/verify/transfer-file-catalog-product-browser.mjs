@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
 import { observeProduct, launchProductDownloadChrome, bounded, hashFile } from './transfer-file-product-download-browser.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
+import { verifyFileCatalogProductActions } from './transfer-file-catalog-product-actions.mjs';
 
 function observeReads() {
   const counters = window.__catalogCounters = { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 };
@@ -63,11 +64,12 @@ async function snapshot(page) {
       requestActivity: owner.requestActivity.size, reservedBytes: window.__catalogResources.usedBytes };
   });
 }
-export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false }) {
-  out = path.join(out, before ? 'file-catalog-product-before' : 'file-catalog-product');
+export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false }) {
+  out = path.join(out, actions ? 'file-catalog-product-actions' : before ? 'file-catalog-product-before' : 'file-catalog-product');
   await mkdir(out, { recursive: true });
   const report = { startedAt: new Date().toISOString(), before, checks: [], cases: [], errors: [], downloads: [], cleanup: [],
     scope: 'Current complete production controller with read-only observer/counters; actual Pages/DO, native RTC, two independent system Chrome profiles, default SW downloads without download interception. No fake sink or owner calls.' };
+  if (actions) report.scope = 'Complete production controller, actual Pages/DO, four independent system Chrome profiles, native RTC and default SW downloads with independent Node SHA. All product actions use trusted UI clicks. Explicit one-ACK and actual-writer API gates/faults exercise races; no fake owner or sink.';
   const script = await observedController(report, before);
   const display = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const displayExit = once(display, 'close');
@@ -77,7 +79,7 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath, receivedBytes: item.receivedBytes })));
   try {
     const [line] = await bounded(once(lines, 'line'), 30000); report.isolation = JSON.parse(line);
-    for (let index = 0; index < 2; index++) {
+    for (let index = 0; index < (actions ? 4 : 2); index++) {
       const chrome = await launchProductDownloadChrome({ profile: `/tmp/ruansilver-catalog-product-${process.pid}-${index}`,
         downloads: path.join(out, `downloads-${index}`), display: report.isolation.display });
       owned.push(chrome); report.browser = chrome.browser.version();
@@ -93,7 +95,8 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
       await chrome.context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: script }));
       const page = await chrome.context.newPage(); await page.goto('chrome://downloads/'); downloadPages.push(page);
     }
-    for (const count of [2, 33, 40]) {
+    if (actions) await verifyFileCatalogProductActions({ base, owned, downloadPages, items, report, check, out, snapshot });
+    else for (const count of [2, 33, 40]) {
       report.stage = `batch-${count}`;
       const pages = [];
       try {

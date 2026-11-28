@@ -632,11 +632,11 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (process.argv.includes('--file-catalog-product') || process.argv.includes('--file-catalog-product-before')) {
+  if (process.argv.includes('--file-catalog-product') || process.argv.includes('--file-catalog-product-before') || process.argv.includes('--file-catalog-product-actions')) {
     stage = 'fileCatalogProduct';
     const { verifyFileCatalogProductBrowser } = await import('./transfer-file-catalog-product-browser.mjs');
     report.fileCatalogProduct = await verifyFileCatalogProductBrowser({ base, signed, out,
-      before: process.argv.includes('--file-catalog-product-before') });
+      before: process.argv.includes('--file-catalog-product-before'), actions: process.argv.includes('--file-catalog-product-actions') });
     report.passed = report.fileCatalogProduct.passed;
     return;
   }
