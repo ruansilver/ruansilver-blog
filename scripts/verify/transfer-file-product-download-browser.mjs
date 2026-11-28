@@ -178,7 +178,7 @@ export async function launchProductDownloadChrome({ profile, downloads, display,
   } catch (error) { error.ownedChrome = await close(); throw error; }
 }
 
-async function verifyReceiveActions({ source, receiver, receiverId, sourceDirectory, sourceHash, downloads, items, requests, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false }) {
+async function verifyReceiveActions({ source, receiver, receiverId, sourceDirectory, sourceHash, downloads, items, requests, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false }) {
   const pages = [source, receiver];
   const rowFor = id => receiver.locator('[data-message-id=' + JSON.stringify(id) + ']');
   const row = rowFor(receiverId);
@@ -215,7 +215,7 @@ async function verifyReceiveActions({ source, receiver, receiverId, sourceDirect
       assert.equal(request[key], record.request[key], key); assert.equal(request[key], offer[key], key);
       assert.equal(remoteRequests[0][key], request[key], key);
     }
-    assert.equal(request.requestGeneration, states[1].frames.find(frame => frame.type === 'file-hello' && frame.direction === 'sent').generation);
+    assert.equal(request.requestGeneration, states[1].frames.find(frame => frame.type === 'file-hello' && frame.direction === 'sent' && frame.channelId === request.channelId).generation);
     assert.ok(Number.isSafeInteger(request.requestSequence) && request.requestSequence > 0);
     if (previous) {
       assert.notEqual(record.intentId, previous.intentId); assert.notEqual(record.transferId, previous.transferId);
@@ -425,6 +425,12 @@ async function verifyReceiveActions({ source, receiver, receiverId, sourceDirect
   report.receiveActions.push({ mode: 'write-failure-retry', states: recoveredStates, ...recovered, ...recoveredDisk });
   check('product-receive-write-failed-retry-new-identities-and-system-sha256');
   if (actionsOnly) return;
+  if (generationOnly) {
+    await verifyFileGenerationRecovery({ source, receiver, offer: retry.offer, messageId: retryId, sourcePath: retrySourcePath, sourceHash: retrySourceHash,
+      downloads, items, requests, report, stage, check, until, hashFile, out,
+      sourceKeys, requestKeys, snapshots, recordFor, assertAttempt, waitAttempt, verifyDisk, completed });
+    return;
+  }
   if (!cancellationOnly && !admissionOnly && !closureOnly) await verifyRequestTimeouts({ source, receiver, row, receiverId, retryId, retryRow, sourceHash, downloads, items,
     sourceKeys, requestKeys, snapshots, recordFor, stable, assertAttempt, waitAttempt, verifyDisk, completed });
   if (timeoutsOnly) return;
@@ -622,7 +628,8 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
   report.sourceCloseRace.historyAfterReclaim = await history();
   if (closureOnly) return;
   const current = await verifyFileGenerationRecovery({ source, receiver, offer, messageId, sourcePath, sourceHash,
-    downloads, items, requests, report, stage, check, until, hashFile });
+    downloads, items, requests, report, stage, check, until, hashFile, out,
+    sourceKeys, requestKeys, snapshots, recordFor, assertAttempt, waitAttempt, verifyDisk, completed });
   const readable = await verifyFileSourceReadRecovery({ source, receiver, current, sourceHash,
     downloads, items, requests, report, stage, check, until, hashFile });
   const received = await verifyFileReceiveRecovery({ source, receiver, current: readable, sourceHash, sourcePath,
@@ -1490,7 +1497,7 @@ async function verifyRequestTimeouts({ source, receiver, row, receiverId, retryI
     check('product-' + failureStage + '-trusted-retry-new-identities-and-system-sha256');
   }
 }
-async function runPolicy({ base, signed, display, script, prompt, action = 'save', name, sizeBytes, verifyActions = true, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false }) {
+async function runPolicy({ base, signed, display, script, prompt, action = 'save', name, sizeBytes, verifyActions = true, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false }) {
   const mode = prompt ? 'prompt-' + action : 'default';
   const profile = '/tmp/ruansilver-product-download-' + process.pid + '-' + mode;
   const downloads = path.join(nativeRoot, mode + '-downloads');
@@ -1678,7 +1685,7 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
       check('product-' + mode + '-exact-size-and-sha256', { sizeBytes, sha256: sourceHash.sha256, acceptance });
     }
     if (!prompt && verifyActions) await verifyReceiveActions({ source, receiver, receiverId, sourceDirectory,
-      sourceHash, downloads, items, requests, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly });
+      sourceHash, downloads, items, requests, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly });
     assert.deepEqual(report.pageErrors, []);
     stage(mode + ':text-after-download');
     for (const [index, page] of pages.entries()) {
@@ -1801,11 +1808,11 @@ async function verifyMixedProduct({ base, signed }, historicalVersion, attempt) 
   }
 }
 
-export async function verifyFileProductDownloadBrowser({ base, signed, policiesOnly = false, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false }) {
-  assert.ok([policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly].filter(Boolean).length <= 1, 'Select one download subset');
-  const complete = !policiesOnly && !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly;
-  Object.assign(report, { startedAt: new Date().toISOString(), base, suite: policiesOnly ? 'policies-only' : actionsOnly ? 'receive-actions-only' : timeoutsOnly ? 'timeouts-and-actions-only' : cancellationOnly ? 'cancellation-and-actions-only' : admissionOnly ? 'admission-and-actions-only' : closureOnly ? 'source-closure-and-actions-only' : 'complete',
-    selectedCoverage: { policies: !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly, defaultPolicy: true, receiveActions: !policiesOnly, requestTimeouts: complete || timeoutsOnly, waitingCancellation: complete || cancellationOnly, requestAdmission: complete || admissionOnly, sourceClosure: complete || closureOnly, remainingActions: complete, recoveryModules: complete, mixedV2V3: complete, activity28: complete } });
+export async function verifyFileProductDownloadBrowser({ base, signed, policiesOnly = false, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false }) {
+  assert.ok([policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly].filter(Boolean).length <= 1, 'Select one download subset');
+  const complete = !policiesOnly && !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly;
+  Object.assign(report, { startedAt: new Date().toISOString(), base, suite: policiesOnly ? 'policies-only' : actionsOnly ? 'receive-actions-only' : timeoutsOnly ? 'timeouts-and-actions-only' : cancellationOnly ? 'cancellation-and-actions-only' : admissionOnly ? 'admission-and-actions-only' : closureOnly ? 'source-closure-and-actions-only' : generationOnly ? 'generation-and-actions-only' : 'complete',
+    selectedCoverage: { policies: !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly, defaultPolicy: true, receiveActions: !policiesOnly, requestTimeouts: complete || timeoutsOnly, waitingCancellation: complete || cancellationOnly, requestAdmission: complete || admissionOnly, sourceClosure: complete || closureOnly, remainingActions: complete, generationRecovery: complete || generationOnly, recoveryModules: complete, mixedV2V3: complete, activity28: complete } });
   await mkdir(out, { recursive: true });
   const script = await buildObservedFileProduct(report, false);
   report.bundleSha256 = createHash('sha256').update(script).digest('hex');
@@ -1815,8 +1822,8 @@ export async function verifyFileProductDownloadBrowser({ base, signed, policiesO
   const lines = createInterface({ input: displayOwner.stdout });
   try {
     const [line] = await bounded(once(lines, 'line'), 30000); const isolation = JSON.parse(line); report.isolation = isolation;
-    await runPolicy({ base, signed, script, verifyActions: !policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
-    if (actionsOnly || timeoutsOnly || cancellationOnly || admissionOnly || closureOnly) { report.passed = true; return report; }
+    await runPolicy({ base, signed, script, verifyActions: !policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
+    if (actionsOnly || timeoutsOnly || cancellationOnly || admissionOnly || closureOnly || generationOnly) { report.passed = true; return report; }
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
     if (policiesOnly) { report.passed = true; return report; }

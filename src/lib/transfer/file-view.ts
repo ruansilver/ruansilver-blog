@@ -140,6 +140,6 @@ export function receiverFileView(snapshot: FileReceiverSnapshot, context: Receiv
     speedBytesPerSecond: state === 'transferring' ? context.speedBytesPerSecond : undefined,
     path: state === 'idle' || state === 'declined' ? undefined : context.path,
     sourceUnavailable: !snapshot.available, cleanup: cleanupBlocked(snapshot.cleanup) ? snapshot.cleanup as 'pending' | 'failed' : undefined,
-    requestHint: !snapshot.available ? '文件源已失效，请原发送者重新发送' : context.blocked,
+    requestHint: context.blocked ?? (!snapshot.available ? '文件源已失效，请原发送者重新发送' : undefined),
     saveWarning: receiverHint(snapshot) };
 }

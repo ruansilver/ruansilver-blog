@@ -114,6 +114,24 @@ try {
       assert.deepEqual(unavailable.actions.map(item => item.action), ['close-file']); assert.match(unavailable.text, /源已失效/);
       assert.equal(unavailable.phase, 'unavailable'); assert.equal(unavailable.status, '文件源已失效');
     });
+    await check('departed-sender-hint-preserves-unavailable-delivery-and-cleanup', async () => {
+      const cases = await page.evaluate(() => [undefined, '原发送者已离开，请原发送者重新发送'].flatMap(blocked =>
+        ['complete', 'failed'].map(cleanup => {
+          const file = incoming({ state: 'delivered', available: false, cleanup, writtenBytes: 4096, transferId: 'delivered-1' }, { blocked });
+          show([file]);
+          return { blocked, cleanup, file, hint: row().querySelector('[data-file-hint]').textContent,
+            status: row().querySelector('[data-file-status]').textContent, actions: visibleActions(row()) };
+        })));
+      report.hintObservations.push({ id: 'departed-sender', cases });
+      for (const item of cases) {
+        const hint = item.blocked ?? '文件源已失效，请原发送者重新发送';
+        assert.equal(item.file.requestHint, hint);
+        assert.equal(item.hint, (item.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试；' : '') + hint);
+        assert.equal(item.status, '已交给浏览器'); assert.equal(item.file.phase, 'delivered'); assert.equal(item.file.progress, 100);
+        assert.equal(item.file.transferId, 'delivered-1');
+        assert.deepEqual(item.actions.map(action => action.action), ['close-file']);
+      }
+    });
     await check('receive-active-cleanup-and-global-blocks', async () => {
       const observed = await page.evaluate(() => {
         const phases = ['preparing', 'requesting', 'waiting', 'offered', 'opening', 'transferring', 'waiting-delivered', 'delivering'];
