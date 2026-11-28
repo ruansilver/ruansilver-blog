@@ -8,9 +8,9 @@ import { chromium } from 'playwright';
 import { verifyProtectedPanelHistory } from './transfer-history-ui.mjs';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { openExitConfirmation, verifyExitCancellation, verifyConfirmedExit, verifyNativeExitNavigation } from './transfer-exit-browser.mjs';
-import { verifyRequestActivity, requestActivityModes, requestActivityBasicModes, requestActivityFixture } from './transfer-request-activity-browser.mjs';
+import { verifyRequestActivity, requestActivityModes, requestActivityBasicModes, requestActivityReplacementModes, requestActivityFixture } from './transfer-request-activity-browser.mjs';
 import { verifyFileSourceActivity, fileActivitySourceModes } from './transfer-file-source-activity-browser.mjs';
-export { fileActivitySourceModes, requestActivityBasicModes };
+export { fileActivitySourceModes, requestActivityBasicModes, requestActivityReplacementModes };
 
 export const fileActivityLifecycleModes = ['held', 'failed', 'settled', 'stopped', 'link', 'traverse', 'reload'];
 
@@ -23,12 +23,13 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
   const allModes = [...requestActivityModes, 'retry', 'closed', ...fileActivityLifecycleModes,
     'button-generation', 'button-new-mount', 'button-new-mount-failed'];
   report.selectedModes = selectedModes ?? allModes;
-  report.pendingMigration = report.selectedModes.filter(mode => !fileActivityLifecycleModes.includes(mode) && !fileActivitySourceModes.includes(mode) && !requestActivityBasicModes.includes(mode));
+  report.pendingMigration = report.selectedModes.filter(mode => !fileActivityLifecycleModes.includes(mode) && !fileActivitySourceModes.includes(mode)
+    && !requestActivityBasicModes.includes(mode) && !requestActivityReplacementModes.includes(mode));
   // Never turn the original full matrix (or its old button selector) into a
   // passing lifecycle subset. The request scenarios still await v5 migration.
   if (!report.selectedModes.length || report.pendingMigration.length) {
     report.failure = { stage: 'fixture-migration', modes: report.pendingMigration,
-      message: 'v5 activity modes still require migration; --file-activity-lifecycle, --file-activity-sources and --file-activity-requests-basic run the migrated subsets' };
+      message: 'v5 activity modes still require migration; --file-activity-lifecycle, --file-activity-sources, --file-activity-requests-basic and --file-activity-requests-replacement run the migrated subsets' };
     await writeFile(path.join(out, 'file-activity-report.json'), JSON.stringify(report, null, 2));
     throw new Error(report.failure.message + ': ' + report.pendingMigration.join(', '));
   }
@@ -107,6 +108,14 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
             } };
           fixture.heldRequests.push(held);
         } : undefined,`,
+      ], [
+        'requestChanged: event => { if (alive(peer)) callbacks.fileCatalog!.requestChanged?.(peer.id, event); },',
+        `requestChanged: (() => {
+          const observation = { memberId: peer.id, events: [],
+            emit: event => { if (alive(peer)) callbacks.fileCatalog!.requestChanged?.(peer.id, event); } };
+          window.fileActivityFixture.rtcRequestEmitters.push(observation);
+          return event => { observation.events.push(structuredClone(event)); return observation.emit(event); };
+        })(),`,
       ]]));
       builder.onLoad({ filter: /\/file-draft\.ts$/ }, args => instrument(args, [[
         'const sources = new Map<string, File>();',
@@ -179,9 +188,10 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
           await context.addInitScript({ content: meshObserverScript });
           await context.addInitScript(({ mode, holdWrite }) => {
             const state = window.fileActivityFixture = { mode, holdWrite, sinks: [], failures: [], wakeRequests: 0, wakeReleases: 0, leaves: 0,
-              events: [], requestEvents: [], requestAborts: 0, cleanupSubscriptions: [], timeline: [], prepareSnapshots: [], rtcFileEmitters: [],
+              events: [], requestEvents: [], requestAborts: 0, cleanupSubscriptions: [], timeline: [], prepareSnapshots: [], rtcFileEmitters: [], rtcRequestEmitters: [],
               heldRequests: [], accepts: [], fileHelloGenerations: [], sentFrames: [], receivedFrames: [], cleanupObservers: [],
-              ...(mode === 'button-generation' ? { nextSourceId: 'a0000000-0000-4000-8000-000000000066' } : {}) };
+              ...(mode === 'button-generation' ? { nextSourceId: 'a0000000-0000-4000-8000-000000000066' } : {}),
+              ...(mode === 'request-generation' ? { nextSourceId: 'a0000000-0000-4000-8000-000000000069' } : {}) };
             state.subscribeCleanup = (promise, key, settled, rejected) => {
               state.cleanupObservers.push({ key, settled, rejected });
               return promise.then(settled, rejected);

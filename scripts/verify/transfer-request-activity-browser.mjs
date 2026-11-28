@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { verifyExitCancellation, verifyConfirmedExit } from './transfer-exit-browser.mjs';
-import { exitTransferRoom } from './transfer-room-controls.mjs';
+import { verifyExitCancellation, verifyConfirmedExit, openExitConfirmation } from './transfer-exit-browser.mjs';
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 
 export const requestActivityBasicModes = ['request-cancel', 'request-close', 'request-stop', 'request-remove',
   'request-timeout', 'request-failed', 'request-prepare-failed', 'request-handoff'];
-export const requestActivityModes = [...requestActivityBasicModes, 'request-replacement',
-  'request-generation', 'request-new-mount', 'request-new-mount-failed', 'request-old-accept',
+export const requestActivityReplacementModes = ['request-replacement', 'request-generation', 'request-new-mount', 'request-new-mount-failed'];
+export const requestActivityModes = [...requestActivityBasicModes, ...requestActivityReplacementModes, 'request-old-accept',
   'request-old-cleanup-success', 'request-old-cleanup-failed', 'request-start-failed'];
 
 // Appended only to the controlled browser bundle, after the current owners exist.
@@ -47,19 +47,25 @@ const phase = (page, id, expected) => page.waitForFunction(({ id, expected }) =>
 { id, expected });
 async function capture(page, row, out, name, evidence) {
   let visibleRow = null;
+  const bounds = element => {
+    const rect = element.getBoundingClientRect();
+    const stream = document.querySelector('[data-message-stream]').getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom, streamTop: stream.top, streamBottom: stream.bottom };
+  };
   if (await row.count()) {
-    // Exit-cancellation checks deliberately preserve an old reading position.
-    // Bring this scenario's row into the message viewport for useful evidence.
+    // Use the product action so its stored reading position follows the latest
+    // row. A bare scrollIntoView can be undone by a subsequent layout restore.
+    const latest = page.locator('[data-action=latest]');
+    if (await latest.isVisible()) await latest.click();
     await row.scrollIntoViewIfNeeded();
-    visibleRow = await row.evaluate(element => {
-      const bounds = element.getBoundingClientRect();
-      const stream = document.querySelector('[data-message-stream]').getBoundingClientRect();
-      return { top: bounds.top, bottom: bounds.bottom, streamTop: stream.top, streamBottom: stream.bottom };
-    });
+    visibleRow = await row.evaluate(bounds);
     assert.ok(visibleRow.top >= visibleRow.streamTop - 1 && visibleRow.bottom <= visibleRow.streamBottom + 1);
   }
-  (evidence.screenshots ??= []).push({ name, visibleRow });
   await page.screenshot({ path: path.join(out, name), animations: 'disabled' });
+  const afterScreenshot = await row.count() ? await row.evaluate(bounds) : null;
+  (evidence.screenshots ??= []).push({ name, visibleRow, afterScreenshot });
+  if (afterScreenshot) assert.ok(afterScreenshot.top >= afterScreenshot.streamTop - 1
+    && afterScreenshot.bottom <= afterScreenshot.streamBottom + 1, 'Screenshot lost its visible target row: ' + name);
 }
 async function released(source, receiver) {
   for (const page of [receiver, source]) await page.waitForFunction(() =>
@@ -81,8 +87,249 @@ async function leave(source, receiver, failed = false) {
   return result;
 }
 
+const retired = page => page.evaluate(() => {
+  const old = window.fileActivityFixture.retiredRequest;
+  return { records: old.owner.records(), activeCount: old.owner.activeCount, signalAborted: old.signal.aborted,
+    cleanupOutcome: old.cleanupOutcome, disposalOutcome: old.disposalOutcome, sameOwner: old.owner === window.fileActivityFixture.receiver };
+});
+function sameCurrent(before, after) {
+  for (const key of ['requests', 'files', 'receiver', 'rows', 'incoming', 'cleanupFailed', 'reservedBytes', 'protected', 'accepts', 'prepares'])
+    assert.deepEqual(after[key], before[key], 'Late old request changed current ' + key);
+}
+async function observeOldCleanup(receiver, original, intent) {
+  await receiver.waitForFunction(() => window.fileActivityFixture.retiredRequest.signal.aborted);
+  await receiver.evaluate(({ memberId, intentId }) => {
+    const old = window.fileActivityFixture.retiredRequest;
+    old.cleanupOutcome = 'pending';
+    old.owner.cancel(memberId, intentId).then(() => { old.cleanupOutcome = 'complete'; }, error => { old.cleanupOutcome = error.name; });
+  }, { memberId: original.memberId, intentId: intent.intentId });
+}
+async function abortOldPreparation(receiver) {
+  await receiver.evaluate(() => window.fileActivityFixture.retiredRequest.releaseOpen());
+  await receiver.waitForFunction(() => window.fileActivityFixture.sinks[0].abortPending);
+  await receiver.evaluate(() => {
+    const f = window.fileActivityFixture;
+    f.retiredRequest.releaseAbort = f.releaseAbort; f.retiredRequest.rejectAbort = f.rejectAbort;
+  });
+  const state = await read(receiver);
+  assert.equal(state.sinks[0].aborts, 1);
+  assert.equal(state.sinks[0].writes + state.sinks[0].closes + state.sinks[0].bytes, 0);
+  assert.equal((await retired(receiver)).cleanupOutcome, 'pending');
+  return state;
+}
+async function deliverReplacement(source, receiver, row, previous, evidence) {
+  await source.evaluate(() => { window.fileActivityFixture.holdRequests = false; });
+  await receiver.evaluate(() => { const f = window.fileActivityFixture; f.holdOpen = true; f.holdAbort = false; });
+  const select = row.getByRole('button', { name: '接收文件', exact: true });
+  await select.evaluate(button => button.addEventListener('click', event => {
+    window.fileActivityFixture.replacementGesture = { trusted: event.isTrusted, active: navigator.userActivation.isActive, detail: event.detail };
+  }, { once: true }));
+  await select.press('Enter');
+  evidence.replacementGesture = await receiver.evaluate(() => window.fileActivityFixture.replacementGesture);
+  assert.deepEqual(evidence.replacementGesture, { trusted: true, active: true, detail: 0 });
+  await receiver.waitForFunction(() => window.fileActivityFixture.accepts.at(-1)?.returned);
+  const selected = evidence.newSelection = await read(receiver), current = selected.requests[0];
+  assert.equal(selected.prepares.length, 2);
+  assert.equal(selected.accepts.length, 1, 'The unhanded old request never called accept');
+  assert.equal(selected.accepts[0].factoryCalls, 1);
+  assert.deepEqual(selected.accepts[0].beforeReturn, [true]);
+  assert.notEqual(current.intentId, previous.intentId);
+  assert.notEqual(current.request.requestId, previous.request.requestId);
+  assert.ok(current.transferId);
+  assert.deepEqual(selected.files[0].catalogRequest, current.request);
+  // Replay the actual old request callback through its original native-peer
+  // gate. No fabricated transfer or terminal event stands in for this request.
+  await receiver.evaluate(() => {
+    const old = window.fileActivityFixture.retiredRequest;
+    old.emitter.emit(old.event);
+  });
+  evidence.afterOldRequestEvent = await read(receiver);
+  sameCurrent(selected, evidence.afterOldRequestEvent);
+  await receiver.evaluate(() => { const f = window.fileActivityFixture; f.holdOpen = false; f.releaseOpen(); });
+  await phase(receiver, await row.getAttribute('data-message-id'), 'delivered');
+  await released(source, receiver);
+  const complete = evidence.delivered = await read(receiver);
+  assert.equal(complete.sinks[1].bytes, 32769);
+  assert.equal(complete.sinks[1].wrongBytes, 0);
+  assert.equal(complete.sinks[1].closes, 1);
+  assert.equal(complete.sinks[1].aborts, 1);
+  assert.equal(complete.requests.length + complete.files.length, 0);
+  assert.equal(complete.cleanupFailed, false);
+}
+
+async function verifyRequestReplacement({ source, receiver, row, original, identity, intent, request, mode, evidence, baselineReservedBytes, out }) {
+  await receiver.evaluate(requestId => {
+    const f = window.fileActivityFixture;
+    const emitter = f.rtcRequestEmitters.find(entry => entry.events.some(event => event.request.requestId === requestId));
+    f.retiredRequest = { owner: f.receiver, rtc: f.rtc, releaseOpen: f.releaseOpen, signal: f.prepareSignal,
+      emitter, event: structuredClone(emitter.events.find(event => event.request.requestId === requestId && event.state === 'sent')) };
+  }, request.requestId);
+  const newMount = mode.startsWith('request-new-mount');
+  let heldPage;
+  if (newMount) {
+    await row.getByRole('button', { name: '取消接收', exact: true }).tap();
+    await observeOldCleanup(receiver, original, intent);
+    evidence.beforeExit = await read(receiver);
+    assert.equal(evidence.beforeExit.requests[0].cleanup, 'pending');
+    assert.equal(evidence.beforeExit.sinks[0].aborts, 0);
+    assert.equal(evidence.beforeExit.protected, true);
+    await capture(receiver, row, out, mode + '-pending.png', evidence);
+    // The common exit verifier releases preparation itself. Keep this one
+    // unresolved across the real room transition, then inspect the old owner.
+    await openExitConfirmation(receiver);
+    await exitTransferRoom(receiver);
+    await receiver.waitForSelector('#transfer-app[data-screen=lobby]');
+    await receiver.waitForFunction(() => window.__activityResources.usedBytes === 0);
+    await receiver.evaluate(() => {
+      const old = window.fileActivityFixture.retiredRequest;
+      old.disposalOutcome = 'pending';
+      old.owner.dispose().then(() => { old.disposalOutcome = 'complete'; }, error => { old.disposalOutcome = error.name; });
+    });
+    await receiver.getByRole('button', { name: '创建房间', exact: true }).click();
+    await receiver.waitForSelector('#transfer-app[data-screen=chat]');
+    evidence.newMount = await read(receiver); evidence.retiredAtNewMount = await retired(receiver);
+    assert.equal(evidence.retiredAtNewMount.sameOwner, false);
+    assert.equal(evidence.retiredAtNewMount.cleanupOutcome, 'pending');
+    assert.equal(evidence.retiredAtNewMount.disposalOutcome, 'pending');
+    assert.equal(evidence.retiredAtNewMount.activeCount, 1);
+    assert.equal(evidence.newMount.requests.length + evidence.newMount.files.length + evidence.newMount.rows.length, 0);
+    assert.equal(evidence.newMount.protected, false);
+    assert.equal(evidence.newMount.reservedBytes, 0, 'Zero native budget does not settle the unhanded sink');
+    assert.equal(evidence.newMount.sinks[0].aborts, 0);
+    const code = await readTransferRoomCode(receiver);
+    await exitTransferRoom(source);
+    await source.waitForSelector('#transfer-app[data-screen=lobby]');
+    await source.getByLabel('房间码', { exact: true }).fill(code);
+    await Promise.all([source, receiver].map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
+    await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'new-room-request.bin',
+      mimeType: 'application/octet-stream', buffer: Buffer.alloc(32769, 41) });
+    await source.getByRole('button', { name: '发送', exact: true }).click();
+  } else if (mode === 'request-generation') {
+    // A same-origin helper retains the real old callback across source reload.
+    // Without it a reload destroys that JS realm and a replay would be invented.
+    const popup = source.waitForEvent('popup');
+    await source.evaluate(() => {
+      const archive = window.open('about:blank', 'retired-request-observation');
+      archive.retiredFixture = window.fileActivityFixture;
+    });
+    heldPage = await popup;
+    const dialogs = evidence.reloadDialogs = [];
+    const accept = async dialog => { dialogs.push(dialog.type()); await dialog.accept(); };
+    source.on('dialog', accept);
+    try { await source.reload({ waitUntil: 'domcontentloaded' }); }
+    finally { source.off('dialog', accept); }
+    await source.waitForSelector('#transfer-app[data-controller-ready=true][data-connection=connected]');
+    await receiver.waitForFunction(previous => window.fileActivityFixture.fileHelloGenerations.some(item => item.generation !== previous), original.source.sourceGeneration);
+    assert.equal(await source.evaluate(() => window.__mesh.selfId), original.memberId);
+    await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: original.source.name,
+      mimeType: 'application/octet-stream', buffer: Buffer.alloc(32769, 41) });
+    await source.getByRole('button', { name: '发送', exact: true }).click();
+  } else {
+    const sourceRow = source.locator('[data-direction=send]').last();
+    const before = evidence.senderBeforeReplacement = await read(source);
+    assert.equal(before.sender[0].targets[0].content, 'idle');
+    assert.equal(before.sender[0].targets[0].transferId, undefined);
+    await sourceRow.getByRole('button', { name: '取消未完成的发送', exact: true }).click();
+    await source.waitForFunction(() => window.fileActivityFixture.observe().sender[0].targets[0].closure === 'acknowledged');
+    await sourceRow.getByRole('button', { name: '重新通知未完成的接收方', exact: true }).click();
+  }
+  await receiver.waitForFunction(previous => window.fileActivityFixture.observe().receiver.some(record => record.available
+    && (record.source.sourceGeneration !== previous.sourceGeneration || record.source.sourceSequence !== previous.sourceSequence)), original.source);
+  if (!newMount) await observeOldCleanup(receiver, original, intent);
+  const replacement = evidence.replacement = await read(receiver);
+  const current = replacement.receiver.find(record => record.available), newRow = receiver.locator('[data-direction=receive]').last();
+  const newIdentity = evidence.newIdentity = await newRow.evaluate(element => ({ id: element.dataset.messageId, time: element.querySelector('time')?.dateTime }));
+  assert.notEqual(newIdentity.id, identity.id);
+  assert.equal(current.state, 'idle');
+  assert.equal(replacement.prepares.length, 1);
+  assert.equal(replacement.accepts.length + replacement.files.length, 0);
+  assert.equal(replacement.reservedBytes, baselineReservedBytes);
+  const testAdmission = () => receiver.evaluate(() => {
+    const f = window.fileActivityFixture, current = f.receiver.records().find(record => record.available);
+    try { f.receiver.select(current.memberId, current.source); return 'admitted'; } catch (error) { return error.name; }
+  });
+  if (!newMount) {
+    assert.equal(current.memberId, original.memberId);
+    assert.equal(current.source.sourceId, original.source.sourceId);
+    if (mode === 'request-replacement') {
+      assert.equal(current.source.sourceGeneration, original.source.sourceGeneration);
+      assert.ok(current.source.sourceSequence > original.source.sourceSequence);
+    } else assert.notEqual(current.source.sourceGeneration, original.source.sourceGeneration);
+    assert.equal(replacement.requests[0].intentId, intent.intentId);
+    assert.deepEqual(replacement.requests[0].request, request);
+    assert.equal(replacement.requests[0].cleanup, 'pending');
+    assert.equal(replacement.protected, true);
+    assert.equal(await newRow.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), false);
+    const admission = evidence.blockedAdmission = await testAdmission();
+    assert.equal(admission, 'InvalidStateError');
+    assert.equal((await read(receiver)).prepares.length, 1);
+  } else {
+    assert.equal(replacement.protected, false);
+    assert.equal(await newRow.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), true);
+  }
+  await capture(receiver, newRow, out, mode + '-replacement.png', evidence);
+  evidence.aborting = await abortOldPreparation(receiver);
+  evidence.retiredAborting = await retired(receiver);
+  const releaseHeld = () => (heldPage ?? source).evaluate(useArchive => {
+    const f = useArchive ? window.retiredFixture : window.fileActivityFixture;
+    return [f.heldRequests[0].release(), f.heldRequests[0].release()];
+  }, Boolean(heldPage));
+  evidence.oldRequestedRelease = await releaseHeld();
+  assert.deepEqual(evidence.oldRequestedRelease, [mode === 'request-replacement', false]);
+  assert.equal((await read(receiver)).accepts.length, 0);
+  if (heldPage) await heldPage.close();
+  if (!newMount) {
+    assert.equal(evidence.aborting.protected, true);
+    assert.equal(await newRow.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), false);
+    evidence.abortBlockedAdmission = await testAdmission();
+    assert.equal(evidence.abortBlockedAdmission, 'InvalidStateError');
+    assert.equal((await read(receiver)).prepares.length, 1);
+    await receiver.evaluate(() => window.fileActivityFixture.retiredRequest.releaseAbort());
+    await receiver.waitForFunction(() => window.fileActivityFixture.retiredRequest.cleanupOutcome === 'complete');
+    await released(source, receiver);
+    evidence.oldComplete = await retired(receiver);
+    assert.equal(evidence.oldComplete.activeCount, 0);
+    assert.equal(evidence.oldComplete.records.length, 1);
+    assert.equal((await read(receiver)).requests.length, 0);
+    await row.getByRole('button', { name: '关闭文件', exact: true }).click();
+    assert.equal(await row.count(), 0);
+    assert.equal(await newRow.getAttribute('data-message-id'), newIdentity.id);
+    assert.equal(await newRow.locator('time').getAttribute('datetime'), newIdentity.time);
+  }
+  await deliverReplacement(source, receiver, await rowFor(receiver, newIdentity.id), { intentId: intent.intentId, request }, evidence);
+  if (newMount) {
+    evidence.retiredWhileNewDelivered = await retired(receiver);
+    assert.equal(evidence.retiredWhileNewDelivered.cleanupOutcome, 'pending');
+    assert.equal(evidence.retiredWhileNewDelivered.disposalOutcome, 'pending');
+    const beforeLate = evidence.beforeLateCleanup = await read(receiver);
+    await receiver.evaluate(fail => {
+      const old = window.fileActivityFixture.retiredRequest;
+      if (fail) old.rejectAbort(); else old.releaseAbort();
+    }, mode === 'request-new-mount-failed');
+    await receiver.waitForFunction(() => window.fileActivityFixture.retiredRequest.disposalOutcome !== 'pending');
+    evidence.retiredAfterCleanup = await retired(receiver);
+    evidence.afterLateCleanup = await read(receiver);
+    sameCurrent(beforeLate, evidence.afterLateCleanup);
+    const failed = mode === 'request-new-mount-failed';
+    assert.equal(evidence.retiredAfterCleanup.cleanupOutcome, failed ? 'SecurityError' : 'complete');
+    assert.equal(evidence.retiredAfterCleanup.disposalOutcome, failed ? 'SecurityError' : 'complete');
+    assert.equal(evidence.retiredAfterCleanup.activeCount, 0);
+    assert.equal(evidence.retiredAfterCleanup.records.length, failed ? 1 : 0);
+    if (failed) {
+      assert.equal(evidence.retiredAfterCleanup.records[0].cleanup, 'failed');
+      assert.equal(evidence.retiredAfterCleanup.records[0].errorName, 'SecurityError');
+      assert.equal(evidence.afterLateCleanup.sinks[0].abortFailed, true);
+    }
+    assert.equal(await receiver.getByText('传输资源清理失败，请退出房间后重试', { exact: true }).count(), 0);
+    evidence.failureBoundary = 'Old unhanded sink cleanup is observed through the captured receiver cancel/dispose promises and records before context close. A rejected abort remains failed even with zero old native payload budget; new room delivery does not discharge it.';
+  }
+  await capture(receiver, await rowFor(receiver, newIdentity.id), out, mode + '-delivered.png', evidence);
+  evidence.afterExit = await leave(source, receiver);
+  assert.equal(evidence.afterExit.receiver.sinks[0].aborts, 1);
+}
+
 export async function verifyRequestActivity({ source, receiver, mode, report, blocked, out, baselineReservedBytes, unselected }) {
-  assert.ok(requestActivityBasicModes.includes(mode), 'Unmigrated request mode must remain guarded: ' + mode);
+  assert.ok([...requestActivityBasicModes, ...requestActivityReplacementModes].includes(mode), 'Unmigrated request mode must remain guarded: ' + mode);
   const original = unselected.receiver[0];
   const identity = await receiver.locator('[data-direction=receive]').evaluate(row => ({ id: row.dataset.messageId,
     time: row.querySelector('time')?.dateTime }));
@@ -139,6 +386,11 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
     evidence.exitCancellation = await verifyExitCancellation(receiver);
   }
 
+  if (requestActivityReplacementModes.includes(mode)) {
+    await verifyRequestReplacement({ source, receiver, row, original, identity, intent, request, mode, evidence, baselineReservedBytes, out });
+    report.checks.push(mode + '-unhanded-request-old-owner-cleanup-and-new-selection-isolation');
+    return;
+  }
   if (mode === 'request-handoff') {
     const resumes = await source.evaluate(() => {
       const f = window.fileActivityFixture; f.holdRequests = false;
