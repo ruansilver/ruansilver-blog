@@ -632,6 +632,13 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
+  if (process.argv.includes('--file-catalog-baseline')) {
+    stage = 'fileCatalogBaseline';
+    const { verifyFileCatalogBaselineBrowser } = await import('./transfer-file-catalog-baseline-browser.mjs');
+    report.fileCatalogBaseline = await verifyFileCatalogBaselineBrowser({ base, signed, out });
+    report.passed = report.fileCatalogBaseline.passed;
+    return;
+  }
   if (process.argv.includes('--file-channel-hints')) {
     stage = 'fileChannelHints';
     const { verifyFileChannelHintsBrowser } = await import('./transfer-file-channel-hints-browser.mjs');
