@@ -45,6 +45,7 @@
     "verify:mnav": "node scripts/verify/verify-mnav.mjs",
     "astro": "astro",
     "verify:transfer-file-catalog": "node scripts/verify/verify-file-catalog.mjs",
+    "verify:transfer-file-catalog-mixed": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-mixed",
     "verify:transfer-file-catalog-pressure": "node scripts/verify/verify-file-catalog-pressure.mjs",
     "verify:transfer-file-owner": "node scripts/verify/verify-file-owner.mjs",
     "verify:transfer-file-owner-cleanup": "node scripts/verify/verify-file-owner-cleanup.mjs",
