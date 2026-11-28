@@ -187,4 +187,50 @@ export async function verifyFileReceiverBrowser({ pages, report, check }) {
   for (const sample of report.localClose.afterSenderClose) assert.equal(sample.errors.length, 0);
   check('native-remote-close-after-local-dismissal-acknowledges-and-preserves-other-directory-entries');
 
+  // A sender retry is a fresh directory identity; the old receiver writer
+  // remains independently owned until its original cancellation settles.
+  const retryId = (await submit(a, 1, ['b', 'c'], 2 * 1024 * 1024 + 31))[0];
+  const successful = await select(c, 'a', retryId); report.retrySuccessfulTarget = await delivered(c, successful);
+  await b.evaluate(() => { window.catalogFixture.holdWrites = true; });
+  const oldChoice = await select(b, 'a', retryId);
+  await b.waitForFunction(() => window.catalogFixture.gates.size === 1);
+  await a.evaluate(id => window.catalogFixture.sender.cancel(id, 'b'), retryId);
+  await b.waitForFunction(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source)?.cleanup === 'pending', oldChoice);
+  await a.waitForFunction(id => window.catalogFixture.sender.get(id).targets.every(t => t.cleanup === 'complete'), retryId);
+  const beforeRetry = await Promise.all(pages.map(snapshot));
+  const retry = await a.evaluate(id => { const s = window.catalogFixture;
+    const successBefore = s.sender.get(id).targets.find(t => t.memberId === 'c');
+    return { accepted: s.sender.retry(id, 'b'), duplicate: s.sender.retry(id, 'b'),
+      delivered: s.sender.retry(id, 'c'), newcomer: s.sender.retry(id, 'new'), successBefore }; }, retryId);
+  assert.equal(retry.accepted, true); assert.equal(retry.duplicate, false);
+  assert.equal(retry.delivered, false); assert.equal(retry.newcomer, false);
+  await a.waitForFunction(id => { const t = window.catalogFixture.sender.get(id).targets[0];
+    return !t.retrying && t.notification === 'notified'; }, retryId);
+  const afterRetry = await Promise.all(pages.map(snapshot));
+  const oldRecord = afterRetry[1].receiverRecords.find(e => e.intentId === oldChoice.intentId);
+  const newRecord = afterRetry[1].receiverRecords.find(e => e.source.sourceId === retryId && e.available);
+  assert.equal(oldRecord.available, false); assert.equal(oldRecord.cleanup, 'pending');
+  assert.equal(newRecord.state, 'idle'); assert.ok(newRecord.source.sourceSequence > oldChoice.source.sourceSequence);
+  assert.equal(newRecord.source.sourceGeneration, oldChoice.source.sourceGeneration);
+  for (let i = 0; i < pages.length; i++) {
+    assert.equal(afterRetry[i].content.sinkCreates, beforeRetry[i].content.sinkCreates);
+    assert.equal(afterRetry[i].stats.reads, beforeRetry[i].stats.reads);
+    assert.equal(afterRetry[i].stats.wasmInstantiations, beforeRetry[i].stats.wasmInstantiations);
+  }
+  assert.deepEqual(await a.evaluate(id => window.catalogFixture.sender.get(id).targets[1], retryId), retry.successBefore);
+  const retryBlocked = await b.evaluate(id => { try { window.catalogFixture.select('a', id); } catch (error) { return error.name; } }, retryId);
+  assert.equal(retryBlocked, 'InvalidStateError');
+  report.retryPending = { retry, oldRecord, newRecord, reservedBytes: afterRetry[1].reservedBytes };
+  check('native-sender-retry-closes-old-source-new-directory-does-not-erase-writer-or-duplicate-successful-target');
+  await b.evaluate(() => window.catalogFixture.releaseWrites(true));
+  await b.waitForFunction(choice => !window.catalogFixture.receiver.get(choice.memberId, choice.source), oldChoice);
+  const retryChoice = await select(b, 'a', retryId); report.retryDelivery = await delivered(b, retryChoice);
+  assert.notEqual(retryChoice.intentId, oldChoice.intentId);
+  assert.notEqual(retryChoice.request.requestId, oldChoice.request.requestId);
+  assert.ok(retryChoice.request.requestSequence > oldChoice.request.requestSequence);
+  await texts();
+  await a.evaluate(id => window.catalogFixture.sender.close(id), retryId);
+  for (const page of [b, c]) await page.waitForFunction(id => !window.catalogFixture.receiver.records().some(e => e.source.sourceId === id), retryId);
+  for (const page of pages) await page.waitForFunction(() => window.catalogModule.fileResources.usedBytes === 65536);
+  check('native-retry-explicit-new-selection-independent-SHA-and-exact-text-after-old-cleanup');
 }

@@ -63,6 +63,156 @@ function fixture(options = {}) {
   fixtures.push(f); return f;
 }
 try {
+  await check('explicit-retry-replaces-only-failed-original-target-after-close-ACK', async () => {
+    const f = fixture(), b = f.add('b'), c = f.add('c'), batch = entries(1), id = batch[0].sourceId;
+    f.sender.submit(batch, ['b', 'c']); b.drain(); c.drain();
+    const before = f.sender.get(id).targets[1], oldSource = b.session.catalog.localSources[0];
+    assert.equal(f.sender.retry(id, 'b'), false); // An unselected available row is not a failure.
+    assert.equal(f.sender.retry(id, 'new'), false);
+    b.request(id); const oldEvent = b.events.at(-1);
+    await f.sender.cancel(id, 'b');
+    const events = b.events.length;
+    assert.equal(f.sender.retry(id, 'b'), true);
+    assert.equal(f.sender.retry(id, 'b'), false);
+    assert.equal(b.channel.sent.at(-1).type, 'file-source-close');
+    assert.equal(f.sender.get(id).targets[0].retrying, true);
+    assert.equal(f.sender.requested('b', oldEvent.catalogRequest), 'unavailable');
+    b.ack(); // Only this close ACK can permit the new add.
+    const next = b.session.catalog.localSources[0];
+    assert.equal(next.sourceId, id); assert.ok(next.sourceSequence > oldSource.sourceSequence);
+    assert.equal(f.sender.get(id).targets[0].notification, 'sent');
+    assert.equal(f.sender.catalogChanged('b', { operation: 'add', state: 'acknowledged', source: oldSource }), false);
+    assert.equal(f.sender.catalogChanged('b', { operation: 'close', state: 'acknowledged', source: oldSource }), false);
+    assert.equal(f.sender.transfer(oldEvent), false);
+    assert.equal(b.events.length, events); assert.equal(f.sender.activeCount, 0);
+    assert.equal(m.fileResources.usedBytes, 65536);
+    b.drain(); assert.equal(f.sender.get(id).targets[0].retrying, false);
+    assert.deepEqual(f.sender.get(id).targets[1], before);
+    const selected = b.request(id, 2);
+    assert.notEqual(selected.requestId, oldEvent.catalogRequest.requestId);
+    assert.equal(selected.sourceSequence, next.sourceSequence);
+    assert.equal(f.sender.get(id).targets[0].content, 'offered');
+    await f.dispose();
+  });
+  await check('retry-retains-sent-add-ACK-and-serializes-behind-other-catalog-operation', async () => {
+    const f = fixture(), b = f.add('b'), batch = entries(2), id = batch[0].sourceId;
+    f.sender.submit(batch, ['b']); // Content may finish before the first add ACK arrives.
+    b.request(id); await f.sender.cancel(id, 'b');
+    assert.equal(f.sender.retry(id, 'b'), true);
+    assert.equal(b.channel.sent.filter(e => e.type === 'file-source-close').length, 0);
+    b.ack(); assert.equal(b.channel.sent.at(-1).type, 'file-source-close');
+    assert.equal(f.sender.get(id).targets[0].retrying, true, 'old add ACK must not finish the retry');
+    b.drain(); assert.equal(b.session.catalog.localSources.length, 2);
+    assert.equal(b.channel.sent.filter(e => e.type === 'file-source-add' && e.sourceId === id).length, 2);
+    b.request(id, 2); await f.sender.cancel(id, 'b');
+    const more = entries(1); f.sender.submit(more, ['b']);
+    assert.equal(f.sender.retry(id, 'b'), true);
+    assert.equal(b.channel.sent.at(-1).sourceId, more[0].sourceId);
+    b.drain(); assert.equal(b.session.catalog.localSources.length, 3);
+    assert.ok(f.sender.get(id).targets[0].source.sourceSequence > f.sender.get(more[0].sourceId).targets[0].source.sourceSequence);
+    await f.dispose();
+  });
+  await check('retry-rebinds-only-explicit-original-target-and-reentry-cannot-duplicate', async () => {
+    let reenter = false;
+    const f = fixture({ changed(e, f) { if (reenter) { reenter = false; f.nestedRetry = f.sender.retry(e.sourceId, 'b'); } } });
+    const old = f.add('b'), batch = entries(1), id = batch[0].sourceId;
+    f.sender.submit(batch, ['b', 'missing']); old.drain();
+    const oldSource = old.session.catalog.localSources[0];
+    const next = f.add('b'); reenter = true; // Adapter changed before old stopped callback.
+    assert.equal(f.sender.retry(id, 'b'), true);
+    assert.equal(f.nestedRetry, false); next.drain();
+    assert.notEqual(f.sender.get(id).targets[0].source.sourceGeneration, oldSource.sourceGeneration);
+    assert.equal(next.channel.sent.filter(e => e.type === 'file-source-add').length, 1);
+    assert.equal(f.sender.catalogChanged('b', old.changes[0]), false);
+    await old.session.dispose(); f.sender.stopped('b');
+    assert.equal(f.sender.get(id).targets[0].closure, 'none');
+    const missing = f.add('missing'); assert.equal(missing.session.catalog.localSources.length, 0);
+    assert.equal(f.sender.retry(id, 'missing'), true); missing.drain();
+    assert.equal(f.sender.get(id).targets[1].notification, 'notified');
+    assert.equal(f.sender.retry(id, 'new'), false);
+    await f.dispose();
+  });
+  await check('retry-pending-cleanup-and-failure-never-release-or-erase-old-responsibility', async () => {
+    for (const fails of [false, true]) {
+      let release; const gate = new Promise(resolve => { release = resolve; });
+      const f = fixture({ expectedCleanupError: fails ? 'RetryCleanupError' : undefined,
+        cancel: async actual => { await actual; await gate; if (fails) throw new DOMException('Injected retry barrier', 'RetryCleanupError'); } });
+      const b = f.add('b'), batch = entries(1), id = batch[0].sourceId;
+      f.sender.submit(batch, ['b']); b.drain(); b.request(id);
+      const cancelled = f.sender.cancel(id, 'b');
+      const before = f.sender.get(id);
+      assert.equal(f.sender.retry(id, 'b'), false); assert.deepEqual(f.sender.get(id), before);
+      release();
+      if (fails) {
+        await assert.rejects(cancelled, { name: 'RetryCleanupError' });
+        assert.equal(f.sender.retry(id, 'b'), false); assert.equal(f.sender.get(id).targets[0].cleanup, 'failed');
+      } else {
+        await cancelled; assert.equal(f.sender.retry(id, 'b'), true); b.drain();
+      }
+      await f.dispose();
+    }
+  });
+  await check('retry-close-and-dispose-during-reentry-never-republish-or-read', async () => {
+    for (const action of ['close', 'dispose']) for (const replace of [false, true]) {
+      let reenter = false;
+      const f = fixture({ changed(e, f) { if (reenter && e.targets[0].retrying) {
+        reenter = false; f.stopped = action === 'close' ? f.sender.close(e.sourceId) : f.sender.dispose(); } } });
+      const b = f.add('b'), batch = entries(1), id = batch[0].sourceId;
+      f.sender.submit(batch, ['b']); b.drain(); b.request(id); await f.sender.cancel(id, 'b');
+      const current = replace ? f.add('b') : b;
+      reenter = true; f.sender.retry(id, 'b'); await f.stopped;
+      if (action === 'close') current.drain();
+      assert.equal(f.sender.get(id), undefined);
+      assert.equal(b.channel.sent.filter(e => e.type === 'file-source-add').length, 1);
+      if (replace) assert.equal(current.channel.sent.filter(e => e.type === 'file-source-add').length, 0);
+      assert.equal(f.sender.retry(id, 'b'), false); await f.dispose();
+    }
+  });
+  await check('rejected-and-failed-attempts-retry-with-fresh-identities-and-clear-only-old-diagnostics', async () => {
+    const f = fixture(), b = f.add('b'), batch = entries(1), id = batch[0].sourceId;
+    f.sender.submit(batch, ['b']); b.drain();
+    for (const [index, state] of ['rejected', 'failed', 'rejected', 'failed'].entries()) {
+      const previous = b.session.catalog.localSources[0], offer = b.session.content.offer;
+      if (state === 'failed') b.session.content.offer = () => { throw new DOMException('Injected unreadable source', 'NotReadableError'); };
+      b.request(id, index + 1);
+      b.session.content.offer = offer;
+      if (state === 'rejected') b.channel.receive({ version: 5, type: 'file-reject', transferId: b.events.at(-1).transferId, reason: 'declined' });
+      await f.sender.cancel(id, 'b'); // The captured terminal cleanup promise.
+      assert.equal(f.sender.get(id).targets[0].content, state);
+      assert.equal(f.sender.retry(id, 'b'), true); b.drain();
+      const view = f.sender.get(id).targets[0];
+      assert.ok(view.source.sourceSequence > previous.sourceSequence);
+      assert.equal(view.errorName, undefined); assert.equal(view.cleanup, 'none'); assert.equal(view.content, 'idle');
+      assert.equal(f.sender.size, 1); assert.equal(f.sender.activeCount, 0); assert.equal(b.session.catalog.localSources.length, 1);
+    }
+    await f.dispose();
+  });
+  await check('interrupted-retry-stops-until-another-explicit-action-on-ready-owner', async () => {
+    const f = fixture(), b = f.add('b'), batch = entries(1), id = batch[0].sourceId;
+    f.sender.submit(batch, ['b']); b.drain(); b.request(id); await f.sender.cancel(id, 'b');
+    assert.equal(f.sender.retry(id, 'b'), true); // Close sent, ACK not received.
+    await f.sender.removeMember('b', 'connection-interrupted'); await b.session.dispose();
+    assert.equal(f.sender.get(id).targets[0].retrying, false);
+    assert.equal(f.sender.retry(id, 'b'), false); // No usable replacement yet.
+    const next = f.add('b'); assert.equal(next.session.catalog.localSources.length, 0);
+    assert.equal(f.sender.retry(id, 'b'), true); next.drain();
+    assert.equal(f.sender.get(id).targets[0].channelReason, undefined);
+    assert.equal(next.session.catalog.localSources.length, 1); await f.dispose();
+  });
+  await check('retry-rebind-reentry-closing-and-reusing-source-id-cannot-delete-new-source', async () => {
+    let reenter = false; const batch = entries(1), id = batch[0].sourceId;
+    const f = fixture({ changed(e, f) { if (reenter && e.targets[0].retrying) {
+      reenter = false; f.closed = f.sender.close(id);
+      assert.deepEqual(f.sender.submit(batch, ['b']).admitted, [id]);
+    } } });
+    const old = f.add('b'); f.sender.submit(batch, ['b']); old.drain();
+    const next = f.add('b'); reenter = true;
+    assert.equal(f.sender.retry(id, 'b'), false); await f.closed; next.drain();
+    assert.equal(f.sender.get(id)?.hasSource, true);
+    assert.equal(f.sender.get(id).targets[0].notification, 'notified');
+    assert.equal(f.sender.get(id).targets[0].source.sourceGeneration, next.generation);
+    assert.equal(next.session.catalog.localSources.length, 1); await f.dispose();
+  });
   await check('33-and-40-owned-before-callbacks-no-source-cap-or-content-work', async () => {
     for (const count of [33, 40]) {
       const batch = entries(count, 'same.bin'); let reentered = false;

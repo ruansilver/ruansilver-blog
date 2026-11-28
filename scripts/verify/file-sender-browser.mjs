@@ -106,6 +106,8 @@ export async function verifyFileSenderBrowser({ pages, report, check }) {
   assert.equal(await b.evaluate(request => window.catalogFixture.transfers.filter(e => e.catalogRequest?.requestId === request.requestId)
     .at(-1).state, cancelRequest), 'cancelled');
   check('native-close-revokes-both-targets-before-receiver-writer-cleanup-without-restarting-content');
+  report.beforeReplacementDelivery = await delivery(b, await select(b, 'a', second.ids.at(-1)));
+  await a.waitForFunction(id => window.catalogFixture.sender.get(id).targets[0].cleanup === 'complete', second.ids.at(-1));
   // Replace one native connection under the same room/member identities.
   const old = await a.evaluate(() => { const s = window.catalogFixture;
     return { change: s.changes.find(e => e.memberId === 'b' && e.state === 'acknowledged'),
@@ -120,6 +122,21 @@ export async function verifyFileSenderBrowser({ pages, report, check }) {
   await a.waitForFunction(() => window.catalogFixture.rtc.files.ready('b')); await b.waitForFunction(() => window.catalogFixture.rtc.files.ready('a'));
   for (const [page, id] of [[a, 'b'], [b, 'a']]) await page.evaluate(id => { const s = window.catalogFixture; s.catalogs.set(id, s.rtc.files.catalog(id)); }, id);
   assert.equal(await b.evaluate(() => window.catalogFixture.rtc.files.catalog('a').remoteSources.length), 0);
+  const retryId = first.ids[1];
+  const original = await a.evaluate(id => window.catalogFixture.sender.get(id), retryId);
+  const rebound = await a.evaluate(({ id, delivered }) => { const s = window.catalogFixture;
+    return { accepted: s.sender.retry(id, 'b'), duplicate: s.sender.retry(id, 'b'),
+      delivered: s.sender.retry(delivered, 'b'), newcomer: s.sender.retry(id, 'new') };
+  }, { id: retryId, delivered: second.ids.at(-1) });
+  assert.equal(rebound.accepted, true); assert.equal(rebound.duplicate, false);
+  assert.equal(rebound.delivered, false); assert.equal(rebound.newcomer, false);
+  await notified(a, [retryId], 'b');
+  const reboundSource = await a.evaluate(id => window.catalogFixture.sender.get(id), retryId);
+  assert.notEqual(reboundSource.targets[0].source.sourceGeneration, original.targets[0].source.sourceGeneration);
+  assert.deepEqual(reboundSource.targets[1], original.targets[1]);
+  assert.equal(await b.evaluate(() => window.catalogFixture.rtc.files.catalog('a').remoteSources.length), 1);
+  report.reboundDelivery = await delivery(b, await select(b, 'a', retryId));
+  check('native-explicit-retry-alone-rebinds-original-member-after-native-replacement-and-delivers-new-SHA', report.reboundDelivery);
   const replacement = await submit(a, 2, ['b'], 71); await notified(a, replacement.ids, 'b');
   const isolated = await a.evaluate(old => { const s = window.catalogFixture, before = s.sender.get(s.lastBatch.at(-1));
     const ack = s.sender.catalogChanged('b', old.change), request = s.sender.requested('b', old.request); s.sender.stopped('b');

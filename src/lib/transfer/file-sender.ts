@@ -13,6 +13,7 @@ type Files = {
 };
 export type FileSenderTarget = {
   memberId: string; source?: Readonly<FileCatalogSource>;
+  retrying: boolean;
   notification: 'queued' | 'pending' | 'sent' | 'notified' | 'cancelled' | 'unavailable';
   closure: 'none' | 'queued' | 'pending' | 'sent' | 'acknowledged' | 'cancelled' | 'unavailable';
   content: 'idle' | FileTransfer['state']; transferId?: string; writtenBytes: number;
@@ -55,7 +56,8 @@ export function createFileSender(files: Files, callbacks: {
     if (!disposed && sources.get(source.sourceId) === source) callbacks.changed(snapshot(source));
   }
   function collect(source: Source): void {
-    if (source.closing && source.targets.every(t => t.view.cleanup !== 'failed' && ['acknowledged', 'cancelled', 'unavailable'].includes(t.view.closure))
+    if (sources.get(source.sourceId) === source && source.closing
+      && source.targets.every(t => t.view.cleanup !== 'failed' && ['acknowledged', 'cancelled', 'unavailable'].includes(t.view.closure))
       && !Array.from(active).some(a => a.target.source === source)) sources.delete(source.sourceId);
     for (const [id, peer] of peers) if (!peer.pending && !Array.from(sources.values()).some(s => s.targets.some(t => t.peer === peer))
       && !Array.from(active).some(a => a.target.peer === peer)) peers.delete(id);
@@ -102,6 +104,7 @@ export function createFileSender(files: Files, callbacks: {
     if (peers.get(peer.memberId) === peer) peers.delete(peer.memberId);
     // Revoke all targets before cancellation can synchronously call back.
     for (const source of sources.values()) for (const target of source.targets) if (target.peer === peer) {
+      target.view.retrying = false;
       target.view.notification = target.view.notification === 'notified' ? 'notified' : 'unavailable';
       target.view.closure = 'unavailable';
       if (reason) target.view.channelReason = reason;
@@ -136,8 +139,16 @@ export function createFileSender(files: Files, callbacks: {
     if (event.state !== 'sent') peer.pending = null;
     if (event.operation === 'add') {
       view.notification = event.state === 'acknowledged' ? 'notified' : event.state;
+      // An ACK for the original add can arrive after retry queued its close.
+      if (event.state === 'cancelled' || (event.state === 'acknowledged' && view.closure === 'none')) view.retrying = false;
       if (event.state === 'cancelled') { view.source = undefined; view.closure = 'cancelled'; }
-    } else view.closure = event.state;
+    } else {
+      view.closure = event.state;
+      if (view.retrying && !target.source.closing) {
+        if (event.state === 'acknowledged') queueRetry(target);
+        else if (event.state === 'cancelled') view.retrying = false;
+      }
+    }
     publish(target.source); collect(target.source); pump(); return true;
   }
   function pump(): void {
@@ -163,7 +174,7 @@ export function createFileSender(files: Files, callbacks: {
             if (next) { target = next; break; }
           }
           if (!target) continue;
-          const operation = target.source.closing ? 'close' : 'add';
+          const operation = target.view.closure === 'queued' ? 'close' : 'add';
           const pending = { target, operation } as const; peer.pending = pending;
           if (operation === 'add') target.view.notification = 'pending'; else target.view.closure = 'pending';
           try {
@@ -197,7 +208,7 @@ export function createFileSender(files: Files, callbacks: {
           sourceGeneration: validationGeneration, sourceSequence: Number.MAX_SAFE_INTEGER, catalogSequence: Number.MAX_SAFE_INTEGER });
       } catch (error) { retained.push({ sourceId, reason: 'metadata', errorName: nameOf(error) }); continue; }
       const source: Source = { sourceId, file, closing: false, targets: [] };
-      source.targets = ids.map(memberId => ({ source, peer: null, view: { memberId, notification: 'queued', closure: 'none',
+      source.targets = ids.map(memberId => ({ source, peer: null, view: { memberId, retrying: false, notification: 'queued', closure: 'none',
         content: 'idle', writtenBytes: 0, cleanup: 'none' } }));
       sources.set(sourceId, source); batch.push(source); admitted.push(sourceId);
     }
@@ -266,11 +277,44 @@ export function createFileSender(files: Files, callbacks: {
     const attempt = Array.from(active).find(a => a.target.source.sourceId === sourceId && a.target.view.memberId === memberId);
     return attempt ? cancelAttempt(attempt) : Promise.resolve();
   }
+  function queueRetry(target: Target): void {
+    // The previous identity has either been closed and ACKed or belongs to a
+    // revoked native owner. Keep the original target, not its obsolete facts.
+    const view = target.view;
+    view.source = undefined; view.notification = 'queued'; view.closure = 'none';
+    view.content = 'idle'; view.transferId = undefined; view.writtenBytes = 0; view.cleanup = 'none';
+    delete view.errorName; delete view.errorStage; delete view.channelReason;
+  }
+  function retry(sourceId: string, memberId: string): boolean {
+    const source = sources.get(sourceId), target = source?.targets.find(t => t.view.memberId === memberId);
+    if (disposed || cleanupFailure || !source?.file || source.closing || !target) return false;
+    const view = target.view, oldPeer = target.peer;
+    if (view.retrying || view.content === 'delivered' || view.cleanup === 'pending' || view.cleanup === 'failed'
+      || Array.from(active).some(a => a.target === target)) return false;
+    const unavailable = !oldPeer || !current(oldPeer) || view.closure === 'unavailable';
+    if (!unavailable && view.notification !== 'cancelled' && view.notification !== 'unavailable'
+      && !(terminal(view.content) && view.cleanup === 'complete')) return false;
+    // binding() can revoke an old peer and synchronously reenter the owner.
+    // Reserve this action and detach it before that revocation publishes.
+    view.retrying = true; target.peer = null;
+    let peer: Peer;
+    try { peer = binding(memberId); }
+    catch (error) {
+      view.retrying = false; view.notification = 'unavailable'; view.closure = 'unavailable';
+      view.errorName = nameOf(error); publish(source); collect(source); return false;
+    }
+    if (disposed || cleanupFailure || source.closing || sources.get(sourceId) !== source) { collect(source); return false; }
+    target.peer = peer;
+    if (peer === oldPeer && view.source) view.closure = 'queued';
+    else queueRetry(target);
+    publish(source); pump(); return true;
+  }
   function close(sourceId: string): Promise<void> {
     const source = sources.get(sourceId);
     if (!source) return cleanupFailure ?? Promise.resolve();
     source.file = null; source.closing = true;
     for (const target of source.targets) {
+      target.view.retrying = false;
       const peer = target.peer;
       if (!peer?.live || target.view.closure === 'unavailable') { target.view.closure = 'unavailable'; continue; }
       if (target.view.closure !== 'none') continue;
@@ -306,7 +350,7 @@ export function createFileSender(files: Files, callbacks: {
     void waitCleanups([...promises, ...(cleanupFailure ? [cleanupFailure] : [])]).then(resolve, reject);
     return disposal;
   }
-  return { submit, catalogChanged, requested, requestReleased, transfer, cancel, close, removeMember, stopped, dispose,
+  return { submit, catalogChanged, requested, requestReleased, transfer, cancel, retry, close, removeMember, stopped, dispose,
     get: (sourceId: string) => { const source = sources.get(sourceId); return source && snapshot(source); },
     get size() { return sources.size; }, get activeCount() { return active.size; } };
 }
