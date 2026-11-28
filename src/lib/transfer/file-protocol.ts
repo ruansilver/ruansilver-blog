@@ -29,8 +29,15 @@ export type FileOffer = ({ version: 3; transferId: string } & FileOfferFields) |
 export type FileSourceRequest = { version: 4; sourceId: string; requestId: string; requestSequence: number; requestGeneration: string }
   & ({ type: 'file-source-request' } | { type: 'file-source-reject'; reason: 'unavailable' | 'busy' | 'metadata' });
 export type LegacyFileOffer = { version: 1; transferId: string } & FileOfferFields;
-export type FileHello = { version: 3; type: 'file-hello' } | { version: 4; type: 'file-hello'; generation: string };
-export type FileControl = FileHello | FileOffer | FileSourceRequest
+export type FileCatalogMetadata = { sourceId: string; name: string; sizeBytes: number; mediaType: string };
+export type FileCatalogSource = FileCatalogMetadata & { sourceGeneration: string; sourceSequence: number };
+export type FileCatalogOperation = { version: 5; catalogSequence: number } & (
+  | ({ type: 'file-source-add' } & FileCatalogSource)
+  | { type: 'file-source-close'; sourceGeneration: string; sourceId: string; sourceSequence: number });
+export type FileCatalogControl = FileCatalogOperation
+  | { version: 5; type: 'file-source-ack'; sourceGeneration: string; catalogSequence: number };
+export type FileHello = { version: 3; type: 'file-hello' } | { version: 4 | 5; type: 'file-hello'; generation: string };
+export type FileControl = FileHello | FileOffer | FileSourceRequest | FileCatalogControl
   | (FileEnvelope & { type: 'file-accept'; writtenBytes: 0; sendLimitBytes: number })
   | (FileEnvelope & { type: 'file-ack'; writtenBytes: number; sendLimitBytes: number })
   | (FileEnvelope & { type: 'file-window'; windowBytes: number })
@@ -49,12 +56,16 @@ export class FileProtocolVersionError extends DOMException {
   constructor() { super('File handshake versions differ', 'DataError'); }
 }
 
-function validOfferFields(frame: Record<string, unknown>, chunkBytesMin: number): boolean {
+function validMetadata(frame: Record<string, unknown>): boolean {
   return typeof frame.name === 'string' && frame.name.length > 0 && frame.name.length <= 1024
     && unicodePattern.test(frame.name) && !/[/\\\u0000-\u001f\u007f]/.test(frame.name)
     && encoder.encode(frame.name).byteLength <= 1024
     && typeof frame.mediaType === 'string' && /^[\x20-\x7e]{0,127}$/.test(frame.mediaType)
-    && safeSize(frame.sizeBytes) && safeSize(frame.chunkBytes)
+    && safeSize(frame.sizeBytes);
+}
+
+function validOfferFields(frame: Record<string, unknown>, chunkBytesMin: number): boolean {
+  return validMetadata(frame) && safeSize(frame.chunkBytes)
     && frame.chunkBytes >= chunkBytesMin && frame.chunkBytes <= FILE_CHUNK_BYTES_MAX;
 }
 
@@ -63,13 +74,27 @@ function validRequest(frame: Record<string, unknown>): boolean {
     && safeSize(frame.requestSequence) && frame.requestSequence > 0;
 }
 
-function validateControl(value: unknown, version: 3 | 4): asserts value is FileControl {
+function validateControl(value: unknown, version: 3 | 4 | 5): asserts value is FileControl {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw dataError();
   const frame = value as Record<string, unknown>;
   if (frame.version !== version) throw dataError();
   if (frame.type === 'file-hello') {
-    const fields = version === 4 ? 'generation,type,version' : 'type,version';
-    if (Object.keys(frame).sort().join(',') !== fields || (version === 4 && !validId(frame.generation))) throw dataError();
+    const fields = version >= 4 ? 'generation,type,version' : 'type,version';
+    if (Object.keys(frame).sort().join(',') !== fields || (version >= 4 && !validId(frame.generation))) throw dataError();
+    return;
+  }
+  if (version === 5) {
+    const fields = ['version', 'type', 'sourceGeneration', 'catalogSequence'];
+    let valid = validId(frame.sourceGeneration) && safeSize(frame.catalogSequence) && frame.catalogSequence > 0;
+    if (frame.type === 'file-source-add' || frame.type === 'file-source-close') {
+      fields.push('sourceId', 'sourceSequence');
+      valid = valid && validId(frame.sourceId) && safeSize(frame.sourceSequence) && frame.sourceSequence > 0;
+      if (frame.type === 'file-source-add') {
+        fields.push('name', 'sizeBytes', 'mediaType');
+        valid = valid && validMetadata(frame);
+      }
+    } else if (frame.type !== 'file-source-ack') valid = false;
+    if (!valid || Object.keys(frame).sort().join(',') !== fields.sort().join(',')) throw dataError();
     return;
   }
   if (version === 4 && (frame.type === 'file-source-request' || frame.type === 'file-source-reject')) {
@@ -123,7 +148,7 @@ function validateControl(value: unknown, version: 3 | 4): asserts value is FileC
 }
 
 export function encodeFileControl(frame: FileControl): string {
-  if (!frame || (frame.version !== 3 && frame.version !== 4)) throw dataError();
+  if (!frame || (frame.version !== 3 && frame.version !== 4 && frame.version !== 5)) throw dataError();
   validateControl(frame, frame.version);
   const text = JSON.stringify(frame);
   if (encoder.encode(text).byteLength > FILE_CONTROL_BYTES_MAX) throw dataError();
@@ -139,7 +164,7 @@ function parseFileControl(text: string): Record<string, unknown> {
   return frame as Record<string, unknown>;
 }
 
-export function decodeFileControl(text: string, version: 3 | 4 = 3): Readonly<FileControl> {
+export function decodeFileControl(text: string, version: 3 | 4 | 5 = 3): Readonly<FileControl> {
   const frame = parseFileControl(text);
   if (frame.version !== version && frame.type === 'file-hello') {
     if (frame.version === 3 || frame.version === 4) {

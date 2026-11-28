@@ -1,3 +1,4 @@
+import { createFileCatalog, type FileCatalogCallbacks } from './file-catalog';
 import { createFileIntegrity, decodeFileChunk, decodeFileControl, encodeFileChunk, encodeFileControl, FileProtocolVersionError,
   FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX,
   FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX, FILE_INTEGRITY_STATE_BYTES, type FileControl, type FileOffer, type FileSourceIdentity, type FileSourceOffer, type FileSourceRequest } from './file-protocol';
@@ -28,6 +29,7 @@ export type FileTransfer = {
 export type FileSourceSessionOptions = {
   version: 4; control: (frame: Readonly<FileSourceRequest>) => void; offered: (offer: Readonly<FileSourceOffer>) => boolean;
 };
+export type FileCatalogSessionOptions = { version: 5 } & FileCatalogCallbacks;
 export type FileSinkFactory = (offer: Readonly<FileOffer>, signal: AbortSignal) => Promise<FileSink>;
 type TaskKind = 'integrity' | 'pump' | 'read' | 'writer' | 'opening' | 'closing';
 type Transfer = {
@@ -63,8 +65,9 @@ export function fileFinalizationTimeoutMs(sizeBytes: number, direction: FileTran
 // remote writes, while the document reservation also covers retired owners.
 export function createFileSession(memberId: string, channel: RTCDataChannel, maxMessageSize: () => number | undefined,
   callbacks: { transfer: (event: FileTransfer) => void; cleanupError: (event: { memberId: string; transferId: string; name: string }) => void;
-    capability?: (ready: boolean, reason?: FileChannelFailureReason) => void }, sourceRequests?: FileSourceSessionOptions) {
-  const version = sourceRequests?.version ?? 3;
+    capability?: (ready: boolean, reason?: FileChannelFailureReason) => void }, sourceRequests?: FileSourceSessionOptions | FileCatalogSessionOptions) {
+  const protocolVersion = sourceRequests?.version ?? 3;
+  const version = sourceRequests?.version === 4 ? 4 : 3;
   const generation = sourceRequests ? crypto.randomUUID() : null;
   let remoteGeneration: string | null = null;
   let disposed = false;
@@ -85,6 +88,11 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   const controlReservation = fileResources.reserve(32 * 1024);
   const listening = new AbortController();
   const ready = () => !disposed && !stopped && helloSent && helloReceived;
+  const catalog = sourceRequests?.version === 5 ? createFileCatalog({
+    generations: () => ready() && generation && remoteGeneration ? { local: generation, remote: remoteGeneration } : null,
+    send: (frame, sent) => control(frame, undefined, sent),
+    failed: (error) => stop(error),
+  }, sourceRequests) : null;
   const active = (t: Transfer) => !disposed && !stopped && t.live && !t.lifetime.signal.aborted;
   const frameLimit = () => {
     const size = maxMessageSize();
@@ -146,8 +154,9 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     } catch (error) { stop(error, sendingOwner); }
     finally { flushing = false; }
   }
-  function control(frame: FileControl, owner?: Transfer, sent?: () => void): void {
+  function control(frame: FileControl, owner?: Transfer, sent?: () => void): () => void {
     const id = frame.type === 'file-hello' ? 'hello'
+      : frame.type === 'file-source-add' || frame.type === 'file-source-close' || frame.type === 'file-source-ack' ? 'catalog'
       : frame.type === 'file-source-request' || frame.type === 'file-source-reject' ? frame.requestId : frame.transferId;
     const key = `${id}:${frame.type}`;
     const terminal = frame.type === 'file-cancel' || frame.type === 'file-reject'
@@ -160,6 +169,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       for (const [queuedKey, value] of rest) controls.set(queuedKey, value);
     } else controls.set(key, pending);
     flushControls();
+    return () => { if (controls.get(key) === pending) controls.delete(key); };
   }
   function clearTimer(t: Transfer, key: 'timer' | 'tailTimer' | 'progressTimer' | 'adaptTimer' | 'yieldTimer'): void {
     if (t[key] !== null) clearTimeout(t[key]);
@@ -357,6 +367,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     } catch (error) { failed(t, error, 'source-transfer'); }
   }
   function offer(file: File, identity?: FileSourceIdentity): string {
+    if (catalog) throw unavailable();
     if (!ready() || cleanupFailure || outgoing) throw unavailable();
     const fields = { type: 'file-offer' as const, transferId: crypto.randomUUID(), name: file.name,
       sizeBytes: file.size, mediaType: file.type, chunkBytes: frameLimit() - FILE_CHUNK_HEADER_BYTES };
@@ -493,6 +504,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (disposed || stopped) return;
     try {
       if (typeof data !== 'string') {
+        if (catalog) throw invalid();
         if (!ready()) throw invalid();
         const chunk = decodeFileChunk(data as ArrayBuffer);
         const t = incoming;
@@ -510,9 +522,9 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         t.queue.push({ bytes: chunk.bytes, position: 0 }); t.queueBytes += chunk.bytes.byteLength;
         t.receivedBytes += chunk.bytes.byteLength; watch(t); scheduleWrite(t); return;
       }
-      const frame = decodeFileControl(data, version);
+      const frame = decodeFileControl(data, protocolVersion);
       if (frame.type === 'file-hello') {
-        if (frame.version === 4) {
+        if (frame.version === 4 || frame.version === 5) {
           if (helloReceived) {
             if (remoteGeneration !== frame.generation) throw invalid();
             return;
@@ -525,8 +537,13 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         helloReceived = true; handshake(); return;
       }
       if (!ready()) throw invalid();
+      if (frame.type === 'file-source-add' || frame.type === 'file-source-close' || frame.type === 'file-source-ack') {
+        if (!catalog) throw invalid();
+        catalog.receive(frame); return;
+      }
       if (frame.type === 'file-source-request' || frame.type === 'file-source-reject') {
-        sourceRequests!.control(frame); return;
+        if (sourceRequests?.version !== 4) throw invalid();
+        sourceRequests.control(frame); return;
       }
       if (frame.type === 'file-offer') {
         frameLimit();
@@ -537,7 +554,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         if (!reservation) { control({ version, type: 'file-reject', transferId: frame.transferId, reason: 'busy' }); return; }
         if (frame.version === 4) {
           let admitted: boolean;
-          try { admitted = sourceRequests!.offered(frame); }
+          try { admitted = sourceRequests?.version === 4 && sourceRequests.offered(frame); }
           catch (error) { reservation.release(); throw error; }
           if (!ready()) { reservation.release(); return; }
           if (!admitted) {
@@ -605,6 +622,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (retryTimer !== null) clearTimeout(retryTimer);
     helloTimer = retryTimer = null;
     controlReservation?.release();
+    catalog?.dispose();
     if (!disposed) callbacks.capability?.(false, reason);
     try { channel.close(); } catch { /* Closing an already closed channel is harmless. */ }
   }
@@ -625,7 +643,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     if (disposed || stopped || helloSent || helloTimer !== null) return;
     if (!controlReservation) { stop(unavailable(), undefined, 'resource-busy'); return; }
     helloTimer = setTimeout(() => stop(new DOMException('File handshake timed out', 'TimeoutError'), undefined, 'handshake-timeout'), HELLO_TIMEOUT_MS);
-    try { control(version === 4 ? { version: 4, type: 'file-hello', generation: generation! }
+    try { control(protocolVersion >= 4 ? { version: protocolVersion as 4 | 5, type: 'file-hello', generation: generation! }
       : { version: 3, type: 'file-hello' }, undefined, () => { helloSent = true; handshake(); }); }
     catch (error) { stop(error); }
   }
@@ -637,13 +655,16 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   channel.addEventListener('error', () => stop(undefined, undefined, 'channel-error'), { signal: listening.signal });
   if (channel.readyState === 'open') open();
   function sendSourceControl(frame: FileSourceRequest): () => void {
-    if (!sourceRequests || !ready()) throw unavailable();
+    if (sourceRequests?.version !== 4 || !ready()) throw unavailable();
     try { control(frame); } catch (error) { stop(error); throw error; }
     const key = `${frame.requestId}:${frame.type}`;
     const pending = controls.get(key);
     return () => { if (pending && controls.get(key) === pending) controls.delete(key); };
   }
   return { offer, accept, reject, cancel, sendSourceControl,
+    catalog: catalog ? { publish: catalog.publish, close: catalog.close, cancelPending: catalog.cancelPending,
+      get busy() { return catalog.busy; }, get localSources() { return catalog.localSources; },
+      get remoteSources() { return catalog.remoteSources; } } : null,
     disconnect: () => stop(undefined, undefined, 'connection-interrupted'), dispose,
     hasTransfer: (transferId: string): boolean => [incoming, outgoing].some((t) => t?.offer.transferId === transferId),
     get ready() { return ready(); },

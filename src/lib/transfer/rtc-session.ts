@@ -1,3 +1,4 @@
+import type { FileCatalogCallbacks } from './file-catalog';
 import { TEXT_READ_VERSION, isTextReadFrame } from './text-read-protocol.mjs';
 import type { RoomMember, RoomSession, RtcSignalPayload, RtcSignalError, RtcSignal } from './room-session';
 import type { ConnectionPath, ConnectionState } from './connection-view';
@@ -61,6 +62,11 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   fileCapability?: (event: { memberId: string; ready: boolean; reason?: FileChannelFailureReason }) => void;
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
   fileStopped?: (memberId: string, reason?: FileChannelFailureReason) => Promise<void>;
+  fileCatalog?: {
+    received: (memberId: string, event: Parameters<FileCatalogCallbacks['received']>[0]) => void;
+    changed: (memberId: string, event: Parameters<FileCatalogCallbacks['changed']>[0]) => void;
+    stopped: (memberId: string) => void;
+  };
   sourceRequests?: {
     control: (memberId: string, frame: Readonly<FileSourceRequest>) => void;
     offered: (memberId: string, offer: Readonly<FileSourceOffer>) => boolean;
@@ -68,6 +74,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   turn?: (state: TurnState) => void;
   turnSource?: TurnCredentialSource;
 }, selfRtcGeneration?: string) {
+  if (callbacks.fileCatalog && callbacks.sourceRequests) throw new TypeError('File catalog and legacy source requests cannot share an owner');
   const turnSource = callbacks.turnSource;
   let disposed = false;
   let sequence = 0;
@@ -383,7 +390,11 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
           fileCleanupFailed = true; // Close admission before external callbacks can reenter.
           callbacks.fileCleanupError?.(event);
         },
-      }, callbacks.sourceRequests ? { version: 4,
+      }, callbacks.fileCatalog ? { version: 5,
+        received: (event) => { if (alive(peer)) callbacks.fileCatalog!.received(peer.id, event); },
+        changed: (event) => { if (alive(peer)) callbacks.fileCatalog!.changed(peer.id, event); },
+        stopped: () => callbacks.fileCatalog!.stopped(peer.id),
+      } : callbacks.sourceRequests ? { version: 4,
         control: (frame) => { if (alive(peer)) callbacks.sourceRequests!.control(peer.id, frame); },
         offered: (offer) => alive(peer) && callbacks.sourceRequests!.offered(peer.id, offer),
       } : undefined);
@@ -650,6 +661,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     return peer.files;
   }
   const files = {
+    catalog: (memberId: string) => filePeer(memberId, true).catalog,
     ready: (memberId: string): boolean => {
       const peer = peers.get(memberId);
       return Boolean(peer && alive(peer) && !peer.fileCleanup && peer.state === 'connected' && peer.files?.ready

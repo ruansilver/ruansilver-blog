@@ -44,6 +44,7 @@
     "verify:zoom": "node scripts/verify/verify-zoom.mjs",
     "verify:mnav": "node scripts/verify/verify-mnav.mjs",
     "astro": "astro",
+    "verify:transfer-file-catalog": "node scripts/verify/verify-file-catalog.mjs",
     "verify:transfer-file-session": "node scripts/verify/verify-file-session.mjs",
     "verify:transfer-file-window": "node scripts/verify/verify-file-window.mjs",
     "verify:transfer-file-product": "node scripts/verify/verify-transfer-rooms.mjs --file-product-download",

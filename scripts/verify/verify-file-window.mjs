@@ -265,7 +265,8 @@ const finalizationBuild = { originalSourceSha256: null, transformedSourceSha256:
   boundary: 'Timing-only fixture changes 16MiB/s to 1B/s after an exact source digest and unique anchor guard. Actual 256-byte file, production codec, SHA, write and close ownership remain. A fake monotonic clock exercises long deadlines without large input or elapsed-hour claims.' };
 async function finalizationSessionModule() {
   if (finalizationModule) return finalizationModule;
-  const expectedSourceSha256 = '1d9df737a1a4f287345bd792c3bbf9dc7df4c176ea41e3d86f00cf40bbffeb43';
+  // S030: reviewed unchanged timeout/watch/make/retire/finish; only catalog integration changed.
+  const expectedSourceSha256 = '4e5939d9556b26f1c8eab657c8c6c1e2228c7637dabdb8a918bf82ff89721552';
   const anchor = 'const FILE_FINALIZATION_BYTES_PER_SECOND = 16 * 1024 * 1024;';
   const buildResult = await build({ ...compilationOptions, plugins: [{ name: 'finalization-small-file-timing', setup(builder) {
     builder.onLoad({ filter: /\/file-session\.ts$/ }, async args => {
