@@ -22,7 +22,7 @@ import { verifyRtcAcksBrowser } from './transfer-rtc-acks-browser.mjs';
 import { verifyRtcLifecycleBrowser } from './transfer-rtc-lifecycle-browser.mjs';
 import { verifyRtcUiBrowser } from './transfer-rtc-ui-browser.mjs';
 import { verifyFileProtectionBrowser } from './transfer-file-protection-browser.mjs';
-import { verifyFileActivityBrowser, fileActivityLifecycleModes, fileActivitySourceModes } from './transfer-file-activity-browser.mjs';
+import { verifyFileActivityBrowser, fileActivityLifecycleModes, fileActivitySourceModes, requestActivityBasicModes } from './transfer-file-activity-browser.mjs';
 import { verifyFileProductBrowser } from './transfer-file-product-browser.mjs';
 import { verifyFileProductNativeBrowser } from './transfer-file-product-native-browser.mjs';
 import { verifyFileProductDownloadBrowser } from './transfer-file-product-download-browser.mjs';
@@ -60,6 +60,7 @@ const withFileActivity = process.argv.includes('--file-activity');
 const withFileActivityLifecycle = process.argv.includes('--file-activity-lifecycle');
 const withFileActivityS066 = process.argv.includes('--file-activity-s066'); // Historical three-button subset only.
 const withFileActivitySources = process.argv.includes('--file-activity-sources');
+const withFileActivityRequestsBasic = process.argv.includes('--file-activity-requests-basic');
 const withFileProduct = process.argv.includes('--file-product');
 const withFileProductDownload = process.argv.includes('--file-product-download');
 const withFileProductDownloadDesktop = process.argv.includes('--file-product-download-desktop');
@@ -722,10 +723,16 @@ export class TransferRoom extends ProductionTransferRoom {
   if (withFileProductNativeFaults) { stage = 'fileProductNativeFaults'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'faults' }); }
   if (withFileProductNativeCancel) { stage = 'fileProductNativeCancel'; report.fileProductNative = await verifyFileProductNativeBrowser({ base, signed, out, scenario: 'cancel' }); }
   if (withFileProtection) { stage = 'fileProtection'; report.fileProtection = await verifyFileProtectionBrowser({ base, signed, out }); }
-  if (withFileActivity || withFileActivityS066 || withFileActivityLifecycle || withFileActivitySources) { stage = 'fileActivity'; report.fileActivity = await verifyFileActivityBrowser({ base, signed, out,
-    ...(withFileActivityLifecycle && !withFileActivity && !withFileActivityS066 && !withFileActivitySources ? { selectedModes: fileActivityLifecycleModes } : {}),
-    ...(withFileActivitySources && !withFileActivity ? { selectedModes: [...(withFileActivityLifecycle ? fileActivityLifecycleModes : []), ...fileActivitySourceModes] } : {}),
-    ...(withFileActivityS066 && !withFileActivity && !withFileActivitySources ? { selectedModes: ['button-generation', 'button-new-mount', 'button-new-mount-failed'] } : {}) }); }
+  if (withFileActivity || withFileActivityS066 || withFileActivityLifecycle || withFileActivitySources || withFileActivityRequestsBasic) {
+    stage = 'fileActivity';
+    const selectedModes = [...new Set([
+      ...(withFileActivityLifecycle ? fileActivityLifecycleModes : []),
+      ...(withFileActivitySources ? fileActivitySourceModes : []),
+      ...(withFileActivityRequestsBasic ? requestActivityBasicModes : []),
+      ...(withFileActivityS066 ? ['button-generation', 'button-new-mount', 'button-new-mount-failed'] : []),
+    ])];
+    report.fileActivity = await verifyFileActivityBrowser({ base, signed, out, ...(!withFileActivity ? { selectedModes } : {}) });
+  }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
   if (withFileProductDownloadDesktop) { stage = 'fileProductDownloadDesktop'; report.fileProductDownloadDesktop = await verifyFileProductDownloadDesktop({ base, signed, out }); }
   if (withFileProductDownloadLarge || withFileProductDownloadLargeSmoke) { stage = 'fileProductDownloadLarge'; report.fileProductDownloadLarge = await verifyFileProductDownloadLarge({ base, signed, out, smoke: withFileProductDownloadLargeSmoke }); }

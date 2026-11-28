@@ -8,9 +8,9 @@ import { chromium } from 'playwright';
 import { verifyProtectedPanelHistory } from './transfer-history-ui.mjs';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { openExitConfirmation, verifyExitCancellation, verifyConfirmedExit, verifyNativeExitNavigation } from './transfer-exit-browser.mjs';
-import { verifyRequestActivity, requestActivityModes } from './transfer-request-activity-browser.mjs';
+import { verifyRequestActivity, requestActivityModes, requestActivityBasicModes, requestActivityFixture } from './transfer-request-activity-browser.mjs';
 import { verifyFileSourceActivity, fileActivitySourceModes } from './transfer-file-source-activity-browser.mjs';
-export { fileActivitySourceModes };
+export { fileActivitySourceModes, requestActivityBasicModes };
 
 export const fileActivityLifecycleModes = ['held', 'failed', 'settled', 'stopped', 'link', 'traverse', 'reload'];
 
@@ -23,12 +23,12 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
   const allModes = [...requestActivityModes, 'retry', 'closed', ...fileActivityLifecycleModes,
     'button-generation', 'button-new-mount', 'button-new-mount-failed'];
   report.selectedModes = selectedModes ?? allModes;
-  report.pendingMigration = report.selectedModes.filter(mode => !fileActivityLifecycleModes.includes(mode) && !fileActivitySourceModes.includes(mode));
+  report.pendingMigration = report.selectedModes.filter(mode => !fileActivityLifecycleModes.includes(mode) && !fileActivitySourceModes.includes(mode) && !requestActivityBasicModes.includes(mode));
   // Never turn the original full matrix (or its old button selector) into a
   // passing lifecycle subset. The request scenarios still await v5 migration.
   if (!report.selectedModes.length || report.pendingMigration.length) {
     report.failure = { stage: 'fixture-migration', modes: report.pendingMigration,
-      message: 'v5 activity modes still require migration; --file-activity-lifecycle and --file-activity-sources run the migrated subsets' };
+      message: 'v5 activity modes still require migration; --file-activity-lifecycle, --file-activity-sources and --file-activity-requests-basic run the migrated subsets' };
     await writeFile(path.join(out, 'file-activity-report.json'), JSON.stringify(report, null, 2));
     throw new Error(report.failure.message + ': ' + report.pendingMigration.join(', '));
   }
@@ -57,7 +57,7 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
       builder.onLoad({ filter: /\/transfer-controller\.ts$/ }, args => instrument(args, [
         ['function receiveSourceChanged(snapshot: FileReceiverSnapshot): void {', `function receiveSourceChanged(snapshot: FileReceiverSnapshot): void {
           window.fileActivityFixture.requestEvents.push(structuredClone(snapshot));
-          window.fileActivityFixture.timeline.push({ type: 'request', ...structuredClone(snapshot) });`],
+          window.fileActivityFixture.timeline.push({ type: 'request', observedAtMs: performance.now(), ...structuredClone(snapshot) });`],
         ['void activity.cleanup.then(settled, () => {', `window.fileActivityFixture.cleanupSubscriptions.push(key);
           void window.fileActivityFixture.subscribeCleanup(activity.cleanup, key, settled, () => {`],
         ['file: (event) => {', `file: (event) => {
@@ -65,6 +65,7 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
           window.fileActivityFixture.timeline.push({ type: 'receive', ...structuredClone(event) });`],
         ['fileSender = sender; fileReceiver = receiver;', `fileSender = sender; fileReceiver = receiver;
           const fixture = window.fileActivityFixture;
+          ${requestActivityFixture}
           fixture.activitySummary = () => structuredClone([...requestActivity.values()]);
           fixture.observe = () => ({
             requests: structuredClone([...requestActivity.values()]),
@@ -91,6 +92,21 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
       ], [
         'transfer: (event) => { if (!disposed && alive(peer)) callbacks.file?.(event); },',
         'transfer: emitObservedFile,',
+      ], [
+        'requested: callbacks.fileCatalog.requested ? request => { if (alive(peer)) callbacks.fileCatalog!.requested!(peer.id, request); } : undefined,',
+        `requested: callbacks.fileCatalog.requested ? request => {
+          if (!alive(peer)) return;
+          const fixture = window.fileActivityFixture;
+          if (!fixture.holdRequests) { callbacks.fileCatalog!.requested!(peer.id, request); return; }
+          const held = { memberId: peer.id, request: structuredClone(request), atMs: Date.now(), released: false,
+            release: () => {
+              if (held.released) return false;
+              held.released = true;
+              if (!alive(peer)) return false;
+              callbacks.fileCatalog!.requested!(peer.id, request); return true;
+            } };
+          fixture.heldRequests.push(held);
+        } : undefined,`,
       ]]));
       builder.onLoad({ filter: /\/file-draft\.ts$/ }, args => instrument(args, [[
         'const sources = new Map<string, File>();',
@@ -103,14 +119,17 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
         export const FILE_DOWNLOAD_WRITE_BYTES_MAX = 256 * 1024;
         export async function prepareFileDownload() {}
         export function fileDownloadErrorStage() { return undefined; }
-        export async function openFileDownload() {
+        export async function openFileDownload(_name, _size, signal) {
           const s = window.fileActivityFixture;
           const sink = { writes: 0, aborts: 0, closes: 0, bytes: 0, wrongBytes: 0 };
           s.sinks.push(sink);
+          s.prepareSignal = signal;
+          signal.addEventListener('abort', () => { sink.signalAborted = true; }, { once: true });
           const row = [...document.querySelectorAll('[data-direction=receive]')].find(element => element.dataset.filePhase === 'opening');
           s.prepareSnapshots.push({ messageId: row?.dataset.messageId, time: row?.querySelector('time')?.dateTime,
             phase: row?.dataset.filePhase, transferId: row?.dataset.transferId,
             request: s.requestEvents.at(-1), activity: s.observe(), protected: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })) });
+          if (s.rejectPrepare) { s.rejectPrepare = false; sink.prepareFailed = true; throw new DOMException('Injected prepare failure', 'NotAllowedError'); }
           if (s.holdOpen) await new Promise(resolve => { s.releaseOpen = resolve; });
           return {
             get writtenBytes() { return sink.bytes; },
@@ -123,6 +142,12 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
             },
             async close() { sink.closes++; return { sizeBytes: sink.bytes }; },
             async abort() { sink.aborts++;
+              if (s.holdAbort) await new Promise((resolve, reject) => {
+                sink.abortPending = true;
+                s.releaseAbort = () => { sink.abortPending = false; resolve(); };
+                s.rejectAbort = () => { sink.abortPending = false; sink.abortFailed = true;
+                  reject(new DOMException('Injected unhanded cleanup failure', 'SecurityError')); };
+              });
               if (s.mode === 'failed' || s.failNextAbort) {
                 if (s.failNextAbort) s.failNextAbort = false;
                 throw new DOMException('Injected cleanup failure', 'SecurityError');
@@ -155,7 +180,7 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
           await context.addInitScript(({ mode, holdWrite }) => {
             const state = window.fileActivityFixture = { mode, holdWrite, sinks: [], failures: [], wakeRequests: 0, wakeReleases: 0, leaves: 0,
               events: [], requestEvents: [], requestAborts: 0, cleanupSubscriptions: [], timeline: [], prepareSnapshots: [], rtcFileEmitters: [],
-              fileHelloGenerations: [], sentFrames: [], receivedFrames: [], cleanupObservers: [],
+              heldRequests: [], accepts: [], fileHelloGenerations: [], sentFrames: [], receivedFrames: [], cleanupObservers: [],
               ...(mode === 'button-generation' ? { nextSourceId: 'a0000000-0000-4000-8000-000000000066' } : {}) };
             state.subscribeCleanup = (promise, key, settled, rejected) => {
               state.cleanupObservers.push({ key, settled, rejected });
@@ -271,7 +296,7 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
           continue;
         }
         if (mode.startsWith('request-')) {
-          await verifyRequestActivity({ source, receiver, mode, report, blocked });
+          await verifyRequestActivity({ source, receiver, mode, report, blocked, out, baselineReservedBytes, unselected });
           continue;
         }
         if (['link', 'traverse', 'reload'].includes(mode)) {
