@@ -50,7 +50,8 @@ async function snapshot(page) {
     capabilities: { serviceWorker: !!navigator.serviceWorker, transform: typeof TransformStream,
       messageChannel: typeof MessageChannel, randomUUID: typeof crypto.randomUUID },
     stages: window.__downloadStages, frames: window.__downloadProbe.frames,
-    transfers: window.__downloadProbe.transfers, failures: window.__downloadProbe.failures,
+    transfers: window.__downloadProbe.transfers, binaryBytes: window.__downloadProbe.binaryBytes,
+    failures: window.__downloadProbe.failures, downloads: window.__downloadProbe.downloads,
     clicks: window.__downloadProbe.clicks, channels: window.__downloadProbe.channels.map(channel => ({ label: channel.label, state: channel.readyState })),
     beforeUnload: window.__downloadProbe.beforeUnload.size, pickerCalls: window.__downloadProbe.pickerCalls,
     registrations: (await navigator.serviceWorker.getRegistrations()).map(registration => ({ scope: registration.scope,
@@ -148,11 +149,45 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
       }
       await textRoundTrip(pages, name + '-before'); result.textBefore = true;
       result.before = await Promise.all(pages.map(snapshot));
-      stage(name + ':offer');
+      stage(name + ':catalog');
       await sender.bringToFront(); await sender.getByLabel('选择文件', { exact: true }).setInputFiles(source.path);
       await sender.getByRole('button', { name: '发送', exact: true }).click();
-      const incoming = receiver.locator('[data-direction=receive][data-file-phase=offered]');
-      await incoming.waitFor(); result.transferId = await incoming.getAttribute('data-transfer-id');
+      // Directory registration is visible before selection; there is no
+      // content request, offer or transferId until the trusted receive action.
+      const incoming = receiver.locator('[data-direction=receive]');
+      await receiver.locator('[data-direction=receive][data-file-phase=available]').waitFor();
+      await sender.waitForFunction(() => window.__downloadProbe.frames.some(frame =>
+        frame.direction === 'received' && frame.type === 'file-source-ack'));
+      result.messageId = await incoming.getAttribute('data-message-id');
+      assert.equal(await incoming.getAttribute('data-transfer-id'), null);
+      result.beforeSelection = await Promise.all(pages.map(snapshot));
+      const sourceFields = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
+      const requestFields = [...sourceFields, 'requestId', 'requestSequence', 'requestGeneration'];
+      const oneFrame = (endpoint, type, direction) => {
+        const frames = endpoint.frames.filter(frame => frame.type === type && frame.direction === direction);
+        assert.equal(frames.length, 1, `${name}: expected one ${direction} ${type}`);
+        assert.equal(frames[0].version, 5); assert.equal(frames[0].trusted, true);
+        return frames[0];
+      };
+      const sameFields = (actual, expected, fields) => {
+        for (const field of fields) {
+          assert.notEqual(expected[field], undefined, `${name}: missing ${field}`);
+          assert.equal(actual[field], expected[field], `${name}: mismatched ${field}`);
+        }
+      };
+      const catalog = result.catalog = oneFrame(result.beforeSelection[1], 'file-source-add', 'received');
+      sameFields(catalog, oneFrame(result.beforeSelection[0], 'file-source-add', 'sent'), sourceFields);
+      sameFields(catalog, { name: path.basename(source.path), sizeBytes: source.sizeBytes, mediaType: source.mediaType }, ['name', 'sizeBytes', 'mediaType']);
+      const catalogAck = oneFrame(result.beforeSelection[0], 'file-source-ack', 'received');
+      sameFields(catalogAck, catalog, ['sourceGeneration', 'catalogSequence']);
+      for (const endpoint of result.beforeSelection) {
+        assert.equal(endpoint.rows.length, 1); assert.equal(endpoint.rows[0].filePhase, 'available');
+        assert.equal(endpoint.rows[0].transferId, undefined);
+        assert.equal(endpoint.frames.some(frame => ['file-source-request', 'file-offer', 'file-accept'].includes(frame.type)), false);
+        assert.deepEqual(endpoint.transfers, {}); assert.equal(endpoint.binaryBytes, 0);
+        assert.equal(endpoint.stages.some(event => ['sw-register', 'stream-register'].includes(event.stage)), false);
+        assert.deepEqual(endpoint.downloads, []); assert.equal(endpoint.beforeUnload, 0); assert.equal(endpoint.pickerCalls, 0);
+      }
       stage(name + ':accept');
       await receiver.bringToFront(); await incoming.getByRole('button', { name: '接收文件', exact: true }).click();
       await receiver.waitForFunction(() => [...document.querySelectorAll('[data-file-phase]')].some(row => ['delivered', 'failed', 'cancelled', 'rejected'].includes(row.dataset.filePhase)), null, { timeout: 45000 });
@@ -164,8 +199,37 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
       result.after = await Promise.all(pages.map(snapshot));
       result.delivered = result.after.every(endpoint => endpoint.rows.length === 1 && endpoint.rows[0].filePhase === 'delivered');
       if (result.delivered) {
+        const request = result.request = oneFrame(result.after[1], 'file-source-request', 'sent');
+        sameFields(request, catalog, sourceFields);
+        sameFields(oneFrame(result.after[0], 'file-source-request', 'received'), request, requestFields);
+        const offer = result.offer = oneFrame(result.after[1], 'file-offer', 'received');
+        sameFields(offer, request, requestFields);
+        sameFields(oneFrame(result.after[0], 'file-offer', 'sent'), offer, [...requestFields, 'transferId']);
+        result.transferId = offer.transferId;
+        assert.equal(result.after[1].rows[0].messageId, result.messageId);
+        assert.equal(result.after[1].rows[0].transferId, offer.transferId);
+        const accepted = oneFrame(result.after[0], 'file-accept', 'received');
+        assert.equal(accepted.transferId, offer.transferId);
+        for (const [endpoint, direction] of [[result.after[0], 'received'], [result.after[1], 'sent']]) {
+          const delivered = oneFrame(endpoint, 'file-delivered', direction);
+          sameFields(delivered, { transferId: offer.transferId, sizeBytes: source.sizeBytes, sha256: source.sha256 }, ['transferId', 'sizeBytes', 'sha256']);
+        }
+        assert.equal(result.after[0].transfers[offer.transferId]?.sentBytes ?? 0, source.sizeBytes);
+        assert.equal(result.after[1].transfers[offer.transferId]?.receivedBytes ?? 0, source.sizeBytes);
+        assert.equal(result.after[1].binaryBytes, source.sizeBytes);
+        const clicks = result.after[1].clicks.filter(click => click.action === 'accept-file');
+        assert.equal(clicks.length, 1); assert.equal(clicks[0].trusted, true); assert.equal(clicks[0].active, true);
+        assert.ok(catalog.atMs <= clicks[0].atMs && clicks[0].atMs <= request.atMs && request.atMs <= offer.atMs);
+        for (const endpoint of result.after) {
+          assert.deepEqual(endpoint.failures, []); assert.equal(endpoint.beforeUnload, 0); assert.equal(endpoint.pickerCalls, 0);
+        }
         stage(name + ':disk-download');
-        const token = result.after[1].stages.find(event => event.stage === 'stream-register').token;
+        const registrations = result.after[1].stages.filter(event => event.stage === 'stream-register');
+        assert.equal(registrations.length, 1);
+        const { token } = registrations[0];
+        assert.deepEqual(result.after[1].stages.filter(event => event.stage === 'worker-reply' && event.token === token)
+          .map(event => event.type), ['registered', 'consumed']);
+        assert.equal(result.after[0].stages.some(event => event.stage === 'stream-register'), false);
         // This diagnostics tab stays in the background. Poll independently of
         // animation frames, which Chrome can suspend for an invisible tab.
         await sceneEndpoints[1].downloadsPage.waitForFunction(url => Array.from(document.querySelector('downloads-manager')?.items_ || []).some(item => item.state === 2 && item.url === url), base + '/transfer/download/' + token, { polling: 100 });
@@ -175,6 +239,7 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
         assert.equal(result.target.sha256, source.sha256); assert.equal(result.target.sizeBytes, source.sizeBytes);
       }
       await textRoundTrip(pages, name + '-after'); result.textAfter = true;
+      assert.equal(result.console.some(event => event.type === 'pageerror'), false, 'No product page errors');
       for (let i = 0; i < pages.length; i++) await pages[i].screenshot({ path: path.join(out, name + '-' + sceneEndpoints[i].role + '.png'), fullPage: true });
     } catch (error) { result.error = { name: error.name, message: error.message, stack: error.stack }; }
     finally {
@@ -185,10 +250,16 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
           events: self.__diagnosisEvents, clients: (await self.clients.matchAll({ includeUncontrolled: true })).map(client => ({ id: client.id, url: client.url, type: client.type })),
         })).catch(error => ({ error: error.message })) });
       }
+      result.cleanup = [];
       for (const page of pages) {
-        if (await page.locator('#transfer-app[data-screen=chat]').count())
-          await exitTransferRoom(page).catch(error => result.observerErrors.push({ cleanup: error.message }));
-        await page.close();
+        try {
+          if (await page.locator('#transfer-app[data-screen=chat]').count()) await exitTransferRoom(page);
+          await page.waitForFunction(() => window.__downloadProbe.beforeUnload.size === 0
+            && window.__downloadProbe.channels.every(channel => channel.readyState === 'closed'));
+          result.cleanup.push(await page.evaluate(() => ({ beforeUnload: window.__downloadProbe.beforeUnload.size,
+            channels: window.__downloadProbe.channels.map(channel => ({ label: channel.label, state: channel.readyState })) })));
+        } catch (error) { result.observerErrors.push({ cleanup: error.message }); }
+        finally { await page.close(); }
       }
       result.finishedAt = new Date().toISOString();
       await writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
@@ -218,7 +289,11 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
       report.sources[key] = { path: sourcePath, mediaType, ...await hashFile(sourcePath) };
     }
     report.inputs = {};
-    for (const file of ['dist/transfer/index.html', 'dist/transfer/download/worker.js', 'src/lib/transfer/file-download.ts', 'src/lib/transfer/file-session.ts', 'src/lib/transfer/transfer-controller.ts', 'scripts/verify/transfer-file-download-diagnosis.mjs']) report.inputs[file] = await hashFile(file);
+    for (const file of ['dist/transfer/index.html', 'dist/transfer/download/worker.js', 'src/lib/transfer/file-download.ts',
+      'src/lib/transfer/file-session.ts', 'src/lib/transfer/file-catalog.ts', 'src/lib/transfer/file-content.ts',
+      'src/lib/transfer/file-sender.ts', 'src/lib/transfer/file-receiver.ts', 'src/lib/transfer/file-view.ts',
+      'src/lib/transfer/transfer-controller.ts', 'scripts/verify/transfer-file-product-download-browser.mjs',
+      'scripts/verify/transfer-file-download-diagnosis.mjs']) report.inputs[file] = await hashFile(file);
     for (const role of ['sender', 'receiver']) {
       const profile = '/tmp/ruansilver-download-diagnosis-' + process.pid + '-' + role;
       const downloads = path.join(out, role + '-downloads');
