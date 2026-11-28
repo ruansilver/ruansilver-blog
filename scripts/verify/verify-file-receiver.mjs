@@ -47,7 +47,7 @@ function fixture(options = {}) {
     cancel(id, transferId) { const p = f.all.find(p => p.id === id && p.session.hasTransfer(transferId));
       f.cancels.push({ id, transferId, owner: p?.generation }); return p?.session.cancel(transferId) ?? Promise.resolve(); },
   };
-  f.receiver = m.createFileReceiver(f.files, { changed: e => { f.snapshots.push(e); options.changed?.(e, f); }, cleanupError: e => f.errors.push(e) });
+  f.receiver = m.createFileReceiver(f.files, { changed: e => { f.snapshots.push(e); options.changed?.(e, f); }, cleanupError: e => { f.errors.push(e); options.cleanupError?.(e, f); } });
   f.prepare = async () => { f.prepares++; return sink(); };
   f.add = id => {
     const p = { id, channel: new Channel(), remote: crypto.randomUUID(), events: [], changes: [], sequence: 0, catalogSequence: 0 };
@@ -187,28 +187,64 @@ try {
   await check('pre-handoff-abort-and-preparation-AggregateError-preserve-failure-and-seal-admission', async () => {
     for (const aggregate of [false, true]) {
       const name = aggregate ? 'AggregateError' : 'ReceiverCleanupError';
-      const f = fixture({ expectedCleanupError: name }), b = f.add('b'), source = b.source();
+      const f = fixture({ expectedCleanupError: name, cleanupError(_event, f) {
+        assert.throws(() => f.receiver.select('b', f.nextSource, f.prepare), { name: 'InvalidStateError' });
+        assert.equal(f.prepares, 0); f.failureReentered = true;
+      } }), b = f.add('b'), source = b.source();
+      f.nextSource = b.source();
       const target = sink({ abort: async () => { throw new DOMException('Injected sink cleanup failure', name); } });
       const choice = f.receiver.select('b', source, async () => { if (aggregate) throw new AggregateError([new Error('prepare'), new Error('cleanup')]); return target; });
       if (!aggregate) await assert.rejects(f.receiver.cancel('b', choice.intentId), { name });
-      await until(() => f.errors.length === 1);
+      await until(() => f.errors.length === 1); assert.equal(f.failureReentered, true);
       assert.equal(f.receiver.get('b', source).cleanup, 'failed'); b.close(source);
       assert.equal(f.receiver.get('b', source).cleanup, 'failed');
       assert.throws(() => f.receiver.select('b', b.source(), f.prepare), { name: 'InvalidStateError' });
       await assert.rejects(f.receiver.dispose(), { name }); assert.equal(f.receiver.size, 1); await f.dispose();
     }
   });
+  await check('pending-dispose-keeps-late-unhanded-abort-or-AggregateError-and-seals-synchronous-error-reentry', async () => {
+    for (const aggregate of [false, true]) {
+      const name = aggregate ? 'AggregateError' : 'ReceiverCleanupError';
+      let failure, other;
+      const f = fixture({ expectedCleanupError: name, cleanupError(_event, f) {
+        const before = f.prepares;
+        assert.throws(() => f.receiver.select('c', other, f.prepare), { name: 'InvalidStateError' });
+        assert.equal(f.prepares, before); f.reentered = true;
+      } });
+      const b = f.add('b'), c = f.add('c'), source = b.source(); other = c.source();
+      const opening = deferred(), aborting = deferred();
+      failure = aggregate ? new AggregateError([new Error('prepare'), new Error('cleanup')], 'Preparation cleanup failed')
+        : new DOMException('Late sink cleanup failed', name);
+      const target = sink({ abort: () => aborting.promise });
+      const choice = f.receiver.select('b', source, () => opening.promise);
+      const cancel = f.receiver.cancel('b', choice.intentId), disposing = f.receiver.dispose();
+      assert.equal(f.receiver.dispose(), disposing);
+      let done = false; void disposing.then(() => { done = true; }, () => { done = true; });
+      const rejectedCancel = assert.rejects(cancel, error => error === failure);
+      const rejectedDispose = assert.rejects(disposing, error => error === failure);
+      await tick(); assert.equal(done, false); assert.equal(f.receiver.activeCount, 1);
+      assert.equal(f.receiver.get('b', source).cleanup, 'pending');
+      if (aggregate) opening.reject(failure);
+      else { opening.resolve(target); await until(() => target.aborts === 1); assert.equal(done, false); aborting.reject(failure); }
+      await Promise.all([rejectedCancel, rejectedDispose]); await until(() => f.reentered);
+      assert.equal(target.aborts, aggregate ? 0 : 1); assert.equal(f.receiver.activeCount, 0);
+      assert.equal(f.receiver.size, 1); assert.equal(f.receiver.get('b', source).cleanup, 'failed');
+      assert.equal(f.errors.length, 1); assert.equal(timers.size, 0); await f.dispose();
+    }
+  });
   await check('same-source-id-new-native-generation-ignores-old-close-request-transfer-and-intent', async () => {
     const f = fixture(), old = f.add('b'), source = old.source(), selected = f.receiver.select('b', source, f.prepare);
     old.offer(selected.request); const oldEvent = old.events[0]; await f.receiver.removeMember('b'); await old.session.dispose();
     const next = f.add('b'), replacement = next.source({ sourceId: source.sourceId });
+    const currentChoice = f.receiver.select('b', replacement, f.prepare); next.offer(currentChoice.request);
+    await until(() => f.receiver.get('b', replacement).state === 'transferring');
     const before = f.receiver.get('b', replacement);
     assert.notEqual(replacement.sourceGeneration, source.sourceGeneration);
     assert.equal(f.receiver.received('b', { operation: 'close', source }), false);
     assert.equal(f.receiver.requestChanged('b', { state: 'offered', request: selected.request }), false);
     assert.equal(f.receiver.transfer(oldEvent), false); f.receiver.stopped('b');
     await f.receiver.cancel('b', selected.intentId); assert.deepEqual(f.receiver.get('b', replacement), before);
-    await f.dispose();
+    await f.receiver.cancel('b', currentChoice.intentId); await f.dispose();
   });
   await check('replacement-reentry-does-not-overwrite-already-selected-new-directory-record', async () => {
     let replacement;

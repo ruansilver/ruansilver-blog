@@ -13,10 +13,12 @@ export function setupFileOwnerCleanup() {
       record.gates.clear();
     }
   };
-  s.acceptIncoming = event => {
+  // Both the lower-level owner probe and receiver-owner selection use this
+  // same controlled sink. Its key may be a local intent before transfer exists.
+  s.prepareCleanupSink = async (identity, key) => {
     const control = s.nextSinkControl ?? {}; s.nextSinkControl = null;
-    const record = { transferId: event.transferId, control, events: [], gates: new Map(), bytes: 0, accept: 'pending' };
-    s.sinkRecords.set(event.transferId, record);
+    const record = { identity, key, transferId: identity.transferId, control, events: [], gates: new Map(), bytes: 0, accept: 'pending' };
+    s.sinkRecords.set(key, record);
     const mark = name => record.events.push({ name, atMs: performance.now() });
     const gate = async name => {
       if (!control[name] || record.releasing) return;
@@ -24,32 +26,38 @@ export function setupFileOwnerCleanup() {
       await new Promise(resolve => record.gates.set(name, resolve));
       record.gates.delete(name); mark(`${name}-released`);
     };
-    void s.rtc.files.accept(event.memberId, event.transferId, async offer => {
-      s.statsContent.sinkCreates++; mark('factory-started');
-      const hash = window.catalogModule.createFileIntegrity(offer.sizeBytes); await hash.ready;
-      await gate('opening'); mark('factory-returned');
-      return {
-        async write(offset, bytes) {
-          if (offset !== record.bytes) throw new Error('Noncontiguous cleanup sink');
-          mark('write-started'); await gate('write');
-          hash.update(offset, bytes); record.bytes += bytes.byteLength;
-          s.statsContent.writtenBytes += bytes.byteLength; mark('write-finished');
-        },
-        async close() {
-          const sha256 = hash.finish(); hash.dispose(); mark('close');
-          s.deliveries.push({ transferId: offer.transferId, bytes: record.bytes, sha256 });
-          return { sizeBytes: record.bytes };
-        },
-        async abort() {
-          mark('abort-started'); await gate('abort'); hash.dispose(); s.statsContent.sinkAborts++;
-          if (control.failAbort) { mark('abort-failed'); throw new DOMException('Injected sink abort failure', 'NotReadableError'); }
-          mark('abort-finished');
-        },
-      };
-    }).then(() => { record.accept = 'fulfilled'; }, error => {
-      record.accept = 'rejected'; record.acceptError = { name: error.name, message: error.message };
-      s.errors.push({ phase: 'accept', transferId: event.transferId, ...record.acceptError });
-    });
+    s.statsContent.sinkCreates++; mark('factory-started');
+    const hash = window.catalogModule.createFileIntegrity(identity.sizeBytes); await hash.ready;
+    await gate('opening'); mark('factory-returned');
+    return {
+      get writtenBytes() { return record.bytes; },
+      async write(offset, bytes) {
+        if (offset !== record.bytes) throw new Error('Noncontiguous cleanup sink');
+        mark('write-started'); await gate('write');
+        hash.update(offset, bytes); record.bytes += bytes.byteLength;
+        s.statsContent.writtenBytes += bytes.byteLength; mark('write-finished');
+      },
+      async close() {
+        const sha256 = hash.finish(); hash.dispose(); mark('close');
+        const selected = record.intentId && s.receiver?.records().find(e => e.intentId === record.intentId);
+        record.transferId ??= selected?.transferId;
+        s.deliveries.push({ intentId: record.intentId, transferId: record.transferId, request: selected?.request, bytes: record.bytes, sha256 });
+        return { sizeBytes: record.bytes };
+      },
+      async abort() {
+        mark('abort-started'); await gate('abort'); hash.dispose(); s.statsContent.sinkAborts++;
+        if (control.failAbort) { mark('abort-failed'); throw new DOMException('Injected sink abort failure', 'NotReadableError'); }
+        mark('abort-finished');
+      },
+    };
+  };
+  s.acceptIncoming = event => {
+    void s.rtc.files.accept(event.memberId, event.transferId, offer => s.prepareCleanupSink(offer, event.transferId))
+      .then(() => { s.sinkRecords.get(event.transferId).accept = 'fulfilled'; }, error => {
+        const record = s.sinkRecords.get(event.transferId);
+        record.accept = 'rejected'; record.acceptError = { name: error.name, message: error.message };
+        s.errors.push({ phase: 'accept', transferId: event.transferId, ...record.acceptError });
+      });
   };
   s.trackCancel = (name, promise) => {
     s.cancelPromises[name] = promise; s.cancelResults[name] = { status: 'pending' };
@@ -59,7 +67,7 @@ export function setupFileOwnerCleanup() {
   };
   s.cleanupView = () => ({
     resources: window.catalogModule.fileResources.usedBytes, cancels: s.cancelResults, errors: s.errors,
-    sinks: [...s.sinkRecords.values()].map(r => ({ transferId: r.transferId, control: r.control, events: r.events,
+    sinks: [...s.sinkRecords.values()].map(r => ({ key: r.key, intentId: r.intentId, transferId: r.transferId, control: r.control, events: r.events,
       gates: [...r.gates.keys()], bytes: r.bytes, accept: r.accept, acceptError: r.acceptError })),
     current: { sources: [...s.catalogs].map(([memberId, catalog]) => ({ memberId,
       local: catalog.localSources, remote: catalog.remoteSources, busy: catalog.busy })),
