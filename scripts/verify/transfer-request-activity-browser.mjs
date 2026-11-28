@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { verifyExitCancellation, verifyConfirmedExit, openExitConfirmation } from './transfer-exit-browser.mjs';
 import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
+import { verifyReceiveStartNotices } from './transfer-receive-notices-browser.mjs';
 
 export const requestActivityBasicModes = ['request-cancel', 'request-close', 'request-stop', 'request-remove',
   'request-timeout', 'request-failed', 'request-prepare-failed', 'request-handoff'];
@@ -16,6 +17,7 @@ export const requestActivityModes = [...requestActivityBasicModes, ...requestAct
 export const requestActivityFixture = `
   fixture.receiver = receiver;
   fixture.rtc = rtc;
+  fixture.sender = sender;
   if (fixture.mode.startsWith('request-')) {
     const accept = rtc.files.accept;
     rtc.files.accept = function(memberId, transferId, factory) {
@@ -401,12 +403,23 @@ async function verifyRequestStartFailure({ source, receiver, row, identity, evid
     assert.deepEqual(entry.after.failures.at(-1), { stage: 'receive-request', name: 'InvalidStateError' });
     entry.boundary = await receiver.evaluate(() => window.fileActivityFixture.failedStarts);
     assert.deepEqual(entry.boundary, [{ memberId: entry.before.receiver[0].memberId, source: entry.before.receiver[0].source, sameThis: true }]);
-    assert.ok(entry.after.notices.some(notice => notice.text === '此次文件请求未能开始，请等待当前传输清理完成后重试'));
+    assert.ok(entry.after.notices.some(notice => notice.text.includes('此次文件请求未能开始，请等待当前传输清理完成后重试')));
     await stableRow(receiver, row, identity);
     await expandNotices(receiver);
     await capture(receiver, row, out, 'request-start-failed-' + action + '.png', evidence);
-    await receiver.evaluate(() => window.fileActivityFixture.restoreSelection());
+    await receiver.evaluate(() => {
+      window.fileActivityFixture.restoreSelection();
+      window.fileActivityFixture.holdOpen = true;
+    });
     await chooseRequest(row, name, true);
+    entry.recoveryGesture = await receiver.evaluate(() => window.fileActivityFixture.asyncGesture);
+    assert.deepEqual(entry.recoveryGesture, { action, trusted: true, active: true });
+    entry.admitted = await read(receiver);
+    assert.ok(['preparing', 'requesting', 'waiting', 'offered', 'opening'].includes(entry.admitted.receiver[0].state));
+    assert.equal(entry.admitted.sinks.at(-1).bytes, 0);
+    assert.equal(entry.admitted.notices.some(notice => notice.source === 'file-receive'), false,
+      'The old start failure must clear when selection is admitted, before async preparation');
+    await receiver.evaluate(() => { const f = window.fileActivityFixture; f.holdOpen = false; f.releaseOpen(); });
     await phase(receiver, identity.id, 'delivered');
     await released(source, receiver);
     entry.recovered = await read(receiver);
@@ -420,6 +433,11 @@ async function verifyRequestStartFailure({ source, receiver, row, identity, evid
   }
   await expandNotices(receiver);
   await capture(receiver, row, out, 'request-start-failed-recovered.png', evidence);
+  assert.deepEqual(evidence.startFailures.map(entry => ({ action: entry.action,
+    residual: entry.recoveryNotice.some(notice => notice.text.includes('此次文件请求未能开始')) })),
+  ['accept-file', 'redownload-file', 'retry-file'].map(action => ({ action, residual: false })),
+  'A successful new selection must release its previous synchronous start failure');
+  await verifyReceiveStartNotices({ source, receiver, row, evidence, out });
   evidence.afterExit = await leave(source, receiver);
 }
 async function verifyRequestAsync({ source, receiver, row, identity, original, mode, evidence, baselineReservedBytes, out }) {

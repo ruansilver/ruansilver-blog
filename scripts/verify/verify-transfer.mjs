@@ -25,7 +25,8 @@ import { messageVisibleText } from './message-markdown-text.mjs';
 const DIST = resolve('dist');
 const receiptsOnly = process.argv.includes('--receipts-only');
 const layoutOnly = process.argv.includes('--message-layout-only');
-const OUTPUT = resolve('output/playwright', layoutOnly ? 'transfer-message-layout' : receiptsOnly ? 'transfer-receipts' : 'transfer');
+const readingOnly = process.argv.includes('--reading-only');
+const OUTPUT = resolve('output/playwright', readingOnly ? 'transfer-reading' : layoutOnly ? 'transfer-message-layout' : receiptsOnly ? 'transfer-receipts' : 'transfer');
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon' };
 const report = { startedAt: new Date().toISOString(), checks: [], screenshots: [], contrast: [], fixtures: 'chat and file progress are isolated UI inputs, not a real room or transfer' };
 let browser;
@@ -128,9 +129,10 @@ try {
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
-  if (!receiptsOnly) await verifyTransferMessageLayout({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
-  if (!layoutOnly) await verifyTransferReceipts({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
-  if (!receiptsOnly && !layoutOnly) {
+  if (readingOnly) await verifyTransferReading({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (!receiptsOnly && !readingOnly) await verifyTransferMessageLayout({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (!layoutOnly && !readingOnly) await verifyTransferReceipts({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (!receiptsOnly && !layoutOnly && !readingOnly) {
   await verifyTransferMessageTranslation({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   await verifyTransferCodeCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferMessageCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });

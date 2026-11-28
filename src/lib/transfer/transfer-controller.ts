@@ -76,7 +76,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     samples: Map<string, FileProgressSample>; snapshot?: FileSenderSnapshot }>();
   // Only catalog receipt registers display ownership. Closing a row removes
   // this binding; later preparation/cleanup callbacks cannot recreate it.
-  const incomingSources = new Map<string, { snapshot: FileReceiverSnapshot; sample?: FileProgressSample; blocked?: string }>();
+  const incomingSources = new Map<string, { snapshot: FileReceiverSnapshot; sample?: FileProgressSample; blocked?: string; startFailed?: boolean }>();
   let peerStates = new Map<string, ConnectionState>();
   let peerPaths = new Map<string, ConnectionPath>();
   const fileCapabilities = new Map<string, { ready: boolean; reason?: FileChannelFailureReason }>();
@@ -669,6 +669,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       if (binding.blocked !== receiveRequestBlock(binding.snapshot)) updateIncomingSource(binding.snapshot);
     }
   }
+  function refreshReceiveStartNotice(): void {
+    // Failures belong to the existing full-identity display bindings. Sending
+    // a draft or selecting another file cannot resolve these failed starts.
+    const failed = Array.from(incomingSources.values()).filter(binding => binding.startFailed);
+    notices.set('file-receive', failed.map(({ snapshot }) =>
+      `${snapshot.source.name}：此次文件请求未能开始，请等待当前传输清理完成后重试`).join('；'), 'warn');
+  }
   function reportFileFailure(stage: string, errorName: string): void {
     // Both fields are closed categories, never messages, filenames or payloads.
     stage = ['download-capability', 'download-slot', 'download-worker-register', 'download-worker-activate',
@@ -734,6 +741,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const key = fileReceiverKey(snapshot.memberId, snapshot.source), binding = incomingSources.get(key);
     if (!binding) return;
     binding.snapshot = snapshot;
+    if (!snapshot.available && binding.startFailed) {
+      delete binding.startFailed;
+      refreshReceiveStartNotice();
+    }
     binding.blocked = receiveRequestBlock(snapshot);
     const id = incomingMessageId(snapshot);
     let message = view.messages.find(message => message.id === id);
@@ -1093,6 +1104,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
         if (sender) observeFileWork('source-close', () => sender.close(sourceId));
       } else if (received) {
         incomingSources.delete(received[0]);
+        refreshReceiveStartNotice();
         const snapshot = received[1].snapshot;
         if (receiver) observeFileWork('receive-close', () => receiver.close(snapshot.memberId, snapshot.source));
       }
@@ -1122,14 +1134,23 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (action === 'decline-file') receiver.decline(snapshot.memberId, snapshot.source);
     if (action === 'cancel-file' && snapshot.intentId) observeFileWork('receive-cancel', () => receiver.cancel(snapshot.memberId, snapshot.intentId!));
     if (['accept-file', 'retry-file', 'redownload-file'].includes(action)) {
+      const current = () => fileReceiver === receiver && incomingSources.get(received[0]) === received[1]
+        && received[1].snapshot.available;
       try {
         // Synchronous selection retains the trusted click. The receiver starts
         // the default SW factory and alone transfers its sink to the session.
         receiver.select(snapshot.memberId, snapshot.source);
+        if (current()) {
+          delete received[1].startFailed;
+          refreshReceiveStartNotice();
+        }
       } catch (error) {
         reportFileFailure('receive-request', error instanceof Error ? error.name : 'Error');
-        notices.set('file-submit', '此次文件请求未能开始，请等待当前传输清理完成后重试', 'warn');
-        refreshReceiveFileActions();
+        if (current()) {
+          received[1].startFailed = true;
+          refreshReceiveStartNotice();
+          refreshReceiveFileActions();
+        }
       }
     }
   }

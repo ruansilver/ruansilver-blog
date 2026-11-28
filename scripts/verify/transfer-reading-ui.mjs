@@ -248,6 +248,7 @@ export async function verifyTransferReading({ browser, baseUrl, fixture, chatFix
       notices.set('file-cleanup', '清理失败', 'error');
       notices.set('text-submit', '发送失败', 'error');
       notices.set('file-submit', '附件已排队');
+      notices.set('file-receive', '文件接收未开始', 'warn');
       const active = () => [...root.querySelectorAll('[data-notice-lines] .transfer-notice')]
         .filter(node => !node.hidden).sort((a, b) => Number(a.style.order) - Number(b.style.order)).map(node => node.textContent);
       const ordered = active();
@@ -257,7 +258,7 @@ export async function verifyTransferReading({ browser, baseUrl, fixture, chatFix
       for (let index = 0; index < 100; index++) notices.set('turn', '中继已暂停', 'error');
       await Promise.resolve(); observer.disconnect();
       const survivors = [];
-      for (const source of ['signaling', 'file-capability', 'text-submit', 'file-submit', 'translation', 'turn']) {
+      for (const source of ['file-receive', 'signaling', 'file-capability', 'text-submit', 'file-submit', 'translation', 'turn']) {
         notices.set(source, ''); survivors.push(active());
       }
       notices.set('file-cleanup', '');
@@ -267,9 +268,10 @@ export async function verifyTransferReading({ browser, baseUrl, fixture, chatFix
       const focusRecovered = document.activeElement === root.querySelector('textarea');
       return { ordered, mutations, survivors, focusRecovered, hidden: root.querySelector('[data-notice-panel]').hidden };
     });
-    assert.deepEqual(noticeResults.ordered, ['清理失败', '中继已暂停', '发送失败', '正在重连', '文件协议不可用', '附件已排队', '翻译服务告知']);
+    assert.deepEqual(noticeResults.ordered, ['清理失败', '中继已暂停', '发送失败', '正在重连', '文件协议不可用', '文件接收未开始', '附件已排队', '翻译服务告知']);
     assert.equal(noticeResults.mutations, 0);
     assert.ok(noticeResults.survivors.every(items => items.includes('清理失败')));
+    assert.deepEqual(noticeResults.survivors[0], noticeResults.ordered.filter(text => text !== '文件接收未开始'));
     assert.equal(noticeResults.hidden, true);
     assert.equal(noticeResults.focusRecovered, true);
     report.reading.notices = noticeResults;
@@ -304,7 +306,7 @@ export async function verifyTransferReading({ browser, baseUrl, fixture, chatFix
     assert.doesNotMatch(await page.locator('[data-compose-notice]').textContent(), /暂时无法发送/);
     assert.match(await page.locator('[data-compose-notice]').textContent(), /第三方/);
     await page.screenshot({ path: join(output, 'reading-mobile-notice.png'), animations: 'disabled' });
-    pass('七类提示按来源和严重度排序、独立恢复、清理失败持续、100次相同提示零文本播报更新，输入仅清文字提交反馈');
+    pass('八类提示按来源和严重度排序、接收与发送独立恢复、清理失败持续、100次相同提示零文本播报更新，输入仅清文字提交反馈');
 
     await page.waitForFunction(() => document.querySelectorAll('#transfer-app [data-message-enter]').length === 0);
     await page.emulateMedia({ reducedMotion: 'reduce' });

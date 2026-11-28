@@ -1,10 +1,10 @@
 import { captureMessageScroll, restoreMessageScroll } from './message-scroll';
 
-type NoticeSource = 'turn' | 'signaling' | 'file-capability' | 'file-cleanup' | 'text-submit' | 'file-submit' | 'translation';
+type NoticeSource = 'turn' | 'signaling' | 'file-capability' | 'file-cleanup' | 'text-submit' | 'file-submit' | 'file-receive' | 'translation';
 type NoticeLevel = 'info' | 'warn' | 'error';
 const priority = { error: 0, warn: 1, info: 2 };
 const labels = { error: '错误', warn: '注意', info: '提示' };
-const sources: NoticeSource[] = ['file-cleanup', 'turn', 'signaling', 'file-capability', 'text-submit', 'file-submit', 'translation'];
+const sources: NoticeSource[] = ['file-cleanup', 'turn', 'signaling', 'file-capability', 'text-submit', 'file-submit', 'file-receive', 'translation'];
 
 export function createComposerNotices(root: HTMLElement) {
   const notices = new Map<NoticeSource, { text: string; level: NoticeLevel }>();
