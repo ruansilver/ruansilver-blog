@@ -721,8 +721,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const draftSize = fileDraft.size;
     fileDraft.remove(snapshot.sourceId);
     if (fileDraft.size !== draftSize) renderPendingFiles();
-    for (const target of snapshot.targets) source.samples.set(target.memberId, sampleFileProgress(source.samples.get(target.memberId),
-      target.transferId ?? '', target.writtenBytes, target.content, performance.now()));
     const id = sourceMessageId(snapshot.sourceId);
     let message = view.messages.find(message => message.id === id);
     const isNew = !message;
@@ -737,19 +735,20 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     if (!binding) return;
     binding.snapshot = snapshot;
     binding.blocked = receiveRequestBlock(snapshot);
-    binding.sample = sampleFileProgress(binding.sample, snapshot.transferId ?? snapshot.intentId ?? '',
-      snapshot.writtenBytes, snapshot.state, performance.now());
     const id = incomingMessageId(snapshot);
     let message = view.messages.find(message => message.id === id);
     const isNew = !message;
     message ??= { id, senderId: snapshot.memberId, senderName: fileMemberLabel(snapshot.memberId), displayedAtMs: Date.now() };
     message.file = receiverFileView(snapshot, { blocked: binding.blocked,
-      path: filePath(snapshot.memberId), speedBytesPerSecond: binding.sample.speedBytesPerSecond });
+      path: filePath(snapshot.memberId), speedBytesPerSecond: binding.sample?.speedBytesPerSecond });
     if (isNew) { view.messages.push(message); renderMessages(root, view); }
     else updateFileMessage(root, message);
   }
   function receiveSourceChanged(snapshot: FileReceiverSnapshot): void {
     const key = fileReceiverKey(snapshot.memberId, snapshot.source);
+    const binding = incomingSources.get(key);
+    if (binding) binding.sample = sampleFileProgress(binding.sample, snapshot.transferId ?? snapshot.intentId ?? '',
+      snapshot.writtenBytes, snapshot.state, performance.now());
     if (receiverActive(snapshot) || snapshot.cleanup === 'pending' || snapshot.cleanup === 'failed') requestActivity.set(key, snapshot);
     else requestActivity.delete(key);
     if (snapshot.errorStage && snapshot.errorName) reportFileFailure(snapshot.errorStage, snapshot.errorName);
@@ -949,7 +948,16 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
           refreshFilePaths(); updateFileActivity();
         };
         sender = createFileSender(rtc.files, {
-          changed: snapshot => { if (current()) updateSource(snapshot); }, cleanupError,
+          changed: snapshot => {
+            if (!current()) return;
+            // Only owner events supply progress observations. Path, capability
+            // and other view refreshes reuse these samples without sampling.
+            const source = fileSources.get(snapshot.sourceId);
+            if (source) for (const target of snapshot.targets) source.samples.set(target.memberId,
+              sampleFileProgress(source.samples.get(target.memberId), target.transferId ?? '',
+                target.writtenBytes, target.content, performance.now()));
+            updateSource(snapshot);
+          }, cleanupError,
         });
         receiver = createFileReceiver(rtc.files, {
           changed: snapshot => { if (current()) receiveSourceChanged(snapshot); }, cleanupError,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, resolve, relative, join } from 'node:path';
@@ -12,13 +13,15 @@ const report = { method: 'isolated production view/controller in real Chrome; co
   baseline, checks: [], failures: [], screenshots: [], fileActions: [], controllerProgress: [], pageErrors: [], resources: {} };
 const bundle = await build({ stdin: { contents: `export { mountTransferPage } from './src/lib/transfer/transfer-controller.ts';
 export { renderMessages, updateRoomMembers, formatFileSize${baseline ? '' : ', updateFileMessage'} } from './src/lib/transfer/transfer-view.ts';`,
-  resolveDir: process.cwd() }, bundle: true, write: false, format: 'esm', platform: 'browser' });
-// Keep the real controller, view, draft and request/dispatch owner. Only the
-// external room/RTC boundary and monotonic clock are controlled for these
-// presentation observations; this is not native RTC or download evidence.
+  resolveDir: process.cwd() }, bundle: true, write: false, metafile: true, format: 'esm', platform: 'browser' });
+// Keep the real controller, view, draft and v5 sender/receiver owners. Control
+// only room/RTC events, the monotonic clock and receiver download preparation.
+// No bytes flow through this fixture: progress events are supplied explicitly.
 const controllerBundle = baseline ? null : await build({ stdin: { contents:
   `export { mountTransferPage } from './src/lib/transfer/transfer-controller.ts';`, resolveDir: process.cwd() },
-  bundle: true, write: false, format: 'esm', platform: 'browser', plugins: [{ name: 'progress-controller-observation', setup(builder) {
+  bundle: true, write: false, metafile: true, format: 'esm', platform: 'browser', plugins: [{ name: 'progress-controller-observation', setup(builder) {
+    builder.onResolve({ filter: /^\.\/file-download$/ }, (args) =>
+      args.importer.endsWith('/file-receiver.ts') ? { path: 'file-download', namespace: 'progress-fixture' } : undefined);
     builder.onResolve({ filter: /^\.\/(room-session|rtc-session|transfer-view|file-progress)$/ }, (args) =>
       args.importer.endsWith('/transfer-controller.ts') ? { path: args.path.slice(2), namespace: 'progress-fixture' } : undefined);
     builder.onLoad({ filter: /.*/, namespace: 'progress-fixture' }, ({ path }) => {
@@ -28,21 +31,89 @@ const controllerBundle = baseline ? null : await build({ stdin: { contents:
           return { dispose() {}, sendSignal() { return true; } }; }` };
       if (path === 'rtc-session') return { loader: 'js', contents: `
         export function createRtcSession(selfId, signal, callbacks) {
-          const transfers = new Map();
-          const files = { ready: () => true, generations: () => ({ local: 'fixture-local', remote: 'fixture-remote' }),
-            cancel: () => Promise.resolve(),
-            offer(memberId, file, identity) {
-              const event = { ...identity, memberId, transferId: crypto.randomUUID(), direction: 'send', state: 'offered',
-                name: file.name, sizeBytes: file.size, mediaType: file.type, writtenBytes: 0, sourceGeneration: 'fixture-local' };
-              transfers.set(memberId, event); callbacks.file(event); return event.transferId;
-            } };
-          window.__progressRtc = { callbacks, transfers, emit(memberId, state, writtenBytes) {
-            const previous = transfers.get(memberId); const event = { ...previous, state, writtenBytes };
-            transfers.set(memberId, event); callbacks.file(event);
-          } };
-          return { files, members() {}, receive() {}, signalFailed() {}, signalingRestored() {}, dispose: () => Promise.resolve() };
+          const peers = new Map(), transfers = new Map(), requests = [], accepts = [], cancellations = [];
+          const generations = { local: crypto.randomUUID(), remote: crypto.randomUUID() };
+          const transfer = (memberId, direction, request) => ({ memberId, direction, catalogRequest: request,
+            sourceId: request.sourceId, sourceGeneration: request.sourceGeneration,
+            transferId: crypto.randomUUID(), state: 'offered', writtenBytes: 0,
+            name: request.name, sizeBytes: request.sizeBytes, mediaType: request.mediaType });
+          const request = (p, source, generation) => ({ ...source, version: 5, type: 'file-source-request',
+            requestId: crypto.randomUUID(), requestSequence: ++p.requestSequence, requestGeneration: generation });
+          const peer = memberId => {
+            if (peers.has(memberId)) return peers.get(memberId);
+            const p = { localSources: [], remoteSources: [], sourceSequence: 0, requestSequence: 0, pending: null };
+            p.catalog = {
+              get busy() { return Boolean(p.pending); }, get remoteSources() { return p.remoteSources; },
+              publish(metadata) {
+                const source = { ...metadata, sourceGeneration: generations.local, sourceSequence: ++p.sourceSequence };
+                p.localSources.push(source); p.pending = source;
+                callbacks.fileCatalog.changed(memberId, { operation: 'add', source, state: 'sent' }); return source;
+              },
+              cancelPending() { return false; },
+            };
+            p.content = {
+              offer(file, identity) {
+                const event = transfer(memberId, 'send', identity);
+                transfers.set(memberId, event); callbacks.file(event); return event.transferId;
+              },
+              request(source) {
+                const identity = request(p, source, generations.local);
+                requests.push(identity); callbacks.fileCatalog.requestChanged(memberId, { request: identity, state: 'sent' });
+                return identity;
+              },
+              reject() { throw new Error('Unexpected rejection in progress fixture'); },
+              cancel() { return Promise.resolve(); },
+            };
+            peers.set(memberId, p); return p;
+          };
+          const files = { ready: () => true, generations: () => generations,
+            catalog: memberId => peer(memberId).catalog, content: memberId => peer(memberId).content,
+            cancel(memberId, transferId) { cancellations.push({ memberId, transferId }); return Promise.resolve(); },
+            accept(memberId, transferId, factory) {
+              const event = transfers.get(memberId);
+              const operation = factory(event, new AbortController().signal).then(() => {});
+              accepts.push(operation); return operation;
+            },
+          };
+          window.__progressRtc = { callbacks, transfers, requests, accepts, cancellations,
+            acknowledge(memberId) {
+              const p = peer(memberId), source = p.pending; p.pending = null;
+              callbacks.fileCatalog.changed(memberId, { operation: 'add', source, state: 'acknowledged' });
+            },
+            requestFromPeer(memberId) {
+              const p = peer(memberId), identity = request(p, p.localSources[0], generations.remote);
+              callbacks.fileCatalog.requested(memberId, identity); return identity;
+            },
+            receiveSource(memberId, metadata) {
+              const p = peer(memberId), source = { ...metadata, sourceId: crypto.randomUUID(),
+                sourceGeneration: generations.remote, sourceSequence: ++p.sourceSequence };
+              p.remoteSources.push(source); callbacks.fileCatalog.received(memberId, { operation: 'add', source });
+              return source;
+            },
+            receiveOffer(memberId) {
+              const identity = requests.at(-1), event = transfer(memberId, 'receive', identity);
+              callbacks.fileCatalog.requestChanged(memberId, { request: identity, state: 'offered' });
+              transfers.set(memberId, event); callbacks.file(event); return event;
+            },
+            emit(memberId, state, writtenBytes) {
+              const previous = transfers.get(memberId);
+              if (!previous) throw new Error('Progress requires an explicit content request and offer');
+              const event = { ...previous, state, writtenBytes };
+              transfers.set(memberId, event); callbacks.file(event);
+            },
+          };
+          // Trusted Playwright pointer movement also reaches the controller's
+          // text-read boundary. This file-only fixture has no received text.
+          return { files, textReads: { capture() {} }, members() {}, receive() {}, signalFailed() {},
+            signalingRestored() {}, dispose: () => Promise.resolve() };
         }` };
       const source = JSON.stringify(resolve(`src/lib/transfer/${path}.ts`));
+      if (path === 'file-download') return { loader: 'js', resolveDir: process.cwd(), contents: `
+        export { fileDownloadErrorStage } from ${source};
+        export async function openFileDownload() {
+          window.__progressPrepares++;
+          return { write() { throw new Error('No payload in progress fixture'); }, close: async () => {}, abort: async () => {} };
+        }` };
       if (path === 'file-progress') return { loader: 'js', resolveDir: process.cwd(), contents: `
         import { sampleFileProgress as sample } from ${source};
         export function sampleFileProgress(...args) { window.__progressSampleCalls++; return sample(...args); }` };
@@ -52,6 +123,11 @@ const controllerBundle = baseline ? null : await build({ stdin: { contents:
         export function renderMessages(root, view) { window.__progressView = view; return render(root, view); }` };
     });
   } }] });
+report.inputs = await Promise.all([...new Set([Object.keys(bundle.metafile.inputs),
+  Object.keys(controllerBundle?.metafile.inputs ?? {})].flat())]
+  .filter(path => path !== '<stdin>' && !path.startsWith('progress-fixture:'))
+  .map(async path => { const data = await readFile(path);
+    return { path, sizeBytes: data.length, sha256: createHash('sha256').update(data).digest('hex') }; }));
 let browser;
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp' };
 const server = createServer(async (req, res) => {
@@ -77,13 +153,18 @@ try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await context.addInitScript(() => {
     window.__forbidden = 0;
+    window.__progressTimers = 0;
+    for (const name of ['setTimeout', 'setInterval']) {
+      const original = window[name];
+      window[name] = (...args) => { window.__progressTimers++; return original(...args); };
+    }
     const forbid = () => { window.__forbidden++; throw new DOMException('Forbidden in view test', 'NotSupportedError'); };
     window.showSaveFilePicker = forbid;
     File.prototype.arrayBuffer = forbid;
     URL.createObjectURL = forbid;
   });
   const page = await context.newPage();
-  page.on('pageerror', (error) => report.pageErrors.push({ name: error.name }));
+  page.on('pageerror', (error) => report.pageErrors.push({ name: error.name, message: error.message, stack: error.stack }));
   await page.goto(`http://127.0.0.1:${server.address().port}/transfer/`);
   await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.controllerReady === 'true');
   await page.evaluate(async () => {
@@ -503,7 +584,8 @@ try {
         const snapshots = [];
         const snapshot = (label) => {
           const message = window.__progressView.messages.find(({ file }) => file?.direction === 'send');
-          const entry = { label, file: structuredClone(message.file), sampleCalls: window.__progressSampleCalls };
+          const entry = { label, file: structuredClone(message.file), sampleCalls: window.__progressSampleCalls,
+            timerCalls: window.__progressTimers };
           snapshots.push(entry); return entry;
         };
         try {
@@ -521,6 +603,12 @@ try {
           const input = root.querySelector('[data-file-input="file"]'); input.files = data.files;
           input.dispatchEvent(new Event('change', { bubbles: true }));
           root.querySelector('[data-action="send"]').click();
+          const notified = snapshot('directory-sent');
+          const offersBeforeRequest = window.__progressRtc.transfers.size;
+          for (const memberId of ['target-a', 'target-b']) {
+            window.__progressRtc.acknowledge(memberId);
+            window.__progressRtc.requestFromPeer(memberId);
+          }
           window.__progressAt = 100;
           emit('target-a', 'transferring', 0); emit('target-b', 'transferring', 0);
           window.__progressAt = 600;
@@ -539,13 +627,16 @@ try {
           const disconnected = snapshot('target-a-disconnected');
           const sameNodes = details.open && receiver === row.querySelector('[data-receiver-id="target-a"]')
             && row === root.querySelector('[data-direction="send"]');
-          return { active, paths, duplicate, disconnected, sameNodes, snapshots };
+          return { active, paths, duplicate, disconnected, sameNodes, snapshots, notified, offersBeforeRequest };
         } finally {
           window.cleanup?.();
           if (originalNow) Object.defineProperty(performance, 'now', originalNow); else delete performance.now;
         }
       });
+      report.controllerProgress.push(...observation.snapshots);
       const byId = (entry, id) => entry.file.receivers.find((receiver) => receiver.id === id);
+      assert.equal(observation.offersBeforeRequest, 0);
+      assert.ok(observation.notified.file.receivers.every(receiver => !receiver.transferId && !receiver.writtenBytes));
       assert.equal(byId(observation.active, 'target-a').speedBytesPerSecond, 4000);
       assert.equal(byId(observation.active, 'target-b').speedBytesPerSecond, 1000);
       assert.equal(observation.active.file.writtenBytes, 2500);
@@ -553,6 +644,9 @@ try {
       assert.equal(observation.active.file.speedBytesPerSecond, 5000);
       assert.equal(observation.active.file.path, 'mixed');
       assert.equal(observation.paths.sampleCalls, observation.active.sampleCalls);
+      assert.equal(observation.active.timerCalls, observation.notified.timerCalls);
+      assert.equal(observation.paths.timerCalls, observation.active.timerCalls);
+      assert.equal(observation.duplicate.timerCalls, observation.active.timerCalls);
       assert.equal(byId(observation.paths, 'target-a').path, 'relay');
       assert.equal(byId(observation.paths, 'target-b').path, 'direct');
       assert.equal(observation.paths.file.speedBytesPerSecond, observation.active.file.speedBytesPerSecond);
@@ -561,72 +655,112 @@ try {
       assert.equal(byId(observation.disconnected, 'target-b').path, 'direct');
       assert.equal(observation.disconnected.file.path, 'unknown');
       assert.equal(observation.sameNodes, true);
-      report.controllerProgress.push(...observation.snapshots);
     });
     await check('controller-receive-attempts-reset-and-ignore-old-transfer-events', async () => {
-      const observation = await page.evaluate(async () => {
-        const api = await import('/progress-controller.js');
-        const originalNow = Object.getOwnPropertyDescriptor(performance, 'now');
-        window.__progressAt = 0; window.__progressSampleCalls = 0;
-        Object.defineProperty(performance, 'now', { configurable: true, value: () => window.__progressAt });
-        try {
+      try {
+        const directory = await page.evaluate(async () => {
+          const api = await import('/progress-controller.js');
+          const originalNow = Object.getOwnPropertyDescriptor(performance, 'now');
+          window.__progressAt = 0; window.__progressSampleCalls = 0; window.__progressPrepares = 0;
+          Object.defineProperty(performance, 'now', { configurable: true, value: () => window.__progressAt });
+          window.__restoreProgressNow = () => {
+            if (originalNow) Object.defineProperty(performance, 'now', originalNow); else delete performance.now;
+          };
           window.cleanup = api.mountTransferPage(root);
           root.querySelector('[data-action="create"]').click();
           window.__progressRoom.joined({ roomCode: '000001', memberId: 'self', members: [
             { memberId: 'self', displayName: '我' }, { memberId: 'target-a', displayName: '发送者' },
           ] });
-          const { callbacks } = window.__progressRtc;
+          const { callbacks, receiveSource } = window.__progressRtc;
           callbacks.states(new Map([['target-a', 'connected']]));
           callbacks.paths(new Map([['target-a', 'direct']]));
-          const first = { memberId: 'target-a', direction: 'receive', sourceId: 'received-source', sourceGeneration: 'fixture-remote',
-            sourceSlot: 0, sourceRevision: 1, requestId: null, requestSequence: null, requestGeneration: null,
-            transferId: 'receive-first', state: 'offered', name: '再次下载.bin', sizeBytes: 4096,
-            mediaType: 'application/octet-stream', writtenBytes: 0 };
-          const send = (event, atMs) => { window.__progressAt = atMs; callbacks.file(event); };
+          callbacks.fileCapability({ memberId: 'target-a', ready: true });
+          receiveSource('target-a', { name: '再次下载.bin', sizeBytes: 4096, mediaType: 'application/octet-stream' });
           const current = () => window.__progressView.messages.find(({ file }) => file?.direction === 'receive');
-          send(first, 0); const row = root.querySelector('[data-direction="receive"]'), displayedAtMs = current().displayedAtMs;
+          const send = (event, atMs) => { window.__progressAt = atMs; callbacks.file(event); };
+          window.__progressReceive = { current, send, row: root.querySelector('[data-direction="receive"]'),
+            displayedAtMs: current().displayedAtMs };
+          return { file: structuredClone(current().file), prepares: window.__progressPrepares,
+            requests: window.__progressRtc.requests.length, transfers: window.__progressRtc.transfers.size };
+        });
+        assert.equal(directory.file.phase, 'available');
+        assert.equal(directory.prepares + directory.requests + directory.transfers, 0);
+        assert.equal(directory.file.transferId, undefined);
+        await page.getByRole('button', { name: '接收文件', exact: true }).click();
+        const observation = await page.evaluate(async () => {
+          const { current, send } = window.__progressReceive, { callbacks, receiveOffer, accepts } = window.__progressRtc;
+          const selected = structuredClone(current().file);
+          const first = receiveOffer('target-a'); window.__progressReceive.first = first;
+          await Promise.all(accepts);
           send({ ...first, state: 'transferring' }, 100);
           send({ ...first, state: 'transferring', writtenBytes: 1024 }, 350);
           const active = structuredClone(current().file);
           send({ ...first, state: 'transferring', writtenBytes: 1024 }, 1350);
           const duplicate = structuredClone(current().file);
-          const calls = window.__progressSampleCalls;
+          const calls = window.__progressSampleCalls, timers = window.__progressTimers;
           callbacks.paths(new Map([['target-a', 'relay']]));
-          const paths = { file: structuredClone(current().file), sampleCalls: window.__progressSampleCalls, previousSampleCalls: calls };
+          const paths = { file: structuredClone(current().file), sampleCalls: window.__progressSampleCalls, previousSampleCalls: calls,
+            timerCalls: window.__progressTimers, previousTimerCalls: timers };
           send({ ...first, state: 'delivered', writtenBytes: 4096 }, 1500);
-          await Promise.resolve(); await Promise.resolve();
-          const delivered = structuredClone(current().file);
-          const next = { ...first, transferId: 'receive-next' };
-          send(next, 2000); const offered = structuredClone(current().file);
+          return { selected, active, duplicate, paths, first, prepares: window.__progressPrepares };
+        });
+        // Wait for the production receiver's cleanup barrier before a fresh
+        // explicit click. The controlled RTC supplies no native download.
+        await page.waitForFunction(() => {
+          const file = window.__progressReceive.current().file;
+          return file.phase === 'delivered' && !file.cleanup;
+        });
+        observation.delivered = await page.evaluate(() => structuredClone(window.__progressReceive.current().file));
+        await page.evaluate(() => { window.__progressAt = 2000; });
+        await page.getByRole('button', { name: '再次下载文件', exact: true }).click();
+        Object.assign(observation, await page.evaluate(async () => {
+          const { current, send, first, row, displayedAtMs } = window.__progressReceive;
+          const { callbacks, receiveOffer, accepts } = window.__progressRtc;
+          const selectedAgain = structuredClone(current().file), next = receiveOffer('target-a');
+          await Promise.all(accepts);
+          const offered = structuredClone(current().file);
           send({ ...next, state: 'transferring' }, 2100);
           send({ ...next, state: 'transferring', writtenBytes: 2048 }, 2350);
           const nextActive = structuredClone(current().file);
           send({ ...first, state: 'transferring', writtenBytes: 3000 }, 2500);
           const afterOldEvent = structuredClone(current().file);
           callbacks.states(new Map([['target-a', 'disconnected']]));
-          return { active, duplicate, paths, delivered, offered, nextActive, afterOldEvent,
+          return { selectedAgain, next, offered, nextActive, afterOldEvent, preparesAfterRetry: window.__progressPrepares,
             disconnected: structuredClone(current().file),
             stableRow: row === root.querySelector('[data-direction="receive"]') && current().displayedAtMs === displayedAtMs };
-        } finally {
-          window.cleanup?.();
-          if (originalNow) Object.defineProperty(performance, 'now', originalNow); else delete performance.now;
-        }
-      });
-      assert.equal(observation.active.writtenBytes, 1024);
-      assert.equal(observation.active.speedBytesPerSecond, 4096);
-      assert.equal(observation.duplicate.speedBytesPerSecond, 4096);
-      assert.equal(observation.paths.sampleCalls, observation.paths.previousSampleCalls);
-      assert.equal(observation.paths.file.path, 'relay');
-      assert.equal(observation.paths.file.speedBytesPerSecond, 4096);
-      assert.equal(observation.delivered.speedBytesPerSecond, undefined);
-      assert.equal(observation.offered.transferId, 'receive-next');
-      assert.equal(observation.offered.writtenBytes, 0);
-      assert.equal(observation.offered.speedBytesPerSecond, undefined);
-      assert.equal(observation.nextActive.speedBytesPerSecond, 8192);
-      assert.deepEqual(observation.afterOldEvent, observation.nextActive);
-      assert.equal(observation.disconnected.path, 'unknown');
-      assert.equal(observation.stableRow, true);
-      report.controllerProgress.push({ label: 'receive-attempt-reset', ...observation });
+        }));
+        report.controllerProgress.push({ label: 'receive-attempt-reset', directory, ...observation });
+        assert.equal(observation.selected.phase, 'waiting');
+        assert.ok(observation.selected.intentId && observation.selected.requestId);
+        assert.equal(observation.selected.transferId, undefined);
+        assert.equal(observation.prepares, 1);
+        assert.equal(observation.active.writtenBytes, 1024);
+        assert.equal(observation.active.speedBytesPerSecond, 4096);
+        assert.equal(observation.duplicate.speedBytesPerSecond, 4096);
+        assert.equal(observation.paths.sampleCalls, observation.paths.previousSampleCalls);
+        assert.equal(observation.paths.timerCalls, observation.paths.previousTimerCalls);
+        assert.equal(observation.paths.file.path, 'relay');
+        assert.equal(observation.paths.file.speedBytesPerSecond, 4096);
+        assert.equal(observation.delivered.speedBytesPerSecond, undefined);
+        assert.equal(observation.selectedAgain.writtenBytes, 0);
+        assert.equal(observation.selectedAgain.speedBytesPerSecond, undefined);
+        assert.equal(observation.selectedAgain.transferId, undefined);
+        assert.notEqual(observation.selectedAgain.intentId, observation.selected.intentId);
+        assert.notEqual(observation.next.catalogRequest.requestId, observation.first.catalogRequest.requestId);
+        assert.equal(observation.next.catalogRequest.requestSequence, observation.first.catalogRequest.requestSequence + 1);
+        assert.equal(observation.next.catalogRequest.sourceSequence, observation.first.catalogRequest.sourceSequence);
+        assert.equal(observation.offered.transferId, observation.next.transferId);
+        assert.notEqual(observation.next.transferId, observation.first.transferId);
+        assert.equal(observation.offered.writtenBytes, 0);
+        assert.equal(observation.offered.speedBytesPerSecond, undefined);
+        assert.equal(observation.nextActive.speedBytesPerSecond, 8192);
+        assert.equal(observation.preparesAfterRetry, 2);
+        assert.deepEqual(observation.afterOldEvent, observation.nextActive);
+        assert.equal(observation.disconnected.path, 'unknown');
+        assert.equal(observation.stableRow, true);
+      } finally {
+        await page.evaluate(() => { window.cleanup?.(); window.__restoreProgressNow?.(); });
+      }
     });
     await check('no-file-api-or-page-errors', async () => {
       assert.equal(await page.evaluate(() => window.__forbidden), 0); assert.equal(report.pageErrors.length, 0);
