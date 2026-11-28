@@ -65,6 +65,8 @@ const withFileActivityRequestsReplacement = process.argv.includes('--file-activi
 const withFileActivityRequestsAsync = process.argv.includes('--file-activity-requests-async');
 const withFileProduct = process.argv.includes('--file-product');
 const withFileProductDownload = process.argv.includes('--file-product-download');
+const withFileProductDownloadPolicies = process.argv.includes('--file-product-download-policies');
+if (withFileProductDownload && withFileProductDownloadPolicies) throw new Error('Choose complete download suite or policies-only subset');
 const withFileProductDownloadDesktop = process.argv.includes('--file-product-download-desktop');
 const withFileProductDownloadLarge = process.argv.includes('--file-product-download-large');
 const withFileProductDownloadLargeSmoke = process.argv.includes('--file-product-download-large-smoke');
@@ -755,6 +757,12 @@ export class TransferRoom extends ProductionTransferRoom {
     report.fileActivity = await verifyFileActivityBrowser({ base, signed, out, ...(!withFileActivity ? { selectedModes } : {}) });
   }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
+  if (withFileProductDownloadPolicies) {
+    stage = 'fileProductDownloadPolicies';
+    report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed, policiesOnly: true });
+    report.passed = report.fileProductDownload.passed;
+    return;
+  }
   if (withFileProductDownloadDesktop) { stage = 'fileProductDownloadDesktop'; report.fileProductDownloadDesktop = await verifyFileProductDownloadDesktop({ base, signed, out }); }
   if (withFileProductDownloadLarge || withFileProductDownloadLargeSmoke) { stage = 'fileProductDownloadLarge'; report.fileProductDownloadLarge = await verifyFileProductDownloadLarge({ base, signed, out, smoke: withFileProductDownloadLargeSmoke }); }
   if (withFileProductDownload) { stage = 'fileProductDownload'; report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed }); }

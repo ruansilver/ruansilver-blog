@@ -16,6 +16,7 @@ import { verifyFileGenerationRecovery } from './transfer-file-generation-recover
 import { verifyFileSourceReadRecovery } from './transfer-file-source-read-recovery-browser.mjs';
 import { verifyFileReceiveRecovery } from './transfer-file-receive-recovery-browser.mjs';
 import { verifyFileDeliveryRecovery } from './transfer-file-delivery-recovery-browser.mjs';
+import { observeFileProductReads, buildObservedFileProduct, snapshotFileProduct } from './transfer-file-product-observer.mjs';
 import { holdCancelledDownloadNavigation } from './transfer-file-cancelled-navigation-browser.mjs';
 
 const navigationCleanups = [];
@@ -946,7 +947,7 @@ async function verifyRequestTimeouts({ source, receiver, row, receiverId, firstO
   }
 }
 
-async function runPolicy({ base, signed, display, prompt, action = 'save', name, sizeBytes }) {
+async function runPolicy({ base, signed, display, script, prompt, action = 'save', name, sizeBytes, verifyActions = true }) {
   const mode = prompt ? 'prompt-' + action : 'default';
   const profile = '/tmp/ruansilver-product-download-' + process.pid + '-' + mode;
   const downloads = path.join(nativeRoot, mode + '-downloads');
@@ -966,6 +967,16 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
     report.browserVersion = browser.version();
     const context = owned.context; contexts.push(context);
     await context.addInitScript(observeProduct);
+    await context.addInitScript(observeFileProductReads);
+    await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route =>
+      route.fulfill({ contentType: 'text/javascript', body: script }));
+    const cdp = await browser.newBrowserCDPSession();
+    cdp.on('Browser.downloadWillBegin', event => (report.downloadEvents ??= []).push({ mode, ...event }));
+    cdp.on('Browser.downloadProgress', event => {
+      if (event.state !== 'inProgress') (report.downloadCompletions ??= []).push({ mode, ...event });
+    });
+    // Observe Chrome's normal download policy without intercepting files or granting permission.
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default', eventsEnabled: true });
     const requests = [];
     context.on('request', request => { if (new URL(request.url()).pathname.startsWith('/transfer/download/')) requests.push(request.url()); });
     const pages = await Promise.all([context.newPage(), context.newPage()]);
@@ -988,16 +999,41 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
     await receiver.bringToFront();
     await receiver.getByLabel('房间码', { exact: true }).fill(roomCode);
     await Promise.all(pages.map(page => page.waitForSelector('#transfer-app[data-connection=connected]')));
-    stage(mode + ':source-file-offer');
+    stage(mode + ':source-catalog');
+    for (const page of pages) await page.waitForFunction(() => Array.from(window.__catalogOwner().fileCapabilities.values()).some(value => value.ready));
     await source.bringToFront();
     await source.getByLabel('选择文件', { exact: true }).setInputFiles(sourcePath);
     await source.waitForSelector('[data-pending-files] li');
     await source.getByRole('button', { name: '发送', exact: true }).click();
-    const offered = receiver.locator('[data-direction=receive][data-file-phase=offered]').last();
-    await offered.waitFor();
-    const receiverId = await offered.getAttribute('data-message-id');
+    const available = receiver.locator('[data-direction=receive][data-file-phase=available]').last();
+    await available.waitFor();
+    const receiverId = await available.getAttribute('data-message-id');
     const sourceId = await source.locator('[data-direction=send]').last().getAttribute('data-message-id');
-    assert.equal(requests.length, 0, 'Receiving an offer must not start a download');
+    await source.waitForFunction(() => Array.from(window.__catalogOwner().fileSources.keys()).every(id =>
+      window.__catalogOwner().fileSender.get(id).targets.every(target => target.notification === 'notified')));
+    const initial = await Promise.all(pages.map(snapshotFileProduct));
+    for (const state of initial) {
+      assert.deepEqual(state.counters, { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 });
+      assert.equal(state.binaryBytes, 0); assert.deepEqual(state.transfers, {});
+      assert.equal(state.downloads.length, 0); assert.equal(state.iframes, 0);
+      assert.equal(state.fileActivity, 0); assert.equal(state.requestActivity, 0); assert.equal(state.protecting, 0);
+      assert.equal(state.reservedBytes, 32 * 1024); assert.equal(state.pickerCalls, 0);
+      assert.ok(state.frames.every(frame => ['file-hello', 'file-source-add', 'file-source-ack'].includes(frame.type)));
+      assert.equal(state.rows.length, 1); assert.equal(state.rows[0].file.phase, 'available');
+    }
+    assert.deepEqual(initial[0].draft, []);
+    assert.equal(initial[1].received.length, 1);
+    const unselected = initial[1].received[0];
+    assert.equal(unselected.state, 'idle'); assert.equal(unselected.available, true); assert.equal(unselected.cleanup, 'none');
+    for (const key of ['intentId', 'request', 'transferId']) assert.equal(unselected[key], undefined);
+    const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
+    const add = initial[1].frames.find(frame => frame.type === 'file-source-add' && frame.direction === 'received');
+    assert.ok(add);
+    for (const key of sourceKeys) assert.equal(unselected.source[key], add[key], key);
+    assert.equal(add.name, name); assert.equal(add.sizeBytes, sizeBytes); assert.equal(add.mediaType, 'application/octet-stream');
+    (report.policies ??= []).push({ mode, initial, unselected });
+    check(mode + '-catalog-visible-with-zero-content-resources');
+    assert.equal(requests.length, 0, 'Receiving a directory notification must not start a download');
     assert.equal(await receiver.evaluate(() => window.__downloadProbe.pickerCalls), 0);
     const downloadsPage = await context.newPage(); await downloadsPage.goto('chrome://downloads/');
     items = () => downloadsPage.evaluate(() => Array.from(document.querySelector('downloads-manager')?.items_ || [])
@@ -1006,19 +1042,52 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
         lastReasonText: item.lastReasonText, isPaused: item.isPaused, dangerType: item.dangerType })));
     stage(mode + ':receive');
     await receiver.bringToFront();
-    await offered.getByRole('button', { name: '接收文件', exact: true }).click();
+    await available.getByRole('button', { name: '接收文件', exact: true }).click();
     const delivered = () => Promise.all([
-      source.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'delivered', sourceId, { polling: 100 }),
-      receiver.waitForFunction(id => document.querySelector('[data-message-id="' + id + '"]')?.dataset.filePhase === 'delivered', receiverId, { polling: 100 }),
+      source.waitForFunction(id => [...document.querySelectorAll('[data-message-id]')].find(row => row.dataset.messageId === id)?.dataset.filePhase === 'delivered', sourceId, { polling: 100 }),
+      receiver.waitForFunction(id => [...document.querySelectorAll('[data-message-id]')].find(row => row.dataset.messageId === id)?.dataset.filePhase === 'delivered', receiverId, { polling: 100 }),
     ]);
     let deliveredBeforeCancelAtMs;
     if (prompt && action === 'cancel') { await delivered(); deliveredBeforeCancelAtMs = Date.now(); }
     if (prompt) {
-      await exec('python3', ['scripts/verify/x11-file-dialog.py', '--run-pid', String(process.pid), '--display', display,
+      const dialog = await exec('python3', ['scripts/verify/x11-file-dialog.py', '--run-pid', String(process.pid), '--display', display,
         '--action', action, ...(action === 'save' ? ['--path', targetPath] : []),
         '--screenshot', path.join(nativeRoot, mode + '.png')], { timeout: 30000 });
+      (report.dialogs ??= []).push({ mode, ...JSON.parse(dialog.stdout), atMs: Date.now() });
     }
     await delivered(); stage(mode + ':delivered');
+    for (const page of pages) await page.waitForFunction(() => window.__downloadProbe.beforeUnload.size === 0
+      && window.__catalogResources.usedBytes === 32 * 1024 && window.__catalogOwner().fileActivity.size === 0
+      && window.__catalogOwner().requestActivity.size === 0, null, { polling: 100 });
+    const final = await Promise.all(pages.map(snapshotFileProduct));
+    const record = final[1].received.find(item => item.source.sourceId === add.sourceId);
+    assert.ok(record.intentId && record.request && record.transferId);
+    assert.equal(record.state, 'delivered'); assert.equal(record.cleanup, 'complete'); assert.equal(record.writtenBytes, sizeBytes);
+    const request = final[1].frames.find(frame => frame.type === 'file-source-request' && frame.direction === 'sent');
+    const offer = final[1].frames.find(frame => frame.type === 'file-offer' && frame.direction === 'received');
+    assert.ok(request && offer);
+    for (const key of sourceKeys) {
+      assert.equal(request[key], add[key], key); assert.equal(record.source[key], add[key], key);
+    }
+    for (const key of [...sourceKeys, 'requestId', 'requestSequence', 'requestGeneration']) {
+      assert.equal(request[key], offer[key], key); assert.equal(record.request[key], request[key], key);
+    }
+    assert.ok(request.requestId); assert.ok(Number.isSafeInteger(request.requestSequence) && request.requestSequence > 0);
+    assert.equal(request.requestGeneration, final[1].frames.find(frame => frame.type === 'file-hello' && frame.direction === 'sent').generation);
+    assert.equal(record.transferId, offer.transferId);
+    const target = final[0].sources[0].targets[0];
+    assert.equal(target.transferId, record.transferId); assert.equal(target.content, 'delivered'); assert.equal(target.cleanup, 'complete');
+    assert.equal(final[0].transfers[record.transferId].sentBytes, sizeBytes);
+    assert.equal(final[1].transfers[record.transferId].receivedBytes, sizeBytes);
+    assert.ok(final[0].counters.slices > 0); assert.equal(final[0].counters.wholeReads, 0);
+    assert.equal(final[0].counters.sinks, 0); assert.equal(final[1].counters.sinks, 1);
+    for (const state of final) assert.equal(state.counters.integrity, 1);
+    for (const [index, state] of final.entries()) {
+      assert.equal(state.frames.filter(frame => frame.type === 'file-source-request' && frame.direction === (index ? 'sent' : 'received')).length, 1);
+      assert.equal(state.frames.filter(frame => frame.type === 'file-offer' && frame.direction === (index ? 'received' : 'sent')).length, 1);
+    }
+    Object.assign(report.policies.at(-1), { final, record, request, offer });
+    check(mode + '-explicit-v5-request-owns-exact-source-and-delivered-transfer');
     const acceptance = await receiver.evaluate(() => window.__downloadProbe.clicks);
     assert.equal(acceptance.length, 1); assert.equal(acceptance[0].trusted, true); assert.equal(acceptance[0].active, true);
     assert.equal(requests.filter(url => !url.endsWith('/worker.js')).length, 1);
@@ -1026,35 +1095,46 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
       binaryBytes: window.__downloadProbe.binaryBytes, pickerCalls: window.__downloadProbe.pickerCalls }))));
     for (const observation of observations) {
       assert.equal(observation.pickerCalls, 0);
-      assert.ok(observation.frames.every(frame => frame.version === 4));
+      assert.ok(observation.frames.every(frame => frame.version === 5));
       assert.equal(observation.frames.filter(frame => frame.type === 'file-delivered').length, 1);
     }
     assert.equal(observations[1].binaryBytes, sizeBytes);
     (report.observations ??= []).push({ mode, requests: [...requests], acceptance, endpoints: observations });
     const rows = await Promise.all([[source, sourceId], [receiver, receiverId]].map(([page, id]) =>
-      page.locator('[data-message-id="' + id + '"]').evaluate(row => ({ phase: row.dataset.filePhase,
+      page.locator('[data-message-id]').evaluateAll((rows, id) => { const row = rows.find(row => row.dataset.messageId === id); return { phase: row.dataset.filePhase,
         status: row.querySelector('[data-file-status]')?.textContent, statusHidden: row.querySelector('[data-file-status]')?.hidden,
-        text: row.textContent }))));
-    for (const row of rows) {
-      assert.equal(row.phase, 'delivered'); assert.equal(row.status, ''); assert.equal(row.statusHidden, true);
+        text: row.textContent }; }, id)));
+    Object.assign(report.policies.at(-1), { rows });
+    for (const [index, row] of rows.entries()) {
+      assert.equal(row.phase, 'delivered');
+      assert.equal(row.status, index ? '已交给浏览器' : '已交给对方浏览器'); assert.equal(row.statusHidden, false);
       assert.doesNotMatch(row.text, /已保存|对端已保存/);
     }
     if (prompt && action === 'cancel') {
       assert.equal((await readdir(downloads)).includes(name), false);
       const browserItems = await items();
+      const event = await until(() => report.downloadEvents?.find(event => event.mode === mode));
+      await until(() => report.downloadCompletions?.some(item => item.guid === event.guid && item.state === 'canceled'));
+      assert.deepEqual(await inspectPhysicalDownloads(downloads), []);
+      Object.assign(report.policies.at(-1), { browserEvent: event, browserCompletion: report.downloadCompletions.find(item => item.guid === event.guid) });
       assert.equal(browserItems.some(item => item.fileName === name && item.state === 2), false);
       report.downloads.push({ mode: 'prompt-cancel', sizeBytes, sha256: sourceHash.sha256,
         deliveredBeforeCancelAtMs, cancelFinishedAtMs: Date.now(), finalFileAbsent: true, browserItems });
       check('product-default-download-prompt-cancel', { acceptance, browserItems });
     } else {
       await until(async () => (await items()).some(item => item.fileName === name && item.state === 2), 60000);
-      const targetHash = await hashFile(targetPath); assert.deepEqual(targetHash, sourceHash);
+      const browserItem = (await items()).find(item => item.fileName === name && item.state === 2);
+      assert.equal(browserItem.filePath, targetPath);
+      const targetHash = await hashFile(browserItem.filePath); assert.deepEqual(targetHash, sourceHash);
+      const event = await until(() => report.downloadEvents?.find(event => event.mode === mode && event.url === browserItem.url));
+      await until(() => report.downloadCompletions?.some(item => item.guid === event.guid && item.state === 'completed'));
+      Object.assign(report.policies.at(-1), { browserEvent: event, browserCompletion: report.downloadCompletions.find(item => item.guid === event.guid) });
       report.downloads.push({ mode, sizeBytes, source: sourceHash, target: targetHash,
         browserItem: (await items()).find(item => item.fileName === name && item.state === 2), receiveAction: acceptance, productRows: rows });
-      await receiver.screenshot({ path: path.join(out, 'product-default-download.png') });
+      await receiver.screenshot({ path: path.join(out, 'product-' + mode + '-download.png') });
       check('product-' + mode + '-exact-size-and-sha256', { sizeBytes, sha256: sourceHash.sha256, acceptance });
     }
-    if (!prompt) await verifyReceiveActions({ source, receiver, receiverId, sourceDirectory,
+    if (!prompt && verifyActions) await verifyReceiveActions({ source, receiver, receiverId, sourceDirectory,
       sourceHash, downloads, items, requests });
     assert.deepEqual(report.pageErrors, []);
     stage(mode + ':text-after-download');
@@ -1063,15 +1143,10 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
       await page.getByLabel('输入消息', { exact: true }).fill(message);
       await page.getByRole('button', { name: '发送', exact: true }).click();
       await pages[1 - index].getByText(message, { exact: true }).waitFor();
-      await page.waitForFunction(() => {
-        const receipt = [...document.querySelectorAll('[data-message-delivery]')].at(-1);
-        if (receipt?.querySelector('[data-receipt-trigger]')) {
-          const targets = [...receipt.querySelectorAll('[data-receipt-ack]')];
-          return targets.length === 1 && targets.every(target => target.dataset.receiptAck === 'confirmed');
-        }
-        // Fixed historical v2/v3 products retain their original text display.
-        return receipt?.textContent.endsWith('：已确认接收');
-      });
+      await page.waitForFunction(text => window.__catalogOwner().view.messages.some(message => message.text === text
+        && message.textReceipt?.recipients.length === 1 && message.textReceipt.recipients.every(target => target.status === 'confirmed')), message);
+      const receipt = await page.evaluate(text => window.__catalogOwner().view.messages.find(message => message.text === text).textReceipt, message);
+      (report.textReceipts ??= []).push({ mode, index, message, receipt });
     }
     check(mode + '-bidirectional-text-after-download');
     await source.bringToFront();
@@ -1091,7 +1166,7 @@ async function runPolicy({ base, signed, display, prompt, action = 'save', name,
   } finally {
     for (const cleanup of navigationCleanups) await cleanup();
     for (const context of contexts) await bounded(context.close(), 5000).catch(() => {});
-    const cleanup = { mode, ...await owned.close() };
+    const cleanup = { mode, debuggingPort: owned.debuggingPort, sourceDirectory, downloads, ...await owned.close() };
     await rm(sourceDirectory, { recursive: true }); await rm(downloads, { recursive: true });
     (report.cleanup ??= []).push(cleanup);
   }
@@ -1179,18 +1254,22 @@ async function verifyMixedProduct({ base, signed }, historicalVersion, attempt) 
   }
 }
 
-export async function verifyFileProductDownloadBrowser({ base, signed }) {
-  Object.assign(report, { startedAt: new Date().toISOString(), base });
+export async function verifyFileProductDownloadBrowser({ base, signed, policiesOnly = false }) {
+  Object.assign(report, { startedAt: new Date().toISOString(), base, suite: policiesOnly ? 'policies-only' : 'complete',
+    selectedCoverage: { policies: true, receiveActions: !policiesOnly, recoveryModules: !policiesOnly, mixedV2V3: !policiesOnly, activity28: !policiesOnly } });
   await mkdir(out, { recursive: true });
+  const script = await buildObservedFileProduct(report, false);
+  report.bundleSha256 = createHash('sha256').update(script).digest('hex');
   const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)],
     { stdio: ['pipe', 'pipe', 'pipe'] });
   const displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
   const lines = createInterface({ input: displayOwner.stdout });
   try {
-    const [line] = await once(lines, 'line'); const isolation = JSON.parse(line); report.isolation = isolation;
-    await runPolicy({ base, signed, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
-    await runPolicy({ base, signed, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
-    await runPolicy({ base, signed, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
+    const [line] = await bounded(once(lines, 'line'), 30000); const isolation = JSON.parse(line); report.isolation = isolation;
+    await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
+    await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
+    await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
+    if (policiesOnly) { report.passed = true; return report; }
     for (const version of [2, 3]) {
       const roles = new Set();
       for (let attempt = 0; roles.size < 2 && attempt < 12; attempt++) roles.add(await verifyMixedProduct({ base, signed }, version, attempt));

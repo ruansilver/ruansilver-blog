@@ -1,76 +1,22 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { build } from 'esbuild';
+import { observeFileProductReads, buildObservedFileProduct, snapshotFileProduct } from './transfer-file-product-observer.mjs';
 import { observeProduct, launchProductDownloadChrome, bounded, hashFile } from './transfer-file-product-download-browser.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 import { verifyFileCatalogProductActions } from './transfer-file-catalog-product-actions.mjs';
 
-function observeReads() {
-  const counters = window.__catalogCounters = { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 };
-  for (const [method, counter] of [['slice', 'slices'], ['arrayBuffer', 'wholeReads']]) {
-    const original = File.prototype[method];
-    File.prototype[method] = function(...args) { counters[counter]++; return Reflect.apply(original, this, args); };
-  }
-}
-async function observedController(report, before) {
-  const page = await readFile('src/pages/transfer.astro', 'utf8');
-  const entry = page.match(/<script>([\s\S]*?)<\/script>/)[1]
-    + '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;';
-  const bundle = await build({ stdin: { contents: entry, resolveDir: path.resolve('src/pages'), loader: 'ts' },
-    bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true,
-    plugins: [{ name: 'observe-catalog-product', setup(build) {
-      build.onLoad({ filter: /(?:transfer-controller|file-protocol|file-download)\.ts$/ }, async args => {
-        let contents = await readFile(args.path, 'utf8');
-        const anchor = args.path.endsWith('transfer-controller.ts') ? 'const notices = createComposerNotices(root);'
-          : args.path.endsWith('file-protocol.ts') ? 'export function createFileIntegrity(sizeBytes: number) {'
-            : 'export async function openFileDownload(';
-        if (args.path.endsWith('transfer-controller.ts')) {
-          assert.equal(contents.split(anchor).length, 2);
-          contents = contents.replace(anchor, anchor + '\nwindow.__catalogOwner = () => ({ view, rtc: rtcSession, fileDraft, fileSources, fileCapabilities, fileActivity, requestActivity, '
-            + (before ? 'fileDispatch, fileRequests' : 'fileSender, fileReceiver') + ' });');
-        } else if (args.path.endsWith('file-protocol.ts')) {
-          assert.equal(contents.split(anchor).length, 2);
-          contents = contents.replace(anchor, anchor + '\nwindow.__catalogCounters.integrity++;');
-        } else {
-          const pattern = /(export async function openFileDownload\([^]*?\)\s*:\s*Promise<FileDownload>\s*\{)/;
-          assert.ok(pattern.test(contents), 'Exact download factory observation anchor');
-          contents = contents.replace(pattern, '$1\nwindow.__catalogCounters.sinks++;');
-        }
-        return { loader: 'ts', contents };
-      });
-    } }],
-  });
-  report.inputs = await Promise.all(Object.keys(bundle.metafile.inputs).filter(file => !file.startsWith('<')).map(async file => ({
-    file, sha256: createHash('sha256').update(await readFile(file)).digest('hex'),
-  })));
-  return bundle.outputFiles[0].text;
-}
-async function snapshot(page) {
-  return page.evaluate(() => {
-    const owner = window.__catalogOwner();
-    return { draft: owner.fileDraft.entries().map(({ sourceId }) => sourceId),
-      sources: Array.from(owner.fileSources.keys(), id => (owner.fileSender ?? owner.fileDispatch)?.get(id)),
-      received: (owner.fileReceiver ?? owner.fileRequests)?.records(),
-      rows: owner.view.messages.filter(message => message.file).map(({ id, file }) => ({ id, file })),
-      counters: { ...window.__catalogCounters }, frames: window.__downloadProbe.frames,
-      binaryBytes: window.__downloadProbe.binaryBytes, downloads: window.__downloadProbe.downloads,
-      pickerCalls: window.__downloadProbe.pickerCalls, iframes: document.querySelectorAll('iframe').length,
-      protecting: window.__downloadProbe.beforeUnload.size, fileActivity: owner.fileActivity.size,
-      requestActivity: owner.requestActivity.size, reservedBytes: window.__catalogResources.usedBytes };
-  });
-}
 export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false }) {
   out = path.join(out, actions ? 'file-catalog-product-actions' : before ? 'file-catalog-product-before' : 'file-catalog-product');
   await mkdir(out, { recursive: true });
   const report = { startedAt: new Date().toISOString(), before, checks: [], cases: [], errors: [], downloads: [], cleanup: [],
     scope: 'Current complete production controller with read-only observer/counters; actual Pages/DO, native RTC, two independent system Chrome profiles, default SW downloads without download interception. No fake sink or owner calls.' };
   if (actions) report.scope = 'Complete production controller, actual Pages/DO, four independent system Chrome profiles, native RTC and default SW downloads with independent Node SHA. All product actions use trusted UI clicks. Explicit one-ACK and actual-writer API gates/faults exercise races; no fake owner or sink.';
-  const script = await observedController(report, before);
+  const script = await buildObservedFileProduct(report, before);
   const display = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
   const displayExit = once(display, 'close');
   const lines = createInterface({ input: display.stdout }), owned = [], downloadPages = [];
@@ -91,11 +37,11 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
       // Retain the profile's default policy; only enable observation events.
       await cdp.send('Browser.setDownloadBehavior', { behavior: 'default', eventsEnabled: true });
       await chrome.context.setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': await signed({ sub: `catalog-product-${process.pid}-${index}` }) });
-      await chrome.context.addInitScript(observeProduct); await chrome.context.addInitScript(observeReads);
+      await chrome.context.addInitScript(observeProduct); await chrome.context.addInitScript(observeFileProductReads);
       await chrome.context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: script }));
       const page = await chrome.context.newPage(); await page.goto('chrome://downloads/'); downloadPages.push(page);
     }
-    if (actions) await verifyFileCatalogProductActions({ base, owned, downloadPages, items, report, check, out, snapshot });
+    if (actions) await verifyFileCatalogProductActions({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
     else for (const count of [2, 33, 40]) {
       report.stage = `batch-${count}`;
       const pages = [];
@@ -119,7 +65,7 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
         if (!before) await sender.waitForFunction(expected => Array.from(window.__catalogOwner().fileSources.keys()).every(id =>
           window.__catalogOwner().fileSender.get(id).targets.every(t => t.notification === 'notified'))
           && window.__catalogOwner().fileSources.size === expected, count);
-        const initial = await Promise.all(pages.map(snapshot));
+        const initial = await Promise.all(pages.map(snapshotFileProduct));
         report.cases.push({ count, readyBudgets, initial });
         for (const state of initial) {
           assert.equal(state.counters.slices, 0); assert.equal(state.counters.wholeReads, 0); assert.equal(state.counters.sinks, 0);
@@ -182,7 +128,7 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
         const rows = receiver.locator('[data-direction=receive]'), later = rows.nth(count - 1);
         await receiver.bringToFront(); await later.getByRole('button', { name: '暂不接收文件', exact: true }).click();
         assert.equal(await later.getAttribute('data-file-phase'), 'declined');
-        assert.equal((await snapshot(receiver)).counters.sinks, 0);
+        assert.equal((await snapshotFileProduct(receiver)).counters.sinks, 0);
         await receive(1, later, files[count - 1].buffer);
         assert.equal(await rows.first().getAttribute('data-file-phase'), 'available');
         await receive(1, later, files[count - 1].buffer, '再次下载文件');
@@ -223,20 +169,20 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
           const closingId = await closing.getAttribute('data-message-id');
           await closing.getByRole('button', { name: '关闭文件', exact: true }).click();
           assert.equal(await closing.count(), 0);
-          const pending = await snapshot(receiver);
+          const pending = await snapshotFileProduct(receiver);
           assert.equal(pending.protecting, 1); assert.equal(pending.requestActivity, 1); assert.ok(pending.reservedBytes > 32 * 1024);
           await receiver.evaluate(() => window.__releaseWrite());
           await receiver.waitForFunction(() => window.__downloadProbe.beforeUnload.size === 0 && window.__catalogResources.usedBytes === 32 * 1024);
           assert.equal(await receiver.locator('[data-message-id]').evaluateAll((rows, id) => rows.filter(row => row.dataset.messageId === id).length, closingId), 0);
-          report.closedRowCleanup = { pending, settled: await snapshot(receiver), injected: 'One actual SW writer completion held, then released; no fake sink' };
+          report.closedRowCleanup = { pending, settled: await snapshotFileProduct(receiver), injected: 'One actual SW writer completion held, then released; no fake sink' };
           check('closed-receive-row-retains-pending-writer-protection-until-real-cleanup-and-never-reappears');
         }
-        const final = await Promise.all(pages.map(snapshot)); report.cases.at(-1).final = final;
+        const final = await Promise.all(pages.map(snapshotFileProduct)); report.cases.at(-1).final = final;
         for (const page of pages) assert.equal(await page.evaluate(() => window.__downloadProbe.pickerCalls), 0);
         check(`batch-${count}-first-still-selectable-decline-redownload-and-reverse`);
         await receiver.screenshot({ path: path.join(out, `batch-${count}-delivered.png`), fullPage: true });
       } catch (error) {
-        report.failureSnapshots = await Promise.all(pages.map(page => snapshot(page).catch(() => null)));
+        report.failureSnapshots = await Promise.all(pages.map(page => snapshotFileProduct(page).catch(() => null)));
         report.browserItemsAtFailure = await Promise.all(downloadPages.map((_, index) => items(index).catch(() => null)));
         throw error;
       } finally {

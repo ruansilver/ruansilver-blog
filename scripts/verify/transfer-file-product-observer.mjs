@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { build } from 'esbuild';
+
+// Read-only observation of the complete product; owns no browser, display or report.
+export function observeFileProductReads() {
+  const counters = window.__catalogCounters = { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 };
+  for (const [method, counter] of [['slice', 'slices'], ['arrayBuffer', 'wholeReads']]) {
+    const original = File.prototype[method];
+    File.prototype[method] = function(...args) { counters[counter]++; return Reflect.apply(original, this, args); };
+  }
+}
+export async function buildObservedFileProduct(report, before) {
+  const page = await readFile('src/pages/transfer.astro', 'utf8');
+  const entry = page.match(/<script>([\s\S]*?)<\/script>/)[1]
+    + '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;';
+  const bundle = await build({ stdin: { contents: entry, resolveDir: path.resolve('src/pages'), loader: 'ts' },
+    bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true,
+    plugins: [{ name: 'observe-catalog-product', setup(build) {
+      build.onLoad({ filter: /(?:transfer-controller|file-protocol|file-download)\.ts$/ }, async args => {
+        let contents = await readFile(args.path, 'utf8');
+        const anchor = args.path.endsWith('transfer-controller.ts') ? 'const notices = createComposerNotices(root);'
+          : args.path.endsWith('file-protocol.ts') ? 'export function createFileIntegrity(sizeBytes: number) {'
+            : 'export async function openFileDownload(';
+        if (args.path.endsWith('transfer-controller.ts')) {
+          assert.equal(contents.split(anchor).length, 2);
+          contents = contents.replace(anchor, anchor + '\nwindow.__catalogOwner = () => ({ view, rtc: rtcSession, fileDraft, fileSources, fileCapabilities, fileActivity, requestActivity, '
+            + (before ? 'fileDispatch, fileRequests' : 'fileSender, fileReceiver') + ' });');
+        } else if (args.path.endsWith('file-protocol.ts')) {
+          assert.equal(contents.split(anchor).length, 2);
+          contents = contents.replace(anchor, anchor + '\nwindow.__catalogCounters.integrity++;');
+        } else {
+          const pattern = /(export async function openFileDownload\([^]*?\)\s*:\s*Promise<FileDownload>\s*\{)/;
+          assert.ok(pattern.test(contents), 'Exact download factory observation anchor');
+          contents = contents.replace(pattern, '$1\nwindow.__catalogCounters.sinks++;');
+        }
+        return { loader: 'ts', contents };
+      });
+    } }],
+  });
+  report.inputs = await Promise.all(Object.keys(bundle.metafile.inputs).filter(file => !file.startsWith('<')).map(async file => ({
+    file, sha256: createHash('sha256').update(await readFile(file)).digest('hex'),
+  })));
+  return bundle.outputFiles[0].text;
+}
+export async function snapshotFileProduct(page) {
+  return page.evaluate(() => {
+    const owner = window.__catalogOwner();
+    return { draft: owner.fileDraft.entries().map(({ sourceId }) => sourceId),
+      sources: Array.from(owner.fileSources.keys(), id => (owner.fileSender ?? owner.fileDispatch)?.get(id)),
+      received: (owner.fileReceiver ?? owner.fileRequests)?.records(),
+      rows: owner.view.messages.filter(message => message.file).map(({ id, file }) => ({ id, file })),
+      counters: { ...window.__catalogCounters }, frames: window.__downloadProbe.frames,
+      binaryBytes: window.__downloadProbe.binaryBytes, transfers: window.__downloadProbe.transfers, downloads: window.__downloadProbe.downloads,
+      pickerCalls: window.__downloadProbe.pickerCalls, iframes: document.querySelectorAll('iframe').length,
+      protecting: window.__downloadProbe.beforeUnload.size, fileActivity: owner.fileActivity.size,
+      requestActivity: owner.requestActivity.size, reservedBytes: window.__catalogResources.usedBytes };
+  });
+}
