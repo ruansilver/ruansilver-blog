@@ -71,9 +71,10 @@ const withFileProductDownloadTimeouts = process.argv.includes('--file-product-do
 const withFileProductDownloadCancellation = process.argv.includes('--file-product-download-cancellation');
 const withFileProductDownloadAdmission = process.argv.includes('--file-product-download-admission');
 const withFileProductDownloadClosure = process.argv.includes('--file-product-download-source-closure');
+const withFileProductDownloadSourceRead = process.argv.includes('--file-product-download-source-read');
 const withFileProductDownloadGeneration = process.argv.includes('--file-product-download-generation');
-if ([withFileProductDownload, withFileProductDownloadPolicies, withFileProductDownloadActions, withFileProductDownloadTimeouts, withFileProductDownloadCancellation, withFileProductDownloadAdmission, withFileProductDownloadClosure, withFileProductDownloadGeneration].filter(Boolean).length > 1)
-  throw new Error('Choose complete download suite, policies-only, receive-actions-only, timeouts-and-actions-only, cancellation-and-actions-only, admission-and-actions-only, source-closure-and-actions-only, or generation-and-actions-only subset');
+if ([withFileProductDownload, withFileProductDownloadPolicies, withFileProductDownloadActions, withFileProductDownloadTimeouts, withFileProductDownloadCancellation, withFileProductDownloadAdmission, withFileProductDownloadClosure, withFileProductDownloadGeneration, withFileProductDownloadSourceRead].filter(Boolean).length > 1)
+  throw new Error('Choose complete download suite, policies-only, receive-actions-only, timeouts-and-actions-only, cancellation-and-actions-only, admission-and-actions-only, source-closure-and-actions-only, generation-and-actions-only, or source-read-and-actions-only subset');
 const withFileProductDownloadDesktop = process.argv.includes('--file-product-download-desktop');
 const withFileProductDownloadLarge = process.argv.includes('--file-product-download-large');
 const withFileProductDownloadLargeSmoke = process.argv.includes('--file-product-download-large-smoke');
@@ -764,9 +765,9 @@ export class TransferRoom extends ProductionTransferRoom {
     report.fileActivity = await verifyFileActivityBrowser({ base, signed, out, ...(!withFileActivity ? { selectedModes } : {}) });
   }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
-  if (withFileProductDownloadPolicies || withFileProductDownloadActions || withFileProductDownloadTimeouts || withFileProductDownloadCancellation || withFileProductDownloadAdmission || withFileProductDownloadClosure || withFileProductDownloadGeneration) {
-    stage = withFileProductDownloadPolicies ? 'fileProductDownloadPolicies' : withFileProductDownloadActions ? 'fileProductDownloadActions' : withFileProductDownloadTimeouts ? 'fileProductDownloadTimeouts' : withFileProductDownloadCancellation ? 'fileProductDownloadCancellation' : withFileProductDownloadAdmission ? 'fileProductDownloadAdmission' : withFileProductDownloadClosure ? 'fileProductDownloadSourceClosure' : 'fileProductDownloadGeneration';
-    report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed, policiesOnly: withFileProductDownloadPolicies, actionsOnly: withFileProductDownloadActions, timeoutsOnly: withFileProductDownloadTimeouts, cancellationOnly: withFileProductDownloadCancellation, admissionOnly: withFileProductDownloadAdmission, closureOnly: withFileProductDownloadClosure, generationOnly: withFileProductDownloadGeneration });
+  if (withFileProductDownloadPolicies || withFileProductDownloadActions || withFileProductDownloadTimeouts || withFileProductDownloadCancellation || withFileProductDownloadAdmission || withFileProductDownloadClosure || withFileProductDownloadGeneration || withFileProductDownloadSourceRead) {
+    stage = withFileProductDownloadPolicies ? 'fileProductDownloadPolicies' : withFileProductDownloadActions ? 'fileProductDownloadActions' : withFileProductDownloadTimeouts ? 'fileProductDownloadTimeouts' : withFileProductDownloadCancellation ? 'fileProductDownloadCancellation' : withFileProductDownloadAdmission ? 'fileProductDownloadAdmission' : withFileProductDownloadClosure ? 'fileProductDownloadSourceClosure' : withFileProductDownloadGeneration ? 'fileProductDownloadGeneration' : 'fileProductDownloadSourceRead';
+    report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed, policiesOnly: withFileProductDownloadPolicies, actionsOnly: withFileProductDownloadActions, timeoutsOnly: withFileProductDownloadTimeouts, cancellationOnly: withFileProductDownloadCancellation, admissionOnly: withFileProductDownloadAdmission, closureOnly: withFileProductDownloadClosure, generationOnly: withFileProductDownloadGeneration, sourceReadOnly: withFileProductDownloadSourceRead });
     report.passed = report.fileProductDownload.passed;
     return;
   }
