@@ -729,7 +729,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   return { offer, accept, reject, cancel, sendSourceControl,
     content: content ? { request: content.request, cancel: content.cancel, offer: offerContent, reject: content.reject } : null,
-    catalog: catalog ? { publish: catalog.publish, close: catalog.close, cancelPending: catalog.cancelPending,
+    catalog: catalog ? { publish: catalog.publish, close: catalog.close, cancelPending: catalog.cancelPending, forgetRemote: catalog.forgetRemote,
       get busy() { return catalog.busy; }, get localSources() { return catalog.localSources; },
       get remoteSources() { return catalog.remoteSources; } } : null,
     disconnect: () => stop(undefined, undefined, 'connection-interrupted'), dispose,

@@ -27,7 +27,7 @@ export type FileReceiverSnapshot = {
 export type FileReceiverPrepare = (source: Readonly<FileCatalogSource>, signal: AbortSignal) => Promise<FileSink>;
 type Peer = { memberId: string; local: string; remote: string; live: boolean;
   catalog: NonNullable<Session['catalog']>; content: NonNullable<Session['content']> };
-type Source = { key: string; peer: Peer; view: FileReceiverSnapshot };
+type Source = { key: string; peer: Peer; view: FileReceiverSnapshot; failure?: Promise<void> };
 type Cleanup = { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void; captured: boolean };
 type Attempt = { source: Source; intentId: string; lifetime: AbortController;
   opening: Promise<FileSink> | null; handed: boolean; starting: boolean; cleanup: Cleanup | null };
@@ -74,6 +74,7 @@ export function createFileReceiver(files: Files, callbacks: {
       attempt.cleanup = { promise, resolve, reject, captured: false }; view.cleanup = 'pending';
       void promise.then(() => settled(attempt), error => {
         cleanupFailure ??= promise; // Seal admission before invoking consumers.
+        attempt.source.failure = promise;
         view.cleanup = 'failed'; view.errorName = nameOf(error);
         callbacks.cleanupError({ memberId: view.memberId, source: view.source, intentId: attempt.intentId,
           transferId: view.transferId, name: nameOf(error) });
@@ -256,6 +257,19 @@ export function createFileReceiver(files: Files, callbacks: {
     const attempt = Array.from(active).find(a => a.source.view.memberId === memberId && a.intentId === intentId);
     return attempt ? cancelAttempt(attempt) : cleanupFailure ?? Promise.resolve();
   }
+  function close(memberId: string, identity: Readonly<FileCatalogSource>): Promise<void> {
+    const source = sources.get(fileReceiverKey(memberId, identity));
+    if (!source || !sameFileCatalogMetadata(source.view.source, identity)) return Promise.resolve();
+    const attempt = Array.from(active).find(a => a.source === source);
+    if (!source.view.available) return attempt ? cleanup(attempt) : source.failure ?? Promise.resolve();
+    // Revoke both selection and catalog registration before cancellation can
+    // synchronously reenter. Use the captured peer, never a replacement owner.
+    source.view.available = false;
+    source.peer.catalog.forgetRemote(source.view.source);
+    const operation = attempt ? cancelAttempt(attempt) : source.failure ?? Promise.resolve();
+    publish(source); collect(source);
+    return operation;
+  }
   function removeMember(memberId: string, reason?: FileTransfer['channelReason']): Promise<void> {
     const owners = new Set(Array.from(sources.values()).filter(s => s.view.memberId === memberId).map(s => s.peer));
     return waitCleanups([...Array.from(owners).flatMap(peer => revoke(peer, reason)), ...(cleanupFailure ? [cleanupFailure] : [])]);
@@ -277,7 +291,7 @@ export function createFileReceiver(files: Files, callbacks: {
     void waitCleanups([...promises, ...(cleanupFailure ? [cleanupFailure] : [])]).then(resolve, reject);
     return disposal;
   }
-  return { received, select, requestChanged, transfer, cancel, removeMember, stopped, dispose,
+  return { received, select, requestChanged, transfer, cancel, close, removeMember, stopped, dispose,
     get: (memberId: string, identity: Readonly<FileCatalogSource>) => { const s = sources.get(fileReceiverKey(memberId, identity));
       return s && sameFileCatalogMetadata(s.view.source, identity) ? snapshot(s) : undefined; },
     records: () => Array.from(sources.values(), snapshot),

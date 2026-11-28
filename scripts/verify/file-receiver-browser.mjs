@@ -137,4 +137,54 @@ export async function verifyFileReceiverBrowser({ pages, report, check }) {
   assert.equal(report.samples[1].deliveries.length, 2); assert.equal(report.samples[2].deliveries.length, 1);
   for (const sample of report.samples) { assert.equal(sample.receiverActive, 0); assert.equal(sample.errors.length, 0); assert.equal(sample.timers.length, 0); }
   check('native-source-close-removes-both-targets-without-receiving-other-files-or-automatic-retry');
+  report.localClose = {};
+  report.localClose.unselected = await b.evaluate(async id => {
+    const s = window.catalogFixture, source = s.receiver.records().find(e => e.source.sourceId === id).source;
+    const before = { prepares: s.statsContent.sinkCreates, frames: s.frames.length };
+    await s.receiver.close('a', source);
+    const repeated = s.receiver.received('a', { operation: 'add', source });
+    return { source, before, after: { prepares: s.statsContent.sinkCreates, frames: s.frames.length }, repeated,
+      receiver: s.receiver.get('a', source), catalogPresent: s.rtc.files.catalog('a').remoteSources.some(e => e.sourceId === id) };
+  }, forward[0]);
+  const dismissed = report.localClose.unselected;
+  assert.equal(dismissed.receiver, undefined); assert.equal(dismissed.catalogPresent, false); assert.equal(dismissed.repeated, false);
+  assert.deepEqual(dismissed.after, dismissed.before);
+  assert.equal(await c.evaluate(id => window.catalogFixture.receiver.records().some(e => e.source.sourceId === id && e.available), forward[0]), true);
+  assert.equal(await a.evaluate(id => window.catalogFixture.sender.get(id).targets.find(e => e.memberId === 'b').notification, forward[0]), 'notified');
+  check('native-local-close-unselected-removes-only-local-directory-with-zero-frames-or-download-preparation');
+
+  await b.evaluate(() => { window.catalogFixture.holdWrites = true; });
+  const closing = await select(b, 'a', forward[1]); await b.waitForFunction(() => window.catalogFixture.gates.size === 1);
+  await b.evaluate(choice => {
+    const s = window.catalogFixture; s.localClosed = false;
+    s.localClosing = s.receiver.close(choice.memberId, choice.source);
+    if (s.receiver.close(choice.memberId, choice.source) !== s.localClosing) throw new Error('Changed close cleanup owner');
+    void s.localClosing.then(() => { s.localClosed = true; });
+  }, closing);
+  report.localClose.pending = await snapshot(b);
+  assert.equal(await b.evaluate(() => window.catalogFixture.localClosed), false);
+  const pending = report.localClose.pending.receiverRecords.find(e => e.source.sourceId === forward[1]);
+  assert.equal(pending.available, false); assert.equal(pending.cleanup, 'pending');
+  assert.ok(report.localClose.pending.reservedBytes > 65536);
+  const independent = await select(c, 'a', forward[1]); report.localClose.otherTarget = await delivered(c, independent);
+  await texts();
+  await b.evaluate(() => window.catalogFixture.releaseWrites(true)); await b.evaluate(() => window.catalogFixture.localClosing);
+  assert.equal(await b.evaluate(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source), closing), undefined);
+  const nextSource = await select(b, 'a', forward[2]); report.localClose.nextSource = await delivered(b, nextSource);
+  await b.evaluate(choice => window.catalogFixture.receiver.close(choice.memberId, choice.source), nextSource);
+  assert.equal(await b.evaluate(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source), nextSource), undefined);
+  for (const page of pages) await page.waitForFunction(() => window.catalogModule.fileResources.usedBytes === 65536);
+  report.localClose.settled = await Promise.all(pages.map(snapshot));
+  for (const sample of report.localClose.settled) { assert.equal(sample.receiverActive, 0); assert.equal(sample.errors.length, 0); assert.equal(sample.timers.length, 0); }
+  check('native-local-close-active-awaits-writer-other-target-and-next-source-deliver-SHA-with-exact-text-receipts');
+
+  for (const id of forward.slice(0, 3)) await a.evaluate(id => window.catalogFixture.sender.close(id), id);
+  for (const page of [b, c]) await page.waitForFunction(ids => !window.catalogFixture.receiver.records().some(e => ids.includes(e.source.sourceId)), forward.slice(0, 3));
+  await a.waitForFunction(ids => ids.every(id => !window.catalogFixture.sender.get(id)), forward.slice(0, 3));
+  report.localClose.afterSenderClose = await Promise.all(pages.map(snapshot));
+  assert.equal(report.localClose.afterSenderClose[1].receiverRecords.length, 29);
+  assert.equal(report.localClose.afterSenderClose[2].receiverRecords.length, 29);
+  for (const sample of report.localClose.afterSenderClose) assert.equal(sample.errors.length, 0);
+  check('native-remote-close-after-local-dismissal-acknowledges-and-preserves-other-directory-entries');
+
 }

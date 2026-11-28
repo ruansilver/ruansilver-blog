@@ -107,6 +107,30 @@ try {
     f.channel.bufferedAmount = 0; f.channel.wake();
     assert.deepEqual(f.channel.sent.filter(frame => frame.type === 'file-source-ack').map(frame => frame.catalogSequence), [3]);
   });
+  await check('local-forget-keeps-high-water-rejects-mismatch-and-allows-only-new-source-sequence', () => {
+    for (const replay of [false, true]) {
+      const f = fixture(), add = f.add(metadata()); f.channel.receive(add);
+      const source = f.catalog.remoteSources[0], before = f.channel.sent.length;
+      for (const patch of [{ sourceGeneration: crypto.randomUUID() }, { sourceSequence: 2 }, { name: 'wrong.bin' }, { sizeBytes: 1 }, { mediaType: 'text/plain' }])
+        assert.equal(f.catalog.forgetRemote({ ...source, ...patch }), false);
+      assert.equal(f.catalog.remoteSources.length, 1);
+      assert.equal(f.catalog.forgetRemote(source), true); assert.equal(f.catalog.forgetRemote(source), false);
+      assert.equal(f.channel.sent.length, before); assert.equal(f.catalog.remoteSources.length, 0);
+      f.channel.receive(add); assert.equal(f.session.ready, true); assert.equal(f.received.length, 1);
+      assert.equal(f.catalog.remoteSources.length, 0); assert.equal(f.channel.sent.at(-1).catalogSequence, 1);
+      if (replay) {
+        f.channel.receive({ ...add, catalogSequence: 2 });
+        assert.equal(f.capabilities.at(-1).reason, 'invalid-frame'); assert.equal(f.received.length, 1);
+      } else {
+        f.channel.receive({ version: 5, type: 'file-source-close', sourceId: source.sourceId,
+          sourceGeneration: source.sourceGeneration, sourceSequence: source.sourceSequence, catalogSequence: 2 });
+        assert.equal(f.session.ready, true); assert.equal(f.received.length, 1);
+        f.channel.receive({ ...add, catalogSequence: 3, sourceSequence: 2 });
+        assert.equal(f.session.ready, true); assert.equal(f.catalog.remoteSources[0].sourceSequence, 2);
+        assert.equal(f.catalog.forgetRemote(source), false); assert.equal(f.catalog.remoteSources.length, 1);
+      }
+    }
+  });
   await check('malicious-future-unsent-or-wrong-generation-ACK-closes-only-files', () => {
     for (const kind of ['future', 'unsent', 'generation']) {
       const f = fixture();

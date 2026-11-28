@@ -153,7 +153,15 @@ export function createFileCatalog(transport: {
     local.clear(); remote.clear();
     callbacks.stopped();
   }
-  return { publish, close, cancelPending, receive, dispose,
+  // Local dismissal leaves the receive high-water marks intact. Old wire adds
+  // can still be acknowledged but cannot recreate the forgotten source. The
+  // receiver owner separately cancels and awaits its matching content attempt.
+  function forgetRemote(identity: Readonly<FileCatalogSource>): boolean {
+    const source = remote.get(identity.sourceId);
+    if (disposed || !source || !sameIdentity(source, identity) || !sameMetadata(source, identity)) return false;
+    return remote.delete(identity.sourceId);
+  }
+  return { publish, close, cancelPending, receive, dispose, forgetRemote,
     localSource(sourceId: string) {
       if (disposed || (pending?.source.sourceId === sourceId && (pending.frame.type === 'file-source-close' || !pending.sent))) return undefined;
       return local.get(sourceId);

@@ -88,6 +88,105 @@ try {
     assert.equal(f.receiver.received('b', { operation: 'add', source: bSources[0] }), false);
     await f.dispose(); assert.equal(f.receiver.size, 0);
   });
+  await check('local-close-forgets-only-exact-directory-without-preparation-and-old-add-cannot-revive', async () => {
+    const f = fixture(), b = f.add('b'), c = f.add('c'), source = b.source(), other = b.source(), parallel = c.source({ sourceId: source.sourceId });
+    const before = b.channel.sent.length;
+    for (const changed of [{ ...source, sourceSequence: source.sourceSequence + 9 }, { ...source, name: 'changed.bin' },
+      { ...source, sourceGeneration: crypto.randomUUID() }]) await f.receiver.close('b', changed);
+    assert.equal(f.receiver.get('b', source).available, true);
+    await f.receiver.close('b', source); await f.receiver.close('b', source);
+    assert.equal(f.receiver.get('b', source), undefined); assert.equal(b.session.catalog.remoteSources.length, 1);
+    assert.equal(f.receiver.get('b', other).available, true); assert.equal(f.receiver.get('c', parallel).available, true);
+    assert.equal(f.receiver.received('b', { operation: 'add', source }), false);
+    b.channel.receive({ version: 5, type: 'file-source-add', ...source, catalogSequence: 1 });
+    assert.equal(f.receiver.get('b', source), undefined); assert.equal(b.session.ready, true);
+    assert.ok(b.channel.sent.slice(before).every(e => e.type === 'file-source-ack'));
+    assert.equal(f.prepares, 0); assert.equal(f.accepts, 0); assert.equal(f.receiver.activeCount, 0); assert.equal(timers.size, 0);
+    assert.throws(() => f.receiver.select('b', source, f.prepare), { name: 'InvalidStateError' });
+    b.close(source); assert.equal(b.session.ready, true);
+    const next = b.source({ sourceId: source.sourceId });
+    await f.receiver.close('b', source); assert.equal(f.receiver.get('b', next).available, true);
+    await f.dispose(); assert.equal(f.receiver.size, 0);
+  });
+  await check('local-close-reentrant-preparing-and-offered-revoke-before-late-sink-or-session-handoff', async () => {
+    for (const stage of ['preparing', 'offered']) {
+      const f = fixture({ changed(e, f) {
+        if (e.state === stage && e.available && !e.transferId) f.closing = f.receiver.close(e.memberId, e.source);
+      } });
+      const b = f.add('b'), source = b.source(), target = sink();
+      const choice = f.receiver.select('b', source, async () => { f.prepares++; return target; });
+      if (stage === 'offered') b.offer(choice.request);
+      await f.closing; assert.equal(f.receiver.size, 0); assert.equal(f.receiver.activeCount, 0);
+      assert.equal(b.session.catalog.remoteSources.length, 0); assert.equal(f.accepts, 0);
+      assert.equal(f.prepares, stage === 'preparing' ? 0 : 1); assert.equal(target.aborts, f.prepares);
+      assert.equal(f.receiver.received('b', { operation: 'add', source }), false); assert.equal(timers.size, 0);
+      await f.dispose();
+    }
+  });
+  await check('local-close-captures-prepare-reentry-and-late-unhanded-abort-without-new-request', async () => {
+    const f = fixture(), b = f.add('b'), source = b.source(), opening = deferred(), aborting = deferred();
+    const target = sink({ abort: () => aborting.promise });
+    const choice = f.receiver.select('b', source, (_identity, signal) => {
+      f.closing = f.receiver.close('b', source); assert.equal(signal.aborted, true); return opening.promise;
+    });
+    let done = false; void f.closing.then(() => { done = true; });
+    assert.equal(choice.available, false); assert.equal(choice.request, undefined);
+    assert.equal(f.receiver.close('b', source), f.closing); assert.equal(b.session.catalog.remoteSources.length, 0);
+    opening.resolve(target); await until(() => target.aborts === 1); assert.equal(done, false);
+    assert.equal(f.receiver.get('b', source).cleanup, 'pending');
+    aborting.resolve(); await f.closing; assert.equal(f.receiver.size, 0); assert.equal(f.receiver.activeCount, 0);
+    assert.equal(b.channel.sent.filter(e => e.type === 'file-source-request').length, 0); await f.dispose();
+  });
+  await check('local-close-after-handoff-waits-for-original-sink-and-leaves-other-source-selectable', async () => {
+    const f = fixture(), b = f.add('b'), source = b.source(), other = b.source();
+    const opening = deferred(), aborting = deferred(), target = sink({ abort: () => aborting.promise });
+    const choice = f.receiver.select('b', source, () => opening.promise); b.offer(choice.request);
+    const reserved = m.fileResources.usedBytes; assert.ok(reserved > 32768);
+    const closing = f.receiver.close('b', source); assert.equal(f.receiver.close('b', source), closing);
+    assert.equal(f.receiver.get('b', other).available, true);
+    assert.throws(() => f.receiver.select('b', other, f.prepare), { name: 'InvalidStateError' });
+    let done = false; void closing.then(() => { done = true; }); opening.resolve(target);
+    await until(() => target.aborts === 1); assert.equal(done, false); assert.equal(m.fileResources.usedBytes, reserved);
+    aborting.resolve(); await closing; assert.equal(f.receiver.get('b', source), undefined); assert.equal(m.fileResources.usedBytes, 32768);
+    const events = b.events.length;
+    b.offer(choice.request); assert.equal(b.events.length, events); assert.equal(b.channel.sent.at(-1).reason, 'declined');
+    const next = f.receiver.select('b', other, f.prepare); assert.equal(next.state, 'waiting');
+    b.offer(choice.request); assert.equal(b.events.length, events); assert.equal(b.channel.sent.at(-1).reason, 'declined');
+    assert.equal(b.session.ready, true); assert.equal(f.receiver.get('b', other).state, 'waiting');
+    await f.receiver.close('b', source); assert.equal(f.receiver.get('b', other).intentId, next.intentId);
+    await f.receiver.cancel('b', next.intentId); await f.dispose();
+  });
+  await check('local-close-keeps-each-failed-cleanup-cause-and-seals-admission-after-active-attempts-end', async () => {
+    const f = fixture({ expectedCleanupError: 'CloseCleanupError' }), b = f.add('b'), c = f.add('c');
+    const sources = [b.source(), c.source()], members = ['b', 'c'];
+    const errors = sources.map((_, i) => new DOMException('Local close failure ' + i, 'CloseCleanupError'));
+    const aborts = sources.map(() => deferred());
+    for (let i = 0; i < 2; i++) f.receiver.select(members[i], sources[i], async () => sink({ abort: () => aborts[i].promise }));
+    const closing = sources.map((source, i) => f.receiver.close(members[i], source));
+    const rejected = closing.map((promise, i) => assert.rejects(promise, error => error === errors[i]));
+    aborts[0].reject(errors[0]); await rejected[0]; aborts[1].reject(errors[1]); await rejected[1];
+    assert.equal(f.receiver.activeCount, 0); assert.equal(f.receiver.size, 2);
+    for (let i = 0; i < 2; i++) {
+      const view = f.receiver.get(members[i], sources[i]); assert.equal(view.available, false); assert.equal(view.cleanup, 'failed');
+      assert.equal(f.receiver.close(members[i], sources[i]), closing[i]);
+      await assert.rejects(f.receiver.close(members[i], sources[i]), error => error === errors[i]);
+    }
+    assert.throws(() => f.receiver.select('b', b.source(), f.prepare), { name: 'InvalidStateError' });
+    await assert.rejects(f.receiver.dispose(), error => error === errors[0]); assert.equal(f.receiver.size, 2); await f.dispose();
+  });
+  await check('late-local-close-cannot-touch-same-source-id-in-replacement-native-owner', async () => {
+    const f = fixture(), old = f.add('b'), source = old.source(), opening = deferred();
+    const choice = f.receiver.select('b', source, () => opening.promise), closing = f.receiver.close('b', source);
+    const removing = f.receiver.removeMember('b'); old.session.disconnect();
+    const replacement = f.add('b'), current = replacement.source({ sourceId: source.sourceId });
+    assert.notEqual(current.sourceGeneration, source.sourceGeneration);
+    await f.receiver.close('b', { ...source, name: 'wrong' });
+    assert.equal(f.receiver.close('b', source), closing); assert.equal(f.receiver.get('b', current).available, true);
+    opening.resolve(sink()); await Promise.all([closing, removing]);
+    await f.receiver.close('b', source); const next = f.receiver.select('b', current, f.prepare);
+    await f.receiver.cancel('b', choice.intentId); assert.equal(f.receiver.get('b', current).intentId, next.intentId);
+    assert.equal(replacement.session.catalog.remoteSources.length, 1); await f.receiver.cancel('b', next.intentId); await f.dispose();
+  });
   await check('explicit-last-source-actual-request-synchronous-accept-zero-byte-delivery-and-reselection', async () => {
     const f = fixture(), b = f.add('b'), sources = Array.from({ length: 40 }, () => b.source()), source = sources.at(-1);
     const target = sink(), selection = f.receiver.select('b', source, async () => { f.prepares++; return target; });
