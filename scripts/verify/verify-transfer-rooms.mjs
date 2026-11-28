@@ -67,8 +67,9 @@ const withFileProduct = process.argv.includes('--file-product');
 const withFileProductDownload = process.argv.includes('--file-product-download');
 const withFileProductDownloadPolicies = process.argv.includes('--file-product-download-policies');
 const withFileProductDownloadActions = process.argv.includes('--file-product-download-actions');
-if ([withFileProductDownload, withFileProductDownloadPolicies, withFileProductDownloadActions].filter(Boolean).length > 1)
-  throw new Error('Choose complete download suite, policies-only, or receive-actions-only subset');
+const withFileProductDownloadTimeouts = process.argv.includes('--file-product-download-timeouts');
+if ([withFileProductDownload, withFileProductDownloadPolicies, withFileProductDownloadActions, withFileProductDownloadTimeouts].filter(Boolean).length > 1)
+  throw new Error('Choose complete download suite, policies-only, receive-actions-only, or timeouts-and-actions-only subset');
 const withFileProductDownloadDesktop = process.argv.includes('--file-product-download-desktop');
 const withFileProductDownloadLarge = process.argv.includes('--file-product-download-large');
 const withFileProductDownloadLargeSmoke = process.argv.includes('--file-product-download-large-smoke');
@@ -759,9 +760,9 @@ export class TransferRoom extends ProductionTransferRoom {
     report.fileActivity = await verifyFileActivityBrowser({ base, signed, out, ...(!withFileActivity ? { selectedModes } : {}) });
   }
   if (withFileProduct) { stage = 'fileProduct'; report.fileProduct = await verifyFileProductBrowser({ base, signed, out }); }
-  if (withFileProductDownloadPolicies || withFileProductDownloadActions) {
-    stage = withFileProductDownloadPolicies ? 'fileProductDownloadPolicies' : 'fileProductDownloadActions';
-    report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed, policiesOnly: withFileProductDownloadPolicies, actionsOnly: withFileProductDownloadActions });
+  if (withFileProductDownloadPolicies || withFileProductDownloadActions || withFileProductDownloadTimeouts) {
+    stage = withFileProductDownloadPolicies ? 'fileProductDownloadPolicies' : withFileProductDownloadActions ? 'fileProductDownloadActions' : 'fileProductDownloadTimeouts';
+    report.fileProductDownload = await verifyFileProductDownloadBrowser({ base, signed, policiesOnly: withFileProductDownloadPolicies, actionsOnly: withFileProductDownloadActions, timeoutsOnly: withFileProductDownloadTimeouts });
     report.passed = report.fileProductDownload.passed;
     return;
   }
