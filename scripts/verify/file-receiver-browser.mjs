@@ -233,4 +233,68 @@ export async function verifyFileReceiverBrowser({ pages, report, check }) {
   for (const page of [b, c]) await page.waitForFunction(id => !window.catalogFixture.receiver.records().some(e => e.source.sourceId === id), retryId);
   for (const page of pages) await page.waitForFunction(() => window.catalogModule.fileResources.usedBytes === 65536);
   check('native-retry-explicit-new-selection-independent-SHA-and-exact-text-after-old-cleanup');
+
+  const declineIds = await submit(a, 3, ['b', 'c'], 256 * 1024 + 17);
+  const unchangedTarget = await a.evaluate(id => window.catalogFixture.sender.get(id).targets.find(t => t.memberId === 'b'), declineIds[0]);
+  report.localDecline = {};
+  report.localDecline.unselected = await b.evaluate(id => {
+    const s = window.catalogFixture, source = s.receiver.records().find(e => e.source.sourceId === id).source;
+    const sample = () => ({ prepares: s.statsContent.sinkCreates, reads: s.stats.reads, frames: s.frames.length,
+      bytes: window.catalogModule.fileResources.usedBytes, active: s.receiver.activeCount });
+    const before = sample(), accepted = s.receiver.decline('a', source), duplicate = s.receiver.decline('a', source);
+    return { source, accepted, duplicate, before, after: sample(), view: s.receiver.get('a', source),
+      catalogPresent: s.rtc.files.catalog('a').remoteSources.some(e => e.sourceId === id) };
+  }, declineIds[0]);
+  const local = report.localDecline.unselected;
+  assert.equal(local.accepted, true); assert.equal(local.duplicate, true); assert.deepEqual(local.before, local.after);
+  assert.equal(local.catalogPresent, true); assert.equal(local.view.state, 'declined'); assert.equal(local.view.cleanup, 'none');
+  assert.equal(local.view.request, undefined); assert.equal(local.view.intentId, undefined); assert.equal(local.view.available, true);
+  assert.equal(await c.evaluate(id => window.catalogFixture.receiver.records().find(e => e.source.sourceId === id).state, declineIds[0]), 'idle');
+  check('native-local-decline-keeps-exact-directory-with-zero-frames-preparation-or-new-reservation');
+
+  const otherTarget = await select(c, 'a', declineIds[0]); report.localDecline.otherTarget = await delivered(c, otherTarget);
+  await b.evaluate(() => { window.catalogFixture.holdWrites = true; });
+  const blockedChoice = await select(b, 'a', declineIds[2]); await b.waitForFunction(() => window.catalogFixture.gates.size === 1);
+  await b.evaluate(choice => {
+    const s = window.catalogFixture; s.declineCancelled = false;
+    s.declineCancellation = s.receiver.cancel(choice.memberId, choice.intentId);
+    void s.declineCancellation.then(() => { s.declineCancelled = true; });
+  }, blockedChoice);
+  report.localDecline.pending = await b.evaluate(({ choice, otherId }) => {
+    const s = window.catalogFixture, before = s.receiver.get(choice.memberId, choice.source), frames = s.frames.length;
+    const other = s.receiver.records().find(e => e.source.sourceId === otherId).source;
+    const activeAccepted = s.receiver.decline(choice.memberId, choice.source), idleAccepted = s.receiver.decline('a', other);
+    let selectError; try { s.select('a', otherId); } catch (error) { selectError = error.name; }
+    return { before, after: s.receiver.get(choice.memberId, choice.source), activeAccepted, idleAccepted,
+      framesBefore: frames, framesAfter: s.frames.length, other: s.receiver.get('a', other), selectError,
+      settled: s.declineCancelled, bytes: window.catalogModule.fileResources.usedBytes };
+  }, { choice: blockedChoice, otherId: declineIds[1] });
+  const pendingDecline = report.localDecline.pending;
+  assert.equal(pendingDecline.before.cleanup, 'pending'); assert.deepEqual(pendingDecline.before, pendingDecline.after);
+  assert.equal(pendingDecline.activeAccepted, false); assert.equal(pendingDecline.idleAccepted, true);
+  assert.equal(pendingDecline.other.state, 'declined'); assert.equal(pendingDecline.selectError, 'InvalidStateError');
+  assert.equal(pendingDecline.framesBefore, pendingDecline.framesAfter); assert.equal(pendingDecline.settled, false);
+  assert.ok(pendingDecline.bytes > 65536);
+  await texts();
+  assert.deepEqual(await a.evaluate(id => window.catalogFixture.sender.get(id).targets.find(t => t.memberId === 'b'), declineIds[0]), unchangedTarget);
+  check('native-decline-preserves-original-writer-cleanup-other-target-delivery-and-exact-text-without-false-remote-rejection');
+
+  await b.evaluate(() => window.catalogFixture.releaseWrites(true)); await b.evaluate(() => window.catalogFixture.declineCancellation);
+  for (const id of declineIds.slice(0, 2)) {
+    const choice = await select(b, 'a', id);
+    const value = await delivered(b, choice); (report.localDecline.deliveries ??= []).push(value);
+    assert.notEqual(choice.intentId, blockedChoice.intentId);
+    assert.ok(choice.request.requestSequence > blockedChoice.request.requestSequence);
+  }
+  await texts();
+  check('native-explicit-selection-after-local-decline-delivers-independent-SHA-only-after-prior-cleanup');
+  for (const id of declineIds) await a.evaluate(id => window.catalogFixture.sender.close(id), id);
+  for (const page of [b, c]) await page.waitForFunction(ids => !window.catalogFixture.receiver.records().some(e => ids.includes(e.source.sourceId)), declineIds);
+  await a.waitForFunction(ids => ids.every(id => !window.catalogFixture.sender.get(id)), declineIds);
+  for (const page of pages) await page.waitForFunction(() => window.catalogModule.fileResources.usedBytes === 65536);
+  report.localDecline.settled = await Promise.all(pages.map(snapshot));
+  for (const sample of report.localDecline.settled) {
+    assert.equal(sample.receiverActive, 0); assert.equal(sample.errors.length, 0); assert.equal(sample.timers.length, 0);
+  }
+  check('native-decline-selection-and-sender-close-settle-without-extra-directory-or-content-responsibility');
 }

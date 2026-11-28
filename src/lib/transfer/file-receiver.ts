@@ -16,7 +16,8 @@ type Files = {
 };
 export type FileReceiverSnapshot = {
   memberId: string; source: Readonly<FileCatalogSource>; available: boolean;
-  state: 'idle' | 'preparing' | 'requesting' | 'waiting' | FileTransfer['state'];
+  // declined is a local unselected choice; rejected belongs to an actual request/transfer.
+  state: 'idle' | 'declined' | 'preparing' | 'requesting' | 'waiting' | FileTransfer['state'];
   // Local selection identity exists before the session allocates a real request.
   intentId?: string; request?: Readonly<FileContentRequest>; transferId?: string; writtenBytes: number;
   cleanup: 'none' | 'pending' | 'complete' | 'failed';
@@ -159,6 +160,16 @@ export function createFileReceiver(files: Files, callbacks: {
     Object.assign(attempt.source.view, { state: 'failed', errorName: nameOf(error) }, details);
     void cleanup(attempt); publish(attempt.source);
   }
+  function decline(memberId: string, identity: Readonly<FileCatalogSource>): boolean {
+    const source = sources.get(fileReceiverKey(memberId, identity));
+    if (disposed || !source?.view.available || !current(source.peer)
+      || !sameFileCatalogMetadata(source.view.source, identity)) return false;
+    if (source.view.state === 'declined') return true;
+    if (source.view.state !== 'idle') return false;
+    // Keep the directory selectable. No content admission, preparation or wire
+    // receipt occurs, and other attempts retain their pending/failed cleanup.
+    source.view.state = 'declined'; publish(source); return true;
+  }
   function select(memberId: string, identity: Readonly<FileCatalogSource>,
     prepare: FileReceiverPrepare = (source, signal) => openFileDownload(source.name, source.sizeBytes, signal)): FileReceiverSnapshot {
     const source = sources.get(fileReceiverKey(memberId, identity));
@@ -291,7 +302,7 @@ export function createFileReceiver(files: Files, callbacks: {
     void waitCleanups([...promises, ...(cleanupFailure ? [cleanupFailure] : [])]).then(resolve, reject);
     return disposal;
   }
-  return { received, select, requestChanged, transfer, cancel, close, removeMember, stopped, dispose,
+  return { received, decline, select, requestChanged, transfer, cancel, close, removeMember, stopped, dispose,
     get: (memberId: string, identity: Readonly<FileCatalogSource>) => { const s = sources.get(fileReceiverKey(memberId, identity));
       return s && sameFileCatalogMetadata(s.view.source, identity) ? snapshot(s) : undefined; },
     records: () => Array.from(sources.values(), snapshot),

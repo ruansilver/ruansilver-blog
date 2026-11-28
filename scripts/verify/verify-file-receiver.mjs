@@ -88,6 +88,120 @@ try {
     assert.equal(f.receiver.received('b', { operation: 'add', source: bSources[0] }), false);
     await f.dispose(); assert.equal(f.receiver.size, 0);
   });
+  await check('local-decline-validates-complete-source-and-is-idempotent-with-no-wire-or-content-resources', async () => {
+    const f = fixture(), b = f.add('b'), c = f.add('c'), source = b.source(), other = b.source();
+    const parallel = c.source({ sourceId: source.sourceId });
+    const before = { frames: b.channel.sent.length + c.channel.sent.length, bytes: m.fileResources.usedBytes, changes: f.snapshots.length };
+    for (const patch of [{ sourceId: crypto.randomUUID() }, { sourceSequence: source.sourceSequence + 9 },
+      { sourceGeneration: crypto.randomUUID() }, { name: 'wrong' }, { sizeBytes: 1 }, { mediaType: 'text/plain' }]) {
+      assert.equal(f.receiver.decline('b', { ...source, ...patch }), false);
+    }
+    assert.equal(f.receiver.decline('c', source), false);
+    assert.equal(f.receiver.decline('b', source), true);
+    assert.equal(f.receiver.decline('b', source), true);
+    const declined = f.receiver.get('b', source);
+    assert.equal(declined.state, 'declined'); assert.equal(declined.available, true); assert.equal(declined.cleanup, 'none');
+    assert.equal(declined.intentId, undefined); assert.equal(declined.request, undefined); assert.equal(declined.transferId, undefined);
+    assert.equal(declined.reason, undefined); assert.equal(declined.writtenBytes, 0);
+    assert.equal(f.receiver.get('b', other).state, 'idle'); assert.equal(f.receiver.get('c', parallel).state, 'idle');
+    assert.equal(b.session.catalog.remoteSources.length, 2); assert.equal(f.snapshots.length, before.changes + 1);
+    assert.equal(b.channel.sent.length + c.channel.sent.length, before.frames); assert.equal(m.fileResources.usedBytes, before.bytes);
+    assert.equal(f.prepares, 0); assert.equal(f.accepts, 0); assert.equal(f.receiver.activeCount, 0); assert.equal(timers.size, 0);
+    assert.equal(f.receiver.received('b', { operation: 'add', source }), true);
+    b.channel.receive({ version: 5, type: 'file-source-add', ...source, catalogSequence: 1 });
+    assert.deepEqual(f.receiver.get('b', source), declined);
+    await f.dispose(); assert.equal(f.receiver.decline('b', source), false);
+  });
+  await check('declined-source-can-be-explicitly-selected-with-real-rejection-delivery-and-new-intent-facts', async () => {
+    const f = fixture(), b = f.add('b'), source = b.source();
+    assert.equal(f.receiver.decline('b', source), true);
+    const first = f.receiver.select('b', source, f.prepare);
+    assert.equal(first.state, 'waiting'); assert.equal(first.request.requestSequence, 1); assert.equal(f.prepares, 1);
+    assert.equal(f.receiver.decline('b', source), false);
+    b.channel.receive({ ...first.request, type: 'file-source-reject', reason: 'unavailable' });
+    await until(() => f.receiver.activeCount === 0);
+    const rejected = f.receiver.get('b', source);
+    assert.equal(rejected.state, 'rejected'); assert.equal(rejected.reason, 'unavailable');
+    assert.equal(f.receiver.decline('b', source), false); assert.deepEqual(f.receiver.get('b', source), rejected);
+    const next = f.receiver.select('b', source, f.prepare), offer = b.offer(next.request);
+    assert.notEqual(next.intentId, first.intentId); assert.notEqual(next.request.requestId, first.request.requestId);
+    assert.equal(next.request.requestSequence, 2); assert.equal(next.reason, undefined);
+    await until(() => f.receiver.get('b', source).state === 'transferring');
+    assert.equal(f.receiver.decline('b', source), false);
+    b.channel.receive({ version: 5, type: 'file-end', transferId: offer.transferId, sizeBytes: 0, sha256: createHash('sha256').digest('hex') });
+    await until(() => f.receiver.get('b', source).cleanup === 'complete');
+    const delivered = f.receiver.get('b', source); assert.equal(delivered.state, 'delivered');
+    assert.equal(f.receiver.decline('b', source), false); assert.deepEqual(f.receiver.get('b', source), delivered);
+    assert.equal(f.receiver.requestChanged('b', { state: 'rejected', request: first.request, reason: 'busy' }), false);
+    await f.dispose();
+  });
+  await check('decline-leaves-selected-preparation-and-pending-cancellation-owned-while-other-idle-source-can-decline', async () => {
+    const f = fixture({ changed(e, f) { if (e.state === 'preparing') {
+      assert.equal(f.receiver.decline(e.memberId, e.source), false); f.checkedPreparing = true;
+    } } }), b = f.add('b'), source = b.source(), other = b.source(), opening = deferred(), aborting = deferred();
+    const target = sink({ abort: () => aborting.promise });
+    const choice = f.receiver.select('b', source, () => opening.promise);
+    assert.equal(f.checkedPreparing, true); assert.equal(f.receiver.decline('b', source), false);
+    const cancellation = f.receiver.cancel('b', choice.intentId), pending = f.receiver.get('b', source);
+    assert.equal(f.receiver.decline('b', source), false); assert.deepEqual(f.receiver.get('b', source), pending);
+    const frames = b.channel.sent.length;
+    assert.equal(f.receiver.decline('b', other), true); assert.equal(b.channel.sent.length, frames);
+    assert.throws(() => f.receiver.select('b', other, f.prepare), { name: 'InvalidStateError' });
+    opening.resolve(target); await until(() => target.aborts === 1); assert.equal(f.receiver.activeCount, 1);
+    aborting.resolve(); await cancellation;
+    assert.equal(f.receiver.get('b', source).state, 'cancelled'); assert.equal(f.receiver.decline('b', source), false);
+    const next = f.receiver.select('b', other, f.prepare); assert.equal(next.state, 'waiting');
+    await f.receiver.cancel('b', choice.intentId); assert.equal(f.receiver.get('b', other).intentId, next.intentId);
+    await f.receiver.cancel('b', next.intentId); await f.dispose();
+  });
+  await check('decline-does-not-hide-failed-cleanup-or-unseal-content-admission', async () => {
+    const failure = new DOMException('Injected cleanup failure', 'DeclineCleanupError');
+    const f = fixture({ expectedCleanupError: failure.name }), b = f.add('b'), source = b.source(), other = b.source();
+    const choice = f.receiver.select('b', source, async () => sink({ abort: async () => { throw failure; } }));
+    await assert.rejects(f.receiver.cancel('b', choice.intentId), error => error === failure);
+    const failed = f.receiver.get('b', source); assert.equal(failed.cleanup, 'failed'); assert.equal(f.receiver.activeCount, 0);
+    assert.equal(f.receiver.decline('b', source), false); assert.deepEqual(f.receiver.get('b', source), failed);
+    assert.equal(f.receiver.decline('b', other), true);
+    assert.throws(() => f.receiver.select('b', other, f.prepare), { name: 'InvalidStateError' });
+    assert.deepEqual(f.receiver.get('b', source), failed); assert.equal(f.errors.length, 1);
+    await assert.rejects(f.receiver.close('b', source), error => error === failure);
+    await assert.rejects(f.receiver.dispose(), error => error === failure); assert.equal(f.receiver.size, 1); await f.dispose();
+  });
+  await check('decline-callback-reentry-preserves-close-dispose-or-explicit-selection-without-republishing', async () => {
+    for (const action of ['close', 'dispose', 'select']) {
+      const f = fixture({ changed(e, f) { if (e.state !== 'declined' || !e.available) return;
+        f.declines = (f.declines ?? 0) + 1;
+        assert.equal(f.receiver.decline(e.memberId, e.source), true);
+        if (action === 'close') f.reentry = f.receiver.close(e.memberId, e.source);
+        else if (action === 'dispose') f.reentry = f.receiver.dispose();
+        else f.choice = f.receiver.select(e.memberId, e.source, f.prepare);
+      } }), b = f.add('b'), source = b.source();
+      assert.equal(f.receiver.decline('b', source), true); assert.equal(f.declines, 1);
+      if (action === 'select') {
+        assert.equal(f.receiver.get('b', source).intentId, f.choice.intentId);
+        assert.equal(f.receiver.get('b', source).state, 'waiting'); assert.equal(f.prepares, 1);
+        await f.receiver.cancel('b', f.choice.intentId);
+      } else { await f.reentry; assert.equal(f.receiver.get('b', source), undefined); assert.equal(f.prepares, 0); }
+      await f.dispose();
+    }
+  });
+  await check('decline-stale-sequence-generation-and-unavailable-binding-cannot-change-replacement', async () => {
+    const f = fixture(), old = f.add('b'), source = old.source();
+    assert.equal(f.receiver.decline('b', source), true); old.close(source);
+    assert.equal(f.receiver.get('b', source), undefined); assert.equal(f.receiver.decline('b', source), false);
+    const later = old.source({ sourceId: source.sourceId });
+    assert.equal(f.receiver.decline('b', source), false); assert.equal(f.receiver.get('b', later).state, 'idle');
+    const replacement = f.add('b');
+    assert.equal(f.receiver.decline('b', later), false); // Owner changed before any new add callback.
+    const current = replacement.source({ sourceId: source.sourceId });
+    assert.equal(f.receiver.decline('b', later), false); assert.equal(f.receiver.get('b', current).state, 'idle');
+    assert.equal(f.receiver.decline('b', current), true);
+    assert.equal(f.receiver.received('b', { operation: 'close', source: later }), false);
+    f.receiver.stopped('b'); assert.equal(f.receiver.get('b', current).state, 'declined');
+    await f.receiver.close('b', current); assert.equal(f.receiver.decline('b', current), false);
+    assert.equal(f.receiver.received('b', { operation: 'add', source: current }), false);
+    await f.dispose();
+  });
   await check('local-close-forgets-only-exact-directory-without-preparation-and-old-add-cannot-revive', async () => {
     const f = fixture(), b = f.add('b'), c = f.add('c'), source = b.source(), other = b.source(), parallel = c.source({ sourceId: source.sourceId });
     const before = b.channel.sent.length;
