@@ -364,7 +364,14 @@ try {
         assert.equal(metrics.overflow, false); assert.ok(metrics.buttons.every(button => button.width >= 43 && button.height >= 43 && button.inside), JSON.stringify(metrics));
         assert.ok(metrics.names.every(name => name.height < 48 && name.width >= 70), JSON.stringify(metrics.names));
         for (const [label, index] of [['choices', 0], ['targets', 2], ['cleanup', 3]]) {
-          const fileRow = page.locator(`[data-message-id="file-${index}"]`);
+          const selector = `[data-message-id="file-${index}"]`;
+          const fileRow = page.locator(selector);
+          // A stable rect can still include the entrance transform while its timeline is stalled.
+          // Scroll using the final geometry; waiting only before the screenshot is too late.
+          await page.waitForFunction(selector => {
+            const element = document.querySelector(selector);
+            return element && element.getAnimations().every(animation => animation.playState === 'finished');
+          }, selector, { timeout: 5000 });
           await fileRow.scrollIntoViewIfNeeded();
           if (label === 'cleanup') await fileRow.getByRole('button', { name: '关闭文件', exact: true }).focus();
           const screenshot = `${theme}-${width}-${label}.png`;
