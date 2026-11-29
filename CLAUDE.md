@@ -244,3 +244,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 ### Transfer清理等待与恢复UI验证
 
 `npm run verify:transfer-file-catalog-product-cleanup-ui`使用三个独立系统Chrome/default SW，暂存真实consumed回调，在已关联transfer但尚未file-accept时可信取消接收；实际writer.closed已结算，观察门控保留pending。两主题五宽度30张用途图分别核槽/预算/保护、封准入、44px目标及焦点/节点/时间/底部跟随。另一端在pending期间完成系统SHA，释放清理及迟到回调后可信重试完成第二份系统SHA。共享writer门控支持创建前幂等释放；关闭Chrome不替代产品资源回收。与其他catalog模式互斥，清理失败/双错误及完整交互仍独立验收。
+
+### Transfer清理失败完整UI验证
+
+`npm run verify:transfer-file-catalog-product-cleanup-failed-ui`在真实默认SW下载准备中可信取消，并在实际writer.closed结算后注入原releaseLock调用前的SecurityError；`npm run verify:transfer-file-catalog-product-dual-errors`则验证一次writer.write QuotaExceededError与该清理错误同时出现。两入口互斥，均使用三独立系统Chrome/profile、真实Pages/DO/RTC，每次33检查、两主题五宽度30截图和另一接收端1份系统文件SHA。取消保留cancelled及准备/清理聚合责任；双错误保留receive-write原错误和独立清理诊断。矩阵检查真实逐端提示、按钮、长名、44px目标、焦点/节点/时间和底部跟随；随后第三端已有及新通知均不得突破失败端的全局准入屏障。失败预算/忙槽退房后仍有保留，关闭Chrome仅为测试收尾。历史阅读、完整键盘/触屏及真机边界继续单独验证。
