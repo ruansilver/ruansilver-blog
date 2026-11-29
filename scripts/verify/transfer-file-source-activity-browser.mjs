@@ -232,13 +232,29 @@ export async function verifyFileSourceActivity({ source, receiver, mode, report,
     assert.equal(replacement.requests[0].cleanup, 'pending');
     const newRow = receiver.locator('[data-direction=receive]').last(), newIdentity = await rowIdentity(newRow);
     assert.notEqual(newIdentity.id, identity.id);
-    assert.equal(await newRow.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), false);
+    assert.equal(await newRow.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), true);
+    await choose(newRow, '接收文件', true);
+    const queued = evidence.queued = await read(receiver);
+    const waiting = queued.receiver.find(record => record.available);
+    assert.equal(waiting.state, 'queued'); assert.ok(waiting.intentId);
+    assert.deepEqual(waiting.source, current.source);
+    assert.equal(waiting.request, undefined); assert.equal(waiting.transferId, undefined);
+    assert.equal(queued.sinks.length, 1);
+    assert.equal(queued.events, replacement.events);
+    assert.equal(queued.reservedBytes, replacement.reservedBytes);
+    assert.equal(queued.requests[0].cleanup, 'pending');
     await receiver.screenshot({ path: path.join(out, 'source-generation-pending.png'), animations: 'disabled' });
     await receiver.evaluate(() => { window.fileActivityFixture.holdOpen = false; window.fileActivityFixture.releaseOpen(); });
-    await settled(source, receiver);
+    await phase(receiver, newIdentity.id, 'ready');
+    await receiver.waitForFunction(() => window.fileActivityFixture.observe().files.length === 0);
     const beforeLate = await read(receiver);
     assert.equal(beforeLate.sinks[0].aborts, 1);
-    assert.equal(beforeLate.requests.length + beforeLate.files.length, 0);
+    assert.equal(beforeLate.requests.length, 1); assert.equal(beforeLate.files.length, 0);
+    assert.equal(beforeLate.requests[0].state, 'ready');
+    assert.equal(beforeLate.requests[0].intentId, waiting.intentId);
+    assert.equal(beforeLate.requests[0].request, undefined); assert.equal(beforeLate.sinks.length, 1);
+    assert.equal(beforeLate.protected, true);
+    assert.equal(beforeLate.wakeRequests, beforeLate.wakeReleases);
     assert.equal(beforeLate.reservedBytes, baselineReservedBytes);
     await receiver.evaluate(() => {
       const f = window.fileActivityFixture;
@@ -246,11 +262,12 @@ export async function verifyFileSourceActivity({ source, receiver, mode, report,
     });
     assert.deepEqual(await read(receiver), beforeLate, 'Retired peer gate suppresses the old callback');
     await row.getByRole('button', { name: '关闭文件', exact: true }).click();
-    assert.deepEqual(await rowIdentity(await rowFor(receiver, newIdentity.id)), newIdentity);
-    await choose(await rowFor(receiver, newIdentity.id), '接收文件');
+    assert.deepEqual(await rowIdentity(await rowFor(receiver, newIdentity.id)), { ...newIdentity, phase: 'ready' });
+    await choose(await rowFor(receiver, newIdentity.id), '继续下载文件');
     Object.assign(evidence, { opening, dialogs, replacement, newIdentity, beforeLate,
       delivered: await delivered(source, receiver, await rowFor(receiver, newIdentity.id)),
-      scope: 'Trusted selection with held prepare. Actual source reload keeps memberId and rotates hello/native owner. Fixed sourceId exists only in the observed build. Old preparation blocks selection until cleanup; an unselected replacement does not protect exit.' });
+      scope: 'Trusted selection with held prepare. Actual source reload keeps memberId and rotates hello/native owner. Fixed sourceId exists only in the observed build. The replacement queues without I/O, becomes ready only after real old cleanup and needs a new trusted click to start.' });
+    assert.equal(evidence.delivered.receiver.find(record => record.available).intentId, waiting.intentId);
     report.checks.push('trusted-selection-native-generation-replacement-old-prepare-and-peer-callback-isolation');
   } else {
     await choose(row, '接收文件');

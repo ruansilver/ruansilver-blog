@@ -298,4 +298,4 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 
 `npm run verify:transfer-file-queue-product`独占运行完整当前页面、真实本地Pages/DO/RTC/default SW和三个独立系统Chrome/default context。未调用下载行为设置、cancelDownload或acceptDownloads；只读chrome://downloads与物理SHA观察原生delegate。首份实际writer.write结算门控下，可信乱序选后项、取消/重选，queued和ready各真实超过15秒且无输入、prepare/request/token/iframe/额外预算。保留完整源/intent/双generation及原生request/offer/delivered身份；队首撤销后下一项就绪，每项新的可信继续沿同一intent启动。三份同发送者、另一接收端和另一member共5份系统大小/SHA，6对逐消息ACK/read；全部意图显式交付/撤销后保护和实际payload资源回收。纯等待只检查controller的Wake Lock意图，不宣称物理屏幕锁实测。
 
-此入口不替代询问保存/取消、2/33/40和全部提交入口、清理故障/换代/导航、两主题五宽度、跨机或TURN。旧`--file-activity`当前夹具缺`fileDownloadErrorName`导出，在行为前编译失败；2.4 S137独立修复并复验完整28模式，不能把其历史通过沿用到当前代码。
+此入口不替代询问保存/取消、2/33/40和全部提交入口、清理故障/换代/导航、两主题五宽度、跨机或TURN。`--file-activity`的受控下载夹具现复用真实错误名、阶段分类与写入上限；完整28模式保留原Promise、预算、双错误及导航检查。同房目录替换和原生换代时，新源可登记queued，旧清理完成后仅ready，新的可信继续点击才启动；清理失败仍封实际准入。该矩阵使用受控sink/Wake Lock，不替代默认SW、系统文件或物理屏幕锁验证。

@@ -131,7 +131,7 @@ async function abortOldPreparation(receiver) {
 async function deliverReplacement(source, receiver, row, previous, evidence) {
   await source.evaluate(() => { window.fileActivityFixture.holdRequests = false; });
   await receiver.evaluate(() => { const f = window.fileActivityFixture; f.holdOpen = true; f.holdAbort = false; });
-  const select = row.getByRole('button', { name: '接收文件', exact: true });
+  const select = row.getByRole('button', { name: evidence.queued ? '继续下载文件' : '接收文件', exact: true });
   await select.evaluate(button => button.addEventListener('click', event => {
     window.fileActivityFixture.replacementGesture = { trusted: event.isTrusted, active: navigator.userActivation.isActive, detail: event.detail };
   }, { once: true }));
@@ -145,6 +145,7 @@ async function deliverReplacement(source, receiver, row, previous, evidence) {
   assert.equal(selected.accepts[0].factoryCalls, 1);
   assert.deepEqual(selected.accepts[0].beforeReturn, [true]);
   assert.notEqual(current.intentId, previous.intentId);
+  if (evidence.queued) assert.equal(current.intentId, evidence.queued.intentId);
   assert.notEqual(current.request.requestId, previous.request.requestId);
   assert.ok(current.transferId);
   assert.deepEqual(selected.files[0].catalogRequest, current.request);
@@ -257,7 +258,7 @@ async function verifyRequestReplacement({ source, receiver, row, original, ident
   assert.equal(replacement.reservedBytes, baselineReservedBytes);
   const testAdmission = () => receiver.evaluate(() => {
     const f = window.fileActivityFixture, current = f.receiver.records().find(record => record.available);
-    try { f.receiver.select(current.memberId, current.source); return 'admitted'; } catch (error) { return error.name; }
+    return f.receiver.select(current.memberId, current.source);
   });
   if (!newMount) {
     assert.equal(current.memberId, original.memberId);
@@ -270,10 +271,19 @@ async function verifyRequestReplacement({ source, receiver, row, original, ident
     assert.deepEqual(replacement.requests[0].request, request);
     assert.equal(replacement.requests[0].cleanup, 'pending');
     assert.equal(replacement.protected, true);
-    assert.equal(await newRow.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), false);
-    const admission = evidence.blockedAdmission = await testAdmission();
-    assert.equal(admission, 'InvalidStateError');
-    assert.equal((await read(receiver)).prepares.length, 1);
+    assert.equal(await newRow.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), true);
+    await chooseRequest(newRow, '接收文件', true);
+    const queued = evidence.queued = await testAdmission();
+    assert.equal(queued.state, 'queued');
+    assert.notEqual(queued.intentId, intent.intentId);
+    assert.deepEqual(queued.source, current.source);
+    assert.equal(queued.request, undefined); assert.equal(queued.transferId, undefined);
+    const waiting = evidence.waiting = await read(receiver);
+    assert.equal(waiting.prepares.length, 1);
+    assert.equal(waiting.accepts.length + waiting.files.length, 0);
+    assert.equal(waiting.reservedBytes, replacement.reservedBytes);
+    assert.deepEqual(waiting.sentFrames.filter(frame => frame.type === 'file-source-request'),
+      replacement.sentFrames.filter(frame => frame.type === 'file-source-request'));
   } else {
     assert.equal(replacement.protected, false);
     assert.equal(await newRow.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), true);
@@ -291,17 +301,22 @@ async function verifyRequestReplacement({ source, receiver, row, original, ident
   if (heldPage) await heldPage.close();
   if (!newMount) {
     assert.equal(evidence.aborting.protected, true);
-    assert.equal(await newRow.getByRole('button', { name: '接收文件', exact: true }).isEnabled(), false);
-    evidence.abortBlockedAdmission = await testAdmission();
-    assert.equal(evidence.abortBlockedAdmission, 'InvalidStateError');
+    assert.equal(await newRow.getByRole('button', { name: '继续下载文件', exact: true }).count(), 0);
+    evidence.abortQueuedAdmission = await testAdmission();
+    assert.deepEqual(evidence.abortQueuedAdmission, evidence.queued);
     assert.equal((await read(receiver)).prepares.length, 1);
     await receiver.evaluate(() => window.fileActivityFixture.retiredRequest.releaseAbort());
     await receiver.waitForFunction(() => window.fileActivityFixture.retiredRequest.cleanupOutcome === 'complete');
-    await released(source, receiver);
+    await phase(receiver, newIdentity.id, 'ready');
     evidence.oldComplete = await retired(receiver);
     assert.equal(evidence.oldComplete.activeCount, 0);
     assert.equal(evidence.oldComplete.records.length, 1);
-    assert.equal((await read(receiver)).requests.length, 0);
+    const ready = evidence.ready = await read(receiver);
+    assert.equal(ready.requests.length, 1); assert.equal(ready.requests[0].state, 'ready');
+    assert.equal(ready.requests[0].intentId, evidence.queued.intentId);
+    assert.equal(ready.prepares.length, 1); assert.equal(ready.accepts.length + ready.files.length, 0);
+    assert.equal(ready.protected, true); assert.equal(ready.reservedBytes, baselineReservedBytes);
+    assert.equal(ready.wakeRequests, ready.wakeReleases);
     await row.getByRole('button', { name: '关闭文件', exact: true }).click();
     assert.equal(await row.count(), 0);
     assert.equal(await newRow.getAttribute('data-message-id'), newIdentity.id);

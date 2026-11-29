@@ -15,7 +15,8 @@ export { fileActivitySourceModes, requestActivityBasicModes, requestActivityRepl
 export const fileActivityLifecycleModes = ['held', 'failed', 'settled', 'stopped', 'link', 'traverse', 'reload'];
 
 // The built page, controller, local room and RTC use their normal entry points.
-// Download sink I/O and Wake Lock are controlled boundaries; the stopped case
+// Download sink I/O and Wake Lock are controlled boundaries; error classifiers
+// and the write-size limit are re-exported from the real download module. The stopped case
 // also suppresses terminal callbacks to exercise the existing stop fallback.
 export async function verifyFileActivityBrowser({ base, signed, out, selectedModes }) {
   const report = { checks: [], scenarios: [], pageErrors: [],
@@ -123,10 +124,12 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
         'sources.set(crypto.randomUUID(), file);',
         'sources.set(window.fileActivityFixture.nextSourceId ?? crypto.randomUUID(), file);',
       ]]));
-      builder.onLoad({ filter: /\/file-download\.ts$/ }, () => ({ contents: `
-        export const FILE_DOWNLOAD_WRITE_BYTES_MAX = 256 * 1024;
+      builder.onResolve({ filter: /^\.\/file-download$/ }, args => ({
+        path: path.resolve(args.resolveDir, 'file-download.ts'), namespace: 'activity-download',
+      }));
+      builder.onLoad({ filter: /\/file-download\.ts$/, namespace: 'activity-download' }, args => ({ contents: `
+        export { FILE_DOWNLOAD_WRITE_BYTES_MAX, fileDownloadErrorName, fileDownloadErrorStage } from ${JSON.stringify(args.path)};
         export async function prepareFileDownload() {}
-        export function fileDownloadErrorStage() { return undefined; }
         export async function openFileDownload(_name, _size, signal) {
           const s = window.fileActivityFixture;
           const sink = { writes: 0, aborts: 0, closes: 0, bytes: 0, wrongBytes: 0 };
@@ -162,10 +165,11 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
               }
             },
           };
-        }`, loader: 'js' }));
+        }`, loader: 'js', resolveDir: process.cwd() }));
     } }],
   });
-  report.inputs = await Promise.all(Object.keys(compiled.metafile.inputs).filter(file => !file.startsWith('<')).map(async file => ({
+  report.inputs = await Promise.all(Object.keys(compiled.metafile.inputs)
+    .filter(file => !file.startsWith('<') && !file.startsWith('activity-download:')).map(async file => ({
     file, sha256: sha256(await readFile(file)),
   })));
   report.bundleSha256 = sha256(compiled.outputFiles[0].text);
