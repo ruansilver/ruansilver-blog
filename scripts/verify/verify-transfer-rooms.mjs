@@ -650,14 +650,14 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui', '--file-catalog-product-progress-ui', '--file-catalog-product-failure-ui', '--file-catalog-product-cleanup-ui', '--file-catalog-product-dual-errors', '--file-catalog-product-cleanup-failed-ui'].some(flag => process.argv.includes(flag))) {
-    assert.equal(['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui', '--file-catalog-product-progress-ui', '--file-catalog-product-failure-ui', '--file-catalog-product-cleanup-ui', '--file-catalog-product-dual-errors', '--file-catalog-product-cleanup-failed-ui'].filter(flag => process.argv.includes(flag)).length, 1,
+  if (['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui', '--file-catalog-product-progress-ui', '--file-catalog-product-failure-ui', '--file-catalog-product-cleanup-ui', '--file-catalog-product-dual-errors', '--file-catalog-product-cleanup-failed-ui', '--file-catalog-product-desktop-ui'].some(flag => process.argv.includes(flag))) {
+    assert.equal(['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui', '--file-catalog-product-progress-ui', '--file-catalog-product-failure-ui', '--file-catalog-product-cleanup-ui', '--file-catalog-product-dual-errors', '--file-catalog-product-cleanup-failed-ui', '--file-catalog-product-desktop-ui'].filter(flag => process.argv.includes(flag)).length, 1,
       'Catalog product modes are exclusive');
     stage = 'fileCatalogProduct';
     const { verifyFileCatalogProductBrowser } = await import('./transfer-file-catalog-product-browser.mjs');
     report.fileCatalogProduct = await verifyFileCatalogProductBrowser({ base, signed, out,
       before: process.argv.includes('--file-catalog-product-before'), actions: process.argv.includes('--file-catalog-product-actions'), ui: process.argv.includes('--file-catalog-product-ui'),
-      progressUi: process.argv.includes('--file-catalog-product-progress-ui'), failureUi: process.argv.includes('--file-catalog-product-failure-ui'), cleanupUi: process.argv.includes('--file-catalog-product-cleanup-ui'), dualErrors: process.argv.includes('--file-catalog-product-dual-errors'), cleanupFailedUi: process.argv.includes('--file-catalog-product-cleanup-failed-ui') });
+      progressUi: process.argv.includes('--file-catalog-product-progress-ui'), failureUi: process.argv.includes('--file-catalog-product-failure-ui'), cleanupUi: process.argv.includes('--file-catalog-product-cleanup-ui'), dualErrors: process.argv.includes('--file-catalog-product-dual-errors'), cleanupFailedUi: process.argv.includes('--file-catalog-product-cleanup-failed-ui'), desktopUi: process.argv.includes('--file-catalog-product-desktop-ui') });
     report.passed = report.fileCatalogProduct.passed;
     return;
   }

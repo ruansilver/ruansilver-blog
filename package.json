@@ -100,6 +100,7 @@
     "verify:transfer-file-catalog-product-cleanup-failed-ui": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-cleanup-failed-ui",
     "verify:transfer-file-catalog-product-dual-errors": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-dual-errors",
     "verify:transfer-file-catalog-product-cleanup-ui": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-cleanup-ui",
+    "verify:transfer-file-catalog-product-desktop-ui": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-desktop-ui",
     "verify:transfer-file-catalog-product-ui": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-ui"
   },
   "dependencies": {
