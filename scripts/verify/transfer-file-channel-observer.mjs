@@ -31,6 +31,11 @@ export function observeChannelPreparation() {
 // download/SW and original writer still own bytes, errors and cleanup.
 export function observeChannelWriter() {
   const probe = window.__channelWriter = { armed: null, writers: [], held: false, released: false };
+  const releases = [];
+  probe.release = () => {
+    if (probe.released) return;
+    probe.released = true; releases.splice(0).forEach(resolve => resolve());
+  };
   const getWriter = WritableStream.prototype.getWriter;
   const closed = Object.getOwnPropertyDescriptor(WritableStreamDefaultWriter.prototype, 'closed').get;
   WritableStream.prototype.getWriter = function(...args) {
@@ -39,7 +44,7 @@ export function observeChannelWriter() {
     const mode = probe.armed; probe.armed = null;
     const item = { mode, writes: 0, nativeWrittenBytes: 0, released: false, settlements: [] };
     probe.writers.push(item);
-    const gate = new Promise(resolve => { probe.release = () => { probe.released = true; resolve(); }; });
+    const gate = new Promise(resolve => { if (probe.released) resolve(); else releases.push(resolve); });
     const wait = async (operation, label) => {
       try {
         const result = await operation;

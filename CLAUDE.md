@@ -240,3 +240,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 ### Transfer写失败与逐端恢复UI验证
 
 `npm run verify:transfer-file-catalog-product-failure-ui`使用三独立系统Chrome/default SW，真实writer.write边界一次QuotaExceededError，观察writer.closed/releaseLock与SW remove、准确本地提示及远端通用结果、另一已交付目标和未选源隔离。失败状态在两主题五宽度逐端截图，发送者只重新通知失败目标，接收端可信操作恢复并核两份系统文件SHA；旧失败行保留原错误及旧源失效提示。新增展示反例覆盖清理状态重排按钮后的焦点保持。此入口与其他catalog模式互斥；cleanup pending/failed、完整键盘触屏、非following阅读及真机另行验收。
+
+### Transfer清理等待与恢复UI验证
+
+`npm run verify:transfer-file-catalog-product-cleanup-ui`使用三个独立系统Chrome/default SW，暂存真实consumed回调，在已关联transfer但尚未file-accept时可信取消接收；实际writer.closed已结算，观察门控保留pending。两主题五宽度30张用途图分别核槽/预算/保护、封准入、44px目标及焦点/节点/时间/底部跟随。另一端在pending期间完成系统SHA，释放清理及迟到回调后可信重试完成第二份系统SHA。共享writer门控支持创建前幂等释放；关闭Chrome不替代产品资源回收。与其他catalog模式互斥，清理失败/双错误及完整交互仍独立验收。

@@ -12,7 +12,7 @@ export function observeFileProductReads() {
     File.prototype[method] = function(...args) { counters[counter]++; return Reflect.apply(original, this, args); };
   }
 }
-export async function buildObservedFileProduct(report, before) {
+export async function buildObservedFileProduct(report, before, { slots = false } = {}) {
   const page = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = page.match(/<script>([\s\S]*?)<\/script>/)[1]
     + '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;';
@@ -35,6 +35,7 @@ export async function buildObservedFileProduct(report, before) {
           const pattern = /(export async function openFileDownload\([^]*?\)\s*:\s*Promise<FileDownload>\s*\{)/;
           assert.ok(pattern.test(contents), 'Exact download factory observation anchor');
           contents = contents.replace(pattern, '$1\nwindow.__catalogCounters.sinks++;');
+          if (slots) contents = contents.replace(pattern, '$1\nwindow.__catalogSlots = () => frames.map(slot => ({ busy: slot.busy, src: slot.frame.getAttribute("src"), connected: slot.frame.isConnected }));');
         }
         return { loader: 'ts', contents };
       });
