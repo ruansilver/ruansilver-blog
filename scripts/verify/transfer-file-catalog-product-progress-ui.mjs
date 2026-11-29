@@ -27,7 +27,7 @@ async function holdResponse(page, memberId) {
 // Desktop focus/viewport changes can produce trusted pointer movement before
 // the planned mouse action. Hold real read frames, not activity or read state,
 // so the observed receipt transition has an exact, reproducible boundary.
-async function holdReads(page) {
+export async function holdReads(page) {
   await page.evaluate(() => {
     const gate = window.__progressReads = { frames: [], released: false };
     const originals = [], held = [];
@@ -49,7 +49,7 @@ async function holdReads(page) {
 
 // Let the first actual write settle and publish nonzero progress. Hold the
 // second only AFTER the native writer has accepted its bytes; never fake a sink.
-async function holdSecondWrite(page) {
+export async function holdSecondWrite(page) {
   await page.evaluate(() => {
     const original = WritableStreamDefaultWriter.prototype.write;
     const gate = window.__progressWrite = { writes: 0, nativeBytes: 0, held: false, released: false };

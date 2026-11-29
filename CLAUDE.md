@@ -253,3 +253,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 ### Transfer原生模拟触屏验证
 
 `npm run verify:transfer-file-catalog-product-touch-ui`使用三个独立系统Chrome/default context、真实Pages/DO/RTC/default SW，直接在原页面启用CDP原生触点。专用Xephyr的系统鼠标停在浏览器工具栏外侧，保留全部输入观察；两接收端零鼠标移动，真实tap不授予read，touchmove同步捕获已收序号，随后在100ms合并窗口内到达的文字须等下一次活动。文件details、回执固定/再tap/内容/外部关闭、逐端取消/重试与关闭焦点共48检查，两主题五宽度20图、两份系统文件SHA。只门控实际consumed回调以覆盖准备取消，不暂存text-read或改owner状态。与其他catalog模式互斥；这是桌面Chrome原生触屏模拟，Android硬件、短屏/IME和历史阅读更新另行验收。
+
+### Transfer历史阅读更新验证
+
+`npm run verify:transfer-file-catalog-product-history-ui`使用三个独立系统Chrome/default context、真实Pages/DO/RTC及默认SW。真实滚轮建立非following位置，暂存后原样发送实际text-read，并在第二/第三笔原生write完成后分别门控返回，观察非零进度及最终交付；不修改产品时限。两主题五宽度分别检查历史scrollTop±1px、另一端following底距±1px、原消息/时间/内容/控制节点、可用控件焦点和打开面板。快照期间禁止额外点击、按键和滚轮；真实文字及ACK/read按通道实例索引与序号对应，原生channel ID不能单独区分多个peer。30张用途图和20份系统文件大小/SHA，不替代Android硬件、短屏IME或跨机验证。该入口与其他catalog模式互斥。

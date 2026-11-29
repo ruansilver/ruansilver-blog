@@ -11,13 +11,14 @@ import { verifyFileCatalogProductProgressUi } from './transfer-file-catalog-prod
 import { verifyFileCatalogProductCleanupFailedUi } from './transfer-file-catalog-product-cleanup-failed-ui.mjs';
 import { verifyFileCatalogProductCleanupUi } from './transfer-file-catalog-product-cleanup-ui.mjs';
 import { verifyFileCatalogProductFailureUi } from './transfer-file-catalog-product-failure-ui.mjs';
+import { verifyFileCatalogProductHistoryUi } from './transfer-file-catalog-product-history-ui.mjs';
 import { verifyFileCatalogProductTouchUi } from './transfer-file-catalog-product-touch-ui.mjs';
 import { verifyFileCatalogProductDesktopUi } from './transfer-file-catalog-product-desktop-ui.mjs';
 import { verifyFileCatalogProductUi } from './transfer-file-catalog-product-ui.mjs';
 
-export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false, ui = false, progressUi = false, failureUi = false, cleanupUi = false, dualErrors = false, cleanupFailedUi = false, desktopUi = false, touchUi = false }) {
-  assert.ok([before, actions, ui, progressUi, failureUi, cleanupUi, dualErrors, cleanupFailedUi, desktopUi, touchUi].filter(Boolean).length <= 1, 'Catalog product modes are exclusive');
-  out = path.join(out, touchUi ? 'file-catalog-product-touch-ui' : desktopUi ? 'file-catalog-product-desktop-ui' : cleanupFailedUi ? 'file-catalog-product-cleanup-failed-ui' : dualErrors ? 'file-catalog-product-dual-errors' : cleanupUi ? 'file-catalog-product-cleanup-ui' : failureUi ? 'file-catalog-product-failure-ui' : progressUi ? 'file-catalog-product-progress-ui' : ui ? 'file-catalog-product-ui' : actions ? 'file-catalog-product-actions' : before ? 'file-catalog-product-before' : 'file-catalog-product');
+export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false, ui = false, progressUi = false, failureUi = false, cleanupUi = false, dualErrors = false, cleanupFailedUi = false, desktopUi = false, touchUi = false, historyUi = false }) {
+  assert.ok([before, actions, ui, progressUi, failureUi, cleanupUi, dualErrors, cleanupFailedUi, desktopUi, touchUi, historyUi].filter(Boolean).length <= 1, 'Catalog product modes are exclusive');
+  out = path.join(out, historyUi ? 'file-catalog-product-history-ui' : touchUi ? 'file-catalog-product-touch-ui' : desktopUi ? 'file-catalog-product-desktop-ui' : cleanupFailedUi ? 'file-catalog-product-cleanup-failed-ui' : dualErrors ? 'file-catalog-product-dual-errors' : cleanupUi ? 'file-catalog-product-cleanup-ui' : failureUi ? 'file-catalog-product-failure-ui' : progressUi ? 'file-catalog-product-progress-ui' : ui ? 'file-catalog-product-ui' : actions ? 'file-catalog-product-actions' : before ? 'file-catalog-product-before' : 'file-catalog-product');
   await mkdir(out, { recursive: true });
   const report = { startedAt: new Date().toISOString(), before, checks: [], cases: [], errors: [], downloads: [], cleanup: [],
     scope: 'Current complete production controller with read-only observer/counters; actual Pages/DO, native RTC, two independent system Chrome profiles, default SW downloads without download interception. No fake sink or owner calls.' };
@@ -29,6 +30,7 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
   if (dualErrors || cleanupFailedUi) report.scope = 'Three independent system Chrome/default SW, real cleanup failure before native releaseLock after ' + (cleanupFailedUi ? 'trusted cancellation while opening' : 'writer.write QuotaExceededError') + '. Original result and cleanup diagnostics, retained resources/global admission barrier, independent target system SHA and full two-theme/five-width UI matrix. No owner/state mutation; keyboard/touch/history reading remain separate.';
   if (desktopUi) report.scope = 'Three independent system Chrome profiles/Pages/DO/native RTC/default SW. Real text ACK/read, trusted mouse and actual keyboard traversal, native details versus receipt popovers, two-theme/five-width screenshots, target-specific cancel/retry and close focus. Only the real SW consumed callback is held for preparation cancellation; no owner/state replacement. Touch/history updates remain separate.';
   if (touchUi) report.scope = 'Three independent system Chrome/default contexts/Pages/DO/native RTC/default SW, CDP native touch emulation. Trusted tap/move with unheld real text ACK/read boundaries, native file details/receipt popovers, two-theme/five-width screenshots, per-target cancel/retry/close and two system-file SHAs. Only the real consumed callback is held for cancellation. Android hardware and historical scrolling remain separate.';
+  if (historyUi) report.scope = 'Three independent system Chrome/default contexts/Pages/DO/native RTC/default SW. Real wheel history position, original held text-read frames and settled native writes. Read-only scroll/node/focus/panel observations, separate following bottom-gap assertions, two themes/five widths and twenty system-file SHAs. Hardware/IME acceptance remains separate.';
   const script = await buildObservedFileProduct(report, before, { slots: cleanupUi || dualErrors || cleanupFailedUi, errors: dualErrors || cleanupFailedUi });
   const displaySession = startTestDisplay();
   const display = displaySession.child;
@@ -39,7 +41,7 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath, receivedBytes: item.receivedBytes })));
   try {
     report.isolation = await displaySession.ready;
-    for (let index = 0; index < (actions ? 4 : ui || progressUi || failureUi || cleanupUi || dualErrors || cleanupFailedUi || desktopUi || touchUi ? 3 : 2); index++) {
+    for (let index = 0; index < (actions ? 4 : ui || progressUi || failureUi || cleanupUi || dualErrors || cleanupFailedUi || desktopUi || touchUi || historyUi ? 3 : 2); index++) {
       const chrome = await launchProductDownloadChrome({ profile: `/tmp/ruansilver-catalog-product-${process.pid}-${index}`,
         downloads: path.join(out, `downloads-${index}`), display: report.isolation.display });
       owned.push(chrome); report.browser = chrome.browser.version();
@@ -56,7 +58,8 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
       await chrome.context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: script }));
       const page = await chrome.context.newPage(); await page.goto('chrome://downloads/'); downloadPages.push(page);
     }
-    if (touchUi) await verifyFileCatalogProductTouchUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
+    if (historyUi) await verifyFileCatalogProductHistoryUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
+    else if (touchUi) await verifyFileCatalogProductTouchUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
     else if (desktopUi) await verifyFileCatalogProductDesktopUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
     else if (dualErrors || cleanupFailedUi) await verifyFileCatalogProductCleanupFailedUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct, cancelled: cleanupFailedUi });
     else if (cleanupUi) await verifyFileCatalogProductCleanupUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
