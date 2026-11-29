@@ -382,4 +382,3 @@ export async function verifyFileV4ProductBrowser({ base, signed, out }) {
   }
   return { passed: true, checks: report.checks.length, report: 'file-v4-product/report.json', scope: report.scope };
 }
-
