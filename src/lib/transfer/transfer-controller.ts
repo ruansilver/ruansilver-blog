@@ -126,7 +126,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     const desired = Array.from(fileActivity.values()).some(({ state }) =>
       ['opening', 'transferring', 'waiting-delivered', 'delivering'].includes(state))
-      || Array.from(requestActivity.values()).some(snapshot => receiverActive(snapshot));
+      || Array.from(requestActivity.values()).some(snapshot => receiverActive(snapshot)
+        && snapshot.state !== 'queued' && snapshot.state !== 'ready');
     if (desired === wakeDesired) return;
     wakeDesired = desired;
     if (hasTrustedGesture || !desired) wakeLock.setDesired(desired);
@@ -652,15 +653,13 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   const incomingMessageId = (snapshot: FileReceiverSnapshot) => `file-receive:${fileReceiverKey(snapshot.memberId, snapshot.source)}`;
   function receiveRequestBlock(snapshot: FileReceiverSnapshot): string | undefined {
     if (fileCleanupFailed) return '传输资源清理失败，请退出房间后重试';
-    if (receiverActive(snapshot)) return undefined;
+    if (receiverActive(snapshot) && snapshot.state !== 'queued' && snapshot.state !== 'ready') return undefined;
     if (!detectFileDownloadCapabilities().streaming) return '当前浏览器不支持流式下载文件';
     if (view.screen !== 'chat' || !view.members.some(({ id }) => id === snapshot.memberId)) return '原发送者已离开，请原发送者重新发送';
     if (!snapshot.available) return '文件源已失效，请原发送者重新发送';
     if (!rtcSession?.files.ready(snapshot.memberId)) return '文件连接不可用，请等待连接恢复或请原发送者重新发送';
-    if (Array.from(requestActivity.values()).some(activity => activity.memberId === snapshot.memberId)
-      || Array.from(fileActivity.values()).some(activity => activity.direction === 'receive' && activity.memberId === snapshot.memberId)) {
-      return '此发送者仍有文件待处理，请等待传输或清理完成后重试';
-    }
+    // Selection may wait locally behind this member's I/O or cleanup. The
+    // receiver owns that queue and requires a new click once its head is ready.
     return undefined;
   }
   function refreshReceiveFileActions(): void {

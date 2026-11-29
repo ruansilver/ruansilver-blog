@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileQueueProduct = process.argv.includes('--file-queue-product');
+if (withFileQueueProduct && process.argv.slice(2).some(argument => argument !== '--file-queue-product'))
+  throw new Error('Complete file queue product verification must run alone');
 const withFileQueuePolicyProbe = process.argv.includes('--file-queue-policy-probe');
 if (withFileQueuePolicyProbe && process.argv.slice(2).some(argument => argument !== '--file-queue-policy-probe'))
   throw new Error('File queue policy probe must run alone');
@@ -655,6 +658,13 @@ export class TransferRoom extends ProductionTransferRoom {
     report.textReadCapability = await verifyTextReadCapabilityBrowser({ base, signed, out,
       legacyServer: process.argv.includes('--text-read-legacy-server'), connect, frame, send, leave, createRoom, check });
     report.passed = true;
+    return;
+  }
+  if (withFileQueueProduct) {
+    stage = 'fileQueueProduct';
+    const { verifyFileQueueProduct } = await import('./transfer-file-queue-product-browser.mjs');
+    report.fileQueueProduct = await verifyFileQueueProduct({ base, signed, out });
+    report.passed = report.fileQueueProduct.passed;
     return;
   }
   if (withFileQueuePolicyProbe) {

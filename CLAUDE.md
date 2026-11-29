@@ -279,7 +279,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 
 `verify:transfer-file-receiver`现验证receiver的本地queued/ready意图：40份乱序选择、重复幂等、零提前准备/请求/计时器、真实清理后就绪以及新select才开始；原生模块仍使用受控增量sink，不证明浏览器下载许可。`verify:transfer-file-receiver-cleanup`的八场现扩为48项多等待验证，每场原代际三项等待、新代际四项及另一member两项等待，旧writer或迟到sink仍占实际准入，成功只使队首ready、失败全局封准入且等待仍可撤销。`verify:transfer-file-catalog-view`覆盖两状态的准确文案和取消/继续动作，等待不显示传输中、字节进度或前台要求。
 
-当前2.4 S128只实现所有者和纯展示；完整controller的同发送者禁用规则尚待S126接入。S129继续新增原生队列矩阵，S126再做最终页面、默认/询问下载和每项新点击，S127迁移旧DevTools下载delegate观察。S124 queue-policy-probe的“旧receiver必须busy”是`ce95ade4daec2d43d00fdaefce23ee6f4db02b12`历史基线，不能用它验收当前队列，也不能删弱断言求通过。
+当前2.4 S133已接入完整controller：同发送者的后项可选择进入receiver本地队列，轮到后显示继续下载，新的可信点击才开始真实下载。纯等待保留离开保护，但不请求Wake Lock；能力、源/成员失效和全局清理失败仍封实际选择。S130～S132已完成owner原生矩阵；S134询问保存/取消、S135全部提交、多端行为与S136完整队列故障/UI/导航仍继续，S127迁移旧DevTools下载delegate观察。S124 queue-policy-probe的“旧receiver必须busy”是`ce95ade4daec2d43d00fdaefce23ee6f4db02b12`历史基线，不能用它验收当前队列，也不能删弱断言求通过。
 
 `npm run verify:transfer-file-receiver-queue`增加独立的40份原生队列验收：三隔离Chrome context/真实v5 RTC，首份受控sink的实际write和取消清理保持挂起，39份乱序/重复选择无提前准备/请求/计时器/预算。queued与ready分别采样超过15秒真实wall/monotonic时间，另一member与另一接收端仍独立交付；队首/中间撤销、本地/远端关闭、重选、再次下载和暂不接收后选择逐项核身份、原生请求/offer/delivered帧及独立Node SHA。全部本地意图在dispose前显式交付或撤销。本入口是owner层API操作与受控增量sink，不能替代S126完整产品、可信ready点击、默认SW和系统下载许可；S131批量失效/旧回调与S132多项故障组合另行验收。
 
@@ -293,3 +293,9 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 `npm run verify:transfer-file-receiver-cleanup`保留opening/write/abort/unhanded×成功/失败八场，完整比较多项source/metadata/intent、原生generation、request/offer/delivered及资源。换代后零提前sink/计时器/AbortController/帧，清理成功精确释放reservation，所有等待逐项显式继续或撤销；清理失败的同步cleanupError回调内拒绝两member的新选择，已有另一member传输仍完成。受控sink独立SHA与精确文字ACK/read沿共享检查，旧回调分别在queued/ready/活动阶段重复注入。原Promise、failed记录与预算持续保留；旧RTC transfer结算后查询回收，后来cancel的no-op不能覆盖原拒绝。unhanded只保留receiver失败责任和零payload预算，不能冒称RTC失败屏障。
 
 `verify:transfer-file-receiver`另有真实v5 session边界的多等待双错误反例：一次write的QuotaExceededError/receive-write与abort的SecurityError分别保留；旧peer停止自动撤销其等待，另一peer的ready/后项可在同步错误回调撤销。独立bundle资源池保留失败reservation到结束，dispose拒绝有明确断言，未将隔离销毁当产品清理。受控增量sink及API选择仍不代表完整页面、可信ready点击、默认SW、浏览器下载许可或实际OS保存；这些由S126/S127承接。
+
+### Transfer完整产品正常队列
+
+`npm run verify:transfer-file-queue-product`独占运行完整当前页面、真实本地Pages/DO/RTC/default SW和三个独立系统Chrome/default context。未调用下载行为设置、cancelDownload或acceptDownloads；只读chrome://downloads与物理SHA观察原生delegate。首份实际writer.write结算门控下，可信乱序选后项、取消/重选，queued和ready各真实超过15秒且无输入、prepare/request/token/iframe/额外预算。保留完整源/intent/双generation及原生request/offer/delivered身份；队首撤销后下一项就绪，每项新的可信继续沿同一intent启动。三份同发送者、另一接收端和另一member共5份系统大小/SHA，6对逐消息ACK/read；全部意图显式交付/撤销后保护和实际payload资源回收。纯等待只检查controller的Wake Lock意图，不宣称物理屏幕锁实测。
+
+此入口不替代询问保存/取消、2/33/40和全部提交入口、清理故障/换代/导航、两主题五宽度、跨机或TURN。旧`--file-activity`当前夹具缺`fileDownloadErrorName`导出，在行为前编译失败；2.4 S137独立修复并复验完整28模式，不能把其历史通过沿用到当前代码。

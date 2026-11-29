@@ -12,7 +12,7 @@ export function observeFileProductReads() {
     File.prototype[method] = function(...args) { counters[counter]++; return Reflect.apply(original, this, args); };
   }
 }
-export async function buildObservedFileProduct(report, before, { slots = false, errors = false } = {}) {
+export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false } = {}) {
   const page = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = page.match(/<script>([\s\S]*?)<\/script>/)[1]
     + '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;';
@@ -33,6 +33,7 @@ export async function buildObservedFileProduct(report, before, { slots = false, 
         } else if (args.path.endsWith('transfer-controller.ts')) {
           assert.equal(contents.split(anchor).length, 2);
           contents = contents.replace(anchor, anchor + '\nwindow.__catalogOwner = () => ({ view, rtc: rtcSession, fileDraft, fileSources, fileCapabilities, fileActivity, requestActivity, '
+            + (activity ? 'wakeDesired, protectingLeave, fileCleanupFailed, ' : '')
             + (before ? 'fileDispatch, fileRequests' : 'fileSender, fileReceiver') + ' });');
         } else if (args.path.endsWith('file-protocol.ts')) {
           assert.equal(contents.split(anchor).length, 2);
