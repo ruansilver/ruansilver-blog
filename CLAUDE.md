@@ -277,7 +277,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 
 ### Transfer接收队列所有者与展示
 
-`verify:transfer-file-receiver`现验证receiver的本地queued/ready意图：40份乱序选择、重复幂等、零提前准备/请求/计时器、真实清理后就绪以及新select才开始；原生模块仍使用受控增量sink，不证明浏览器下载许可。`verify:transfer-file-receiver-cleanup`的八场40项已按本地等待迁移，旧writer或迟到sink仍占实际准入，成功才ready、失败全局封准入且等待仍可撤销。`verify:transfer-file-catalog-view`覆盖两状态的准确文案和取消/继续动作，等待不显示传输中、字节进度或前台要求。
+`verify:transfer-file-receiver`现验证receiver的本地queued/ready意图：40份乱序选择、重复幂等、零提前准备/请求/计时器、真实清理后就绪以及新select才开始；原生模块仍使用受控增量sink，不证明浏览器下载许可。`verify:transfer-file-receiver-cleanup`的八场现扩为48项多等待验证，每场原代际三项等待、新代际四项及另一member两项等待，旧writer或迟到sink仍占实际准入，成功只使队首ready、失败全局封准入且等待仍可撤销。`verify:transfer-file-catalog-view`覆盖两状态的准确文案和取消/继续动作，等待不显示传输中、字节进度或前台要求。
 
 当前2.4 S128只实现所有者和纯展示；完整controller的同发送者禁用规则尚待S126接入。S129继续新增原生队列矩阵，S126再做最终页面、默认/询问下载和每项新点击，S127迁移旧DevTools下载delegate观察。S124 queue-policy-probe的“旧receiver必须busy”是`ce95ade4daec2d43d00fdaefce23ee6f4db02b12`历史基线，不能用它验收当前队列，也不能删弱断言求通过。
 
@@ -287,3 +287,9 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 ### Transfer批量等待失效验证
 
 `npm run verify:transfer-file-receiver-invalidation`在三隔离Chrome context/真实v5 RTC上运行removeMember、原生文件通道stopped、同room/member的members重建及receiver.dispose各自queued/ready八场。每场四项主等待和另一member两项等待，changed重入时全批已失效，dispose同步清空等待且抑制publish；旧write/abort门控保留真实Promise与精确预算，另一member/接收端独立交付。重新提交相同sourceId的新File需新generation和真实目录ACK，旧close/requestChanged/transfer/cancel/stopped直接API注入不得改变新queued、ready或活动记录；真实旧channel close与closed-send拒绝单独留证。新选择均显式继续，按完整request/offer/delivered身份及独立Node SHA、精确text ACK/read核验，产品资源释放后才销毁context。该入口复用正常40队列的交付/回执检查，不覆盖默认SW/系统保存/可信ready点击或多项清理失败组合。
+
+### Transfer多项等待清理验证
+
+`npm run verify:transfer-file-receiver-cleanup`保留opening/write/abort/unhanded×成功/失败八场，完整比较多项source/metadata/intent、原生generation、request/offer/delivered及资源。换代后零提前sink/计时器/AbortController/帧，清理成功精确释放reservation，所有等待逐项显式继续或撤销；清理失败的同步cleanupError回调内拒绝两member的新选择，已有另一member传输仍完成。受控sink独立SHA与精确文字ACK/read沿共享检查，旧回调分别在queued/ready/活动阶段重复注入。原Promise、failed记录与预算持续保留；旧RTC transfer结算后查询回收，后来cancel的no-op不能覆盖原拒绝。unhanded只保留receiver失败责任和零payload预算，不能冒称RTC失败屏障。
+
+`verify:transfer-file-receiver`另有真实v5 session边界的多等待双错误反例：一次write的QuotaExceededError/receive-write与abort的SecurityError分别保留；旧peer停止自动撤销其等待，另一peer的ready/后项可在同步错误回调撤销。独立bundle资源池保留失败reservation到结束，dispose拒绝有明确断言，未将隔离销毁当产品清理。受控增量sink及API选择仍不代表完整页面、可信ready点击、默认SW、浏览器下载许可或实际OS保存；这些由S126/S127承接。

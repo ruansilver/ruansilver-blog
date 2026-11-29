@@ -253,7 +253,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
       if (ownerCleanup || receiverCleanup || receiverInvalidation) await page.evaluate(setupFileOwnerCleanup);
       if (receiverOwner) await page.evaluate(setupFileReceiverBrowser);
       if (receiverCleanup || receiverInvalidation) await page.evaluate(setupFileReceiverCleanup);
-      if (receiverQueue || receiverInvalidation) await page.evaluate(setupFileReceiverQueue);
+      if (receiverQueue || receiverInvalidation || receiverCleanup) await page.evaluate(setupFileReceiverQueue);
       if (receiverInvalidation) await page.evaluate(setupFileReceiverInvalidation);
     }
     // Install all owners before fixed offerers can emit SDP.

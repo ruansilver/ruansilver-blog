@@ -38,6 +38,7 @@ class Channel extends EventTarget {
   wake() { this.dispatchEvent(new Event('bufferedamountlow')); }
 }
 function fixture(options = {}) {
+  const api = options.module ?? m;
   const f = { peers: new Map(), all: [], snapshots: [], errors: [], prepares: 0, accepts: 0, cancels: [] };
   f.files = {
     catalog: id => f.peers.get(id)?.session.catalog,
@@ -47,12 +48,12 @@ function fixture(options = {}) {
     cancel(id, transferId) { const p = f.all.find(p => p.id === id && p.session.hasTransfer(transferId));
       f.cancels.push({ id, transferId, owner: p?.generation }); return p?.session.cancel(transferId) ?? Promise.resolve(); },
   };
-  f.receiver = m.createFileReceiver(f.files, { changed: e => { f.snapshots.push(e); options.changed?.(e, f); }, cleanupError: e => { f.errors.push(e); options.cleanupError?.(e, f); } });
+  f.receiver = api.createFileReceiver(f.files, { changed: e => { f.snapshots.push(e); options.changed?.(e, f); }, cleanupError: e => { f.errors.push(e); options.cleanupError?.(e, f); } });
   f.prepare = async () => { f.prepares++; return sink(); };
   f.add = id => {
     const p = { id, channel: new Channel(), remote: crypto.randomUUID(), events: [], changes: [], sequence: 0, catalogSequence: 0 };
     f.peers.set(id, p); f.all.push(p);
-    p.session = m.createFileSession(id, p.channel, () => 65536, {
+    p.session = api.createFileSession(id, p.channel, () => 65536, {
       transfer: e => { p.events.push(e); f.receiver.transfer(e); options.transfer?.(e, f); }, cleanupError: e => f.errors.push(e),
       capability: (ready, reason) => { if (!ready) f.receiver.stopped(id, reason); },
     }, { version: 5, received: e => { f.receiver.received(id, e); }, changed: () => {}, stopped: reason => f.receiver.stopped(id, reason),
@@ -70,7 +71,14 @@ function fixture(options = {}) {
   };
   f.dispose = async () => { await f.receiver.dispose().catch(error => { f.disposalError = error.name;
     if (error.name !== options.expectedCleanupError) throw error; });
-    for (const p of f.all) await p.session.dispose(); };
+    f.sessionDisposals = [];
+    for (const p of f.all) {
+      try { await p.session.dispose(); f.sessionDisposals.push({ memberId: p.id, status: 'fulfilled' }); }
+      catch (error) {
+        if (error.name !== options.expectedSessionCleanupError) throw error;
+        f.sessionDisposals.push({ memberId: p.id, status: 'rejected', name: error.name });
+      }
+    } };
   fixtures.push(f); return f;
 }
 try {
@@ -265,6 +273,65 @@ try {
       assert.throws(() => f.receiver.select('b', peer.source(), f.prepare), { name: 'InvalidStateError' });
       await assert.rejects(f.receiver.dispose(), error => error === cleanupError);
     } finally { opening.resolve(target); reservation.release(); await f.dispose(); }
+  });
+  await check('multiple-waiters-keep-write-error-and-failed-cleanup-separate-through-reentrant-revocation', async () => {
+    // A real failed session retains its reservation. Give this counterexample
+    // its own bundled resource module; never reset or release its failed budget.
+    const m = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text + '\n// isolated failed writer').toString('base64')}`);
+    const writeError = new DOMException('Injected write failure', 'QuotaExceededError');
+    const cleanupError = new DOMException('Injected abort failure', 'SecurityError'), aborting = deferred();
+    const f = fixture({ module: m, expectedCleanupError: cleanupError.name, expectedSessionCleanupError: cleanupError.name, cleanupError(event, f) {
+      f.reentryEvidence = { event, before: f.receiver.records(), prepares: f.prepares, bytes: m.fileResources.usedBytes };
+      for (const choice of f.waiters) assert.throws(() => f.receiver.select(choice.memberId, choice.source, f.prepare), { name: 'InvalidStateError' });
+      for (const [id, source] of f.idle) assert.throws(() => f.receiver.select(id, source, f.prepare), { name: 'InvalidStateError' });
+      assert.deepEqual(f.receiver.records(), f.reentryEvidence.before);
+      f.revocations = f.waiters.filter(choice => ['queued', 'ready'].includes(f.receiver.get(choice.memberId, choice.source)?.state))
+        .map(choice => f.receiver.cancel(choice.memberId, choice.intentId));
+      assert.equal(f.prepares, f.reentryEvidence.prepares); assert.equal(m.fileResources.usedBytes, f.reentryEvidence.bytes);
+    } }), b = f.add('b'), c = f.add('c');
+    const source = b.source({ sizeBytes: 1 }), otherSource = c.source();
+    const queuedSources = Array.from({ length: 3 }, () => b.source()), otherSources = Array.from({ length: 3 }, () => c.source());
+    f.idle = [['b', b.source()], ['c', c.source()]];
+    const target = sink({ abort: () => aborting.promise }); let writes = 0;
+    target.write = async () => { writes++; throw writeError; };
+    const first = f.receiver.select('b', source, async () => target), other = f.receiver.select('c', otherSource, f.prepare);
+    f.waiters = [...queuedSources.map(s => f.receiver.select('b', s, f.prepare)), ...otherSources.map(s => f.receiver.select('c', s, f.prepare))];
+    await f.receiver.cancel('c', other.intentId);
+    assert.equal(f.receiver.get('c', otherSources[0]).state, 'ready');
+    const offer = b.offer(first.request);
+    await until(() => f.receiver.get('b', source).state === 'transferring');
+    b.channel.dispatchEvent(new MessageEvent('message', { data: m.encodeFileChunk(offer.transferId, 0, new Uint8Array([7])) }));
+    await until(() => target.aborts === 1 && f.receiver.get('b', source).state === 'failed');
+    const original = f.receiver.get('b', source), reservedBytes = m.fileResources.usedBytes;
+    assert.equal(writes, 1); assert.equal(original.errorName, writeError.name); assert.equal(original.errorStage, 'receive-write');
+    assert.equal(original.cleanup, 'pending');
+    for (const [index, choice] of f.waiters.entries()) assert.deepEqual(f.receiver.get(choice.memberId, choice.source),
+      { ...choice, state: index === 3 ? 'ready' : 'queued' });
+    const cancellation = f.receiver.cancel('b', first.intentId);
+    assert.equal(f.receiver.cancel('b', first.intentId), cancellation);
+    const rejectedCancel = assert.rejects(cancellation, error => error === cleanupError);
+    aborting.reject(cleanupError); await rejectedCancel;
+    await until(() => f.reentryEvidence); await Promise.all(f.revocations);
+    const failed = f.receiver.get('b', source);
+    assert.deepEqual(failed, { ...original, available: false, channelReason: 'channel-unavailable', cleanup: 'failed' });
+    assert.equal(m.fileResources.usedBytes, reservedBytes - 32768); assert.equal(target.aborts, 1);
+    assert.equal(f.errors.filter(e => e.intentId === first.intentId && e.name === cleanupError.name).length, 1);
+    assert.equal(f.errors.filter(e => !e.intentId && e.transferId === offer.transferId && e.name === cleanupError.name).length, 1);
+    for (const choice of f.waiters) assert.deepEqual(f.receiver.get(choice.memberId, choice.source),
+      choice.memberId === 'b' ? undefined : { ...choice, state: 'cancelled' });
+    assert.equal(f.receiver.cancel('b', first.intentId), cancellation);
+    await assert.rejects(f.receiver.removeMember('b'), error => error === cleanupError);
+    assert.equal(f.receiver.close('b', source), cancellation);
+    const disposal = f.receiver.dispose(); assert.equal(f.receiver.dispose(), disposal);
+    await assert.rejects(disposal, error => error === cleanupError);
+    report.multiWaiterDualError = { first, offer, original, failed, cleanup: f.errors, reentry: f.reentryEvidence,
+      reservedBytes, retainedBytes: m.fileResources.usedBytes, writes, aborts: target.aborts };
+    await f.dispose();
+    report.multiWaiterDualError.sessionDisposals = f.sessionDisposals;
+    report.multiWaiterDualError.retainedAfterDisposal = m.fileResources.usedBytes;
+    assert.equal(m.fileResources.usedBytes, reservedBytes - 65536);
+    assert.deepEqual(f.sessionDisposals, [{ memberId: 'b', status: 'rejected', name: cleanupError.name },
+      { memberId: 'c', status: 'fulfilled' }]);
   });
   await check('unselected-revocation-publishes-channel-reason-before-record-collection', async () => {
     for (const kind of ['invalid-frame', 'channel-error', 'channel-closed', 'connection-interrupted']) {

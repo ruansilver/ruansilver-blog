@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { verifyReceiverDelivery, verifyReceiverTextReceipts } from './file-receiver-browser-checks.mjs';
 
 // Reuse the sink gates from the lower-level cleanup suite, but prepare and
 // hand the sink exclusively through the production receiver.select API.
@@ -61,34 +61,52 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
       record.control[name] = false; resolve();
     }, { intentId, name });
   }
-  async function delivered(page, choice) {
-    await page.waitForFunction(choice => {
-      const e = window.catalogFixture.receiver.get(choice.memberId, choice.source);
-      return e?.intentId === choice.intentId && e.state === 'delivered' && e.cleanup === 'complete';
-    }, choice);
-    const value = await page.evaluate(choice => window.catalogFixture.deliveries.find(e => e.intentId === choice.intentId), choice);
-    const expected = createHash('sha256').update(Uint8Array.from({ length: choice.source.sizeBytes },
-      (_, i) => (i * 31 + Math.floor(i / 251)) & 255)).digest('hex');
-    assert.equal(value.bytes, choice.source.sizeBytes); assert.equal(value.sha256, expected);
-    assert.deepEqual(value.request, choice.request); assert.ok(value.transferId); return value;
-  }
-  async function textReceipts() {
-    const receipts = [];
-    for (const [from, to] of [[sendPage, receivePage], [receivePage, sendPage], [sendPage, third], [third, sendPage]]) {
-      const message = await from.evaluate(() => window.catalogFixture.rtc.sendText('receiver cleanup exact receipt').message);
-      const memberId = await to.evaluate(() => window.catalogFixture.selfId), recipient = message.recipients.find(r => r.memberId === memberId);
-      assert.ok(Number.isSafeInteger(recipient.peerConnectionId));
-      await from.waitForFunction(({ id, recipient }) => window.catalogFixture.sent.some(e => e.id === id
-        && e.recipients.some(r => r.memberId === recipient.memberId && r.status === 'confirmed'
-          && r.peerConnectionId === recipient.peerConnectionId && r.rtcGeneration === recipient.rtcGeneration)), { id: message.id, recipient });
-      await to.waitForFunction(id => window.catalogFixture.text.some(e => e.id === id), message.id);
-      await to.evaluate(() => window.catalogFixture.rtc.textReads.capture());
-      await from.waitForFunction(({ sequence, recipient }) => window.catalogFixture.reads?.some(e => e.sequence === sequence
-        && e.memberId === recipient.memberId && e.peerConnectionId === recipient.peerConnectionId
-        && e.rtcGeneration === recipient.rtcGeneration), { sequence: message.sequence, recipient });
-      receipts.push({ messageId: message.id, sequence: message.sequence, ...recipient, status: 'confirmed' });
+  const delivered = verifyReceiverDelivery;
+  const textReceipts = () => verifyReceiverTextReceipts(
+    [[sendPage, receivePage], [receivePage, sendPage], [sendPage, third], [third, sendPage]], 'cleanup');
+  async function enqueue(from, ids) {
+    const evidence = await receivePage.evaluate(({ from, ids }) => {
+      const s = window.catalogFixture;
+      const resources = () => ({ prepares: s.statsContent.sinkCreates, sinks: s.sinkRecords.size,
+        bytes: window.catalogModule.fileResources.usedBytes, counters: { ...s.queueCounters },
+        requests: s.requestChanges.length, transfers: s.transfers.length, frames: s.frames.length,
+        iframes: document.querySelectorAll('iframe').length });
+      const before = resources(), choices = ids.map(id => s.select(from, id));
+      const repeated = choices.map(choice => s.select(from, choice.source.sourceId));
+      return { before, after: resources(), choices, repeated, generations: s.rtc.files.generations(from) };
+    }, { from, ids });
+    assert.deepEqual(evidence.after, evidence.before); assert.deepEqual(evidence.repeated, evidence.choices);
+    assert.equal(new Set(evidence.choices.map(e => e.intentId)).size, ids.length);
+    for (const choice of evidence.choices) {
+      assert.equal(choice.state, 'queued'); assert.equal(choice.cleanup, 'none'); assert.ok(choice.intentId);
+      assert.equal(choice.request, undefined); assert.equal(choice.transferId, undefined); assert.equal(choice.writtenBytes, 0);
+      assert.equal(choice.source.sourceGeneration, evidence.generations.remote);
     }
-    return receipts;
+    return evidence;
+  }
+  function waiting(sample, choices, readyId = null) {
+    for (const choice of choices) assert.deepEqual(sample.records.find(e => e.intentId === choice.intentId),
+      { ...choice, state: choice.intentId === readyId ? 'ready' : 'queued' });
+  }
+  async function staleAll(label) {
+    const evidence = await receivePage.evaluate(choice => {
+      const s = window.catalogFixture, before = s.receiver.records().filter(e => e.intentId !== choice.intentId);
+      const prepares = s.statsContent.sinkCreates, bytes = window.catalogModule.fileResources.usedBytes;
+      const results = Array.from({ length: 3 }, () => {
+        const result = { close: s.receiver.received(choice.memberId, { operation: 'close', source: choice.source }),
+          request: s.receiver.requestChanged(choice.memberId, { state: 'cancelled', request: choice.request }),
+          transfer: s.oldEvent ? s.receiver.transfer(s.oldEvent) : null };
+        s.receiver.stopped(choice.memberId);
+        s.trackCancel('staleRepeated', s.receiver.cancel(choice.memberId, choice.intentId));
+        return result;
+      });
+      return { before, after: s.receiver.records().filter(e => e.intentId !== choice.intentId), results,
+        preparesBefore: prepares, preparesAfter: s.statsContent.sinkCreates,
+        bytesBefore: bytes, bytesAfter: window.catalogModule.fileResources.usedBytes };
+    }, choice);
+    assert.deepEqual(evidence.after, evidence.before);
+    assert.equal(evidence.preparesAfter, evidence.preparesBefore); assert.equal(evidence.bytesAfter, evidence.bytesBefore);
+    (report.staleAll ??= []).push({ label, ...evidence });
   }
   const thirdGenerations = () => Promise.all(pages.map(page => page.evaluate(() => { const s = window.catalogFixture;
     return Object.fromEntries(s.ids.filter(i => i !== s.selfId && (i === 'c' || s.selfId === 'c'))
@@ -97,6 +115,8 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   report.textBefore = await textReceipts();
   const unselectedId = await submit(sendPage, [receiverId], 0);
   const sourceId = await submit(sendPage, [receiverId], oldSize);
+  const oldQueuedIds = [];
+  for (let i = 0; i < 3; i++) oldQueuedIds.push(await submit(sendPage, [receiverId], 131101 + i));
   await receivePage.evaluate(({ stage, failAbort }) => { const s = window.catalogFixture;
     s.nextSinkControl = { opening: stage === 'opening' || stage === 'unhanded', write: stage === 'write' || stage === 'abort', abort: true, failAbort };
     if (stage === 'unhanded') s.fault = { type: 'file-source-request', name: 'OperationError' };
@@ -113,6 +133,7 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   const expectedReservation = unhanded ? 0 : 128 * 1024 + 2 * oldSize + 3 * 256 * 1024 + (Math.ceil(oldSize / offered.chunkBytes) + 2) * 64 + 32768;
   assert.equal(reservedBytes, unhanded ? 0 : expectedReservation);
   assert.equal(selected.state, unhanded ? 'requesting' : stage === 'opening' ? 'opening' : 'transferring');
+  report.oldQueued = await enqueue(memberId, oldQueuedIds);
   for (const [page, remote] of [[sendPage, receiverId], [receivePage, memberId]]) await page.evaluate(remote => { const s = window.catalogFixture;
     s.old = { catalog: s.rtc.files.catalog(remote), content: s.rtc.files.content(remote), generations: s.rtc.files.generations(remote) };
   }, remote);
@@ -129,6 +150,7 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   assert.equal(report.closeAcknowledged.records.find(e => e.intentId === choice.intentId).available, false);
   assert.equal(report.closeAcknowledged.resources, 65536 + reservedBytes);
   assert.equal(report.closeAcknowledged.cancels.ownerCancel.status, 'pending');
+  waiting(report.closeAcknowledged, report.oldQueued.choices);
   if (!unhanded) for (const name of ['contentCancel', 'rtcCancel']) assert.equal(report.closeAcknowledged.cancels[name].status, 'pending');
   else { assert.equal(report.initial.sinks[0].transferId, undefined); assert.equal(report.initial.current.transfers, 0); }
   report.closeFrames = await sendPage.evaluate(source => window.catalogFixture.frames.filter(e =>
@@ -163,6 +185,10 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   report.noAutomaticResend = await receivePage.evaluate(memberId => window.catalogFixture.receiver.records()
     .filter(e => e.memberId === memberId && e.available), memberId);
   assert.deepEqual(report.noAutomaticResend, []);
+  report.oldQueueAfterReplacement = await receivePage.evaluate(choices => choices.map(choice =>
+    window.catalogFixture.receiver.get(choice.memberId, choice.source) ?? null), report.oldQueued.choices);
+  assert.deepEqual(report.oldQueueAfterReplacement, [null, null, null]);
+  for (const id of oldQueuedIds) await sendPage.evaluate(id => window.catalogFixture.sender.close(id), id);
   const retainedTarget = await sendPage.evaluate(unselectedId => window.catalogFixture.sender.get(unselectedId), unselectedId);
   assert.equal(retainedTarget.hasSource, true); assert.equal(retainedTarget.targets[0].closure, 'unavailable');
   await sendPage.evaluate(unselectedId => window.catalogFixture.sender.close(unselectedId), unselectedId);
@@ -173,12 +199,11 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
     .find(e => e.memberId === memberId && e.source.sourceId === nextId && e.available)?.source, { memberId, nextId });
   assert.ok(nextSource); assert.equal(nextSource.sourceId, choice.source.sourceId);
   assert.notEqual(nextSource.sourceGeneration, choice.source.sourceGeneration);
-  report.queued = await receivePage.evaluate(({ memberId, nextId }) => { const s = window.catalogFixture, before = s.statsContent.sinkCreates;
-    const choice = s.select(memberId, nextId);
-    return { before, after: s.statsContent.sinkCreates, choice };
-  }, { memberId, nextId });
-  assert.equal(report.queued.choice.state, 'queued'); assert.equal(report.queued.choice.request, undefined);
-  assert.equal(report.queued.before, report.queued.after);
+  const nextIds = [nextId];
+  for (let i = 0; i < 3; i++) nextIds.push(await submit(sendPage, [receiverId], 262201 + i));
+  const idleId = await submit(sendPage, [receiverId], 37);
+  report.queued = await enqueue(memberId, nextIds);
+  const queued = report.queued.choices;
   report.staleWhilePending = await receivePage.evaluate(({ choice, nextSource }) => { const s = window.catalogFixture;
     const before = s.receiver.get(choice.memberId, nextSource);
     const results = { close: s.receiver.received(choice.memberId, { operation: 'close', source: choice.source }),
@@ -191,6 +216,7 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   assert.deepEqual(report.staleWhilePending.before, report.staleWhilePending.after);
   assert.deepEqual(report.staleWhilePending.results, { close: true, request: true, transfer: unhanded ? null : true });
   assert.equal(report.staleWhilePending.sameCancel, true);
+  await staleAll('queued-before-late-task');
   report.textDuring = await textReceipts();
   for (let i = 0; i < report.textDuring.length; i++) {
     assert.equal(report.textBefore[i].rtcGeneration, report.textDuring[i].rtcGeneration);
@@ -202,6 +228,26 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   const controlId = await submit(third, [receiverId], 1048657);
   await receivePage.evaluate(() => { window.catalogFixture.nextSinkControl = { write: true }; });
   const controlChoice = await select(receivePage, 'c', controlId); await gate(controlChoice.intentId, 'write');
+  const controlIds = [controlId];
+  for (let i = 0; i < 2; i++) controlIds.push(await submit(third, [receiverId], 263017 + i));
+  const otherIdleId = await submit(third, [receiverId], 41);
+  report.otherQueued = await enqueue('c', controlIds.slice(1));
+  const otherQueued = report.otherQueued.choices;
+  await receivePage.evaluate(({ choices, idleId, otherIdleId, memberId }) => {
+    const s = window.catalogFixture;
+    s.observeReceiverCleanupError = event => {
+      const before = s.receiverCleanupView(), attempts = [];
+      for (const choice of choices) {
+        try { s.receiver.select(choice.memberId, choice.source, () => { throw new Error('Unexpected error-reentry prepare'); }); attempts.push('admitted'); }
+        catch (error) { attempts.push({ name: error.name, message: error.message }); }
+      }
+      for (const [from, id] of [[memberId, idleId], ['c', otherIdleId]]) {
+        try { s.select(from, id); attempts.push('admitted'); }
+        catch (error) { attempts.push({ name: error.name, message: error.message }); }
+      }
+      s.cleanupReentry = { event, attempts, before, after: s.receiverCleanupView() };
+    };
+  }, { choices: [...queued, ...otherQueued], idleId, otherIdleId, memberId });
   report.beforeLateTask = await view(receivePage);
   if (stage !== 'abort') { await release(choice.intentId, firstGate); await gate(choice.intentId, 'abort'); }
   report.afterLateTask = await view(receivePage);
@@ -214,8 +260,14 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   await release(choice.intentId, 'abort');
   await receivePage.waitForFunction(() => Object.values(window.catalogFixture.cancelResults).every(e => e.status !== 'pending'));
   report.afterAbort = await view(receivePage);
+  waiting(report.afterAbort, queued, failAbort ? null : queued[0].intentId);
+  waiting(report.afterAbort, otherQueued);
+  const oldBeforeAbort = report.afterLateTask.records.find(e => e.intentId === choice.intentId);
+  report.originalFailure = { initial: selected, beforeAbort: oldBeforeAbort };
+  assert.equal(oldBeforeAbort.state, 'cancelled'); assert.equal(oldBeforeAbort.errorName, undefined);
+  assert.equal(oldBeforeAbort.errorStage, undefined); // Cancellation scenarios are not write failures.
   assert.deepEqual(currentRecords(report.afterAbort), currentRecords(report.beforeLateTask).map(e =>
-    !failAbort && e.intentId === report.queued.choice.intentId ? { ...e, state: 'ready' } : e));
+    !failAbort && e.intentId === queued[0].intentId ? { ...e, state: 'ready' } : e));
   assert.equal(report.afterAbort.resources, report.beforeLateTask.resources - (failAbort ? 0 : reservedBytes));
   for (const name of ['ownerCancel', 'receiverRemove', ...(!unhanded ? ['contentCancel', 'rtcCancel', 'retiredCancel'] : [])]) {
     assert.equal(report.afterAbort.cancels[name].status, failAbort ? 'rejected' : 'fulfilled');
@@ -227,7 +279,12 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   assert.equal(oldSink.events.some(e => e.name === 'close'), false);
   if (failAbort) {
     const failed = report.afterAbort.records.find(e => e.intentId === choice.intentId);
-    assert.equal(failed.cleanup, 'failed'); assert.equal(failed.available, false);
+    assert.deepEqual(failed, { ...oldBeforeAbort, cleanup: 'failed', errorName: 'NotReadableError' });
+    report.cleanupReentry = await receivePage.evaluate(() => window.catalogFixture.cleanupReentry);
+    assert.deepEqual(report.cleanupReentry.after, report.cleanupReentry.before);
+    for (const error of report.cleanupReentry.attempts) assert.deepEqual(error, { name: 'InvalidStateError', message: 'File source is unavailable' });
+    assert.deepEqual(report.cleanupReentry.event, { memberId, source: choice.source, intentId: choice.intentId,
+      transferId, name: 'NotReadableError' });
     assert.equal(report.afterAbort.errors.length, unhanded ? 1 : 2);
     for (const error of report.afterAbort.errors) assert.equal(error.name, 'NotReadableError');
     assert.equal(report.afterAbort.errors.filter(e => e.intentId === choice.intentId).length, 1);
@@ -242,9 +299,34 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
     }, { memberId, nextId, controlId });
     for (const error of report.admission.errors) assert.deepEqual(error, { name: 'InvalidStateError', message: 'File source is unavailable' });
     assert.equal(report.admission.before, report.admission.after);
-    await receivePage.evaluate(choice => window.catalogFixture.receiver.cancel(choice.memberId, choice.intentId), report.queued.choice);
-    const revoked = await receivePage.evaluate(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source), report.queued.choice);
-    assert.equal(revoked.state, 'cancelled'); assert.equal(revoked.cleanup, 'none');
+    report.revoked = [];
+    for (const waitingChoice of [...queued, ...otherQueued]) {
+      await receivePage.evaluate(choice => window.catalogFixture.receiver.cancel(choice.memberId, choice.intentId), waitingChoice);
+      const revoked = await receivePage.evaluate(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source), waitingChoice);
+      assert.deepEqual(revoked, { ...waitingChoice, state: 'cancelled' }); report.revoked.push(revoked);
+    }
+    report.failureIdempotence = await receivePage.evaluate(({ choice, transferId }) => {
+      const s = window.catalogFixture, before = s.receiverCleanupView();
+      const cancel = s.receiver.cancel(choice.memberId, choice.intentId), close = s.receiver.close(choice.memberId, choice.source);
+      s.trackCancel('repeatFailedCancel', cancel); s.trackCancel('repeatFailedClose', close);
+      const rtc = transferId ? s.rtc.files.cancel(choice.memberId, transferId) : null;
+      if (rtc) s.trackCancel('rtcAfterSettlement', rtc);
+      return { sameCancel: cancel === s.cancelPromises.ownerCancel, sameClose: close === cancel,
+        sameRtc: rtc ? rtc === s.cancelPromises.rtcCancel : null,
+        before };
+    }, { choice, transferId });
+    assert.equal(report.failureIdempotence.sameCancel, true); assert.equal(report.failureIdempotence.sameClose, true);
+    // RTC drops the retired transfer lookup after settlement. Its old Promise
+    // still rejects; a later missing-transfer cancel is a fulfilled no-op.
+    assert.equal(report.failureIdempotence.sameRtc, unhanded ? null : false);
+    await receivePage.waitForFunction(() => ['repeatFailedCancel', 'repeatFailedClose']
+      .every(name => window.catalogFixture.cancelResults[name].status === 'rejected'));
+    report.failureIdempotence.after = await view(receivePage);
+    if (!unhanded) assert.equal(report.failureIdempotence.after.cancels.rtcAfterSettlement.status, 'fulfilled');
+    for (const name of ['repeatFailedCancel', 'repeatFailedClose'])
+      assert.equal(report.failureIdempotence.after.cancels[name].name, 'NotReadableError');
+    assert.equal(report.failureIdempotence.after.resources, report.afterAbort.resources);
+    assert.deepEqual(report.failureIdempotence.after.sinks, report.failureIdempotence.before.sinks);
     if (!unhanded) {
       report.rtcAdmission = await receivePage.evaluate(({ memberId, nextSource }) => {
         const s = window.catalogFixture, errors = [];
@@ -261,9 +343,16 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   } else { assert.equal(report.afterAbort.records.some(e => e.intentId === choice.intentId), false); assert.deepEqual(report.afterAbort.errors, []); }
   check(`${stage}-${failAbort ? 'failed-abort-retains-exact-reservation-and-record' : 'successful-abort-releases-exact-reservation'}-once`);
   await release(controlChoice.intentId, 'write'); report.controlDelivery = await delivered(receivePage, controlChoice);
+  report.afterControl = await view(receivePage);
+  if (!failAbort) waiting(report.afterControl, otherQueued, otherQueued[0].intentId);
+  else for (const revoked of report.revoked) assert.deepEqual(report.afterControl.records.find(e => e.intentId === revoked.intentId), revoked);
   if (!failAbort) {
-    const next = await select(receivePage, memberId, nextId); report.newDelivery = await delivered(receivePage, next);
-    assert.equal(next.intentId, report.queued.choice.intentId);
+    await staleAll('ready-after-release');
+    await receivePage.evaluate(() => { window.catalogFixture.nextSinkControl = { write: true }; });
+    const next = await select(receivePage, memberId, nextId); await gate(next.intentId, 'write');
+    await staleAll('new-generation-active');
+    await release(next.intentId, 'write'); report.newDelivery = await delivered(receivePage, next);
+    assert.equal(next.intentId, queued[0].intentId);
     assert.notEqual(next.request.requestGeneration, choice.request.requestGeneration); assert.notEqual(next.intentId, choice.intentId);
     // Explicit direct callbacks test stale owner consumers, separately from the
     // native frames above. No production source identity is rewritten.
@@ -275,6 +364,25 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
       return { before, after: s.receiver.get(next.memberId, next.source), results };
     }, { choice, next });
     assert.deepEqual(report.stale.before, report.stale.after); assert.deepEqual(report.stale.results, { close: false, request: false, transfer: false });
+    report.queueResolution = [];
+    for (const [index, waitingChoice] of queued.slice(1).entries()) {
+      const sample = await view(receivePage);
+      waiting(sample, queued.slice(index + 1), waitingChoice.intentId);
+      if (index === 0) {
+        await receivePage.evaluate(choice => window.catalogFixture.receiver.cancel(choice.memberId, choice.intentId), waitingChoice);
+        const revoked = await receivePage.evaluate(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source), waitingChoice);
+        assert.deepEqual(revoked, { ...waitingChoice, state: 'cancelled' }); report.queueResolution.push({ revoked });
+      } else {
+        const continued = await select(receivePage, memberId, waitingChoice.source.sourceId);
+        assert.equal(continued.intentId, waitingChoice.intentId);
+        assert.equal(continued.request.requestGeneration, report.queued.generations.local);
+        report.queueResolution.push(await delivered(receivePage, continued));
+      }
+    }
+    await receivePage.evaluate(choice => window.catalogFixture.receiver.cancel(choice.memberId, choice.intentId), otherQueued[0]);
+    const otherNext = await select(receivePage, 'c', otherQueued[1].source.sourceId);
+    assert.equal(otherNext.intentId, otherQueued[1].intentId);
+    report.otherDelivery = await delivered(receivePage, otherNext);
     await receivePage.evaluate(() => { window.catalogFixture.nextSinkControl = { write: true }; });
     const again = await select(receivePage, memberId, nextId); await gate(again.intentId, 'write');
     report.staleDuringReselection = await receivePage.evaluate(async ({ previous, again, choice }) => { const s = window.catalogFixture;
@@ -290,11 +398,12 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
     assert.deepEqual(report.staleDuringReselection.before, report.staleDuringReselection.after);
     assert.deepEqual(report.staleDuringReselection.results, { close: false, request: false, transfer: false });
     await release(again.intentId, 'write'); report.reselectionDelivery = await delivered(receivePage, again);
-    assert.equal(again.request.requestSequence, next.request.requestSequence + 1);
+    assert.equal(again.request.requestSequence, next.request.requestSequence + 3);
   }
+  check(`${stage}-multiple-waiters-explicit-resolution-and-global-failure-reentry`);
   report.textAfter = await textReceipts(); assert.deepEqual(await thirdGenerations(), thirdBefore);
-  await sendPage.evaluate(nextId => window.catalogFixture.sender.close(nextId), nextId);
-  await third.evaluate(controlId => window.catalogFixture.sender.close(controlId), controlId);
+  for (const id of [...nextIds, idleId]) await sendPage.evaluate(id => window.catalogFixture.sender.close(id), id);
+  for (const id of [...controlIds, otherIdleId]) await third.evaluate(id => window.catalogFixture.sender.close(id), id);
   for (const page of [sendPage, third]) await page.waitForFunction(() => window.catalogFixture.sender.size === 0);
   await receivePage.waitForFunction(({ failAbort, reservedBytes }) => { const s = window.catalogFixture;
     return s.receiver.activeCount === 0 && window.catalogModule.fileResources.usedBytes === 65536 + (failAbort ? reservedBytes : 0)
