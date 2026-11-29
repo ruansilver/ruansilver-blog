@@ -1,3 +1,4 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -5,9 +6,7 @@ import { mkdir, readFile, realpath, rm, stat, statfs, writeFile } from 'node:fs/
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { stripTypeScriptTypes } from 'node:module';
-import { execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -163,14 +162,9 @@ try {
     knownSha256: sourceSha256, hashScope: 'Previously independently hashed full source; this run rechecks identity and target hash.' };
   report.expected = small ? await hashFile(sourcePath, sizeBytes - 1) : { sizeBytes, sha256: sourceSha256 };
   await mkdir(out);
-  displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
-  displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
-  let displayError = '';
-  displayOwner.stderr.on('data', bytes => { displayError = (displayError + bytes).slice(-4096); });
-  const lines = createInterface({ input: displayOwner.stdout });
-  report.isolation = await bounded(Promise.race([once(lines, 'line').then(([line]) => JSON.parse(line)),
-    displayExit.then(() => { throw new Error(`Display exited before readiness ${displayError}`); })]), 'display-ready');
-  lines.close();
+  const displaySession = startTestDisplay();
+  displayOwner = displaySession.child; displayExit = displaySession.exited;
+  report.isolation = await displaySession.ready;
   report.displayRoot = await processIdentity(displayOwner.pid, 'Node-driver');
   const disk = await statfs(root);
   report.availableDiskBytes = disk.bavail * disk.bsize;

@@ -1,9 +1,10 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { build } from 'esbuild';
@@ -54,22 +55,16 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
   const compiled = await buildTransferProductBootstrap(root);
   const report = { step: 'S151', passed: false, checks: [], build: compiled.evidence, resources: {}, samples: [], textSamples: [],
     boundary: 'Complete original Astro bootstrap, signed Pages/DO/room-session, native RTC and controller/dispatch/FileSave. Realm-owned sentinels and measurement span normal room/mount generations. Original synchronous Astro cleanup, bounded retirement, complete stop/restore/reinstallation and bidirectional small native saves are observed separately from the native held-I/O owner matrices. Chrome tree/IPC and S118 calibration remain separate.' };
-  let display, displayExit, isolation, context, browserRoot;
-  let displayLog = '', displayErrors = '', stage = 'display', pageErrors = 0;
+  let displaySession, display, displayExit, isolation, context, browserRoot;
+  let stage = 'display', pageErrors = 0;
   const pages = [], contexts = [];
   const inspect = page => page.evaluate(() => window.__transferProductBootstrap.snapshot());
   const check = (name, value) => { assert.ok(value, name); report.checks.push({ name, passed: true }); };
   try {
-    display = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
+    displaySession = startTestDisplay();
+    display = displaySession.child; displayExit = displaySession.exited;
     report.resources.displayProcess = await identity(display.pid);
-    displayExit = new Promise((resolve, reject) => { display.once('error', reject); display.once('exit', (code, signal) => resolve({ code, signal })); });
-    display.stderr.on('data', data => { displayErrors += data; });
-    isolation = await new Promise((resolve, reject) => {
-      display.stdout.on('data', data => { displayLog += data; if (displayLog.includes('\n')) {
-        try { resolve(JSON.parse(displayLog.split('\n')[0])); } catch (error) { reject(error); }
-      } });
-      display.once('error', reject); display.once('exit', code => reject(new Error(`Display readiness ${code}`)));
-    });
+    isolation = await displaySession.ready;
     report.resources.isolation = isolation;
     const profile = path.join(isolation.root, 'bootstrap-profile'); report.resources.profile = profile;
     context = await chromium.launchPersistentContext(profile, { channel: 'chrome', headless: false, viewport: { width: 1280, height: 820 },
@@ -631,7 +626,7 @@ export async function verifyTransferProductBootstrapBrowser({ base, signed, out 
     report.resources.displayExit = displayClosed[1]?.status === 'fulfilled' ? displayClosed[1].value : null;
     report.cleanupObservationComplete = report.failureCleanup.every(item => item.state?.restored
       && item.state.retainedDirections === 0 && !item.state.teardown.pending && item.peersClosed && item.socketClosed);
-    report.resources.displayLog = displayLog; report.resources.displayErrors = displayErrors; report.pageErrors = pageErrors;
+    report.resources.displayLog = displaySession?.output.stdout ?? ''; report.resources.displayErrors = displaySession?.output.stderr ?? ''; report.pageErrors = pageErrors;
     if (isolation) report.resources.isolationClosed = JSON.parse(await readFile(path.join(isolation.root, 'isolation-closed.json'), 'utf8'));
     const remaining = browserRoot && await identity(browserRoot.pid);
     report.resources.browserRootExited = !!browserRoot && (!remaining || remaining.startTicks !== browserRoot.startTicks);

@@ -1,3 +1,4 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -6,7 +7,6 @@ import { createServer } from 'node:http';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
 import { build } from 'esbuild';
@@ -64,10 +64,9 @@ try {
   await mkdir(run, { recursive: true });
   let display;
   if (prompt || activation) {
-    owner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
-    ownerExit = once(owner, 'close').then(([code, signal]) => ({ code, signal }));
-    const lines = createInterface({ input: owner.stdout });
-    report.isolation = await limit(once(lines, 'line').then(([line]) => JSON.parse(line))); lines.close(); display = report.isolation.display;
+    const displaySession = startTestDisplay();
+    owner = displaySession.child; ownerExit = displaySession.exited;
+    report.isolation = await displaySession.ready; display = report.isolation.display;
   }
   await mkdir(out, { recursive: true }); await mkdir(downloads); await mkdir(path.join(profile, 'Default'), { recursive: true });
   const prefs = { download: { default_directory: downloads, prompt_for_download: prompt, directory_upgrade: true } };

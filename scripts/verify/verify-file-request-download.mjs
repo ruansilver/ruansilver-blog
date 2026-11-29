@@ -1,3 +1,4 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
@@ -6,7 +7,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { createInterface } from 'node:readline';
 import { connect } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
@@ -314,10 +314,9 @@ async function recovery(source) {
 
 try {
   await mkdir(run, { recursive: true });
-  displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
-  displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
-  const lines = createInterface({ input: displayOwner.stdout });
-  report.isolation = await limit(once(lines, 'line').then(([line]) => JSON.parse(line))); lines.close();
+  const displaySession = startTestDisplay();
+  displayOwner = displaySession.child; displayExit = displaySession.exited;
+  report.isolation = await displaySession.ready;
   display = report.isolation.display;
   await mkdir(downloads, { recursive: true });
   await mkdir(path.join(profile, 'Default'), { recursive: true });

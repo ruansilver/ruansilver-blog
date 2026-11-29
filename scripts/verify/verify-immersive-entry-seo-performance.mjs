@@ -1,3 +1,4 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
@@ -6,9 +7,6 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { chromium } from 'playwright';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
 import { processIdentity } from './transfer-process-sampler-client.mjs';
 
 const PROJECT_ROOT = process.cwd();
@@ -84,18 +82,9 @@ const ownedRunRoot = join(PROJECT_ROOT, 'output', 'transfer-rooms', `run-${proce
 async function startOwnedChrome() {
   report.environment.ownedChrome = { runRoot: ownedRunRoot };
   await mkdir(ownedRunRoot, { recursive: true });
-  displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], {
-    cwd: PROJECT_ROOT, stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
-  let displayError = '';
-  displayOwner.stderr.on('data', bytes => { displayError = (displayError + bytes).slice(-4096); });
-  const lines = createInterface({ input: displayOwner.stdout });
-  const isolation = await Promise.race([
-    once(lines, 'line').then(([line]) => JSON.parse(line)),
-    displayExit.then(() => { throw new Error(`Owned display startup failed ${displayError}`); }),
-  ]);
-  lines.close();
+  const displaySession = startTestDisplay({ cwd: PROJECT_ROOT });
+  displayOwner = displaySession.child; displayExit = displaySession.exited;
+  const isolation = await displaySession.ready;
   report.environment.ownedChrome.isolation = isolation;
   report.environment.ownedChrome.displayRoot = await processIdentity(displayOwner.pid, 'Node-driver');
   ownedChromeServer = await chromium.launchServer({ channel: 'chrome', headless: false,

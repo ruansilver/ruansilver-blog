@@ -1,3 +1,4 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -6,7 +7,6 @@ import { mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
 import { build } from 'esbuild';
@@ -1837,12 +1837,10 @@ export async function verifyFileProductDownloadBrowser({ base, signed, policiesO
   await mkdir(out, { recursive: true });
   const script = await buildObservedFileProduct(report, false);
   report.bundleSha256 = createHash('sha256').update(script).digest('hex');
-  const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)],
-    { stdio: ['pipe', 'pipe', 'pipe'] });
-  const displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
-  const lines = createInterface({ input: displayOwner.stdout });
+  const displaySession = startTestDisplay();
+  const displayOwner = displaySession.child, displayExit = displaySession.exited;
   try {
-    const [line] = await bounded(once(lines, 'line'), 30000); const isolation = JSON.parse(line); report.isolation = isolation;
+    const isolation = await displaySession.ready; report.isolation = isolation;
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, sourceReadOnly, receiveOnly, deliveryOnly, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
     if (actionsOnly || timeoutsOnly || cancellationOnly || admissionOnly || closureOnly || generationOnly || sourceReadOnly || receiveOnly || deliveryOnly) { report.passed = true; return report; }
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
@@ -1859,7 +1857,7 @@ export async function verifyFileProductDownloadBrowser({ base, signed, policiesO
   } catch (error) {
     report.failure = { stage: report.stage, name: error.name, message: error.message }; throw error;
   } finally {
-    lines.close(); displayOwner.stdin.end(); report.displayExit = await bounded(displayExit);
+    displayOwner.stdin.end(); report.displayExit = await bounded(displayExit);
     report.finishedAt = new Date().toISOString();
     await writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   }

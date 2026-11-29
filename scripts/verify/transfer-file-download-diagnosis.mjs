@@ -1,9 +1,8 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { spawn, execFileSync } from 'node:child_process';
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
+import { execFileSync } from 'node:child_process';
 import { bounded, hashFile, observeProduct, launchProductDownloadChrome } from './transfer-file-product-download-browser.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 
@@ -71,10 +70,8 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
     endpoints: [], scenes: [], cleanup: [], observerErrors: [] };
   const endpoints = [];
   const stage = name => { report.stage = name; console.log('DIAGNOSIS_STAGE ' + name); };
-  const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
-  let displayLog = ''; displayOwner.stderr.on('data', bytes => { displayLog += bytes; });
-  const lines = createInterface({ input: displayOwner.stdout });
+  const displaySession = startTestDisplay();
+  const displayOwner = displaySession.child, displayExit = displaySession.exited;
   async function downloadItems(endpoint) {
     return endpoint.downloadsPage.evaluate(() => Array.from(document.querySelector('downloads-manager')?.items_ || [])
       .map(({ id, fileName, state, receivedBytes, totalBytes, filePath, url, lastReason }) =>
@@ -266,8 +263,7 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
     }
   }
   try {
-    const [line] = await bounded(Promise.race([once(lines, 'line'), displayExit.then(exit => { throw new Error('Display exited: ' + JSON.stringify(exit)); })]));
-    report.isolation = JSON.parse(line);
+    report.isolation = await displaySession.ready;
     const file = path.join(out, 'receive-probe.txt');
     await writeFile(file, 'Transfer native first receive\n'.repeat(4096));
     report.source = { path: file, mediaType: 'text/plain', ...await hashFile(file) };
@@ -328,9 +324,9 @@ export async function verifyFileDownloadDiagnosis({ base, signed, out: run }) {
       try { report.cleanup.push({ role: endpoint.role, ...await endpoint.close() }); }
       catch (error) { report.cleanup.push({ role: endpoint.role, error: error.message }); report.passed = false; }
     }
-    lines.close(); displayOwner.stdin.end();
+    displayOwner.stdin.end();
     report.displayExit = await bounded(displayExit).catch(error => ({ error: error.message }));
-    report.displayLog = displayLog;
+    report.displayLog = displaySession.output.stderr;
     if (report.displayExit.code !== 0) report.passed = false;
     report.finishedAt = new Date().toISOString();
     await writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');

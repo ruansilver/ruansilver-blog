@@ -1,11 +1,10 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdir, open, readdir, stat, statfs, writeFile } from 'node:fs/promises';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { build } from 'esbuild';
 import { processIdentity, startTransferProcessSampler } from './transfer-process-sampler-client.mjs';
@@ -22,7 +21,7 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     scope: 'Actual local signed Pages/DO, two external isolated Chrome default contexts, native RTC and product SW default download. No sink/download interception. Background throttling disabled; not Android, production or default background policy.',
     resources: { samplePeriodMs: 2000, samples: 0, complete: 0, incomplete: 0, maxIntervalMs: 0,
       peakPageHeapBytes: [0, 0], peakProfileAllocatedBytes: [0, 0], peakTmpAllocatedBytes: [0, 0], peakDownloadAllocatedBytes: [0, 0] } };
-  const endpoints = []; let displayOwner, displayExit, lines, sampler, ledger, lastSampleAtMs = null;
+  const endpoints = []; let displayOwner, displayExit, sampler, ledger, lastSampleAtMs = null;
   const stage = name => { report.stage = name; console.log('LARGE_DOWNLOAD_STAGE ' + name); };
   const check = name => { report.checks.push({ name, passed: true }); console.log('PASS ' + name); };
   const persist = () => writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
@@ -163,11 +162,9 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     await persist();
     const compiled = await build({ stdin: { contents: "import { observeFileDownloadMeasurement } from './scripts/verify/transfer-file-download-measurement.mjs'; observeFileDownloadMeasurement();", resolveDir: process.cwd(), loader: 'js' },
       bundle: true, write: false, platform: 'browser', format: 'iife' });
-    displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
-    displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
-    lines = createInterface({ input: displayOwner.stdout });
-    const [line] = await bounded(Promise.race([once(lines, 'line'), displayExit.then(exit => { throw new Error('Owned display startup failed: ' + JSON.stringify(exit)); })]));
-    report.isolation = JSON.parse(line);
+    const displaySession = startTestDisplay();
+    displayOwner = displaySession.child; displayExit = displaySession.exited;
+    report.isolation = await displaySession.ready;
     stage('browser-start');
     for (const role of ['sender', 'receiver']) {
       const profile = '/tmp/ruansilver-download-large-' + process.pid + '-' + role;
@@ -267,7 +264,7 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
         catch (error) { report.cleanupErrors.push(error.message); }
       }
     } finally {
-      lines?.close(); displayOwner?.stdin.end();
+      displayOwner?.stdin.end();
       if (displayExit) report.displayExit = await bounded(displayExit).catch(error => ({ error: error.message }));
       if (report.cleanupErrors.length || (report.displayExit && report.displayExit.code !== 0)) report.passed = false;
       // Keep owned source/download/tmp data for independent review and recoverable

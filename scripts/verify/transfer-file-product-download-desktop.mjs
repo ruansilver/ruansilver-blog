@@ -1,10 +1,8 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import { readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { processIdentity, startTransferProcessSampler } from './transfer-process-sampler-client.mjs';
 import { bounded, hashFile, writeFixture, fileOracle, observeProduct, launchProductDownloadChrome } from './transfer-file-product-download-browser.mjs';
@@ -503,11 +501,10 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
   }
 
   await mkdir(out, { recursive: true });
-  const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const displayExit = once(displayOwner, 'close').then(([code, signal]) => ({ code, signal }));
-  const lines = createInterface({ input: displayOwner.stdout });
+  const displaySession = startTestDisplay();
+  const displayOwner = displaySession.child, displayExit = displaySession.exited;
   try {
-    const [line] = await bounded(Promise.race([once(lines, 'line'), displayExit.then(exit => { throw new Error('Owned display exited before ready: ' + JSON.stringify(exit)); })])); report.isolation = JSON.parse(line);
+    report.isolation = await displaySession.ready;
     for (const role of ['sender', 'receiver-a', 'receiver-b']) {
       const profile = '/tmp/ruansilver-download-desktop-' + process.pid + '-' + role, downloads = path.join(out, role + '-downloads');
       const owned = await launchProductDownloadChrome({ profile, downloads, display: report.isolation.display });
@@ -552,7 +549,7 @@ export async function verifyFileProductDownloadDesktop({ base, signed, out: run 
       for (const name of ['mesh-source', 'draft-source', 'same-name-a', 'same-name-b', 'active-source'])
         await rm(path.join(out, name), { recursive: true, force: true }).catch(error => report.cleanupErrors.push({ source: name, error: error.message }));
     } finally {
-      lines.close(); displayOwner.stdin.end();
+      displayOwner.stdin.end();
       report.displayExit = await bounded(displayExit).catch(error => ({ error: error.message }));
       if (report.displayExit.code !== 0 || report.cleanupErrors.length) report.passed = false;
       report.finishedAt = new Date().toISOString();

@@ -1,10 +1,8 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
 import { observeFileProductReads, buildObservedFileProduct, snapshotFileProduct } from './transfer-file-product-observer.mjs';
 import { observeProduct, launchProductDownloadChrome, bounded, hashFile } from './transfer-file-product-download-browser.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
@@ -17,14 +15,15 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
     scope: 'Current complete production controller with read-only observer/counters; actual Pages/DO, native RTC, two independent system Chrome profiles, default SW downloads without download interception. No fake sink or owner calls.' };
   if (actions) report.scope = 'Complete production controller, actual Pages/DO, four independent system Chrome profiles, native RTC and default SW downloads with independent Node SHA. All product actions use trusted UI clicks. Explicit one-ACK and actual-writer API gates/faults exercise races; no fake owner or sink.';
   const script = await buildObservedFileProduct(report, before);
-  const display = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const displayExit = once(display, 'close');
-  const lines = createInterface({ input: display.stdout }), owned = [], downloadPages = [];
+  const displaySession = startTestDisplay();
+  const display = displaySession.child;
+  const displayExit = displaySession.exited.then(({ code, signal }) => [code, signal]);
+  const owned = [], downloadPages = [];
   const check = (name, detail = {}) => { report.checks.push({ name, passed: true, ...detail }); console.log('PASS ' + name); };
   const items = index => downloadPages[index].evaluate(() => Array.from(document.querySelector('downloads-manager')?.items_ ?? [])
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath, receivedBytes: item.receivedBytes })));
   try {
-    const [line] = await bounded(once(lines, 'line'), 30000); report.isolation = JSON.parse(line);
+    report.isolation = await displaySession.ready;
     for (let index = 0; index < (actions ? 4 : 2); index++) {
       const chrome = await launchProductDownloadChrome({ profile: `/tmp/ruansilver-catalog-product-${process.pid}-${index}`,
         downloads: path.join(out, `downloads-${index}`), display: report.isolation.display });
@@ -200,7 +199,7 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
   } catch (error) { report.failure = { stage: report.stage, message: error.message, stack: error.stack }; throw error; }
   finally {
     for (const chrome of owned) (report.chromeCleanup ??= []).push(await chrome.close());
-    lines.close(); display.stdin.end(); report.displayExit = await bounded(displayExit);
+    display.stdin.end(); report.displayExit = await bounded(displayExit);
     report.finishedAt = new Date().toISOString(); await writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   }
   return { passed: true, checks: report.checks.length, report: path.relative(path.dirname(out), path.join(out, 'report.json')) };

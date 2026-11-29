@@ -1,9 +1,10 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import { readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { appendFile, mkdir, open, readFile, rm, statfs, writeFile } from 'node:fs/promises';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -618,25 +619,11 @@ export async function verifyTransferProductMeasurementBrowser({ base, signed, ou
     compiled = await buildTransferProductBootstrap(root);
     report.build = compiled.evidence;
     phase = 'display-start';
-    display = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
-    report.resources.displayProcess = await processIdentity(display.pid, 'Node-driver');
-    displayExit = new Promise(resolve => {
-      display.once('error', error => resolve({ code: null, error: error.code }));
-      display.once('close', (code, signal) => resolve({ code, signal }));
-    });
-    let displayLog = '';
+    const displaySession = startTestDisplay();
+    display = displaySession.child; displayExit = displaySession.exited;
     display.stderr.on('data', bytes => { report.resources.displayStderrBytes = (report.resources.displayStderrBytes ?? 0) + bytes.length; });
-    isolation = await new Promise((resolve, reject) => {
-      display.stdout.on('data', bytes => {
-        if (displayLog.length + bytes.length > 65536) { reject(new Error('display-line-capacity')); return; }
-        displayLog += bytes;
-        if (displayLog.includes('\n')) {
-          try { resolve(JSON.parse(displayLog.split('\n')[0])); } catch (error) { reject(error); }
-        }
-      });
-      display.once('error', reject);
-      display.once('close', code => reject(new Error(`display-readiness-${code}`)));
-    });
+    report.resources.displayProcess = await processIdentity(display.pid, 'Node-driver');
+    isolation = await displaySession.ready;
     report.resources.isolation = isolation;
     phase = 'browser-start';
     server = await chromium.launchServer({ channel: 'chrome', headless: false,

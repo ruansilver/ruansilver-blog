@@ -1,12 +1,11 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, readFile, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { arch, cpus, freemem, platform, release, totalmem } from 'node:os';
-import { execFile, spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -368,11 +367,8 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
   }[scenario];
   assert.ok(measured || ['narrow-ui-dark-320', 'narrow-ui-dark-390', 'narrow-ui-light-320', 'narrow-ui-light-390', 'multi-target', 'multi-attachment', 'success', 'cancel', 'faults', 'active-cancel', 'peer-lifecycle', 'owner-cross-room', 'owner-soft-navigation', 'owner-reload', 'owner-page-close', 'root-bidirectional', 'root-retired-incoming'].includes(scenario));
   const exec = promisify(execFile), root = path.join(out, 'file-product-native');
-  const displayOwner = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const ownerExit = new Promise((resolve) => displayOwner.once('exit', (code, signal) => resolve({ code, signal })));
-  let ownerErrors = '';
-  displayOwner.stderr.on('data', (bytes) => { ownerErrors += bytes; });
-  const lines = createInterface({ input: displayOwner.stdout });
+  const displaySession = startTestDisplay();
+  const displayOwner = displaySession.child, ownerExit = displaySession.exited;
   const contexts = [], pages = [], errors = [];
   const report = { scenario, checks: [], samples: [], cancellations: [], faults: [], dialogs: [], texts: [], captures: [], boundary: 'Actual product, native RTC and caller-supplied authentication. Source files use filechooser.setFiles with owned host paths. Save and cancel use native GTK dialogs. Fault modes inject API outcomes or delayed exposure after native operations settle. Native work, injected gates, cleanup and selected scenario results are reported separately. Scale, environment and authentication coverage come from the caller and samples.' };
   report.protocolMigration = { version: measurementConfiguration?.version ?? 2,
@@ -2887,8 +2883,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     }
   }
   try {
-    const first = await Promise.race([once(lines, 'line').then(([line]) => JSON.parse(line)),
-      ownerExit.then(() => { throw new Error('Owned display failed before readiness'); })]);
+    const first = await displaySession.ready;
     report.isolation = first;
     if (measurement) {
       compiledMeasurement = await buildFileV2Measurement(root, measurementConfiguration);
@@ -3179,7 +3174,6 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
     displayOwner.stdin.end();
     try { report.displayExit = await bounded(ownerExit, 'display-close', 15000); }
     catch (error) { displayOwner.kill('SIGTERM'); report.displayExit = await bounded(ownerExit, 'display-terminate', 15000); report.cleanupErrors.push({ stage: 'display-close', name: error.name }); }
-    lines.close();
     try { report.isolationClosed = JSON.parse(await readFile(path.join(root, 'isolation-closed.json'), 'utf8')); }
     catch (error) { report.cleanupErrors.push({ stage: 'display-receipt-read', name: error.name }); }
     if (report.displayExit.code !== 0 || report.isolationClosed?.launcherPid !== process.pid
@@ -3187,7 +3181,7 @@ export async function verifyFileProductNativeBrowser({ base, signed, out, scenar
       report.cleanupErrors.push({ stage: 'display-receipt', name: 'Error' });
     }
     if (report.cleanupErrors.length && !failure) { failure = new Error('Native cleanup failed'); report.passed = false; }
-    report.ownerErrors = ownerErrors; report.pageErrors = errors;
+    report.ownerErrors = displaySession.output.stderr; report.pageErrors = errors;
     await writeFile(path.join(out, 'file-product-native-report.json'), `${JSON.stringify(report, null, 2)}\n`);
   }
   if (failure) throw failure;

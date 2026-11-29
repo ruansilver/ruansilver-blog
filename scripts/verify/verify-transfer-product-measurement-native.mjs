@@ -1,10 +1,11 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createServer } from 'node:http';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
@@ -141,17 +142,11 @@ async function identity(pid) {
   catch (error) { if (['ENOENT', 'ESRCH'].includes(error.code)) return null; throw error; }
 }
 await mkdir(path.resolve('output/transfer-rooms', `run-${process.pid}`), { recursive: true });
-const display = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
+const displaySession = startTestDisplay();
+const display = displaySession.child;
+const displayReady = displaySession.ready, displayExit = displaySession.exited;
 report.resources.displayProcess = await identity(display.pid);
-let displayLog = '', displayErrors = '', isolation, context, server, browserRoot;
-display.stderr.on('data', chunk => { displayErrors += chunk; });
-const displayReady = new Promise((resolve, reject) => {
-  display.stdout.on('data', chunk => { displayLog += chunk; if (displayLog.includes('\n')) {
-    try { resolve(JSON.parse(displayLog.split('\n')[0])); } catch (error) { reject(error); }
-  } });
-  display.once('error', reject); display.once('exit', code => reject(Error(`Display exited before ready ${code}`)));
-});
-const displayExit = new Promise((resolve, reject) => { display.once('error', reject); display.once('exit', (code, signal) => resolve({ code, signal })); });
+let isolation, context, server, browserRoot;
 try {
   isolation = await displayReady; report.resources.isolation = isolation;
   server = createServer((request, response) => {
@@ -219,7 +214,7 @@ try {
   const displayClosed = await Promise.allSettled([Promise.resolve().then(() => display.stdin.end()), displayExit]);
   report.resources.cleanupFailures = [...closed, ...displayClosed].flatMap((result, index) => result.status === 'rejected' ? [{ index, error: String(result.reason) }] : []);
   report.resources.displayExit = displayClosed[1].status === 'fulfilled' ? displayClosed[1].value : null;
-  report.resources.displayLog = displayLog; report.resources.displayErrors = displayErrors;
+  report.resources.displayLog = displaySession.output.stdout; report.resources.displayErrors = displaySession.output.stderr;
   if (isolation) report.resources.isolationClosed = JSON.parse(await readFile(path.join(isolation.root, 'isolation-closed.json'), 'utf8'));
   const remaining = browserRoot && await identity(browserRoot.pid);
   report.resources.browserRootExited = !!browserRoot && (!remaining || remaining.startTicks !== browserRoot.startTicks);

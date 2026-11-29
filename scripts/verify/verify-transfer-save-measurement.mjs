@@ -1,9 +1,10 @@
+import { startTestDisplay } from './x11-test-display.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -254,17 +255,10 @@ await check('real GTK native save/abort/cancel, exact original Promises and user
         calls:Object.fromEntries(methods.map((m,i)=>[names[i],{calls:m.state.calls,activation:m.state.activation}]))};
     };window.ready=true;`, resolveDir: process.cwd(), sourcefile: 's125-gtk.mjs' }, bundle: true, write: false, platform: 'browser', format: 'iife' });
   await mkdir(path.resolve('output/transfer-rooms', `run-${process.pid}`), { recursive: true });
-  const displayProcess = spawn('python3', ['scripts/verify/x11-test-display.py', '--run-pid', String(process.pid)], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const displaySession = startTestDisplay();
+  const displayProcess = displaySession.child;
+  const displayReady = displaySession.ready, displayExit = displaySession.exited;
   report.resources.displayProcess = await processIdentity(displayProcess.pid);
-  let displayLog = '', displayErrors = '';
-  displayProcess.stderr.on('data', (chunk) => { displayErrors += chunk; });
-  const displayReady = new Promise((resolve, reject) => {
-    displayProcess.stdout.on('data', (chunk) => { displayLog += chunk;
-      if (displayLog.includes('\n')) { try { resolve(JSON.parse(displayLog.split('\n')[0])); } catch (error) { reject(error); } }
-    });
-    displayProcess.once('error', reject); displayProcess.once('exit', (code) => reject(new Error(`Display exited before ready: ${code} ${displayErrors}`)));
-  });
-  const displayExit = new Promise((resolve, reject) => { displayProcess.once('error', reject); displayProcess.once('exit', (code, signal) => resolve({ code, signal })); });
   let server, context, browserRoot, isolation;
 
   try {
@@ -318,7 +312,7 @@ await check('real GTK native save/abort/cancel, exact original Promises and user
     if (context) await context.close();
     if (server?.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     displayProcess.stdin.end(); report.resources.displayExit = await displayExit;
-    report.resources.displayLog = displayLog; report.resources.displayErrors = displayErrors;
+    report.resources.displayLog = displaySession.output.stdout; report.resources.displayErrors = displaySession.output.stderr;
     if (isolation) report.resources.isolationClosed = JSON.parse(await readFile(path.join(isolation.root, 'isolation-closed.json'), 'utf8'));
     const remaining = browserRoot && await processIdentity(browserRoot.pid);
     report.resources.browserRootExited = !remaining || remaining.startTicks !== browserRoot.startTicks;
