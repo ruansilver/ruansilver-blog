@@ -131,18 +131,42 @@ export async function verifyFileGenerationRecovery({ source, receiver, offer, me
   }
   async function oldNativeSend(channelId, request) {
     const before = await snapshots();
+    const observation = { channelId, request, before };
+    (report.generationOldSends ??= []).push(observation);
+    for (const page of [source, receiver]) await page.evaluate(() => {
+      window.__downloadProbe.oldSendRows = [...document.querySelectorAll('[data-file-phase]')].map(element =>
+        ({ element, id: element.dataset.messageId, time: element.querySelector('time')?.dateTime }));
+    });
     const result = await receiver.evaluate(({ channelId, request }) => {
       const channel = window.__downloadProbe.channels[channelId];
       try { channel.send(JSON.stringify(request)); return { state: channel.readyState, sent: true }; }
       catch (error) { return { state: channel.readyState, sent: false, name: error.name }; }
     }, { channelId, request: Object.fromEntries(['type', 'version', ...requestKeys].map(key => [key, request[key]])) });
+    observation.result = result;
     assert.deepEqual(result, { state: 'closed', sent: false, name: 'InvalidStateError' });
-    const after = await snapshots(); unchangedContent(before, after);
+    const after = observation.after = await snapshots(); unchangedContent(before, after);
+    // RTC path sampling updates independently of file history. Keep every other
+    // view field strict, including per-target results, identities and actions.
+    const durableRows = rows => rows.map(({ id, file }) => {
+      const { path, receivers, ...durable } = file;
+      return { id, file: { ...durable, ...(receivers ? { receivers: receivers.map(({ path, ...target }) => target) } : {}) } };
+    });
     for (let index = 0; index < 2; index++) {
-      assert.deepEqual(after[index].rows, before[index].rows);
+      assert.deepEqual(durableRows(after[index].rows), durableRows(before[index].rows));
       assert.deepEqual(after[index].sources, before[index].sources);
       assert.deepEqual(after[index].received, before[index].received);
       assert.deepEqual(after[index].frames, before[index].frames);
+    }
+    observation.domRows = await Promise.all([source, receiver].map(page => page.evaluate(() => {
+      const current = [...document.querySelectorAll('[data-file-phase]')];
+      const previous = window.__downloadProbe.oldSendRows;
+      delete window.__downloadProbe.oldSendRows;
+      return { count: current.length, stable: previous.map(({ element, id, time }, index) =>
+        element === current[index] && element.dataset.messageId === id && element.querySelector('time')?.dateTime === time) };
+    })));
+    for (const [index, rows] of observation.domRows.entries()) {
+      assert.equal(rows.count, before[index].rows.length);
+      assert.equal(rows.stable.length, rows.count); assert.ok(rows.stable.every(Boolean));
     }
     return result;
   }

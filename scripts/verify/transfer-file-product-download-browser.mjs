@@ -1283,7 +1283,10 @@ async function verifyRequestTimeouts({ source, receiver, row, receiverId, retryI
   for (const failureStage of ['source-wait', 'download-prepare']) {
     stage('default:timeout-' + failureStage);
     const before = await snapshots(), previous = recordFor(before, receiverId), completedBefore = await completed();
-    const attemptReport = { failureStage, before };
+    const physicalBefore = await inspectPhysicalDownloads(downloads);
+    assert.equal(physicalBefore.length, completedBefore.length);
+    assert.ok(physicalBefore.every(file => !file.error && file.sha256));
+    const attemptReport = { failureStage, before, physicalBefore };
     (report.timeoutAttempts ??= []).push(attemptReport);
     await source.evaluate(() => { delete window.__downloadProbe.timeoutFault; });
     if (failureStage === 'source-wait') await source.evaluate(() => {
@@ -1486,10 +1489,41 @@ async function verifyRequestTimeouts({ source, receiver, row, receiverId, retryI
       before[0].sources.filter(item => item.sourceId !== previous.source.sourceId));
     for (const [element, key] of [[row, 'originalRow'], [retryRow, 'retryRow']])
       assert.deepEqual(await element.evaluate(stable, key), { row: true, time: true });
+    // Local writer cleanup can finish before Chrome observes the aborted
+    // response. Wait for this exact download and the entire directory; do not
+    // hide temporary files or cancel Chrome's download from the verifier.
+    const matchesToken = item => new URL(item.url).pathname === '/transfer/download/' + token;
+    const settlement = attemptReport.browserSettlement = { token, startedAtMs: Date.now(),
+      deadlineAtMs, writerClosedAtMs: writer.closedAtMs, writerReleasedAtMs: writer.releasedAtMs,
+      removeAtMs: workerMessages.find(item => item.type === 'remove').atMs,
+      initialItems: (await items()).filter(matchesToken), initialPhysicalTargets: await inspectPhysicalDownloads(downloads) };
+    if (failureStage === 'source-wait') {
+      const event = settlement.event = await until(() => report.downloadEvents?.find(matchesToken));
+      assert.equal(report.downloadEvents.filter(matchesToken).length, 1);
+      settlement.completion = await until(() => report.downloadCompletions?.find(item => item.guid === event.guid));
+      assert.equal(settlement.completion.state, 'canceled');
+      assert.equal(settlement.completion.receivedBytes, 0);
+      settlement.items = await until(async () => {
+        const matching = (await items()).filter(matchesToken);
+        return matching.length && matching.every(item => item.state !== 0) ? matching : false;
+      });
+      assert.equal(settlement.items.length, 1);
+      assert.notEqual(settlement.items[0].state, 2);
+    } else {
+      // This fault withheld register itself, so no browser download may exist.
+      assert.deepEqual((report.downloadEvents ?? []).filter(matchesToken), []);
+      assert.deepEqual((await items()).filter(matchesToken), []);
+    }
+    const physicalTargets = await until(async () => {
+      const targets = settlement.lastPhysicalTargets = await inspectPhysicalDownloads(downloads);
+      return Array.isArray(targets) && targets.length === physicalBefore.length
+        && targets.every((file, index) => !file.error && ['name', 'sizeBytes', 'sha256'].every(key =>
+          file[key] === physicalBefore[index][key])) ? targets : false;
+    });
+    settlement.settledAtMs = Date.now();
+    settlement.afterWriterReleaseMs = settlement.settledAtMs - writer.releasedAtMs;
     assert.deepEqual(await completed(), completedBefore);
-    const physicalTargets = await inspectPhysicalDownloads(downloads);
-    assert.equal(physicalTargets.length, completedBefore.length);
-    assert.ok(physicalTargets.every(file => !file.error && file.sha256));
+    assert.deepEqual(physicalTargets, physicalBefore);
     const hint = failureStage === 'source-wait' ? '等待原发送者响应超时，请重试接收' : '本机下载流准备超时，请重试下载';
     assert.equal(await row.locator('[data-file-hint]').textContent(), hint);
     const retry = row.getByRole('button', { name: '重试接收文件', exact: true }); assert.equal(await retry.isEnabled(), true);
@@ -1542,9 +1576,9 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
     await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route =>
       route.fulfill({ contentType: 'text/javascript', body: script }));
     const cdp = await browser.newBrowserCDPSession();
-    cdp.on('Browser.downloadWillBegin', event => (report.downloadEvents ??= []).push({ mode, ...event }));
+    cdp.on('Browser.downloadWillBegin', event => (report.downloadEvents ??= []).push({ mode, ...event, observedAtMs: Date.now() }));
     cdp.on('Browser.downloadProgress', event => {
-      if (event.state !== 'inProgress') (report.downloadCompletions ??= []).push({ mode, ...event });
+      if (event.state !== 'inProgress') (report.downloadCompletions ??= []).push({ mode, ...event, observedAtMs: Date.now() });
     });
     // Observe Chrome's normal download policy without intercepting files or granting permission.
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'default', eventsEnabled: true });
