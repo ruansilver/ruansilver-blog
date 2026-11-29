@@ -254,6 +254,12 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 
 `npm run verify:transfer-file-catalog-product-touch-ui`使用三个独立系统Chrome/default context、真实Pages/DO/RTC/default SW，直接在原页面启用CDP原生触点。专用Xephyr的系统鼠标停在浏览器工具栏外侧，保留全部输入观察；两接收端零鼠标移动，真实tap不授予read，touchmove同步捕获已收序号，随后在100ms合并窗口内到达的文字须等下一次活动。文件details、回执固定/再tap/内容/外部关闭、逐端取消/重试与关闭焦点共48检查，两主题五宽度20图、两份系统文件SHA。只门控实际consumed回调以覆盖准备取消，不暂存text-read或改owner状态。与其他catalog模式互斥；这是桌面Chrome原生触屏模拟，Android硬件、短屏/IME和历史阅读更新另行验收。
 
+### Transfer授权时序取证
+
+`verify:transfer-rtc-lifecycle`保留完整14项六人原生生命周期检查，现使用完整当前页面源码的测试构建，在room-session加入只读截止、timer、fail、dispose和HTTP诊断观察；原生join/resume/close同时记录连接身份、可信事件和wall/performance/document.timeline。授权场景每200ms采样host与六页时钟；同一原JWT在到期后复查401，仅记录时间和判定，不归档凭据。测试构建SHA与全部输入、每页加载次数进入报告；没有改生产代码或主机时钟，HTTP返回缺少精确DO时间时不能据此推算服务时钟偏差。
+
+`node scripts/verify/verify-room-session.mjs --authorization-clock-boundary`单独运行wall回拨与定时器走时分离的VM边界；默认入口仍执行原51项。2.4 S122当前保留该边界的真实红例：回拨793/2000ms后授权分别提前相同时间失效，修复归S123。此受控反例不证明S057历史失败发生了时钟回拨，也不能把两轮自然通过解释为缺口已修复。
+
 ### Transfer历史阅读更新验证
 
 `npm run verify:transfer-file-catalog-product-history-ui`使用三个独立系统Chrome/default context、真实Pages/DO/RTC及默认SW。真实滚轮建立非following位置，暂存后原样发送实际text-read，并在第二/第三笔原生write完成后分别门控返回，观察非零进度及最终交付；不修改产品时限。两主题五宽度分别检查历史scrollTop±1px、另一端following底距±1px、原消息/时间/内容/控制节点、可用控件焦点和打开面板。快照期间禁止额外点击、按键和滚轮；真实文字及ACK/read按通道实例索引与序号对应，原生channel ID不能单独区分多个peer。30张用途图和20份系统文件大小/SHA，不替代Android硬件、短屏IME或跨机验证。该入口与其他catalog模式互斥。

@@ -7,12 +7,26 @@ import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
+import { buildObservedAuthorization } from './transfer-authorization-observer.mjs';
 
 // Extra observation belongs only to this suite. Native results and SDP remain
 // in memory; a gate holds delivery of an actual native Promise result.
 function observeLifecycle() {
   const life = window.__life = { calls: [], releases: [], gateTarget: null, wsSent: [], wsClosed: [],
-    syntheticEvents: [], syntheticFrameIndexes: [], pageEvents: [] };
+    syntheticEvents: [], syntheticFrameIndexes: [], pageEvents: [], authorization: [], wsReceived: [],
+    clockSamples: [], sessionCount: 0, socketCount: 0, clockSampleOverflow: 0 };
+  life.clock = () => ({ wallAtMs: Date.now(), monotonicMs: performance.now(), timeOriginMs: performance.timeOrigin,
+    documentTimelineMs: document.timeline?.currentTime ?? null });
+  life.recordAuthorization = (kind, fields) => life.authorization.push({ kind, ...fields, clock: life.clock() });
+  life.startClockSamples = () => {
+    if (life.clockInterval) return;
+    const sample = () => {
+      if (life.clockSamples.length < 2048) life.clockSamples.push(life.clock());
+      else life.clockSampleOverflow++;
+    };
+    sample(); life.clockInterval = setInterval(sample, 200);
+  };
+  life.stopClockSamples = () => { clearInterval(life.clockInterval); life.clockInterval = null; };
   for (const type of ['pagehide', 'pageshow']) window.addEventListener(type, (event) => life.pageEvents.push({
     type, trusted: event.isTrusted, persisted: event.persisted, atMs: Date.now() }));
   const descriptions = new Map();
@@ -43,29 +57,46 @@ function observeLifecycle() {
   window.WebSocket = class extends WS {
     constructor(...args) {
       super(...args);
-      this.addEventListener('message', ({ data }) => {
+      this.lifecycleSocket = ++life.socketCount;
+      this.addEventListener('message', ({ data, isTrusted }) => {
         const frame = JSON.parse(data);
         if (frame.type === 'rtc-signal' && frame.description) descriptions.set(frame.description.sdp, frame.fromMemberId);
+        if (['join-required', 'join-accepted', 'resume-accepted', 'resume-rejected'].includes(frame.type)) {
+          life.wsReceived.push({ type: frame.type, socket: this.lifecycleSocket, trusted: isTrusted,
+            memberId: frame.memberId ?? null, deadlineAtMs: frame.authorizationExpiresAtMs ?? null,
+            rtcGeneration: frame.members?.find(member => member.memberId === frame.memberId)?.rtcGeneration ?? null,
+            clock: life.clock() });
+        }
       });
       this.addEventListener('close', (event) => life.wsClosed.push({ code: event.code,
-        authorizationExpired: event.reason === 'authorization-expired', atMs: Date.now() }));
+        reason: event.reason, trusted: event.isTrusted, socket: this.lifecycleSocket, wasClean: event.wasClean,
+        authorizationExpired: event.reason === 'authorization-expired', atMs: Date.now(), clock: life.clock() }));
     }
     send(data) {
       const frame = JSON.parse(data);
       super.send(data);
       life.wsSent.push({ type: frame.type, remoteMemberId: frame.targetMemberId ?? null,
-        bytes: new TextEncoder().encode(data).byteLength, atMs: Date.now() });
+        socket: this.lifecycleSocket, bytes: new TextEncoder().encode(data).byteLength, atMs: Date.now(), clock: life.clock() });
     }
   };
 }
 
 export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
+  const contexts = [], errors = [], credentials = new WeakMap();
+  const report = { checks: [], scenarios: [],
+    boundary: 'S036 local real signed JWT/JWKS -> actual Pages -> independent DO/native RTC in six isolated BrowserContexts. Method gates preserve native results. Synthetic events and receive observations are separate. Service budgets enabled; no S037 aggregate/cloud/TURN/device/bfcache claim.' };
+  const controller = await buildObservedAuthorization(report);
   const browser = await chromium.launch({ channel: 'chrome', headless: true,
     args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
-  const contexts = [], errors = [];
-  const report = { browser: browser.version(), checks: [], scenarios: [],
-    boundary: 'S036 local real signed JWT/JWKS -> actual Pages -> independent DO/native RTC in six isolated BrowserContexts. Method gates preserve native results. Synthetic events and receive observations are separate. Service budgets enabled; no S037 aggregate/cloud/TURN/device/bfcache claim.' };
-  let stage, scenario;
+  report.browser = browser.version();
+  const hostClock = () => ({ wallAtMs: Date.now(), monotonicMs: performance.now(), timeOriginMs: performance.timeOrigin, source: 'node-host' });
+  let stage, scenario, hostClockInterval;
+  async function compareClocks(page, phase) {
+    const before = hostClock();
+    const browserClock = await page.evaluate(() => window.__life.clock());
+    scenario.clockComparisons.push({ phase, hostBefore: before, browser: browserClock, hostAfter: hostClock(),
+      boundary: 'Browser sample occurred inside host brackets; monotonic deltas are compared only within the same process/document.' });
+  }
   async function check(name, work) {
     stage = name; await work(); report.checks.push(name); console.log(`PASS lifecycle: ${name}`);
   }
@@ -77,11 +108,23 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: expiresAtMs / 1000 }) } });
     contexts.push(context); context.setDefaultTimeout(25000);
     await context.addInitScript({ content: meshObserverScript }); await context.addInitScript(observeLifecycle);
-    const page = await context.newPage(), entry = { page, alias, expiresAtMs, unloads: [], authorizationDenials: [] };
+    const page = await context.newPage(), entry = { page, alias, expiresAtMs, unloads: [], authorizationDenials: [], http: [], controllerLoads: 0 };
+    await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => {
+      entry.controllerLoads++;
+      return route.fulfill({ contentType: 'text/javascript', body: controller });
+    });
     scenario.pages.push(entry);
+    const requests = new WeakMap();
+    page.on('request', request => {
+      if (/\/api\/transfer\/rooms(?:\/\d{6}\/ws)?$/.test(new URL(request.url()).pathname)) requests.set(request, hostClock());
+    });
     page.on('response', response => {
+      const requestStart = requests.get(response.request());
+      if (requestStart) entry.http.push({ status: response.status(), requestStart, responseReceived: hostClock(),
+        serverDateHeader: response.headers().date ?? null,
+        boundary: 'HTTP Date, if supplied, has whole-second precision and is not a DO execution clock sample.' });
       if (/\/api\/transfer\/rooms\/\d{6}\/ws$/.test(new URL(response.url()).pathname)
-        && [401, 403].includes(response.status())) entry.authorizationDenials.push({ status: response.status(), atMs: Date.now() });
+        && [401, 403].includes(response.status())) entry.authorizationDenials.push({ status: response.status(), atMs: Date.now(), clock: hostClock() });
     });
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
@@ -120,12 +163,19 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
       endpointCount: ids.length * (ids.length - 1), atMs: Date.now() });
   }
   async function fresh(kind, expiring = false) {
-    scenario = { kind, pages: [], barriers: [], broadcasts: [], releases: [] }; report.scenarios.push(scenario);
+    scenario = { kind, pages: [], barriers: [], broadcasts: [], releases: [], hostClockSamples: [], clockComparisons: [] }; report.scenarios.push(scenario);
     const group = await Promise.all(Array.from({ length: 6 }, (_, i) => pageFor(`life-${kind}-${i}`)));
     // Issue the short-lived credential only after every document is ready.
     if (expiring) {
+      const observedScenario = scenario;
+      observedScenario.hostClockSamples.push(hostClock());
+      hostClockInterval = setInterval(() => observedScenario.hostClockSamples.push(hostClock()), 200);
+      await Promise.all(group.map(page => page.evaluate(() => window.__life.startClockSamples())));
+      await compareClocks(group[5], 'before-credential');
       const expiresAtMs = (Math.floor(Date.now() / 1000) + 45) * 1000;
-      await group[5].context().setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': await signed({ sub: `life-${kind}-expiring`, exp: expiresAtMs / 1000 }) });
+      const credential = await signed({ sub: `life-${kind}-expiring`, exp: expiresAtMs / 1000 });
+      credentials.set(group[5], credential); // Retained only in memory; never serialized into the report.
+      await group[5].context().setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': credential });
       scenario.pages.find(({ page }) => page === group[5]).expiresAtMs = expiresAtMs;
     }
     await group[0].getByRole('button', { name: '创建房间', exact: true }).click(); await count(group[0], 1);
@@ -223,13 +273,15 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
     await page.waitForURL(`**${url}`); assert.equal(await page.evaluate(() => window.__navigationSentinel), 'same-document');
   }
   async function collect() {
-    scenario.observations = await Promise.all(scenario.pages.map(async ({ page, alias, expiresAtMs, unloads }) => {
-      try { return { alias, expiresAtMs, unloads, ...await page.evaluate(() => {
+    scenario.observations = await Promise.all(scenario.pages.map(async ({ page, alias, expiresAtMs, unloads, http, controllerLoads }) => {
+      try { return { alias, expiresAtMs, unloads, http, controllerLoads, ...await page.evaluate(() => {
         const s = window.__mesh, life = window.__life;
+        life.stopClockSamples();
         return { selfId: s.selfId, members: s.members.map(({ memberId }) => memberId), errors: s.errors, signals: s.signals,
           nativeFrames: s.frames.filter((_, index) => !life.syntheticFrameIndexes.includes(index)), attempts: s.attempts,
           apiCalls: s.apiCalls, states: s.states, methodCalls: life.calls, wsSent: life.wsSent, wsClosed: life.wsClosed,
           authorizationExpiredAtMs: life.authorizationExpiredAtMs ?? null, socketStates: s.sockets.map(socket => socket.readyState),
+          authorization: life.authorization, wsReceived: life.wsReceived, clockSamples: life.clockSamples, clockSampleOverflow: life.clockSampleOverflow,
           syntheticEvents: life.syntheticEvents, pageEvents: life.pageEvents, syntheticReceiveCount: life.syntheticFrameIndexes.length,
           pairs: s.pairs.map(({ index, remoteMemberId, pc, channels }) => ({ index, remoteMemberId,
             connection: pc.connectionState, channels: channels.map((dc) => ({ ready: dc.readyState, label: dc.label })) })) };
@@ -237,6 +289,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
     }));
   }
   async function finish(group, code, reservationExpiresAtMs = null) {
+    clearInterval(hostClockInterval); hostClockInterval = null;
     await check(`${scenario.kind}: every native resource closes before Context teardown and final room authority is accurate`, async () => {
       while (group.length > 1) {
         const page = group.pop(); await remember(group); const id = await selfId(page);
@@ -275,6 +328,8 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
     await collect();
     for (const observation of scenario.observations) {
       assert.equal(observation.collectionFailure, undefined);
+      assert.ok(observation.controllerLoads > 0);
+      assert.equal(observation.clockSampleOverflow, 0);
       if (scenario.gate) assert.ok(observation.signals.filter((signal) => signal.remoteMemberId === scenario.gate.replacementId)
         .every((signal) => signal.targetWasMember === true), 'Signals must stop once the authoritative target is removed');
       const expectedDepartureErrors = observation.errors.filter((error) => error.type === 'rtc-signal-error'
@@ -328,6 +383,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
           const observer = new MutationObserver(() => {
             if (root.dataset.screen === 'error' && /授权已过期.*刷新/.test(root.querySelector('[data-connection-label]')?.textContent ?? '')) {
               window.__life.authorizationExpiredAtMs = Date.now();
+              window.__life.recordAuthorization('ui-expired', {});
               observer.disconnect();
             }
           });
@@ -338,12 +394,20 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         assert.match(await expiring.locator('[data-connection-label]').textContent(), /授权已过期.*刷新/);
         await closed(expiring); await unavailableMember(group, id, true);
         await expiring.waitForFunction(() => window.__mesh.sockets.every(socket => socket.readyState === WebSocket.CLOSED));
+        await compareClocks(expiring, 'after-expiry');
         const expiresAtMs = scenario.pages.find(({ page }) => page === expiring).expiresAtMs;
         const expiry = await expiring.evaluate(() => ({ authorizationExpiredAtMs: window.__life.authorizationExpiredAtMs,
           wsClosed: window.__life.wsClosed, socketStates: window.__mesh.sockets.map(socket => socket.readyState) }));
         scenario.expiryObservation = { expiresAtMs, ...expiry,
           authorizationDenials: scenario.pages.find(({ page }) => page === expiring).authorizationDenials,
           hostAtMs: Date.now(), browserAtMs: await expiring.evaluate(() => Date.now()) };
+        const timing = await expiring.evaluate(() => ({ events: window.__life.authorization, received: window.__life.wsReceived }));
+        scenario.authorizationTiming = timing;
+        const accepted = timing.received.filter(frame => ['join-accepted', 'resume-accepted'].includes(frame.type));
+        assert.ok(accepted.length > 0);
+        assert.ok(accepted.every(frame => frame.trusted && frame.deadlineAtMs === expiresAtMs), 'Every actual service deadline equals this JWT expiry');
+        assert.ok(timing.events.some(event => event.kind === 'accepted' && event.deadlineAtMs === expiresAtMs));
+        assert.ok(timing.events.some(event => event.kind === 'fail' && event.reason === 'unauthorized' && !event.aborted));
         // Signaling may rotate before the JWT deadline. The independent product
         // authorization timer must still expire at that original deadline.
         assert.ok(expiry.authorizationExpiredAtMs >= expiresAtMs);
@@ -351,9 +415,13 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
         assert.ok(expiry.socketStates.every(state => state === 3));
         const deadlineCloses = expiry.wsClosed.filter(item => item.atMs >= expiresAtMs);
         for (const close of deadlineCloses) assert.ok([1000, 1008].includes(close.code));
+        const requestStart = hostClock();
         const denied = await fetch(`${base}/api/transfer/rooms/${code}/ws`, { headers: {
-          'Cf-Access-Jwt-Assertion': await signed({ sub: 'life-authorization-expiry-expiring', exp: Math.floor(Date.now() / 1000) - 1 }),
+          'Cf-Access-Jwt-Assertion': credentials.get(expiring),
         } });
+        scenario.expiredCredentialProbe = { sameCredential: true, expiresAtMs, status: denied.status,
+          requestStart, responseReceived: hostClock(), serverDateHeader: denied.headers.get('date'),
+          boundary: 'Actual service decision within host request brackets; no exact DO Date.now sample.' };
         assert.equal(denied.status, 401); await denied.body?.cancel();
         const retained = await group[0].evaluate(id => window.__mesh.members.some(member => member.memberId === id), id);
         if (retained) reservationExpiresAtMs = expiresAtMs + 120000;
@@ -454,6 +522,7 @@ export async function verifyRtcLifecycleBrowser({ base, signed, out }) {
   } catch (error) {
     report.passed = false; report.failure = { stage, name: error.name, location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() }; throw new Error(`Lifecycle stage failed (${error.name})`);
   } finally {
+    clearInterval(hostClockInterval);
     if (scenario && !scenario.collected) {
       // Preserve failure observations before teardown; force disposal only for
       // cleanup, never count it as a successful lifecycle assertion.

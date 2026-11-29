@@ -28,7 +28,7 @@ const members = memberId => [{ memberId, displayName: 'Self', rtcGeneration: sel
 const flush = async () => { for (let index = 0; index < 8; index++) await Promise.resolve(); };
 
 function fixture(stored = new Map()) {
-  let now = epoch, nextTimer = 1;
+  let now = epoch, timerNow = epoch, nextTimer = 1;
   const timers = new Map(), sockets = [], pcs = [], events = { joined: [], members: [], failed: [], signaling: [], signals: [] };
   const requests = [];
   const storage = new Map(stored);
@@ -96,12 +96,13 @@ function fixture(stored = new Map()) {
     close() { this.connectionState = 'closed'; this.dispatchEvent(new Event('connectionstatechange')); }
   }
   const module = { exports: {} };
-  const api = { sockets, pcs, events, storage, requests, timers, now: () => now, responseStatus: 426, hangFetch: false };
+  const api = { sockets, pcs, events, storage, requests, timers, now: () => now, timerNow: () => timerNow,
+    shiftWall: deltaMs => { now += deltaMs; }, responseStatus: 426, hangFetch: false };
   const context = {
     module, exports: module.exports, URL, TextEncoder, AbortController, DOMException, Date: ClockDate, queueMicrotask,
     location: { origin: 'https://fixture.invalid', protocol: 'https:' }, WebSocket: Socket, RTCPeerConnection: PeerConnection,
     sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key) },
-    setTimeout(callback, delayMs) { const id = nextTimer++; timers.set(id, { atMs: now + Math.max(0, delayMs), callback }); return id; },
+    setTimeout(callback, delayMs) { const id = nextTimer++; timers.set(id, { atMs: timerNow + Math.max(0, delayMs), callback }); return id; },
     clearTimeout(id) { timers.delete(id); },
     fetch: async (url, options) => {
       requests.push({ url, signal: options.signal });
@@ -117,7 +118,7 @@ function fixture(stored = new Map()) {
   runInNewContext(bundle.outputFiles[0].text, context, { filename: entry });
   Object.assign(api, module.exports);
   api.advance = async durationMs => {
-    const targetAtMs = now + durationMs;
+    const targetAtMs = timerNow + durationMs;
     await flush();
     let executions = 0;
     while (true) {
@@ -125,9 +126,9 @@ function fixture(stored = new Map()) {
       if (!next) break;
       assert.ok(++executions < 1000, 'Timer scheduling must remain bounded');
       const [id, timer] = next;
-      timers.delete(id); now = timer.atMs; timer.callback(); await flush();
+      timers.delete(id); now += timer.atMs - timerNow; timerNow = timer.atMs; timer.callback(); await flush();
     }
-    now = targetAtMs; await flush();
+    now += targetAtMs - timerNow; timerNow = targetAtMs; await flush();
   };
   api.start = async (input = roomCode) => {
     api.session = api.createRoomSession({
@@ -168,6 +169,34 @@ async function check(name, run) {
 await mkdir(output, { recursive: true });
 console.log(`ROOM_SESSION_RUN ${JSON.stringify({ outputRoot: output })}`);
 try {
+  if (process.argv.includes('--authorization-clock-boundary')) {
+    stage = 'authorization-never-expires-before-accepted-wall-deadline';
+    report.clockBoundary = {
+      boundary: 'Controlled VM only: after an unchanged-deadline resume, shift Date.now while leaving timeout elapsed time unchanged. No host/browser/service clock modification and no historical-cause claim.',
+      cases: [],
+    };
+    for (const shiftMs of [0, -793, -2000]) {
+      const f = fixture();
+      const observation = { shiftMs, deadlineAtMs: epoch + 60000 };
+      report.clockBoundary.cases.push(observation);
+      try {
+        await f.join(60000); await f.advance(30250);
+        const resumed = f.sockets.at(-1); resumed.open(); f.accept(resumed, { resume: true, authorizationAtMs: observation.deadlineAtMs });
+        await f.advance(1000);
+        observation.beforeShift = { wallAtMs: f.now(), timerAtMs: f.timerNow() };
+        f.shiftWall(shiftMs);
+        observation.afterShift = { wallAtMs: f.now(), timerAtMs: f.timerNow() };
+        await f.advance(28750);
+        observation.atOriginalTimer = { wallAtMs: f.now(), timerAtMs: f.timerNow(), failures: structuredClone(f.events.failed) };
+        await f.advance(-shiftMs);
+        observation.atWallDeadline = { wallAtMs: f.now(), timerAtMs: f.timerNow(), failures: structuredClone(f.events.failed) };
+        observation.expiryDeltaMs = f.events.failed[0]?.atMs - observation.deadlineAtMs;
+        observation.passed = f.events.failed.length === 1 && f.events.failed[0].reason === 'unauthorized' && observation.expiryDeltaMs === 0;
+      } finally { f.finish(); observation.timersAfterDispose = f.timers.size; }
+    }
+    assert.ok(report.clockBoundary.cases.every(item => item.passed), 'Accepted wall deadline must be rechecked when the elapsed-time timer fires');
+    report.checks.push({ name: stage, passed: true });
+  } else {
   await check('negotiated-inflight-read-during-transient-disconnect-keeps-text-owner', async () => {
     const f = rtcFixture(); f.rtc.members(members(selfId).map(member => ({ ...member, textReadVersion: 1 })));
     await flush(); const pc = f.pcs[0]; pc.connect(); f.rtc.sendText('Sent boundary');
@@ -525,9 +554,10 @@ try {
     const socket = await f.start(); socket.emit('error'); await flush();
     assert.equal(f.events.failed[0]?.reason, 'unavailable'); f.finish();
   });
+  }
   report.passed = true;
 } catch (error) {
-  report.failure = { stage, name: error.name };
+  report.failure = { stage, name: error.name, message: error.message };
   process.exitCode = 1;
   console.error(`FAIL ${stage} ${error.name}`);
 } finally {
