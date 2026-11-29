@@ -94,7 +94,8 @@
     "verify:transfer-file-request-lifecycle": "node scripts/verify/verify-file-request-lifecycle.mjs",
     "verify:transfer-file-request-download": "node scripts/verify/verify-file-request-download.mjs",
     "verify:transfer-file-catalog-product": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product",
-    "verify:transfer-file-catalog-product-actions": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-actions"
+    "verify:transfer-file-catalog-product-actions": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-actions",
+    "verify:transfer-file-catalog-product-ui": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-ui"
   },
   "dependencies": {
     "@astrojs/markdoc": "^0.15.11",

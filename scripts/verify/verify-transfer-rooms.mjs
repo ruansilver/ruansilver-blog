@@ -650,11 +650,13 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (process.argv.includes('--file-catalog-product') || process.argv.includes('--file-catalog-product-before') || process.argv.includes('--file-catalog-product-actions')) {
+  if (['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui'].some(flag => process.argv.includes(flag))) {
+    assert.equal(['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui'].filter(flag => process.argv.includes(flag)).length, 1,
+      'Catalog product modes are exclusive');
     stage = 'fileCatalogProduct';
     const { verifyFileCatalogProductBrowser } = await import('./transfer-file-catalog-product-browser.mjs');
     report.fileCatalogProduct = await verifyFileCatalogProductBrowser({ base, signed, out,
-      before: process.argv.includes('--file-catalog-product-before'), actions: process.argv.includes('--file-catalog-product-actions') });
+      before: process.argv.includes('--file-catalog-product-before'), actions: process.argv.includes('--file-catalog-product-actions'), ui: process.argv.includes('--file-catalog-product-ui') });
     report.passed = report.fileCatalogProduct.passed;
     return;
   }

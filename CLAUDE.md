@@ -173,6 +173,10 @@ npx wrangler pages dev dist  # 真实 workerd / Cloudflare Pages 路由语义
 - **发版**：按当前版本协议先形成本地代码checkpoint、fetch远端并核CMS内容，以普通merge保留提交历史，可快进则快进。冲突结合远端后台内容处理，按实际diff重跑守卫、构建及回归。精确发布包、生产配置和main push范围取得对应批准后执行生产发布，记录实际commit、Pages deployment和Worker version。
 - **外部资源边界**：不得擅自部署 OAuth Worker、修改线上机密、删除旧 GitHub App / OAuth App 或触发生产发布。
 
+### Transfer稳定状态UI验证
+
+`npm run verify:transfer-file-catalog-product-ui`使用三个独立系统Chrome/profile和真实Pages/DO、v5目录、默认SW，验证一发两收的通知/本地暂不接收/浏览器交付差异，以及两次可信下载的系统文件大小与SHA。真实短文字、Markdown与文件交错，核对逐消息ACK/read、其他行/时间节点和发送详情焦点；两主题×320/359/360/640/1280共30张用途图附DOM几何、身份和44px控件断言。观察后台下载页用100ms轮询，不依赖隐藏页动画帧。它与catalog正常、before及actions模式互斥；不覆盖准备/传输/故障/清理中间态、完整触屏交互或真机IME，这些继续按当前版本后续步骤验收。
+
 ### 翻译管理身份
 
 `/admin/translation.html`复用同源内容后台的GitHub登录，与内容树共用 `public/admin/github-auth.js`。管理请求携带现有token，由私有DO一次查询固定本站仓库并要求 `permissions.push === true`。管理授权沿GitHub仓库写权限维护。工具用户的房间/WS/翻译API继续使用Cloudflare Access，根密钥继续为 `TRANSLATION_KEYRING`。详细路径、云保护匹配与测试边界见 `docs/Transfer网关.md`。

@@ -7,13 +7,16 @@ import { observeFileProductReads, buildObservedFileProduct, snapshotFileProduct 
 import { observeProduct, launchProductDownloadChrome, bounded, hashFile } from './transfer-file-product-download-browser.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 import { verifyFileCatalogProductActions } from './transfer-file-catalog-product-actions.mjs';
+import { verifyFileCatalogProductUi } from './transfer-file-catalog-product-ui.mjs';
 
-export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false }) {
-  out = path.join(out, actions ? 'file-catalog-product-actions' : before ? 'file-catalog-product-before' : 'file-catalog-product');
+export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false, ui = false }) {
+  assert.ok([before, actions, ui].filter(Boolean).length <= 1, 'Catalog product modes are exclusive');
+  out = path.join(out, ui ? 'file-catalog-product-ui' : actions ? 'file-catalog-product-actions' : before ? 'file-catalog-product-before' : 'file-catalog-product');
   await mkdir(out, { recursive: true });
   const report = { startedAt: new Date().toISOString(), before, checks: [], cases: [], errors: [], downloads: [], cleanup: [],
     scope: 'Current complete production controller with read-only observer/counters; actual Pages/DO, native RTC, two independent system Chrome profiles, default SW downloads without download interception. No fake sink or owner calls.' };
   if (actions) report.scope = 'Complete production controller, actual Pages/DO, four independent system Chrome profiles, native RTC and default SW downloads with independent Node SHA. All product actions use trusted UI clicks. Explicit one-ACK and actual-writer API gates/faults exercise races; no fake owner or sink.';
+  if (ui) report.scope = 'Stable file states and mixed text in the complete production controller, actual Pages/DO, three independent system Chrome profiles, native RTC/default SW and system-file SHA. Two themes and five viewport widths; no owner/state/sink substitution or API fault injection. Intermediate/fault states and full touch interaction are separate acceptance work.';
   const script = await buildObservedFileProduct(report, before);
   const displaySession = startTestDisplay();
   const display = displaySession.child;
@@ -24,10 +27,11 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath, receivedBytes: item.receivedBytes })));
   try {
     report.isolation = await displaySession.ready;
-    for (let index = 0; index < (actions ? 4 : 2); index++) {
+    for (let index = 0; index < (actions ? 4 : ui ? 3 : 2); index++) {
       const chrome = await launchProductDownloadChrome({ profile: `/tmp/ruansilver-catalog-product-${process.pid}-${index}`,
         downloads: path.join(out, `downloads-${index}`), display: report.isolation.display });
       owned.push(chrome); report.browser = chrome.browser.version();
+      (report.chromeResources ??= []).push({ index, pid: chrome.chromePid, debuggingPort: chrome.debuggingPort });
       const cdp = await chrome.browser.newBrowserCDPSession();
       cdp.on('Browser.downloadWillBegin', event => (report.downloadEvents ??= []).push({ index, ...event }));
       cdp.on('Browser.downloadProgress', event => {
@@ -40,7 +44,8 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
       await chrome.context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: script }));
       const page = await chrome.context.newPage(); await page.goto('chrome://downloads/'); downloadPages.push(page);
     }
-    if (actions) await verifyFileCatalogProductActions({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
+    if (ui) await verifyFileCatalogProductUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
+    else if (actions) await verifyFileCatalogProductActions({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
     else for (const count of [2, 33, 40]) {
       report.stage = `batch-${count}`;
       const pages = [];
