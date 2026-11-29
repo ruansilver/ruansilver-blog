@@ -74,6 +74,175 @@ function fixture(options = {}) {
   fixtures.push(f); return f;
 }
 try {
+  await check('40-arbitrary-selections-queue-without-resources-and-require-explicit-ready-start', async () => {
+    const f = fixture(), b = f.add('b'), c = f.add('c');
+    const sources = Array.from({ length: 40 }, () => b.source()), other = c.source();
+    const first = f.receiver.select('b', sources[39], f.prepare);
+    const before = { bytes: m.fileResources.usedBytes, timers: timers.size, frames: b.channel.sent.length, prepares: f.prepares };
+    const order = Array.from({ length: 39 }, (_, i) => sources[i * 17 % 39]);
+    const choices = order.map(source => f.receiver.select('b', source, () => { throw new Error('Queued preparation was retained'); }));
+    for (const choice of choices) {
+      assert.equal(choice.state, 'queued'); assert.ok(choice.intentId);
+      assert.equal(choice.request, undefined); assert.equal(choice.transferId, undefined); assert.equal(choice.cleanup, 'none');
+      const changes = f.snapshots.length;
+      assert.deepEqual(f.receiver.select('b', choice.source, f.prepare), choice);
+      assert.equal(f.snapshots.length, changes); assert.equal(f.receiver.decline('b', choice.source), false);
+    }
+    assert.deepEqual({ bytes: m.fileResources.usedBytes, timers: timers.size, frames: b.channel.sent.length, prepares: f.prepares }, before);
+    assert.equal(f.receiver.activeCount, 1);
+    const independent = f.receiver.select('c', other, f.prepare); assert.equal(independent.state, 'waiting');
+    await f.receiver.cancel('c', independent.intentId);
+    await f.receiver.cancel('b', choices[17].intentId);
+    await f.receiver.cancel('b', first.intentId);
+    assert.equal(f.receiver.get('b', order[0]).state, 'ready');
+    assert.equal(f.receiver.get('b', order[1]).state, 'queued');
+    assert.equal(f.prepares, 2); assert.equal(timers.size, 0); assert.equal(f.receiver.activeCount, 0);
+    await f.receiver.cancel('b', choices[0].intentId);
+    assert.equal(f.receiver.get('b', order[1]).state, 'ready');
+    const next = f.receiver.select('b', order[1], f.prepare);
+    assert.equal(next.intentId, choices[1].intentId); assert.equal(next.state, 'waiting');
+    assert.notEqual(next.request.requestId, first.request.requestId);
+    assert.equal(next.request.requestSequence, first.request.requestSequence + 1); assert.equal(f.prepares, 3);
+    const reselected = f.receiver.select('b', order[0], f.prepare);
+    assert.notEqual(reselected.intentId, choices[0].intentId); assert.equal(reselected.state, 'queued');
+    await f.receiver.cancel('b', choices[0].intentId);
+    assert.deepEqual(f.receiver.get('b', order[0]), reselected);
+    await f.dispose(); assert.equal(f.receiver.size, 0); assert.equal(f.receiver.activeCount, 0);
+  });
+  await check('queued-head-waits-for-real-cleanup-after-delivery-rejection-and-cancellation', async () => {
+    for (const mode of ['delivered', 'rejected', 'cancelled']) {
+      const f = fixture(), b = f.add('b'), source = b.source(), nextSource = b.source();
+      const aborting = deferred(), opening = deferred(), target = sink({ abort: () => aborting.promise });
+      const first = f.receiver.select('b', source, () => opening.promise);
+      const next = f.receiver.select('b', nextSource, f.prepare);
+      let cancellation;
+      if (mode === 'delivered') {
+        opening.resolve(target); const offer = b.offer(first.request);
+        await until(() => f.receiver.get('b', source).state === 'transferring');
+        b.channel.receive({ version: 5, type: 'file-end', transferId: offer.transferId, sizeBytes: 0, sha256: createHash('sha256').digest('hex') });
+      } else if (mode === 'rejected') b.channel.receive({ ...first.request, type: 'file-source-reject', reason: 'busy' });
+      else cancellation = f.receiver.cancel('b', first.intentId);
+      await until(() => f.receiver.get('b', source).cleanup === 'pending');
+      assert.equal(f.receiver.get('b', nextSource).state, 'queued');
+      assert.equal(f.receiver.select('b', nextSource, f.prepare).intentId, next.intentId);
+      opening.resolve(target); await until(() => target.aborts === 1);
+      assert.equal(f.receiver.activeCount, 1); assert.equal(f.prepares, 0);
+      aborting.resolve(); await cancellation;
+      await until(() => f.receiver.get('b', nextSource).state === 'ready');
+      assert.equal(f.receiver.activeCount, 0); assert.equal(f.prepares, 0); assert.equal(timers.size, 0);
+      const selected = f.receiver.select('b', nextSource, f.prepare);
+      assert.equal(selected.intentId, next.intentId); assert.equal(selected.request.requestSequence, 2);
+      assert.equal(f.prepares, 1); await f.dispose();
+    }
+  });
+  await check('waiting-cancel-close-and-remote-close-do-not-cancel-content-or-retain-old-selection', async () => {
+    const f = fixture(), b = f.add('b'), all = Array.from({ length: 5 }, () => b.source());
+    const first = f.receiver.select('b', all[0], f.prepare), choices = all.slice(1).map(s => f.receiver.select('b', s, f.prepare));
+    const frames = b.channel.sent.length, cancels = f.cancels.length;
+    assert.throws(() => f.receiver.select('b', { ...all[1], name: 'changed' }, f.prepare), { name: 'InvalidStateError' });
+    await f.receiver.close('b', { ...all[1], sourceSequence: 99 }); assert.equal(f.receiver.get('b', all[1]).state, 'queued');
+    await f.receiver.close('b', all[2]); assert.equal(f.receiver.get('b', all[2]), undefined);
+    assert.equal(b.session.catalog.remoteSources.some(s => s.sourceId === all[2].sourceId), false);
+    assert.equal(f.receiver.received('b', { operation: 'add', source: all[2] }), false);
+    await f.receiver.cancel('b', choices[0].intentId);
+    const count = f.snapshots.length; await f.receiver.cancel('b', choices[0].intentId); assert.equal(f.snapshots.length, count);
+    assert.equal(b.channel.sent.length, frames); assert.equal(f.cancels.length, cancels);
+    b.close(all[3]); assert.equal(f.receiver.get('b', all[3]), undefined);
+    assert.equal(b.channel.sent.slice(frames).filter(e => e.type !== 'file-source-ack').length, 0);
+    await f.receiver.cancel('b', first.intentId); assert.equal(f.receiver.get('b', all[4]).state, 'ready');
+    const newChoice = f.receiver.select('b', all[1], f.prepare);
+    assert.equal(newChoice.state, 'queued'); assert.notEqual(newChoice.intentId, choices[0].intentId);
+    await f.receiver.close('b', all[4]); assert.equal(f.receiver.get('b', all[1]).state, 'ready');
+    await f.dispose(); assert.equal(f.receiver.size, 0);
+  });
+  await check('queued-publish-reentry-can-repeat-cancel-close-or-dispose-before-any-preparation', async () => {
+    for (const action of ['repeat', 'cancel', 'close', 'dispose']) {
+      const f = fixture({ changed(e, f) {
+        if (!f.armed || e.state !== 'queued') return;
+        f.armed = false;
+        if (action === 'repeat') {
+          const count = f.snapshots.length; assert.deepEqual(f.receiver.select(e.memberId, e.source, f.prepare), e);
+          assert.equal(f.snapshots.length, count);
+        } else f.reentry = action === 'cancel' ? f.receiver.cancel(e.memberId, e.intentId)
+          : action === 'close' ? f.receiver.close(e.memberId, e.source) : f.receiver.dispose();
+      } }), b = f.add('b'), source = b.source(), nextSource = b.source();
+      f.receiver.select('b', source, f.prepare); f.armed = true;
+      const next = f.receiver.select('b', nextSource, () => { throw new Error('Unexpected queued prepare'); });
+      await f.reentry; assert.equal(f.prepares, 1);
+      assert.equal(next.state, action === 'repeat' ? 'queued' : 'cancelled');
+      if (action === 'close' || action === 'dispose') assert.equal(f.receiver.get('b', nextSource), undefined);
+      await f.dispose(); assert.equal(f.receiver.size, 0);
+    }
+  });
+  await check('settled-and-ready-reentry-preserve-selection-order-and-later-intents', async () => {
+    const f = fixture({ changed(e, f) {
+      if (f.onSettled && e.cleanup === 'complete') { const run = f.onSettled; f.onSettled = null; run(); }
+      if (f.onReady && e.state === 'ready') { const run = f.onReady; f.onReady = null; run(e); }
+    } }), b = f.add('b'), all = Array.from({ length: 4 }, () => b.source());
+    const first = f.receiver.select('b', all[0], f.prepare), second = f.receiver.select('b', all[1], f.prepare);
+    const third = f.receiver.select('b', all[2], f.prepare);
+    f.onSettled = () => { assert.equal(f.receiver.select('b', all[3], f.prepare).state, 'queued'); assert.equal(f.prepares, 1); };
+    f.onReady = e => { assert.equal(e.intentId, second.intentId); f.reentry = f.receiver.cancel('b', e.intentId); };
+    await f.receiver.cancel('b', first.intentId); await f.reentry;
+    assert.equal(f.receiver.get('b', all[2]).state, 'ready'); assert.equal(f.receiver.get('b', all[3]).state, 'queued');
+    assert.equal(f.prepares, 1);
+    const next = f.receiver.select('b', all[2], f.prepare); assert.equal(next.intentId, third.intentId);
+    await f.receiver.cancel('b', second.intentId); assert.equal(f.receiver.get('b', all[2]).state, 'waiting');
+    await f.dispose();
+  });
+  await check('member-revocation-revokes-all-waiters-before-publish-and-new-generation-cannot-revive-them', async () => {
+    for (const action of ['remove', 'stopped', 'replacement', 'dispose']) {
+      const f = fixture({ changed(e, f) {
+        if (!f.armed || e.available) return;
+        f.reentered = true;
+        assert.ok(f.receiver.records().filter(s => s.source.sourceGeneration === e.source.sourceGeneration)
+          .every(s => !s.available && !['queued', 'ready'].includes(s.state)));
+        for (const source of f.oldSources) assert.throws(() => f.receiver.select('b', source, f.prepare), { name: 'InvalidStateError' });
+      } }), old = f.add('b'), all = Array.from({ length: 4 }, () => old.source());
+      const opening = deferred(), first = f.receiver.select('b', all[0], () => opening.promise);
+      const choices = all.slice(1).map(s => f.receiver.select('b', s, f.prepare));
+      f.oldSources = all; f.armed = true;
+      let cleanup, replacement;
+      if (action === 'remove') cleanup = f.receiver.removeMember('b');
+      else if (action === 'stopped') old.session.disconnect();
+      else if (action === 'dispose') { cleanup = f.receiver.dispose(); assert.equal(f.receiver.dispose(), cleanup); }
+      else { const peer = f.add('b'); replacement = peer.source({ sourceId: all[1].sourceId }); }
+      if (action !== 'dispose') assert.equal(f.reentered, true);
+      assert.ok(all.slice(1).every(source => f.receiver.get('b', source) === undefined));
+      if (replacement) {
+        const queued = f.receiver.select('b', replacement, f.prepare); assert.equal(queued.state, 'queued');
+        for (const choice of choices) await f.receiver.cancel('b', choice.intentId);
+        assert.equal(f.receiver.get('b', replacement).intentId, queued.intentId);
+      }
+      opening.resolve(sink()); await cleanup; await until(() => f.receiver.activeCount === 0);
+      assert.equal(f.prepares, 0);
+      if (replacement) {
+        assert.equal(f.receiver.get('b', replacement).state, 'ready');
+        assert.equal(f.receiver.requestChanged('b', { state: 'cancelled', request: first.request }), false);
+        assert.equal(f.receiver.received('b', { operation: 'close', source: all[1] }), false);
+      }
+      await f.dispose(); assert.equal(f.receiver.size, 0);
+    }
+  });
+  await check('late-cleanup-failure-seals-ready-and-queued-admission-before-error-reentry-but-allows-revocation', async () => {
+    const failure = new DOMException('Injected cleanup failure', 'QueueCleanupError');
+    const f = fixture({ expectedCleanupError: failure.name, cleanupError(_event, f) {
+      f.reentered = true;
+      for (const choice of f.waiters) assert.throws(() => f.receiver.select(choice.memberId, choice.source, f.prepare), { name: 'InvalidStateError' });
+      f.reentry = Promise.all(f.waiters.map(choice => f.receiver.cancel(choice.memberId, choice.intentId)));
+    } }), b = f.add('b'), c = f.add('c'), all = [b.source(), b.source(), c.source(), c.source()];
+    const aborting = deferred();
+    const first = f.receiver.select('b', all[0], async () => sink({ abort: () => aborting.promise }));
+    const other = f.receiver.select('c', all[2], f.prepare);
+    f.waiters = [f.receiver.select('b', all[1], f.prepare), f.receiver.select('c', all[3], f.prepare)];
+    await f.receiver.cancel('c', other.intentId); assert.equal(f.receiver.get('c', all[3]).state, 'ready');
+    const cancellation = f.receiver.cancel('b', first.intentId), rejected = assert.rejects(cancellation, error => error === failure);
+    aborting.reject(failure); await rejected; await f.reentry;
+    assert.equal(f.reentered, true); assert.equal(f.receiver.get('b', all[0]).cleanup, 'failed');
+    for (const choice of f.waiters) assert.equal(f.receiver.get(choice.memberId, choice.source).state, 'cancelled');
+    assert.equal(f.prepares, 1); await assert.rejects(f.receiver.dispose(), error => error === failure);
+    assert.equal(f.receiver.size, 1); await f.dispose();
+  });
   await check('accept-failure-keeps-original-stage-and-name-when-unhanded-cleanup-also-fails', async () => {
     const f = fixture({ expectedCleanupError: 'SecurityError' }), peer = f.add('b'), source = peer.source();
     const initialBytes = m.fileResources.usedBytes, opening = deferred();
@@ -239,7 +408,8 @@ try {
     assert.equal(f.receiver.decline('b', source), false); assert.deepEqual(f.receiver.get('b', source), pending);
     const frames = b.channel.sent.length;
     assert.equal(f.receiver.decline('b', other), true); assert.equal(b.channel.sent.length, frames);
-    assert.throws(() => f.receiver.select('b', other, f.prepare), { name: 'InvalidStateError' });
+    const queued = f.receiver.select('b', other, f.prepare); assert.equal(queued.state, 'queued');
+    assert.equal(queued.request, undefined); assert.equal(f.prepares, 0);
     opening.resolve(target); await until(() => target.aborts === 1); assert.equal(f.receiver.activeCount, 1);
     aborting.resolve(); await cancellation;
     assert.equal(f.receiver.get('b', source).state, 'cancelled'); assert.equal(f.receiver.decline('b', source), false);
@@ -351,7 +521,8 @@ try {
     const reserved = m.fileResources.usedBytes; assert.ok(reserved > 32768);
     const closing = f.receiver.close('b', source); assert.equal(f.receiver.close('b', source), closing);
     assert.equal(f.receiver.get('b', other).available, true);
-    assert.throws(() => f.receiver.select('b', other, f.prepare), { name: 'InvalidStateError' });
+    const queued = f.receiver.select('b', other, f.prepare); assert.equal(queued.state, 'queued');
+    assert.equal(queued.request, undefined); assert.equal(f.prepares, 0);
     let done = false; void closing.then(() => { done = true; }); opening.resolve(target);
     await until(() => target.aborts === 1); assert.equal(done, false); assert.equal(m.fileResources.usedBytes, reserved);
     aborting.resolve(); await closing; assert.equal(f.receiver.get('b', source), undefined); assert.equal(m.fileResources.usedBytes, 32768);
@@ -399,7 +570,8 @@ try {
     const target = sink(), selection = f.receiver.select('b', source, async () => { f.prepares++; return target; });
     assert.equal(selection.state, 'waiting'); assert.equal(selection.request.sourceSequence, 40); assert.equal(selection.request.requestSequence, 1);
     assert.equal(selection.request.requestGeneration, b.generation); assert.equal(f.prepares, 1);
-    assert.throws(() => f.receiver.select('b', sources[0], f.prepare), { name: 'InvalidStateError' }); assert.equal(f.prepares, 1);
+    const queued = f.receiver.select('b', sources[0], f.prepare);
+    assert.equal(queued.state, 'queued'); assert.equal(queued.request, undefined); assert.equal(f.prepares, 1);
     assert.equal(f.receiver.requestChanged('b', { state: 'rejected', request: { ...selection.request, requestId: crypto.randomUUID() } }), false);
     const offer = b.offer(selection.request); assert.equal(f.accepts, 1); assert.equal(f.receiver.get('b', source).state, 'opening');
     await until(() => f.receiver.get('b', source).state === 'transferring');
@@ -407,6 +579,8 @@ try {
     await until(() => f.receiver.get('b', source).cleanup === 'complete');
     assert.equal(f.receiver.get('b', source).state, 'delivered'); assert.equal(target.closes, 1); assert.equal(target.aborts, 1);
     assert.equal(f.receiver.activeCount, 0); assert.equal(timers.size, 0);
+    assert.equal(f.receiver.get('b', sources[0]).state, 'ready');
+    await f.receiver.cancel('b', queued.intentId);
     const next = f.receiver.select('b', source, f.prepare); assert.equal(next.request.requestSequence, 2);
     assert.notEqual(next.intentId, selection.intentId); assert.notEqual(next.request.requestId, selection.request.requestId);
     await f.receiver.cancel('b', selection.intentId); assert.equal(f.receiver.get('b', source).state, 'waiting');

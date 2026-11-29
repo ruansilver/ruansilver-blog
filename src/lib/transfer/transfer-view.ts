@@ -18,7 +18,7 @@ export interface FileView {
   mediaType?: string; writtenBytes?: number; totalBytes?: number; speedBytesPerSecond?: number; path?: ConnectionPath | 'mixed';
   // complete is retained for older isolated display fixtures; transport uses delivered.
   phase: 'waiting' | 'offered' | 'opening' | 'transferring' | 'waiting-delivered' | 'delivering' | 'delivered' | 'rejected' | 'failed' | 'complete' | 'cancelled'
-    | 'notifying' | 'available' | 'declined' | 'withdrawing' | 'unavailable' | 'partial';
+    | 'notifying' | 'available' | 'declined' | 'queued' | 'ready' | 'withdrawing' | 'unavailable' | 'partial';
   // Explicit presentation separates catalog notification from content activity.
   status?: string; active?: boolean; actions?: FileActionView[];
   memberId?: string; transferId?: string; direction?: 'send' | 'receive';
@@ -224,7 +224,8 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   setText(status, file.status ?? { waiting: '等待原发送者响应', offered: file.direction === 'send' ? '等待对方接收' : '等待接收', opening: '正在准备下载',
     transferring: '传输中', 'waiting-delivered': '等待对端接收确认', delivering: '正在交给浏览器',
     delivered: '', complete: '已完成', rejected: '已拒绝', failed: '传输失败', cancelled: '已取消',
-    notifying: '正在通知', available: '等待选择接收', declined: '暂不接收', withdrawing: '正在撤回通知', unavailable: '文件不可用', partial: '各接收方状态不同' }[file.phase]);
+    notifying: '正在通知', available: '等待选择接收', declined: '暂不接收', queued: '已选择，正在排队', ready: '可以下载，点击继续',
+    withdrawing: '正在撤回通知', unavailable: '文件不可用', partial: '各接收方状态不同' }[file.phase]);
   const active = file.active ?? ['waiting', 'offered', 'opening', 'transferring', 'waiting-delivered', 'delivering'].includes(file.phase);
   const receiveOffer = file.phase === 'offered' && file.direction === 'receive';
   if (file.actions) updateFileActions(content.querySelector('.transfer-file-actions')!, file.actions);
@@ -238,7 +239,8 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
     button.disabled = Boolean(file.cleanup) && action !== 'close-file';
   }
   const hint = content.querySelector<HTMLElement>('[data-file-hint]')!;
-  const notes = [...new Set([receiveOffer ? '' : active ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '',
+  const notes = [...new Set([file.phase === 'queued' || file.phase === 'ready' ? '等待下载期间请保持此页面打开。'
+    : receiveOffer ? '' : active ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '',
     file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? '', file.requestHint ?? ''].filter(Boolean))];
   hint.hidden = !notes.length;
   setText(hint, notes.join('；'));

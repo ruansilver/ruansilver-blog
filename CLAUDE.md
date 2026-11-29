@@ -274,3 +274,9 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 `npm run verify:transfer-file-queue-policy-probe`独占运行当前完整产品、真实Pages/DO/RTC和独立系统Chrome。先用真实writer边界复现同发送者第二份不可选择；再用明确的测试调度探针在可信选择18秒后调用原receiver/select，等待期间无prepare/request/iframe。探针不是生产队列。每个profile从未调用Browser/Page.setDownloadBehavior，期间只读CDP明确userGesture:false，系统下载由chrome://downloads及物理文件SHA观察。
 
 默认连续三份延后调用会出现Chrome多文件许可：应用三份delivered不代表三份落盘。另以每份就绪再可信点击验证正常连续下载，并验证过期激活后的真实GTK保存/取消；保存位置策略与多下载许可独立。页面、Chrome/profile与独占display分别收尾。旧catalog/product-download验证入口中的Browser.setDownloadBehavior(default)会安装DevTools下载delegate，因此旧结果仅证明其记录的产品链路/系统文件与保存对话框，不证明原生多文件许可；迁移范围由2.4 S127承接。
+
+### Transfer接收队列所有者与展示
+
+`verify:transfer-file-receiver`现验证receiver的本地queued/ready意图：40份乱序选择、重复幂等、零提前准备/请求/计时器、真实清理后就绪以及新select才开始；原生模块仍使用受控增量sink，不证明浏览器下载许可。`verify:transfer-file-receiver-cleanup`的八场40项已按本地等待迁移，旧writer或迟到sink仍占实际准入，成功才ready、失败全局封准入且等待仍可撤销。`verify:transfer-file-catalog-view`覆盖两状态的准确文案和取消/继续动作，等待不显示传输中、字节进度或前台要求。
+
+当前2.4 S128只实现所有者和纯展示；完整controller的同发送者禁用规则尚待S126接入。S129继续新增原生队列矩阵，S126再做最终页面、默认/询问下载和每项新点击，S127迁移旧DevTools下载delegate观察。S124 queue-policy-probe的“旧receiver必须busy”是`ce95ade4daec2d43d00fdaefce23ee6f4db02b12`历史基线，不能用它验收当前队列，也不能删弱断言求通过。

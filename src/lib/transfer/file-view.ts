@@ -114,20 +114,23 @@ function receiverHint(snapshot: FileReceiverSnapshot): string | undefined {
 
 export function receiverFileView(snapshot: FileReceiverSnapshot, context: ReceiverViewContext = {}): FileView {
   const state = snapshot.state, source = snapshot.source;
+  const queued = state === 'queued' || state === 'ready';
   const active = !['idle', 'declined'].includes(state) && !terminal(state);
-  const canSelect = snapshot.available && !active && !cleanupBlocked(snapshot.cleanup);
+  const canSelect = snapshot.available && (!active || state === 'ready') && !cleanupBlocked(snapshot.cleanup);
   const actions: FileActionView[] = [];
-  if (canSelect) actions.push(state === 'delivered' ? action('redownload-file', '再次下载文件', '再次下载', Boolean(context.blocked))
+  if (canSelect) actions.push(state === 'ready' ? action('accept-file', '继续下载文件', '继续下载', Boolean(context.blocked))
+    : state === 'delivered' ? action('redownload-file', '再次下载文件', '再次下载', Boolean(context.blocked))
     : state === 'idle' || state === 'declined' ? action('accept-file', '接收文件', '接收', Boolean(context.blocked))
       : action('retry-file', '重试接收文件', '重试', Boolean(context.blocked)));
   if (snapshot.available && state === 'idle') actions.push(action('decline-file', '暂不接收文件', '暂不接收'));
-  if (active && !cleanupBlocked(snapshot.cleanup)) actions.push(action('cancel-file', '取消接收', '取消'));
+  if (active && !cleanupBlocked(snapshot.cleanup)) actions.push(queued ? action('cancel-file', '取消等待') : action('cancel-file', '取消接收', '取消'));
   actions.push(closeAction());
   const unavailable = !snapshot.available && (state === 'idle' || state === 'declined');
   const phase = unavailable ? 'unavailable' : state === 'idle' ? 'available' : state === 'declined' ? 'declined' : state === 'preparing' ? 'opening'
     : state === 'requesting' ? 'waiting' : state;
   const status = unavailable ? '文件源已失效' : state === 'idle' ? '等待选择接收' : state === 'declined' ? '暂不接收，仍可选择接收'
-    : state === 'preparing' ? '正在准备下载' : state === 'requesting' ? '正在请求文件'
+    : state === 'queued' ? '已选择，正在排队' : state === 'ready' ? '可以下载，点击继续'
+      : state === 'preparing' ? '正在准备下载' : state === 'requesting' ? '正在请求文件'
       : state === 'waiting' ? '等待原发送者响应' : state === 'offered' ? '正在准备接收'
         : state === 'cancelled' ? '接收已取消' : contentLabels[state];
   return { name: source.name, size: source.sizeBytes, mediaType: source.mediaType,
@@ -136,9 +139,9 @@ export function receiverFileView(snapshot: FileReceiverSnapshot, context: Receiv
     requestId: snapshot.request?.requestId, requestSequence: snapshot.request?.requestSequence,
     requestGeneration: snapshot.request?.requestGeneration, direction: 'receive', phase, status, active, actions,
     progress: progress(snapshot.writtenBytes, source.sizeBytes, state === 'delivered'),
-    writtenBytes: state === 'idle' || state === 'declined' ? undefined : snapshot.writtenBytes,
+    writtenBytes: state === 'idle' || state === 'declined' || queued ? undefined : snapshot.writtenBytes,
     speedBytesPerSecond: state === 'transferring' ? context.speedBytesPerSecond : undefined,
-    path: state === 'idle' || state === 'declined' ? undefined : context.path,
+    path: state === 'idle' || state === 'declined' || queued ? undefined : context.path,
     sourceUnavailable: !snapshot.available, cleanup: cleanupBlocked(snapshot.cleanup) ? snapshot.cleanup as 'pending' | 'failed' : undefined,
     requestHint: context.blocked ?? (!snapshot.available ? '文件源已失效，请原发送者重新发送' : undefined),
     saveWarning: receiverHint(snapshot) };

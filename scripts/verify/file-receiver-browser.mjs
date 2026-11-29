@@ -98,13 +98,17 @@ export async function verifyFileReceiverBrowser({ pages, report, check }) {
   assert.equal((await snapshot(b)).deliveries.length, 0);
   check('native-select-last-source-both-directions-zero-byte-and-fast-peer-SHA-while-other-writer-waits');
   const blocked = await b.evaluate(id => { const s = window.catalogFixture, before = s.statsContent.sinkCreates;
-    let error; try { s.select('a', id); } catch (e) { error = e.name; } return { before, after: s.statsContent.sinkCreates, error }; }, forward[0]);
-  assert.equal(blocked.error, 'InvalidStateError'); assert.equal(blocked.before, blocked.after);
+    const choice = s.select('a', id); return { before, after: s.statsContent.sinkCreates, choice }; }, forward[0]);
+  assert.equal(blocked.choice.state, 'queued'); assert.equal(blocked.choice.request, undefined); assert.equal(blocked.before, blocked.after);
   await b.evaluate(() => window.catalogFixture.releaseWrites(true)); report.slow = await delivered(b, selected);
+  const ready = await b.evaluate(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source), blocked.choice);
+  assert.equal(ready.state, 'ready'); assert.equal(ready.intentId, blocked.choice.intentId); assert.equal(ready.request, undefined);
+  await b.evaluate(choice => window.catalogFixture.receiver.cancel(choice.memberId, choice.intentId), ready);
   for (const page of pages) await page.waitForFunction(() => window.catalogModule.fileResources.usedBytes === 65536);
   report.afterSelection = await Promise.all(pages.map(snapshot));
   assert.deepEqual(Object.keys(report.afterSelection[0].fileReads), ['receiver-33-32.bin']);
-  assert.ok(report.afterSelection[1].receiverRecords.slice(0, -1).every(e => e.state === 'idle'));
+  assert.ok(report.afterSelection[1].receiverRecords.slice(1, -1).every(e => e.state === 'idle'));
+  assert.equal(report.afterSelection[1].receiverRecords[0].state, 'cancelled');
   for (const sample of report.afterSelection) {
     assert.equal(sample.receiverActive, 0); assert.equal(sample.content.sinkCreates, 1); assert.equal(sample.content.sinkAborts, 1);
     assert.equal(sample.errors.length, 0); assert.equal(sample.timers.length, 0); assert.equal(sample.requests, 0); assert.equal(sample.receiving, 0);
@@ -218,13 +222,14 @@ export async function verifyFileReceiverBrowser({ pages, report, check }) {
     assert.equal(afterRetry[i].stats.wasmInstantiations, beforeRetry[i].stats.wasmInstantiations);
   }
   assert.deepEqual(await a.evaluate(id => window.catalogFixture.sender.get(id).targets[1], retryId), retry.successBefore);
-  const retryBlocked = await b.evaluate(id => { try { window.catalogFixture.select('a', id); } catch (error) { return error.name; } }, retryId);
-  assert.equal(retryBlocked, 'InvalidStateError');
+  const retryQueued = await select(b, 'a', retryId);
+  assert.equal(retryQueued.state, 'queued'); assert.equal(retryQueued.request, undefined);
   report.retryPending = { retry, oldRecord, newRecord, reservedBytes: afterRetry[1].reservedBytes };
   check('native-sender-retry-closes-old-source-new-directory-does-not-erase-writer-or-duplicate-successful-target');
   await b.evaluate(() => window.catalogFixture.releaseWrites(true));
   await b.waitForFunction(choice => !window.catalogFixture.receiver.get(choice.memberId, choice.source), oldChoice);
   const retryChoice = await select(b, 'a', retryId); report.retryDelivery = await delivered(b, retryChoice);
+  assert.equal(retryChoice.intentId, retryQueued.intentId);
   assert.notEqual(retryChoice.intentId, oldChoice.intentId);
   assert.notEqual(retryChoice.request.requestId, oldChoice.request.requestId);
   assert.ok(retryChoice.request.requestSequence > oldChoice.request.requestSequence);
@@ -264,15 +269,15 @@ export async function verifyFileReceiverBrowser({ pages, report, check }) {
     const s = window.catalogFixture, before = s.receiver.get(choice.memberId, choice.source), frames = s.frames.length;
     const other = s.receiver.records().find(e => e.source.sourceId === otherId).source;
     const activeAccepted = s.receiver.decline(choice.memberId, choice.source), idleAccepted = s.receiver.decline('a', other);
-    let selectError; try { s.select('a', otherId); } catch (error) { selectError = error.name; }
+    const queued = s.select('a', otherId);
     return { before, after: s.receiver.get(choice.memberId, choice.source), activeAccepted, idleAccepted,
-      framesBefore: frames, framesAfter: s.frames.length, other: s.receiver.get('a', other), selectError,
+      framesBefore: frames, framesAfter: s.frames.length, other: s.receiver.get('a', other), queued,
       settled: s.declineCancelled, bytes: window.catalogModule.fileResources.usedBytes };
   }, { choice: blockedChoice, otherId: declineIds[1] });
   const pendingDecline = report.localDecline.pending;
   assert.equal(pendingDecline.before.cleanup, 'pending'); assert.deepEqual(pendingDecline.before, pendingDecline.after);
   assert.equal(pendingDecline.activeAccepted, false); assert.equal(pendingDecline.idleAccepted, true);
-  assert.equal(pendingDecline.other.state, 'declined'); assert.equal(pendingDecline.selectError, 'InvalidStateError');
+  assert.equal(pendingDecline.other.state, 'queued'); assert.equal(pendingDecline.queued.request, undefined);
   assert.equal(pendingDecline.framesBefore, pendingDecline.framesAfter); assert.equal(pendingDecline.settled, false);
   assert.ok(pendingDecline.bytes > 65536);
   await texts();
@@ -280,7 +285,7 @@ export async function verifyFileReceiverBrowser({ pages, report, check }) {
   check('native-decline-preserves-original-writer-cleanup-other-target-delivery-and-exact-text-without-false-remote-rejection');
 
   await b.evaluate(() => window.catalogFixture.releaseWrites(true)); await b.evaluate(() => window.catalogFixture.declineCancellation);
-  for (const id of declineIds.slice(0, 2)) {
+  for (const id of [declineIds[1], declineIds[0]]) {
     const choice = await select(b, 'a', id);
     const value = await delivered(b, choice); (report.localDecline.deliveries ??= []).push(value);
     assert.notEqual(choice.intentId, blockedChoice.intentId);

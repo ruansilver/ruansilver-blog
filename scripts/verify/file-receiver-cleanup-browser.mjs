@@ -173,11 +173,12 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
     .find(e => e.memberId === memberId && e.source.sourceId === nextId && e.available)?.source, { memberId, nextId });
   assert.ok(nextSource); assert.equal(nextSource.sourceId, choice.source.sourceId);
   assert.notEqual(nextSource.sourceGeneration, choice.source.sourceGeneration);
-  report.busy = await receivePage.evaluate(({ memberId, nextId }) => { const s = window.catalogFixture, before = s.statsContent.sinkCreates;
-    let error; try { s.select(memberId, nextId); } catch (e) { error = { name: e.name, message: e.message }; }
-    return { before, after: s.statsContent.sinkCreates, error };
+  report.queued = await receivePage.evaluate(({ memberId, nextId }) => { const s = window.catalogFixture, before = s.statsContent.sinkCreates;
+    const choice = s.select(memberId, nextId);
+    return { before, after: s.statsContent.sinkCreates, choice };
   }, { memberId, nextId });
-  assert.deepEqual(report.busy.error, { name: 'InvalidStateError', message: 'File receiver is busy' }); assert.equal(report.busy.before, report.busy.after);
+  assert.equal(report.queued.choice.state, 'queued'); assert.equal(report.queued.choice.request, undefined);
+  assert.equal(report.queued.before, report.queued.after);
   report.staleWhilePending = await receivePage.evaluate(({ choice, nextSource }) => { const s = window.catalogFixture;
     const before = s.receiver.get(choice.memberId, nextSource);
     const results = { close: s.receiver.received(choice.memberId, { operation: 'close', source: choice.source }),
@@ -209,11 +210,12 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   assert.equal(report.afterLateTask.resources, report.beforeLateTask.resources);
   for (const name of ['ownerCancel', 'receiverRemove', ...(!unhanded ? ['contentCancel', 'rtcCancel', 'retiredCancel'] : [])])
     assert.equal(report.afterLateTask.cancels[name].status, 'pending');
-  check(`${stage}-native-replacement-keeps-third-peer-and-rejects-selection-without-preparing`);
+  check(`${stage}-native-replacement-keeps-third-peer-and-queues-selection-without-preparing`);
   await release(choice.intentId, 'abort');
   await receivePage.waitForFunction(() => Object.values(window.catalogFixture.cancelResults).every(e => e.status !== 'pending'));
   report.afterAbort = await view(receivePage);
-  assert.deepEqual(currentRecords(report.afterAbort), currentRecords(report.beforeLateTask));
+  assert.deepEqual(currentRecords(report.afterAbort), currentRecords(report.beforeLateTask).map(e =>
+    !failAbort && e.intentId === report.queued.choice.intentId ? { ...e, state: 'ready' } : e));
   assert.equal(report.afterAbort.resources, report.beforeLateTask.resources - (failAbort ? 0 : reservedBytes));
   for (const name of ['ownerCancel', 'receiverRemove', ...(!unhanded ? ['contentCancel', 'rtcCancel', 'retiredCancel'] : [])]) {
     assert.equal(report.afterAbort.cancels[name].status, failAbort ? 'rejected' : 'fulfilled');
@@ -240,6 +242,9 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
     }, { memberId, nextId, controlId });
     for (const error of report.admission.errors) assert.deepEqual(error, { name: 'InvalidStateError', message: 'File source is unavailable' });
     assert.equal(report.admission.before, report.admission.after);
+    await receivePage.evaluate(choice => window.catalogFixture.receiver.cancel(choice.memberId, choice.intentId), report.queued.choice);
+    const revoked = await receivePage.evaluate(choice => window.catalogFixture.receiver.get(choice.memberId, choice.source), report.queued.choice);
+    assert.equal(revoked.state, 'cancelled'); assert.equal(revoked.cleanup, 'none');
     if (!unhanded) {
       report.rtcAdmission = await receivePage.evaluate(({ memberId, nextSource }) => {
         const s = window.catalogFixture, errors = [];
@@ -258,6 +263,7 @@ export async function verifyFileReceiverCleanup({ pages, report, check, scenario
   await release(controlChoice.intentId, 'write'); report.controlDelivery = await delivered(receivePage, controlChoice);
   if (!failAbort) {
     const next = await select(receivePage, memberId, nextId); report.newDelivery = await delivered(receivePage, next);
+    assert.equal(next.intentId, report.queued.choice.intentId);
     assert.notEqual(next.request.requestGeneration, choice.request.requestGeneration); assert.notEqual(next.intentId, choice.intentId);
     // Explicit direct callbacks test stale owner consumers, separately from the
     // native frames above. No production source identity is rewritten.

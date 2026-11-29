@@ -82,6 +82,35 @@ try {
     assert.ok(observed.meter); assert.doesNotMatch(observed.hint, /传输中|保持前台|已保存/);
   });
   if (!baseline) {
+    await check('queued-and-ready-express-local-waiting-and-new-click-without-transfer-facts', async () => {
+      const values = await page.evaluate(() => ['queued', 'ready'].map(state => {
+        const file = incoming({ state, intentId: 'queue-intent' }, { path: 'direct', speedBytesPerSecond: 1024 }); show([file]);
+        return { file, text: row().textContent, actions: visibleActions(row()),
+          meterHidden: row().querySelector('.transfer-file-meter').hidden,
+          bytesHidden: row().querySelector('[data-file-bytes]').hidden, pathHidden: row().querySelector('[data-file-path]').hidden };
+      }));
+      for (const value of values) {
+        assert.equal(value.file.active, true); assert.equal(value.file.intentId, 'queue-intent');
+        assert.equal(value.file.transferId, undefined); assert.equal(value.file.requestId, undefined);
+        assert.equal(value.file.writtenBytes, undefined); assert.equal(value.file.path, undefined);
+        assert.ok(value.meterHidden && value.bytesHidden && value.pathHidden);
+        assert.doesNotMatch(value.text, /传输中|原发送者响应|已保存|保持前台/);
+        assert.ok(value.actions.some(a => a.action === 'cancel-file' && a.label === '取消等待' && !a.disabled));
+        assert.equal(value.actions.some(a => a.action === 'decline-file'), false);
+      }
+      assert.equal(values[0].file.status, '已选择，正在排队'); assert.equal(values[0].actions.some(a => a.action === 'accept-file'), false);
+      assert.equal(values[1].file.status, '可以下载，点击继续');
+      assert.ok(values[1].actions.some(a => a.action === 'accept-file' && a.label === '继续下载文件' && !a.disabled));
+    });
+    await check('failed-cleanup-blocks-ready-start-but-local-waiting-cancellation-stays-available', async () => {
+      const values = await page.evaluate(() => ['queued', 'ready'].map(state => {
+        show([incoming({ state, intentId: 'queue-intent' }, { blocked: '传输资源清理失败，请退出房间后重试' })]);
+        return { text: row().textContent, actions: visibleActions(row()) };
+      }));
+      assert.ok(values.every(v => v.actions.some(a => a.action === 'cancel-file' && !a.disabled)));
+      assert.ok(values[1].actions.some(a => a.action === 'accept-file' && a.disabled));
+      assert.ok(values.every(v => v.text.includes('传输资源清理失败，请退出房间后重试')));
+    });
     await check('notification-and-withdrawal-states-are-distinct', async () => {
       const observed = await page.evaluate(() => {
         const inputs = [target({ notification: 'queued' }), target({ notification: 'pending' }), target({ notification: 'sent' }), target(),
@@ -364,7 +393,8 @@ try {
           show([incoming(), incoming({ state: 'declined' }), outgoing([target({ content: 'delivered', writtenBytes: 4096, cleanup: 'pending' }),
             target({ memberId: 'peer-b', content: 'failed', cleanup: 'complete', errorStage: 'source-read' }), target({ memberId: 'peer-c' })]),
             incoming({ state: 'failed', cleanup: 'failed', errorStage: 'receive-verify' },
-              { blocked: '传输资源清理失败，请退出房间后重试' })]);
+              { blocked: '传输资源清理失败，请退出房间后重试' }),
+            incoming({ state: 'queued', intentId: 'queued-intent' }), incoming({ state: 'ready', intentId: 'ready-intent' })]);
           for (const details of root.querySelectorAll('details')) details.open = true;
         }, theme);
         await page.evaluate(() => document.fonts.ready);
@@ -378,7 +408,7 @@ try {
         });
         assert.equal(metrics.overflow, false); assert.ok(metrics.buttons.every(button => button.width >= 43 && button.height >= 43 && button.inside), JSON.stringify(metrics));
         assert.ok(metrics.names.every(name => name.height < 48 && name.width >= 70), JSON.stringify(metrics.names));
-        for (const [label, index] of [['choices', 0], ['targets', 2], ['cleanup', 3]]) {
+        for (const [label, index] of [['choices', 0], ['targets', 2], ['cleanup', 3], ['queued', 4], ['ready', 5]]) {
           const selector = `[data-message-id="file-${index}"]`;
           const fileRow = page.locator(selector);
           // A stable rect can still include the entrance transform while its timeline is stalled.
