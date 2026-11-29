@@ -249,3 +249,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 ### Transfer清理失败完整UI验证
 
 `npm run verify:transfer-file-catalog-product-cleanup-failed-ui`在真实默认SW下载准备中可信取消，并在实际writer.closed结算后注入原releaseLock调用前的SecurityError；`npm run verify:transfer-file-catalog-product-dual-errors`则验证一次writer.write QuotaExceededError与该清理错误同时出现。两入口互斥，均使用三独立系统Chrome/profile、真实Pages/DO/RTC，每次33检查、两主题五宽度30截图和另一接收端1份系统文件SHA。取消保留cancelled及准备/清理聚合责任；双错误保留receive-write原错误和独立清理诊断。矩阵检查真实逐端提示、按钮、长名、44px目标、焦点/节点/时间和底部跟随；随后第三端已有及新通知均不得突破失败端的全局准入屏障。失败预算/忙槽退房后仍有保留，关闭Chrome仅为测试收尾。历史阅读、完整键盘/触屏及真机边界继续单独验证。
+
+### Transfer原生模拟触屏验证
+
+`npm run verify:transfer-file-catalog-product-touch-ui`使用三个独立系统Chrome/default context、真实Pages/DO/RTC/default SW，直接在原页面启用CDP原生触点。专用Xephyr的系统鼠标停在浏览器工具栏外侧，保留全部输入观察；两接收端零鼠标移动，真实tap不授予read，touchmove同步捕获已收序号，随后在100ms合并窗口内到达的文字须等下一次活动。文件details、回执固定/再tap/内容/外部关闭、逐端取消/重试与关闭焦点共48检查，两主题五宽度20图、两份系统文件SHA。只门控实际consumed回调以覆盖准备取消，不暂存text-read或改owner状态。与其他catalog模式互斥；这是桌面Chrome原生触屏模拟，Android硬件、短屏/IME和历史阅读更新另行验收。
