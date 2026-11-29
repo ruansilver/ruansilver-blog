@@ -55,6 +55,7 @@
     "verify:transfer-file-content": "node scripts/verify/verify-file-content.mjs",
     "verify:transfer-file-receiver-cleanup": "node scripts/verify/verify-file-receiver-cleanup.mjs",
     "verify:transfer-file-receiver": "node scripts/verify/verify-file-receiver.mjs",
+    "verify:transfer-file-receiver-invalidation": "node scripts/verify/verify-file-receiver-invalidation.mjs",
     "verify:transfer-file-receiver-queue": "node scripts/verify/verify-file-receiver-queue.mjs",
     "verify:transfer-file-sender": "node scripts/verify/verify-file-sender.mjs",
     "verify:transfer-file-session": "node scripts/verify/verify-file-session.mjs",

@@ -12,6 +12,7 @@ import { verifyFileSenderBrowser } from './file-sender-browser.mjs';
 import { setupFileReceiverBrowser, verifyFileReceiverBrowser } from './file-receiver-browser.mjs';
 import { setupFileReceiverCleanup, verifyFileReceiverCleanup } from './file-receiver-cleanup-browser.mjs';
 import { setupFileReceiverQueue, verifyFileReceiverQueue } from './file-receiver-queue-browser.mjs';
+import { setupFileReceiverInvalidation, verifyFileReceiverInvalidation } from './file-receiver-invalidation-browser.mjs';
 
 function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFrames, senderOwner, receiverOwner }) {
   const s = window.catalogFixture = { selfId, ids, received: [], changes: [], stopped: [], capabilities: [],
@@ -200,8 +201,8 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFr
     lowEvents: s.lowEvents, loads: s.loads });
 }
 
-export async function verifyFileCatalogBrowser(out, { pressure = false, ownerReplacement = false, ownerCleanup = null, nativeFrames = false, senderOwner = false, receiverOwner = false, receiverCleanup = null, receiverQueue = false } = {}) {
-  if (receiverCleanup || receiverQueue) receiverOwner = true;
+export async function verifyFileCatalogBrowser(out, { pressure = false, ownerReplacement = false, ownerCleanup = null, nativeFrames = false, senderOwner = false, receiverOwner = false, receiverCleanup = null, receiverQueue = false, receiverInvalidation = null } = {}) {
+  if (receiverCleanup || receiverQueue || receiverInvalidation) receiverOwner = true;
   const module = await build({ stdin: { contents: `export { createRtcSession } from './src/lib/transfer/rtc-session';
     export { createFileSender } from './src/lib/transfer/file-sender';
     export { createFileReceiver } from './src/lib/transfer/file-receiver';
@@ -217,6 +218,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
   if (receiverOwner) report.scope = 'Production v5 sender and receiver owners in three isolated system Chrome contexts with native RTC. SDP/ICE test bridge; preparation only on explicit owner selection, bounded incremental hash sinks and independent Node SHA. Exact text ACK/read; no Room/DO, SW download, native replacement or cleanup failure budget claim.';
   if (receiverCleanup) report.scope = 'Production sender and receiver owners with native RTC in three isolated system Chrome contexts. Same room/member replacement through public member APIs. Shared controlled incremental hash sink with opening/write/abort gates and explicit abort failures; unhanded preparation separately uses request send OperationError. Exact close ACK, owner promises, identities, reservation accounting and text ACK/read. Stale callback injection is direct API evidence, not network evidence. No SW/product download or GC claim.';
   if (receiverQueue) report.scope = 'Production v5 receiver queue with 40 sources in three isolated system Chrome contexts and native RTC. SDP/ICE test bridge, controlled incremental hash sink and real pending write/cleanup. Queued and ready each observed for over 15 seconds without changing product deadlines. Explicit owner API actions, exact text ACK/read and independent Node digests; no product UI, trusted download click, SW or OS-save claim. Batch owner invalidation and multi-item cleanup failures remain separate matrices.';
+  if (receiverInvalidation) report.scope = 'Production v5 receiver batch invalidation in three isolated Chrome contexts/native RTC. Multiple queued/ready intentions; public removeMember/dispose and native channel close/member replacement. Controlled incremental hash sink/write/abort gates. Exact catalog ACKs, captured native close/send evidence separate from direct old owner callbacks. Independent SHA/text ACK/read; no private owner mutation, product UI, SW or OS-save claim.';
   const server = createServer((req, res) => {
     if (req.url === '/module.js') { res.setHeader('content-type', 'text/javascript'); res.end(module.outputFiles[0].text); }
     else { res.setHeader('content-type', 'text/html'); res.end('<script type="module">import * as m from "/module.js"; window.catalogModule=m;</script>'); }
@@ -248,10 +250,11 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
           targetRtcGeneration: `room-${window.catalogFixture.selfId}`, ...payload }), { fromMemberId: selfId, payload }));
       await page.goto(`http://127.0.0.1:${port}/`); await page.waitForFunction(() => window.catalogModule);
       await page.evaluate(setup, { selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFrames, senderOwner, receiverOwner });
-      if (ownerCleanup || receiverCleanup) await page.evaluate(setupFileOwnerCleanup);
+      if (ownerCleanup || receiverCleanup || receiverInvalidation) await page.evaluate(setupFileOwnerCleanup);
       if (receiverOwner) await page.evaluate(setupFileReceiverBrowser);
-      if (receiverCleanup) await page.evaluate(setupFileReceiverCleanup);
-      if (receiverQueue) await page.evaluate(setupFileReceiverQueue);
+      if (receiverCleanup || receiverInvalidation) await page.evaluate(setupFileReceiverCleanup);
+      if (receiverQueue || receiverInvalidation) await page.evaluate(setupFileReceiverQueue);
+      if (receiverInvalidation) await page.evaluate(setupFileReceiverInvalidation);
     }
     // Install all owners before fixed offerers can emit SDP.
     for (const page of [...pages].reverse()) await page.evaluate(() => window.catalogFixture.rtc.members(window.catalogFixture.members));
@@ -259,7 +262,9 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
       .every(id => window.catalogFixture.rtc.files.ready(id)));
     for (const page of pages) await page.evaluate(() => { const s = window.catalogFixture;
       for (const id of s.ids) if (id !== s.selfId) s.catalogs.set(id, s.rtc.files.catalog(id)); });
-    if (receiverQueue) {
+    if (receiverInvalidation) {
+      await verifyFileReceiverInvalidation({ pages, report, check, scenario: receiverInvalidation });
+    } else if (receiverQueue) {
       await verifyFileReceiverQueue({ pages, report, check });
     } else if (receiverCleanup) {
       await verifyFileReceiverCleanup({ pages, report, check, scenario: receiverCleanup });
@@ -316,6 +321,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
     }
   } catch (error) {
     report.error = { message: error.message, stack: error.stack };
+    if (receiverInvalidation) report.invalidationFailureSamples = await Promise.all(pages.map(page => page.evaluate(() => window.catalogFixture?.receiverCleanupView?.()).catch(() => null)));
     report.failureSamples = await Promise.all(pages.map(page => page.evaluate(() => window.catalogFixture?.snapshot()).catch(() => null)));
     throw error;
   } finally {

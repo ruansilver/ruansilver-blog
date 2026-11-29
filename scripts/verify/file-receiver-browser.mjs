@@ -6,7 +6,7 @@ export function setupFileReceiverBrowser() {
   const s = window.catalogFixture;
   s.receiverChanges = [];
   s.receiver = window.catalogModule.createFileReceiver(s.rtc.files, {
-    changed: event => s.receiverChanges.push(event), cleanupError: error => s.errors.push(error),
+    changed: event => { s.receiverChanges.push(event); s.observeReceiverChange?.(event); }, cleanupError: error => s.errors.push(error),
   });
   s.select = (memberId, sourceId) => {
     const source = s.receiver.records().find(e => e.memberId === memberId && e.source.sourceId === sourceId && e.available)?.source;
