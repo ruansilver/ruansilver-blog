@@ -232,3 +232,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 - 中文沟通，自顶向下说明目的与方向；不让用户在可由代码事实推断的实现细节上反复选择。
 - 分阶段交付，每步多层验证；对外 push、部署和云端变更前必须先让用户过目确认。
 - 保持杂志 / 编辑感 × 电光的设计方向，但可维护性、性能与可访问性优先于装饰。
+
+### Transfer中间状态UI验证
+
+`npm run verify:transfer-file-catalog-product-progress-ui`复用catalog launcher、三独立系统Chrome和默认SW，逐主题/宽度建立独立真实意图，验证等待请求、下载准备、非零进度传输及最终交付。实际请求响应、consumed回调和第二次原生writer.write结算门控保持原产品时限；暂存并原样释放真实text-read帧验证已读更新，另一端独立完成，20份系统文件大小/SHA及60张两主题五宽度用途图核精确身份、逐端按钮、节点/时间/焦点/底部跟随。历史阅读锚点继续归完整交互验收。与其他catalog模式互斥；故障/清理、完整键盘/触屏和实机验收仍为单独范围。

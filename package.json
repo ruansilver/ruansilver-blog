@@ -95,6 +95,7 @@
     "verify:transfer-file-request-download": "node scripts/verify/verify-file-request-download.mjs",
     "verify:transfer-file-catalog-product": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product",
     "verify:transfer-file-catalog-product-actions": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-actions",
+    "verify:transfer-file-catalog-product-progress-ui": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-progress-ui",
     "verify:transfer-file-catalog-product-ui": "node scripts/verify/verify-transfer-rooms.mjs --file-catalog-product-ui"
   },
   "dependencies": {
