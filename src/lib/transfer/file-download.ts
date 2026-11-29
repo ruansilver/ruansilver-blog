@@ -18,6 +18,17 @@ class FileDownloadPreparationError extends Error {
     this.name = cause instanceof Error ? cause.name : 'Error';
   }
 }
+class FileDownloadCleanupError extends AggregateError {
+  constructor(error: unknown, cleanupError: unknown) {
+    super([error, cleanupError], 'Download cleanup failed', { cause: error });
+  }
+}
+// Read only this module's operation error; keep the aggregate itself intact
+// for callers that own failed cleanup. Unrelated aggregates stay opaque.
+export function fileDownloadErrorName(error: unknown): string {
+  if (error instanceof FileDownloadCleanupError) return fileDownloadErrorName(error.cause);
+  return error instanceof Error ? error.name : 'Error';
+}
 function preparationError(stage: FileDownloadErrorStage, error: unknown): unknown {
   if (error instanceof FileDownloadPreparationError || error instanceof AggregateError
     || (error instanceof Error && error.name === 'AbortError')) return error;
@@ -189,7 +200,7 @@ export async function openFileDownload(suggestedName: string, sizeBytes: number,
     error ??= new DOMException('Browser cancelled the file download', 'AbortError');
     if (state === 'open') state = 'failed';
     try { await cleanup(); }
-    catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Download cleanup failed', { cause: error }); }
+    catch (cleanupError) { throw new FileDownloadCleanupError(error, cleanupError); }
     throw error;
   }
   async function track<T>(operation: Promise<T>): Promise<T> {

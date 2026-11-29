@@ -82,6 +82,44 @@ export async function verifyDownloadFailures(pass) {
     return { api, state, scope, worker, registration, platformError, settle, open, clean };
   }
 
+  {
+    const f = fixture();
+    const aggregate = new AggregateError([new DOMException('Foreign operation', 'QuotaExceededError')], 'Foreign aggregate');
+    aggregate.cause = aggregate;
+    assert.equal(f.api.fileDownloadErrorName(aggregate), 'AggregateError');
+    assert.equal(f.api.fileDownloadErrorName(new DOMException('Original', 'SecurityError')), 'SecurityError');
+    assert.equal(f.api.fileDownloadErrorName(null), 'Error');
+    f.clean(); pass('download-error-name-keeps-foreign-aggregate-opaque');
+  }
+  for (const operation of ['write', 'close']) {
+    const f = fixture(), original = new DOMException('Injected operation failure', 'QuotaExceededError');
+    const cleanupError = new DOMException('Injected release failure', 'SecurityError');
+    let releases = 0, operations = 0;
+    f.scope.TransformStream = class extends TransformStream {
+      constructor(...args) {
+        super(...args);
+        const getWriter = this.writable.getWriter.bind(this.writable);
+        this.writable.getWriter = () => {
+          const writer = getWriter();
+          writer[operation] = () => { operations++; return Promise.reject(original); };
+          writer.releaseLock = () => { releases++; throw cleanupError; };
+          return writer;
+        };
+      }
+    };
+    const download = (await f.settle(operation === 'write' ? f.open()
+      : f.api.openFileDownload('empty.bin', 0, new AbortController().signal))).value;
+    const { error } = await f.settle(operation === 'write' ? download.write(0, new Uint8Array([1])) : download.close());
+    assert.ok(error instanceof AggregateError); assert.equal(error.name, 'AggregateError');
+    assert.deepEqual(Array.from(error.errors), [original, cleanupError]); assert.equal(error.cause, original);
+    assert.equal(f.api.fileDownloadErrorName(error), 'QuotaExceededError');
+    assert.equal(f.api.fileDownloadErrorStage(error), undefined);
+    assert.equal(download.state, 'failed'); assert.equal(download.writtenBytes, 0);
+    await assert.rejects(download.abort(), e => e === cleanupError);
+    await assert.rejects(download.abort(), e => e === cleanupError);
+    assert.equal(releases, 1); assert.equal(operations, 1);
+    f.clean(); pass(`download-${operation}-and-cleanup-retain-distinct-errors-and-rejected-barrier`);
+  }
   const cases = [
     ['capability', 'download-capability', 'NotSupportedError'],
     ['register-reject', 'download-worker-register', 'SecurityError'],
@@ -163,6 +201,7 @@ export async function verifyDownloadFailures(pass) {
     const { error } = await f.settle(f.open());
     assert.ok(error instanceof AggregateError, 'Cleanup failure keeps its ownership marker');
     assert.equal(error.errors[1], cleanupError);
+    assert.equal(f.api.fileDownloadErrorName(error), 'OperationError');
     assert.equal(error.cause, error.errors[0]);
     assert.equal(f.api.fileDownloadErrorStage(error), 'download-stream-register');
     f.clean();

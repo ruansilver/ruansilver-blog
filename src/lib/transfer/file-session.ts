@@ -4,7 +4,7 @@ import { createFileIntegrity, decodeFileChunk, decodeFileControl, encodeFileChun
   sameFileCatalogIdentity, sameFileCatalogMetadata, sameFileContentRequest, type FileCatalogSource, type FileContentRequest,
   FILE_CHUNK_HEADER_BYTES, FILE_CONTROL_BYTES_MAX, FILE_FRAME_BYTES_MAX,
   FILE_WINDOW_BYTES_MIN, FILE_WINDOW_BYTES_MAX, FILE_INTEGRITY_STATE_BYTES, type FileControl, type FileOffer, type FileSourceIdentity, type FileSourceOffer, type FileSourceRequest } from './file-protocol';
-import { openFileDownload, fileDownloadErrorStage, type FileDownloadErrorStage } from './file-download';
+import { openFileDownload, fileDownloadErrorName, fileDownloadErrorStage, type FileDownloadErrorStage } from './file-download';
 import { FILE_SINK_WRITE_BYTES_MAX, type FileSink } from './file-sink';
 import { fileResources } from './file-resources';
 
@@ -241,7 +241,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     return t.cleanup;
   }
   function failed(t: Transfer, error: unknown, stage?: FileErrorStage): void {
-    if (active(t)) observe(retire(t, 'failed', true, error instanceof Error ? error.name : 'Error', fileDownloadErrorStage(error) ?? stage));
+    if (active(t)) observe(retire(t, 'failed', true, fileDownloadErrorName(error), fileDownloadErrorStage(error) ?? stage));
   }
   function watch(t: Transfer): void {
     if (!active(t)) return;

@@ -7,7 +7,7 @@ import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls
 // The one-shot rejection is at the actual native writer boundary. Its short
 // gate only lets us focus persistent controls before the real failure update.
 // Native cleanup, writer.closed and releaseLock run without replacement.
-async function failNextWrite(page) {
+export async function failNextWrite(page) {
   await page.evaluate(() => {
     const prototype = WritableStreamDefaultWriter.prototype, write = prototype.write;
     const state = window.__failureUiWrite = { hits: 0, released: false, releaseCalls: 0 };
