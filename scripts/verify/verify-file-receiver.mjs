@@ -74,6 +74,29 @@ function fixture(options = {}) {
   fixtures.push(f); return f;
 }
 try {
+  await check('accept-failure-keeps-original-stage-and-name-when-unhanded-cleanup-also-fails', async () => {
+    const f = fixture({ expectedCleanupError: 'SecurityError' }), peer = f.add('b'), source = peer.source();
+    const initialBytes = m.fileResources.usedBytes, opening = deferred();
+    const reservation = m.fileResources.reserve(m.FILE_PAGE_PAYLOAD_BYTES_MAX - initialBytes - m.FILE_INTEGRITY_STATE_BYTES);
+    const cleanupError = new DOMException('Injected cleanup failure', 'SecurityError');
+    const target = sink({ abort: async () => { throw cleanupError; } });
+    assert.ok(reservation);
+    try {
+      const choice = f.receiver.select('b', source, () => opening.promise);
+      peer.offer(choice.request);
+      await until(() => f.receiver.get('b', source).state === 'failed');
+      const before = f.receiver.get('b', source);
+      assert.equal(before.errorStage, 'receive-accept'); assert.equal(before.errorName, 'FileBudgetError');
+      opening.resolve(target);
+      await until(() => f.receiver.get('b', source).cleanup === 'failed');
+      const after = f.receiver.get('b', source);
+      assert.equal(after.errorStage, before.errorStage); assert.equal(after.errorName, before.errorName);
+      assert.equal(target.aborts, 1); assert.equal(f.errors.length, 1);
+      assert.equal(f.errors[0].name, 'SecurityError'); assert.equal(f.errors[0].intentId, choice.intentId);
+      assert.throws(() => f.receiver.select('b', peer.source(), f.prepare), { name: 'InvalidStateError' });
+      await assert.rejects(f.receiver.dispose(), error => error === cleanupError);
+    } finally { opening.resolve(target); reservation.release(); await f.dispose(); }
+  });
   await check('unselected-revocation-publishes-channel-reason-before-record-collection', async () => {
     for (const kind of ['invalid-frame', 'channel-error', 'channel-closed', 'connection-interrupted']) {
       const f = fixture(), peer = f.add('b'), source = peer.source(), bytes = m.fileResources.usedBytes;

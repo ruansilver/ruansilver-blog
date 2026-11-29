@@ -453,8 +453,11 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
             cleanupSubscriptions: window.fileActivityFixture.cleanupSubscriptions }));
           assert.equal(failed.activity.requests[0].cleanup, 'failed');
           assert.equal(failed.cleanupSubscriptions.length, 1);
-          assert.ok(failed.failures.some(error => error.name === 'QuotaExceededError'));
-          assert.ok(failed.failures.some(error => error.name === 'SecurityError'));
+          assert.equal(failed.activity.requests[0].errorStage, 'receive-write');
+          assert.equal(failed.activity.requests[0].errorName, 'QuotaExceededError');
+          assert.ok(failed.failures.some(error => error.stage === 'receive-write' && error.name === 'QuotaExceededError'));
+          assert.ok(failed.failures.some(error => error.stage === 'file-cleanup' && error.name === 'SecurityError'));
+          assert.equal(failed.failures.some(error => error.stage === 'receive-write' && error.name === 'SecurityError'), false);
           const hint = await receiver.locator('[data-direction=receive] [data-file-hint]').textContent();
           assert.match(hint, /传输资源清理失败/);
           assert.match(hint, /文件写入失败，请检查浏览器下载记录和保存位置后重试/);

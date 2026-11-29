@@ -76,7 +76,10 @@ export function createFileReceiver(files: Files, callbacks: {
       void promise.then(() => settled(attempt), error => {
         cleanupFailure ??= promise; // Seal admission before invoking consumers.
         attempt.source.failure = promise;
-        view.cleanup = 'failed'; view.errorName = nameOf(error);
+        view.cleanup = 'failed';
+        // Keep the original transfer/preparation error paired with its stage.
+        // The cleanup callback and rejected barrier report this separate error.
+        view.errorName ??= nameOf(error);
         callbacks.cleanupError({ memberId: view.memberId, source: view.source, intentId: attempt.intentId,
           transferId: view.transferId, name: nameOf(error) });
         settled(attempt);
