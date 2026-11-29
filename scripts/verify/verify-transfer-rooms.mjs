@@ -650,14 +650,14 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui', '--file-catalog-product-progress-ui'].some(flag => process.argv.includes(flag))) {
-    assert.equal(['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui', '--file-catalog-product-progress-ui'].filter(flag => process.argv.includes(flag)).length, 1,
+  if (['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui', '--file-catalog-product-progress-ui', '--file-catalog-product-failure-ui'].some(flag => process.argv.includes(flag))) {
+    assert.equal(['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui', '--file-catalog-product-progress-ui', '--file-catalog-product-failure-ui'].filter(flag => process.argv.includes(flag)).length, 1,
       'Catalog product modes are exclusive');
     stage = 'fileCatalogProduct';
     const { verifyFileCatalogProductBrowser } = await import('./transfer-file-catalog-product-browser.mjs');
     report.fileCatalogProduct = await verifyFileCatalogProductBrowser({ base, signed, out,
       before: process.argv.includes('--file-catalog-product-before'), actions: process.argv.includes('--file-catalog-product-actions'), ui: process.argv.includes('--file-catalog-product-ui'),
-      progressUi: process.argv.includes('--file-catalog-product-progress-ui') });
+      progressUi: process.argv.includes('--file-catalog-product-progress-ui'), failureUi: process.argv.includes('--file-catalog-product-failure-ui') });
     report.passed = report.fileCatalogProduct.passed;
     return;
   }

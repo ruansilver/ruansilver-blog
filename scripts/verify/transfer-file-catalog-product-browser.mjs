@@ -8,17 +8,19 @@ import { observeProduct, launchProductDownloadChrome, bounded, hashFile } from '
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 import { verifyFileCatalogProductActions } from './transfer-file-catalog-product-actions.mjs';
 import { verifyFileCatalogProductProgressUi } from './transfer-file-catalog-product-progress-ui.mjs';
+import { verifyFileCatalogProductFailureUi } from './transfer-file-catalog-product-failure-ui.mjs';
 import { verifyFileCatalogProductUi } from './transfer-file-catalog-product-ui.mjs';
 
-export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false, ui = false, progressUi = false }) {
-  assert.ok([before, actions, ui, progressUi].filter(Boolean).length <= 1, 'Catalog product modes are exclusive');
-  out = path.join(out, progressUi ? 'file-catalog-product-progress-ui' : ui ? 'file-catalog-product-ui' : actions ? 'file-catalog-product-actions' : before ? 'file-catalog-product-before' : 'file-catalog-product');
+export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false, ui = false, progressUi = false, failureUi = false }) {
+  assert.ok([before, actions, ui, progressUi, failureUi].filter(Boolean).length <= 1, 'Catalog product modes are exclusive');
+  out = path.join(out, failureUi ? 'file-catalog-product-failure-ui' : progressUi ? 'file-catalog-product-progress-ui' : ui ? 'file-catalog-product-ui' : actions ? 'file-catalog-product-actions' : before ? 'file-catalog-product-before' : 'file-catalog-product');
   await mkdir(out, { recursive: true });
   const report = { startedAt: new Date().toISOString(), before, checks: [], cases: [], errors: [], downloads: [], cleanup: [],
     scope: 'Current complete production controller with read-only observer/counters; actual Pages/DO, native RTC, two independent system Chrome profiles, default SW downloads without download interception. No fake sink or owner calls.' };
   if (actions) report.scope = 'Complete production controller, actual Pages/DO, four independent system Chrome profiles, native RTC and default SW downloads with independent Node SHA. All product actions use trusted UI clicks. Explicit one-ACK and actual-writer API gates/faults exercise races; no fake owner or sink.';
   if (ui) report.scope = 'Stable file states and mixed text in the complete production controller, actual Pages/DO, three independent system Chrome profiles, native RTC/default SW and system-file SHA. Two themes and five viewport widths; no owner/state/sink substitution or API fault injection. Intermediate/fault states and full touch interaction are separate acceptance work.';
   if (progressUi) report.scope = 'Real waiting/preparation/transfer UI: three independent system Chrome profiles, Pages/DO/native RTC/default SW. One validated request response, actual consumed callback and settled second native write are gated; native deadlines unchanged. Two themes/five widths, exact identities and system-file SHA. Fault/touch/real-device acceptance remains separate.';
+  if (failureUi) report.scope = 'Real one-shot native writer.write failure, actual cleanup, local versus remote diagnostics and target-specific retry. Three independent system Chrome profiles/native RTC/default SW; two themes/five widths, exact identities and system-file SHA. Cleanup pending/failed and full interaction remain separate.';
   const script = await buildObservedFileProduct(report, before);
   const displaySession = startTestDisplay();
   const display = displaySession.child;
@@ -29,7 +31,7 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath, receivedBytes: item.receivedBytes })));
   try {
     report.isolation = await displaySession.ready;
-    for (let index = 0; index < (actions ? 4 : ui || progressUi ? 3 : 2); index++) {
+    for (let index = 0; index < (actions ? 4 : ui || progressUi || failureUi ? 3 : 2); index++) {
       const chrome = await launchProductDownloadChrome({ profile: `/tmp/ruansilver-catalog-product-${process.pid}-${index}`,
         downloads: path.join(out, `downloads-${index}`), display: report.isolation.display });
       owned.push(chrome); report.browser = chrome.browser.version();
@@ -46,7 +48,8 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
       await chrome.context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: script }));
       const page = await chrome.context.newPage(); await page.goto('chrome://downloads/'); downloadPages.push(page);
     }
-    if (progressUi) await verifyFileCatalogProductProgressUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
+    if (failureUi) await verifyFileCatalogProductFailureUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
+    else if (progressUi) await verifyFileCatalogProductProgressUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
     else if (ui) await verifyFileCatalogProductUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
     else if (actions) await verifyFileCatalogProductActions({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
     else for (const count of [2, 33, 40]) {

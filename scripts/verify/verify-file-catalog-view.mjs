@@ -306,6 +306,21 @@ try {
       assert.deepEqual(observed.map(item => item.progress), [0, 0, 100]); assert.ok(observed.every(item => !/NaN|Infinity|已保存|下载成功|已完成/.test(item.text)));
       assert.match(observed[2].text, /已交给浏览器/);
     });
+    await check('receiver-close-focus-survives-cleanup-action-reordering', async () => {
+      const observed = await page.evaluate(() => {
+        show([incoming({ state: 'transferring', writtenBytes: 1024 })]);
+        const button = row().querySelector('[data-action=close-file]'), originalRow = row(), time = row().querySelector('time');
+        button.focus();
+        return ['pending', 'complete'].map(cleanup => {
+          update(incoming({ state: 'failed', cleanup, errorName: 'QuotaExceededError', errorStage: 'receive-write' }));
+          return { cleanup, focused: document.activeElement === button, active: document.activeElement?.tagName,
+            connected: button.isConnected, hidden: button.hidden, disabled: button.disabled,
+            row: row() === originalRow, time: row().querySelector('time') === time };
+        });
+      });
+      report.focusObservations = observed;
+      assert.ok(observed.every(item => item.focused && item.connected && !item.hidden && !item.disabled && item.row && item.time), JSON.stringify(observed));
+    });
     await check('keyboard-target-identity-and-stable-details-focus', async () => {
       await page.evaluate(() => {
         show([outgoing([target(), target({ memberId: 'peer-b' })])]); row().querySelector('details').open = true;

@@ -297,6 +297,9 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
     }
     for (const item of existing.values()) item.remove();
   }
+  // Reordering a retained action button can blur it even while it stays usable.
+  if (focused instanceof HTMLElement && focused.isConnected && !focused.closest('[hidden]')
+    && !focused.matches(':disabled') && document.activeElement !== focused) focused.focus({ preventScroll: true });
   if (focused instanceof HTMLButtonElement && (!focused.isConnected || focused.hidden || focused.disabled)) {
     const usable = (button: HTMLButtonElement) => !button.hidden && !button.disabled && !button.closest('[hidden]');
     const target = Array.from(content.querySelectorAll<HTMLElement>('[data-receiver-id]')).find(item => item.dataset.receiverId === focusedTarget);

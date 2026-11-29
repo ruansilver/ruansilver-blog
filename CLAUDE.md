@@ -236,3 +236,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 ### Transfer中间状态UI验证
 
 `npm run verify:transfer-file-catalog-product-progress-ui`复用catalog launcher、三独立系统Chrome和默认SW，逐主题/宽度建立独立真实意图，验证等待请求、下载准备、非零进度传输及最终交付。实际请求响应、consumed回调和第二次原生writer.write结算门控保持原产品时限；暂存并原样释放真实text-read帧验证已读更新，另一端独立完成，20份系统文件大小/SHA及60张两主题五宽度用途图核精确身份、逐端按钮、节点/时间/焦点/底部跟随。历史阅读锚点继续归完整交互验收。与其他catalog模式互斥；故障/清理、完整键盘/触屏和实机验收仍为单独范围。
+
+### Transfer写失败与逐端恢复UI验证
+
+`npm run verify:transfer-file-catalog-product-failure-ui`使用三独立系统Chrome/default SW，真实writer.write边界一次QuotaExceededError，观察writer.closed/releaseLock与SW remove、准确本地提示及远端通用结果、另一已交付目标和未选源隔离。失败状态在两主题五宽度逐端截图，发送者只重新通知失败目标，接收端可信操作恢复并核两份系统文件SHA；旧失败行保留原错误及旧源失效提示。新增展示反例覆盖清理状态重排按钮后的焦点保持。此入口与其他catalog模式互斥；cleanup pending/failed、完整键盘触屏、非following阅读及真机另行验收。
