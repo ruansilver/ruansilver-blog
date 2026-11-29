@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
-import { build } from 'esbuild';
+import { verifyFileProductMixedBrowser } from './transfer-file-product-mixed-browser.mjs';
 import { chromium } from 'playwright';
 import { verifyFileActivityBrowser } from './transfer-file-activity-browser.mjs';
 import { verifyFileGenerationRecovery } from './transfer-file-generation-recovery-browser.mjs';
@@ -178,7 +178,7 @@ export async function launchProductDownloadChrome({ profile, downloads, display,
   } catch (error) { error.ownedChrome = await close(); throw error; }
 }
 
-async function verifyReceiveActions({ source, receiver, receiverId, sourceDirectory, sourceHash, downloads, items, requests, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false, deliveryOnly = false }) {
+async function verifyReceiveActions({ source, receiver, receiverId, sourceDirectory, sourceHash, downloads, items, requests, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false, deliveryOnly = false, mixedOnly = false }) {
   const pages = [source, receiver];
   const rowFor = id => receiver.locator('[data-message-id=' + JSON.stringify(id) + ']');
   const row = rowFor(receiverId);
@@ -1552,7 +1552,7 @@ async function verifyRequestTimeouts({ source, receiver, row, receiverId, retryI
     check('product-' + failureStage + '-trusted-retry-new-identities-and-system-sha256');
   }
 }
-async function runPolicy({ base, signed, display, script, prompt, action = 'save', name, sizeBytes, verifyActions = true, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false, deliveryOnly = false }) {
+async function runPolicy({ base, signed, display, script, prompt, action = 'save', name, sizeBytes, verifyActions = true, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false, deliveryOnly = false, mixedOnly = false }) {
   const mode = prompt ? 'prompt-' + action : 'default';
   const profile = '/tmp/ruansilver-product-download-' + process.pid + '-' + mode;
   const downloads = path.join(nativeRoot, mode + '-downloads');
@@ -1781,94 +1781,24 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
   }
 }
 
-async function verifyMixedProduct({ base, signed }, historicalVersion, attempt) {
-  stage('mixed-v' + historicalVersion + '-v4-product');
-  const revision = historicalVersion === 2 ? '19a17d87f667a1aa4c7a27ede02ff0063c14ddd2'
-    : '37deb5688d2230e8b8013e7a47b1631b154c370d';
-  const directory = path.join(out, 'historical-v' + historicalVersion);
-  const { stdout: paths } = await exec('git', ['ls-tree', '-r', '--name-only', revision, 'src/lib/transfer']);
-  const inputs = [];
-  for (const file of [...paths.trim().split('\n'), 'src/lib/immersive-pages/screen-wake-lock.ts', 'src/pages/transfer.astro']) {
-    const { stdout } = await exec('git', ['show', revision + ':' + file]);
-    const target = path.join(directory, file); await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, stdout); inputs.push({ path: file, sha256: createHash('sha256').update(stdout).digest('hex') });
-  }
-  const pageSource = await readFile(path.join(directory, 'src/pages/transfer.astro'), 'utf8');
-  const entry = path.join(directory, 'src/pages/transfer-entry.ts');
-  await writeFile(entry, pageSource.match(/<script>([\s\S]*?)<\/script>/)[1]);
-  const bundle = await build({ entryPoints: [entry], bundle: true, write: false, format: 'esm', platform: 'browser' });
-  let browser;
-  const contexts = [], pages = [], requests = [];
-  try {
-    browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server', '--proxy-bypass-list=<-loopback>'] });
-    for (const version of [4, historicalVersion]) {
-      const context = await browser.newContext({ extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: 'mixed-product-' + historicalVersion + '-' + version + '-' + attempt }) } });
-      contexts.push(context); await context.addInitScript(observeProduct);
-      context.on('request', request => { if (request.url().includes('/transfer/download/')) requests.push(request.url()); });
-      if (version === historicalVersion) await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route =>
-        route.fulfill({ contentType: 'text/javascript', body: bundle.outputFiles[0].text }));
-      const page = await context.newPage(); pages.push(page); page.setDefaultTimeout(20000);
-      await page.goto(base + '/transfer/'); await page.waitForSelector('#transfer-app[data-controller-ready=true]');
-    }
-    await pages[0].getByRole('button', { name: '创建房间', exact: true }).click();
-    await pages[0].waitForSelector('#transfer-app[data-screen=chat]');
-    const code = await readTransferRoomCode(pages[0]);
-    await pages[1].getByLabel('房间码', { exact: true }).fill(code);
-    // The exact historical v2 controller still requires an explicit form submit.
-    if (historicalVersion === 2) await pages[1].getByLabel('房间码', { exact: true }).press('Enter');
-    await Promise.all(pages.map(page => page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.connection === 'connected'
-      && window.__downloadProbe.channels.find(channel => channel.label === 'transfer-file-v1')?.readyState === 'closed', null, { polling: 100 })));
-    await pages[0].locator('[data-action=members]').click();
-    const members = await pages[0].getByRole('dialog', { name: '成员', exact: true }).locator('[data-member-id]').evaluateAll(items =>
-      items.map(item => ({ id: item.dataset.memberId, self: Boolean(item.querySelector('[data-action=edit-name]')) })));
-    await pages[0].keyboard.press('Escape');
-    const currentRole = members.find(member => member.self).id < members.find(member => !member.self).id ? 'initiator' : 'responder';
-    const observation = await pages[0].evaluate(() => ({ reasons: window.__downloadProbe.channelFailures,
-      hellos: window.__downloadProbe.frames.filter(frame => frame.type === 'file-hello') }));
-    assert.equal(observation.reasons.length, 1);
-    const reason = observation.reasons[0].reason;
-    assert.ok(['version-mismatch', 'channel-closed'].includes(reason));
-    if (reason === 'version-mismatch') assert.ok(observation.hellos.some(frame => frame.direction === 'received' && frame.version === historicalVersion));
-    const currentHint = reason === 'version-mismatch' ? '双方文件传输版本不一致，请双方刷新页面后重新加入'
-      : '文件连接已关闭，请双方退出房间后重新加入';
-    const historicalHint = '文件协议不兼容或不可用，请双方刷新后重试';
-    for (const [index, page] of pages.entries()) {
-      await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'blocked.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([1]) });
-      await page.getByRole('button', { name: '发送', exact: true }).click();
-      assert.match(await page.locator('[data-compose-notice]').textContent(), new RegExp(index === 0 ? currentHint : historicalHint));
-      assert.equal(await page.locator('[data-file-phase]').count(), 0);
-      const text = 'mixed-product-text-' + index; await page.getByLabel('输入消息', { exact: true }).fill(text);
-      await page.getByRole('button', { name: '发送', exact: true }).click();
-      await pages[1 - index].getByText(text, { exact: true }).waitFor();
-      await page.waitForFunction(() => {
-        const receipt = [...document.querySelectorAll('[data-message-delivery]')].at(-1);
-        if (receipt?.querySelector('[data-receipt-trigger]')) {
-          const targets = [...receipt.querySelectorAll('[data-receipt-ack]')];
-          return targets.length === 1 && targets.every(target => target.dataset.receiptAck === 'confirmed');
-        }
-        // Fixed historical v2/v3 products retain their original text display.
-        return receipt?.textContent.endsWith('：已确认接收');
-      });
-      assert.equal(await page.evaluate(() => window.__downloadProbe.pickerCalls), 0);
-    }
-    assert.deepEqual(requests, []);
-    (report.mixedProducts ??= []).push({ revision, historicalVersion, inputs, currentRole, observation, currentHint, historicalHint, textAcknowledgedBothDirections: true,
-      downloadsStarted: 0, scope: 'Exact historical product module graph versus current v4. Real local Pages/DO and native RTC.' });
-    check('mixed-v' + historicalVersion + '-v4-product-' + currentRole + '-accurate-hint-and-bidirectional-text');
-    for (const page of pages) await exitTransferRoom(page);
-    return currentRole;
-  } finally {
-    for (const context of contexts) await context.close().catch(() => {});
-    await browser?.close();
-  }
-}
-
-export async function verifyFileProductDownloadBrowser({ base, signed, policiesOnly = false, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false, deliveryOnly = false }) {
-  assert.ok([policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, sourceReadOnly, receiveOnly, deliveryOnly].filter(Boolean).length <= 1, 'Select one download subset');
-  const complete = !policiesOnly && !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly && !sourceReadOnly && !receiveOnly && !deliveryOnly;
-  Object.assign(report, { startedAt: new Date().toISOString(), base, suite: policiesOnly ? 'policies-only' : actionsOnly ? 'receive-actions-only' : timeoutsOnly ? 'timeouts-and-actions-only' : cancellationOnly ? 'cancellation-and-actions-only' : admissionOnly ? 'admission-and-actions-only' : closureOnly ? 'source-closure-and-actions-only' : generationOnly ? 'generation-and-actions-only' : sourceReadOnly ? 'source-read-and-actions-only' : receiveOnly ? 'receive-recovery-and-actions-only' : deliveryOnly ? 'delivery-recovery-and-actions-only' : 'complete',
-    selectedCoverage: { policies: !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly && !sourceReadOnly && !receiveOnly && !deliveryOnly, defaultPolicy: true, receiveActions: !policiesOnly, requestTimeouts: complete || timeoutsOnly, waitingCancellation: complete || cancellationOnly, requestAdmission: complete || admissionOnly, sourceClosure: complete || closureOnly, remainingActions: complete, generationRecovery: complete || generationOnly, sourceReadRecovery: complete || sourceReadOnly, receiveRecovery: complete || receiveOnly, deliveryRecovery: complete || deliveryOnly, recoveryModules: complete, mixedV2V3: complete, activity28: complete } });
+export async function verifyFileProductDownloadBrowser({ base, signed, policiesOnly = false, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false, deliveryOnly = false, mixedOnly = false }) {
+  assert.ok([policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, sourceReadOnly, receiveOnly, deliveryOnly, mixedOnly].filter(Boolean).length <= 1, 'Select one download subset');
+  const complete = !policiesOnly && !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly && !sourceReadOnly && !receiveOnly && !deliveryOnly && !mixedOnly;
+  Object.assign(report, { startedAt: new Date().toISOString(), base, suite: mixedOnly ? 'mixed-v2-v3-only' : policiesOnly ? 'policies-only' : actionsOnly ? 'receive-actions-only' : timeoutsOnly ? 'timeouts-and-actions-only' : cancellationOnly ? 'cancellation-and-actions-only' : admissionOnly ? 'admission-and-actions-only' : closureOnly ? 'source-closure-and-actions-only' : generationOnly ? 'generation-and-actions-only' : sourceReadOnly ? 'source-read-and-actions-only' : receiveOnly ? 'receive-recovery-and-actions-only' : deliveryOnly ? 'delivery-recovery-and-actions-only' : 'complete',
+    selectedCoverage: { policies: !mixedOnly && !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly && !sourceReadOnly && !receiveOnly && !deliveryOnly, defaultPolicy: !mixedOnly, receiveActions: !mixedOnly && !policiesOnly, requestTimeouts: complete || timeoutsOnly, waitingCancellation: complete || cancellationOnly, requestAdmission: complete || admissionOnly, sourceClosure: complete || closureOnly, remainingActions: complete, generationRecovery: complete || generationOnly, sourceReadRecovery: complete || sourceReadOnly, receiveRecovery: complete || receiveOnly, deliveryRecovery: complete || deliveryOnly, recoveryModules: complete, mixedV2V3: complete || mixedOnly, activity28: complete } });
   await mkdir(out, { recursive: true });
+  if (mixedOnly) {
+    try {
+      await verifyFileProductMixedBrowser({ base, signed, out, report, check, stage, observeProduct });
+      report.passed = true;
+    } catch (error) {
+      report.failure = { stage: report.stage, name: error.name, message: error.message }; throw error;
+    } finally {
+      report.finishedAt = new Date().toISOString();
+      await writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+    }
+    return report;
+  }
   const script = await buildObservedFileProduct(report, false);
   report.bundleSha256 = createHash('sha256').update(script).digest('hex');
   const displaySession = startTestDisplay();
@@ -1880,11 +1810,7 @@ export async function verifyFileProductDownloadBrowser({ base, signed, policiesO
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
     if (policiesOnly) { report.passed = true; return report; }
-    for (const version of [2, 3]) {
-      const roles = new Set();
-      for (let attempt = 0; roles.size < 2 && attempt < 12; attempt++) roles.add(await verifyMixedProduct({ base, signed }, version, attempt));
-      assert.deepEqual([...roles].sort(), ['initiator', 'responder'], 'Both actual RTC UUID roles must be observed');
-    }
+    await verifyFileProductMixedBrowser({ base, signed, out, report, check, stage, observeProduct });
     report.stage = 'file-activity';
     report.fileActivity = await verifyFileActivityBrowser({ base, signed, out });
     report.passed = true;
