@@ -178,7 +178,7 @@ export async function launchProductDownloadChrome({ profile, downloads, display,
   } catch (error) { error.ownedChrome = await close(); throw error; }
 }
 
-async function verifyReceiveActions({ source, receiver, receiverId, sourceDirectory, sourceHash, downloads, items, requests, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false }) {
+async function verifyReceiveActions({ source, receiver, receiverId, sourceDirectory, sourceHash, downloads, items, requests, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false, deliveryOnly = false }) {
   const pages = [source, receiver];
   const rowFor = id => receiver.locator('[data-message-id=' + JSON.stringify(id) + ']');
   const row = rowFor(receiverId);
@@ -425,6 +425,12 @@ async function verifyReceiveActions({ source, receiver, receiverId, sourceDirect
   report.receiveActions.push({ mode: 'write-failure-retry', states: recoveredStates, ...recovered, ...recoveredDisk });
   check('product-receive-write-failed-retry-new-identities-and-system-sha256');
   if (actionsOnly) return;
+  if (deliveryOnly) {
+    await verifyFileDeliveryRecovery({ source, receiver, current: { offer: retry.offer, messageId: retryId }, sourceHash: retrySourceHash,
+      sourcePath: retrySourcePath, downloads, items, requests, report, stage, check, until, hashFile, out,
+      sourceKeys, requestKeys, snapshots, recordFor, assertAttempt, waitAttempt, verifyDisk, completed });
+    return;
+  }
   if (receiveOnly) {
     await verifyFileReceiveRecovery({ source, receiver, current: { offer: retry.offer, messageId: retryId }, sourceHash: retrySourceHash,
       sourcePath: retrySourcePath, downloads, items, requests, report, stage, check, until, hashFile, out,
@@ -649,7 +655,8 @@ async function verifySourceClosure({ source, receiver, row, receiverId, previous
     downloads, items, requests, report, stage, check, until, hashFile, out,
     sourceKeys, requestKeys, snapshots, recordFor, assertAttempt, waitAttempt, verifyDisk, completed });
   await verifyFileDeliveryRecovery({ source, receiver, current: received, sourceHash, sourcePath,
-    downloads, items, report, stage, check, until, hashFile });
+    downloads, items, requests, report, stage, check, until, hashFile, out,
+    sourceKeys, requestKeys, snapshots, recordFor, assertAttempt, waitAttempt, verifyDisk, completed });
 }
 
 async function verifySourceCloseRace({ source, receiver, sourcePath, sourceKeys, requestKeys, snapshots, recordFor, completed, downloads,
@@ -1511,7 +1518,7 @@ async function verifyRequestTimeouts({ source, receiver, row, receiverId, retryI
     check('product-' + failureStage + '-trusted-retry-new-identities-and-system-sha256');
   }
 }
-async function runPolicy({ base, signed, display, script, prompt, action = 'save', name, sizeBytes, verifyActions = true, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false }) {
+async function runPolicy({ base, signed, display, script, prompt, action = 'save', name, sizeBytes, verifyActions = true, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false, deliveryOnly = false }) {
   const mode = prompt ? 'prompt-' + action : 'default';
   const profile = '/tmp/ruansilver-product-download-' + process.pid + '-' + mode;
   const downloads = path.join(nativeRoot, mode + '-downloads');
@@ -1699,7 +1706,7 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
       check('product-' + mode + '-exact-size-and-sha256', { sizeBytes, sha256: sourceHash.sha256, acceptance });
     }
     if (!prompt && verifyActions) await verifyReceiveActions({ source, receiver, receiverId, sourceDirectory,
-      sourceHash, downloads, items, requests, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, sourceReadOnly, receiveOnly });
+      sourceHash, downloads, items, requests, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, sourceReadOnly, receiveOnly, deliveryOnly });
     assert.deepEqual(report.pageErrors, []);
     stage(mode + ':text-after-download');
     for (const [index, page] of pages.entries()) {
@@ -1822,11 +1829,11 @@ async function verifyMixedProduct({ base, signed }, historicalVersion, attempt) 
   }
 }
 
-export async function verifyFileProductDownloadBrowser({ base, signed, policiesOnly = false, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false }) {
-  assert.ok([policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, sourceReadOnly, receiveOnly].filter(Boolean).length <= 1, 'Select one download subset');
-  const complete = !policiesOnly && !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly && !sourceReadOnly && !receiveOnly;
-  Object.assign(report, { startedAt: new Date().toISOString(), base, suite: policiesOnly ? 'policies-only' : actionsOnly ? 'receive-actions-only' : timeoutsOnly ? 'timeouts-and-actions-only' : cancellationOnly ? 'cancellation-and-actions-only' : admissionOnly ? 'admission-and-actions-only' : closureOnly ? 'source-closure-and-actions-only' : generationOnly ? 'generation-and-actions-only' : sourceReadOnly ? 'source-read-and-actions-only' : receiveOnly ? 'receive-recovery-and-actions-only' : 'complete',
-    selectedCoverage: { policies: !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly && !sourceReadOnly && !receiveOnly, defaultPolicy: true, receiveActions: !policiesOnly, requestTimeouts: complete || timeoutsOnly, waitingCancellation: complete || cancellationOnly, requestAdmission: complete || admissionOnly, sourceClosure: complete || closureOnly, remainingActions: complete, generationRecovery: complete || generationOnly, sourceReadRecovery: complete || sourceReadOnly, receiveRecovery: complete || receiveOnly, recoveryModules: complete, mixedV2V3: complete, activity28: complete } });
+export async function verifyFileProductDownloadBrowser({ base, signed, policiesOnly = false, actionsOnly = false, timeoutsOnly = false, cancellationOnly = false, admissionOnly = false, closureOnly = false, generationOnly = false, sourceReadOnly = false, receiveOnly = false, deliveryOnly = false }) {
+  assert.ok([policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, sourceReadOnly, receiveOnly, deliveryOnly].filter(Boolean).length <= 1, 'Select one download subset');
+  const complete = !policiesOnly && !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly && !sourceReadOnly && !receiveOnly && !deliveryOnly;
+  Object.assign(report, { startedAt: new Date().toISOString(), base, suite: policiesOnly ? 'policies-only' : actionsOnly ? 'receive-actions-only' : timeoutsOnly ? 'timeouts-and-actions-only' : cancellationOnly ? 'cancellation-and-actions-only' : admissionOnly ? 'admission-and-actions-only' : closureOnly ? 'source-closure-and-actions-only' : generationOnly ? 'generation-and-actions-only' : sourceReadOnly ? 'source-read-and-actions-only' : receiveOnly ? 'receive-recovery-and-actions-only' : deliveryOnly ? 'delivery-recovery-and-actions-only' : 'complete',
+    selectedCoverage: { policies: !actionsOnly && !timeoutsOnly && !cancellationOnly && !admissionOnly && !closureOnly && !generationOnly && !sourceReadOnly && !receiveOnly && !deliveryOnly, defaultPolicy: true, receiveActions: !policiesOnly, requestTimeouts: complete || timeoutsOnly, waitingCancellation: complete || cancellationOnly, requestAdmission: complete || admissionOnly, sourceClosure: complete || closureOnly, remainingActions: complete, generationRecovery: complete || generationOnly, sourceReadRecovery: complete || sourceReadOnly, receiveRecovery: complete || receiveOnly, deliveryRecovery: complete || deliveryOnly, recoveryModules: complete, mixedV2V3: complete, activity28: complete } });
   await mkdir(out, { recursive: true });
   const script = await buildObservedFileProduct(report, false);
   report.bundleSha256 = createHash('sha256').update(script).digest('hex');
@@ -1836,8 +1843,8 @@ export async function verifyFileProductDownloadBrowser({ base, signed, policiesO
   const lines = createInterface({ input: displayOwner.stdout });
   try {
     const [line] = await bounded(once(lines, 'line'), 30000); const isolation = JSON.parse(line); report.isolation = isolation;
-    await runPolicy({ base, signed, script, verifyActions: !policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, sourceReadOnly, receiveOnly, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
-    if (actionsOnly || timeoutsOnly || cancellationOnly || admissionOnly || closureOnly || generationOnly || sourceReadOnly || receiveOnly) { report.passed = true; return report; }
+    await runPolicy({ base, signed, script, verifyActions: !policiesOnly, actionsOnly, timeoutsOnly, cancellationOnly, admissionOnly, closureOnly, generationOnly, sourceReadOnly, receiveOnly, deliveryOnly, display: isolation.display, prompt: false, name: 'product-default.bin', sizeBytes: 16 * 1024 * 1024 });
+    if (actionsOnly || timeoutsOnly || cancellationOnly || admissionOnly || closureOnly || generationOnly || sourceReadOnly || receiveOnly || deliveryOnly) { report.passed = true; return report; }
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, name: 'product-confirm.bin', sizeBytes: 262145 });
     await runPolicy({ base, signed, script, verifyActions: !policiesOnly, display: isolation.display, prompt: true, action: 'cancel', name: 'product-cancel.bin', sizeBytes: 1 });
     if (policiesOnly) { report.passed = true; return report; }
