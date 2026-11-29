@@ -267,3 +267,10 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 ### Transfer完整v4混版验证
 
 `npm run verify:transfer-file-v4-product`独立运行完整当前页面对固定`6fd70186e632b76315c05ef6310878578d1d96a7`完整v4脚本图。每次自然连接使用两个独立headless系统Chrome/profile，经真实签名JWT/Pages/DO和页面创建/加入；最多16次取得新端initiator/responder，两端真实hello均到达才计入角色门槛，关闭竞态全部留证。当前静态页面壳/CSS明确另记，不宣称整站历史复原。可信附件入口选择两份同名磁盘文件，两次发送后核相同File身份/源ID/草稿及真实双方提示；零内容帧/读取/hash/sink/stream/writer/iframe/下载，控制预算退出后归零。每方向两条文字在同一原生PC/DC上逐消息核ACK、互动前未读、真实鼠标活动后read及后来消息独立截点。双端UI退出、浏览器/profile和本次launcher服务/state分别清理；新flag与所有其他参数互斥，不替代同版SW、队列、跨机、个人profile或TURN验收。原`--file-catalog-mixed`继续表示新模块对旧完整v4；`--file-product-download-mixed`仍只验证固定v2/v3。
+
+
+### Transfer队列下载策略探针
+
+`npm run verify:transfer-file-queue-policy-probe`独占运行当前完整产品、真实Pages/DO/RTC和独立系统Chrome。先用真实writer边界复现同发送者第二份不可选择；再用明确的测试调度探针在可信选择18秒后调用原receiver/select，等待期间无prepare/request/iframe。探针不是生产队列。每个profile从未调用Browser/Page.setDownloadBehavior，期间只读CDP明确userGesture:false，系统下载由chrome://downloads及物理文件SHA观察。
+
+默认连续三份延后调用会出现Chrome多文件许可：应用三份delivered不代表三份落盘。另以每份就绪再可信点击验证正常连续下载，并验证过期激活后的真实GTK保存/取消；保存位置策略与多下载许可独立。页面、Chrome/profile与独占display分别收尾。旧catalog/product-download验证入口中的Browser.setDownloadBehavior(default)会安装DevTools下载delegate，因此旧结果仅证明其记录的产品链路/系统文件与保存对话框，不证明原生多文件许可；迁移范围由2.4 S127承接。

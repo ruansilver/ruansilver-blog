@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileQueuePolicyProbe = process.argv.includes('--file-queue-policy-probe');
+if (withFileQueuePolicyProbe && process.argv.slice(2).some(argument => argument !== '--file-queue-policy-probe'))
+  throw new Error('File queue policy probe must run alone');
 const withFileV4Product = process.argv.includes('--file-v4-product');
 if (withFileV4Product && process.argv.slice(2).some(argument => argument !== '--file-v4-product'))
   throw new Error('Complete v4 product verification must run alone');
@@ -652,6 +655,13 @@ export class TransferRoom extends ProductionTransferRoom {
     report.textReadCapability = await verifyTextReadCapabilityBrowser({ base, signed, out,
       legacyServer: process.argv.includes('--text-read-legacy-server'), connect, frame, send, leave, createRoom, check });
     report.passed = true;
+    return;
+  }
+  if (withFileQueuePolicyProbe) {
+    stage = 'fileQueuePolicyProbe';
+    const { verifyFileQueuePolicyProbe } = await import('./transfer-file-queue-policy-probe.mjs');
+    report.fileQueuePolicyProbe = await verifyFileQueuePolicyProbe({ base, signed, out });
+    report.passed = report.fileQueuePolicyProbe.passed;
     return;
   }
   if (['--file-catalog-product', '--file-catalog-product-before', '--file-catalog-product-actions', '--file-catalog-product-ui', '--file-catalog-product-progress-ui', '--file-catalog-product-failure-ui', '--file-catalog-product-cleanup-ui', '--file-catalog-product-dual-errors', '--file-catalog-product-cleanup-failed-ui', '--file-catalog-product-desktop-ui', '--file-catalog-product-touch-ui', '--file-catalog-product-history-ui'].some(flag => process.argv.includes(flag))) {
