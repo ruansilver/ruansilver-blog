@@ -280,3 +280,5 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 `verify:transfer-file-receiver`现验证receiver的本地queued/ready意图：40份乱序选择、重复幂等、零提前准备/请求/计时器、真实清理后就绪以及新select才开始；原生模块仍使用受控增量sink，不证明浏览器下载许可。`verify:transfer-file-receiver-cleanup`的八场40项已按本地等待迁移，旧writer或迟到sink仍占实际准入，成功才ready、失败全局封准入且等待仍可撤销。`verify:transfer-file-catalog-view`覆盖两状态的准确文案和取消/继续动作，等待不显示传输中、字节进度或前台要求。
 
 当前2.4 S128只实现所有者和纯展示；完整controller的同发送者禁用规则尚待S126接入。S129继续新增原生队列矩阵，S126再做最终页面、默认/询问下载和每项新点击，S127迁移旧DevTools下载delegate观察。S124 queue-policy-probe的“旧receiver必须busy”是`ce95ade4daec2d43d00fdaefce23ee6f4db02b12`历史基线，不能用它验收当前队列，也不能删弱断言求通过。
+
+`npm run verify:transfer-file-receiver-queue`增加独立的40份原生队列验收：三隔离Chrome context/真实v5 RTC，首份受控sink的实际write和取消清理保持挂起，39份乱序/重复选择无提前准备/请求/计时器/预算。queued与ready分别采样超过15秒真实wall/monotonic时间，另一member与另一接收端仍独立交付；队首/中间撤销、本地/远端关闭、重选、再次下载和暂不接收后选择逐项核身份、原生请求/offer/delivered帧及独立Node SHA。全部本地意图在dispose前显式交付或撤销。本入口是owner层API操作与受控增量sink，不能替代S126完整产品、可信ready点击、默认SW和系统下载许可；S131批量失效/旧回调与S132多项故障组合另行验收。
