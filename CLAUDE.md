@@ -258,7 +258,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 
 `verify:transfer-rtc-lifecycle`保留完整14项六人原生生命周期检查，现使用完整当前页面源码的测试构建，在room-session加入只读截止、timer、fail、dispose和HTTP诊断观察；原生join/resume/close同时记录连接身份、可信事件和wall/performance/document.timeline。授权场景每200ms采样host与六页时钟；同一原JWT在到期后复查401，仅记录时间和判定，不归档凭据。测试构建SHA与全部输入、每页加载次数进入报告；没有改生产代码或主机时钟，HTTP返回缺少精确DO时间时不能据此推算服务时钟偏差。
 
-`node scripts/verify/verify-room-session.mjs --authorization-clock-boundary`单独运行wall回拨与定时器走时分离的VM边界；默认入口仍执行原51项。2.4 S122当前保留该边界的真实红例：回拨793/2000ms后授权分别提前相同时间失效，修复归S123。此受控反例不证明S057历史失败发生了时钟回拨，也不能把两轮自然通过解释为缺口已修复。
+`node scripts/verify/verify-room-session.mjs --authorization-clock-boundary`单独运行wall回拨与定时器走时分离的VM边界；默认入口同时运行原51项和8项授权检查。授权timer每次唤醒复核已接受的wall截止，未到期只重排自身，不重复信令轮换；已销毁或被替换的timer回调不得更新当前owner。覆盖0/793/2000ms及重复回拨、截止前1ms、到期一次失效、重排后dispose、新accepted截止及旧owner隔离、HTTP401/403立即拒绝。该确定性修复不证明S057历史提前失效的具体诱因；服务JWT/lease与原恢复预算保持。
 
 ### Transfer历史阅读更新验证
 

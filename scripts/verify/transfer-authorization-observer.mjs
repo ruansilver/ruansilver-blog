@@ -25,7 +25,7 @@ export async function buildObservedAuthorization(report) {
         }, delayMs);
       }
       observeAuthorization('created');`],
-    ['authorizationTimer = setTimeout(', 'authorizationTimer = observeAuthorizationTimer('],
+    ['const timer = setTimeout(', 'const timer = observeAuthorizationTimer('],
     ['function fail(reason: RoomFailure): void {', `function fail(reason: RoomFailure): void {
       observeAuthorization('fail', { reason });`],
     ['function dispose(preserveResume = false): void {', `function dispose(preserveResume = false): void {

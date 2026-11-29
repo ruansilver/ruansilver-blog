@@ -208,13 +208,24 @@ export function createRoomSession(callbacks: {
       else retry();
     } catch { if (current()) retry(); }
   }
-  function scheduleRotation(): void {
-    if (!authorizationExpiresAtMs) return;
-    const remainingMs = authorizationExpiresAtMs - Date.now();
+  function scheduleAuthorization(): void {
     if (authorizationTimer !== null) clearTimeout(authorizationTimer);
     // Recovery never extends the authorization of the current data path.
     // Only an accepted, freshly protected handshake can replace this deadline.
-    authorizationTimer = setTimeout(() => fail('unauthorized'), Math.max(1, remainingMs));
+    const timer = setTimeout(() => {
+      if (signal.aborted || authorizationTimer !== timer) return;
+      authorizationTimer = null;
+      // Elapsed timer time can reach its target before a wall clock deadline
+      // after a clock correction. Recheck without repeating signaling rotation.
+      if (Date.now() < authorizationExpiresAtMs) scheduleAuthorization();
+      else fail('unauthorized');
+    }, Math.max(1, authorizationExpiresAtMs - Date.now()));
+    authorizationTimer = timer;
+  }
+  function scheduleRotation(): void {
+    if (!authorizationExpiresAtMs) return;
+    const remainingMs = authorizationExpiresAtMs - Date.now();
+    scheduleAuthorization();
     if (!resumeCandidates.length) return;
     // A new handshake can renew the lease while an unchanged JWT must still
     // expire. Avoid a tight rotation loop when that JWT is near its deadline.

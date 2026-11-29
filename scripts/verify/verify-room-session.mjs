@@ -30,7 +30,7 @@ const flush = async () => { for (let index = 0; index < 8; index++) await Promis
 function fixture(stored = new Map()) {
   let now = epoch, timerNow = epoch, nextTimer = 1;
   const timers = new Map(), sockets = [], pcs = [], events = { joined: [], members: [], failed: [], signaling: [], signals: [] };
-  const requests = [];
+  const requests = [], timerEvents = [];
   const storage = new Map(stored);
   class ClockDate extends Date { static now() { return now; } }
   class Socket extends EventTarget {
@@ -96,14 +96,21 @@ function fixture(stored = new Map()) {
     close() { this.connectionState = 'closed'; this.dispatchEvent(new Event('connectionstatechange')); }
   }
   const module = { exports: {} };
-  const api = { sockets, pcs, events, storage, requests, timers, now: () => now, timerNow: () => timerNow,
+  const api = { sockets, pcs, events, storage, requests, timers, timerEvents, now: () => now, timerNow: () => timerNow,
     shiftWall: deltaMs => { now += deltaMs; }, responseStatus: 426, hangFetch: false };
   const context = {
     module, exports: module.exports, URL, TextEncoder, AbortController, DOMException, Date: ClockDate, queueMicrotask,
     location: { origin: 'https://fixture.invalid', protocol: 'https:' }, WebSocket: Socket, RTCPeerConnection: PeerConnection,
     sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key) },
-    setTimeout(callback, delayMs) { const id = nextTimer++; timers.set(id, { atMs: timerNow + Math.max(0, delayMs), callback }); return id; },
-    clearTimeout(id) { timers.delete(id); },
+    setTimeout(callback, delayMs) {
+      const id = nextTimer++, atMs = timerNow + Math.max(0, delayMs);
+      timers.set(id, { atMs, callback });
+      timerEvents.push({ kind: 'scheduled', id, wallAtMs: now, timerAtMs: timerNow, dueAtMs: atMs });
+      return id;
+    },
+    clearTimeout(id) {
+      if (timers.delete(id)) timerEvents.push({ kind: 'cleared', id, wallAtMs: now, timerAtMs: timerNow });
+    },
     fetch: async (url, options) => {
       requests.push({ url, signal: options.signal });
       if (api.hangFetch) return new Promise((resolve, reject) => {
@@ -126,7 +133,9 @@ function fixture(stored = new Map()) {
       if (!next) break;
       assert.ok(++executions < 1000, 'Timer scheduling must remain bounded');
       const [id, timer] = next;
-      timers.delete(id); now += timer.atMs - timerNow; timerNow = timer.atMs; timer.callback(); await flush();
+      timers.delete(id); now += timer.atMs - timerNow; timerNow = timer.atMs;
+      timerEvents.push({ kind: 'fired', id, wallAtMs: now, timerAtMs: timerNow });
+      timer.callback(); await flush();
     }
     now += targetAtMs - timerNow; timerNow = targetAtMs; await flush();
   };
@@ -169,7 +178,7 @@ async function check(name, run) {
 await mkdir(output, { recursive: true });
 console.log(`ROOM_SESSION_RUN ${JSON.stringify({ outputRoot: output })}`);
 try {
-  if (process.argv.includes('--authorization-clock-boundary')) {
+  {
     stage = 'authorization-never-expires-before-accepted-wall-deadline';
     report.clockBoundary = {
       boundary: 'Controlled VM only: after an unchanged-deadline resume, shift Date.now while leaving timeout elapsed time unchanged. No host/browser/service clock modification and no historical-cause claim.',
@@ -188,15 +197,103 @@ try {
         observation.afterShift = { wallAtMs: f.now(), timerAtMs: f.timerNow() };
         await f.advance(28750);
         observation.atOriginalTimer = { wallAtMs: f.now(), timerAtMs: f.timerNow(), failures: structuredClone(f.events.failed) };
-        await f.advance(-shiftMs);
+        if (shiftMs < 0) {
+          assert.equal(f.events.failed.length, 0, 'Elapsed timeout cannot revoke a future accepted deadline');
+          assert.equal(f.sockets.length, 2, 'Authorization rearm does not repeat signaling rotation');
+          assert.equal(f.timers.size, 2, 'Only the pending rotation and one authorization timer remain');
+          await f.advance(-shiftMs - 1);
+          assert.equal(f.events.failed.length, 0, 'No tolerance before the wall deadline');
+          await f.advance(1);
+        }
         observation.atWallDeadline = { wallAtMs: f.now(), timerAtMs: f.timerNow(), failures: structuredClone(f.events.failed) };
         observation.expiryDeltaMs = f.events.failed[0]?.atMs - observation.deadlineAtMs;
         observation.passed = f.events.failed.length === 1 && f.events.failed[0].reason === 'unauthorized' && observation.expiryDeltaMs === 0;
-      } finally { f.finish(); observation.timersAfterDispose = f.timers.size; }
+        await f.advance(120000);
+        assert.equal(f.events.failed.length, 1, 'Expiry is reported once');
+      } finally {
+        f.finish(); observation.timersAfterDispose = f.timers.size;
+        observation.timerEvents = f.timerEvents;
+      }
     }
     assert.ok(report.clockBoundary.cases.every(item => item.passed), 'Accepted wall deadline must be rechecked when the elapsed-time timer fires');
     report.checks.push({ name: stage, passed: true });
-  } else {
+  }
+  async function rearmedAuthorization() {
+    const f = fixture();
+    await f.join(60000); await f.advance(30250);
+    const resumed = f.sockets.at(-1); resumed.open();
+    f.accept(resumed, { resume: true, authorizationAtMs: epoch + 60000 });
+    f.shiftWall(-2000); await f.advance(29750);
+    assert.equal(f.events.failed.length, 0);
+    return f;
+  }
+  const timerSnapshot = f => [...f.timers].map(([id, { atMs }]) => ({ id, atMs }));
+  await check('authorization-rechecks-every-wall-rollback-and-expires-once', async () => {
+    const f = await rearmedAuthorization();
+    try {
+      await f.advance(1999); f.shiftWall(-500); await f.advance(1);
+      assert.equal(f.events.failed.length, 0);
+      await f.advance(499); assert.equal(f.events.failed.length, 0);
+      await f.advance(1);
+      assert.deepEqual(f.events.failed, [{ reason: 'unauthorized', atMs: epoch + 60000 }]);
+      await f.advance(120000); assert.equal(f.events.failed.length, 1);
+      report.clockBoundary.repeatedRollback = { timerEvents: f.timerEvents, failures: f.events.failed };
+    } finally { f.finish(); }
+  });
+  await check('authorization-rearmed-timer-dispose-and-late-callbacks-leave-no-work', async () => {
+    const f = await rearmedAuthorization();
+    const pending = [...f.timers.values()], oldSocket = f.sockets.at(-1);
+    f.finish(); const socketCount = f.sockets.length;
+    for (const timer of pending) timer.callback();
+    oldSocket.late('close', { code: 1008, reason: 'authorization-expired' });
+    await f.advance(120000);
+    assert.equal(f.events.failed.length, 0); assert.equal(f.sockets.length, socketCount);
+    assert.equal(f.storage.size, 0); f.finish();
+  });
+  for (const deadlineMs of [61000, 120000]) await check(`authorization-fresh-accepted-${deadlineMs}-replaces-rearmed-timer`, async () => {
+    const f = await rearmedAuthorization();
+    try {
+      const cancelled = [...f.timers.values()].find(timer => timer.atMs === epoch + 62000);
+      assert.ok(cancelled);
+      await f.advance(300); const resumed = f.sockets.at(-1); resumed.open();
+      f.accept(resumed, { resume: true, authorizationAtMs: epoch + deadlineMs });
+      const timers = timerSnapshot(f), traceLength = f.timerEvents.length, saved = f.storage.get(storageKey);
+      // Explicit late delivery of a cancelled callback must not touch the new timer.
+      cancelled.callback(); await flush();
+      assert.deepEqual(timerSnapshot(f), timers); assert.equal(f.timerEvents.length, traceLength);
+      assert.equal(f.storage.get(storageKey), saved);
+      await f.advance(epoch + deadlineMs - f.now() - 1);
+      assert.equal(f.events.failed.length, 0);
+      await f.advance(1);
+      assert.deepEqual(f.events.failed, [{ reason: 'unauthorized', atMs: epoch + deadlineMs }]);
+      cancelled.callback(); await f.advance(120000); assert.equal(f.events.failed.length, 1);
+    } finally { f.finish(); }
+  });
+  await check('authorization-disposed-session-callbacks-cannot-touch-new-owner', async () => {
+    const f = await rearmedAuthorization();
+    const pending = [...f.timers.values()], oldSocket = f.sockets.at(-1);
+    f.finish(); await f.join(60000);
+    try {
+      const timers = timerSnapshot(f), saved = f.storage.get(storageKey), eventCount = f.events.joined.length;
+      for (const timer of pending) timer.callback();
+      oldSocket.late('message', { data: JSON.stringify({ type: 'resume-accepted', roomCode, memberId: selfId,
+        members: members(selfId), resumeToken: token(99), authorizationExpiresAtMs: epoch + 60000 }) });
+      oldSocket.late('error'); oldSocket.late('close', { code: 1008, reason: 'authorization-expired' });
+      await flush(); assert.deepEqual(timerSnapshot(f), timers);
+      assert.equal(f.storage.get(storageKey), saved); assert.equal(f.events.joined.length, eventCount);
+      assert.equal(f.session.sendSignal(peerId, { candidate: null }), true);
+      await f.advance(2001); assert.equal(f.events.failed.length, 0);
+    } finally { f.finish(); }
+  });
+  for (const status of [401, 403]) await check(`authorization-wall-rollback-does-not-defer-http-${status}`, async () => {
+    const f = await rearmedAuthorization();
+    try {
+      f.responseStatus = status; f.sockets.at(-1).close(1008, 'authorization-expired'); await flush();
+      assert.deepEqual(f.events.failed, [{ reason: 'unauthorized', atMs: epoch + 58000 }]);
+      assert.equal(f.requests.length, 1); assert.equal(f.timers.size, 0);
+    } finally { f.finish(); }
+  });
+  if (!process.argv.includes('--authorization-clock-boundary')) {
   await check('negotiated-inflight-read-during-transient-disconnect-keeps-text-owner', async () => {
     const f = rtcFixture(); f.rtc.members(members(selfId).map(member => ({ ...member, textReadVersion: 1 })));
     await flush(); const pc = f.pcs[0]; pc.connect(); f.rtc.sendText('Sent boundary');
