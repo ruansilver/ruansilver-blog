@@ -2,6 +2,8 @@ import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls
 import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
 import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
+import { buildObservedFileProduct } from './transfer-file-product-observer.mjs';
+import { fileDraftAdmissionObserverScript, observeFileAdmissionReservations, captureFileDraftAdmission, assertFileDraftRetained, assertNoFileAdmissionResources } from './transfer-file-draft-admission-observer.mjs';
 import { build } from 'esbuild';
 import { verifyRtcQueueLimits } from './transfer-rtc-queue-limits.mjs';
 import assert from 'node:assert/strict';
@@ -18,6 +20,9 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
   const contexts = [], errors = [];
   const report = { browser: browser.version(), checks: [], scenarios: [],
     boundary: 'S035 local signed JWT/JWKS -> Pages -> DO/native RTC. Raw native adversarial frames, getter injections and imported-production-module queue fixtures are distinct. Service budgets remain enabled. No cloud/device/TURN/S032 claim.' };
+  let productScript;
+  report.productObservation = 'Current complete product with existing read-only owner/resource instrumentation; unchanged admission and native transport';
+  report.browserDownloads = [];
   let stage, scenario;
   async function check(name, work) {
     stage = name; await work(); report.checks.push(name); console.log(`PASS limits: ${name}`);
@@ -29,8 +34,10 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context); context.setDefaultTimeout(20000);
-    await context.addInitScript({ content: meshObserverScript });
+    await context.addInitScript({ content: meshObserverScript + '\n' + fileDraftAdmissionObserverScript });
+    await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: productScript }));
     const page = await context.newPage(); scenario.pages.push({ page, alias });
+    page.on('download', () => report.browserDownloads.push({ alias, atMs: Date.now() }));
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
       let frame; try { frame = JSON.parse(payload); } catch { errors.push({ alias, name: 'NonJsonWS' }); return; }
@@ -40,6 +47,7 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     }));
     await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#transfer-app[data-controller-ready="true"]');
+    await observeFileAdmissionReservations(page);
     return page;
   }
   async function join(page, code) {
@@ -128,6 +136,8 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     await check(`${scenario.kind}: all native resources close before context teardown`, async () => {
       for (const page of group.slice(1)) await exit(page);
       await count(group[0], 1); await Promise.all(scenario.pages.map(({ page }) => closed(page))); await exit(group[0]);
+      scenario.closedFileBudgets = await Promise.all(scenario.pages.map(({ page }) => page.evaluate(() => window.__catalogResources.usedBytes)));
+      assert.ok(scenario.closedFileBudgets.every(bytes => bytes === 0));
     });
     await collect(); assert.ok(scenario.traffic.every((s) => !s.observationUnavailable && !s.errors.length));
     const closing = scenario.pages.map(({ page }) => page.context()); delete scenario.pages;
@@ -139,7 +149,8 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     await source.getByLabel('输入消息').fill(text); await source.getByLabel('输入消息').press('Enter');
     assert.equal(await source.getByLabel('输入消息').inputValue(), text);
     assert.equal(await source.locator('[data-notice-source="text-submit"]').textContent(), notice);
-    assert.equal(await source.locator('[data-notice-source="file-submit"]').textContent(), '附件尚未提交，已保留，可稍后重试或移除');
+    (scenario.fileAdmissions ??= []).push(await assertFileDraftRetained(source));
+    scenario.fileResources = await assertNoFileAdmissionResources(scenario.pages.map(({ page }) => page));
     assert.equal(await source.locator('[data-pending-files] li').count(), 1);
     assert.ok(await source.evaluate(() => window.__fileOfferFixture.blockedOffers > 0));
     assert.deepEqual(await source.evaluate(() => ({ sends: window.__mesh.frames.filter((f) => f.channelKind === 'text').length, attempts: window.__mesh.attempts.filter((f) => f.channelKind === 'text').length,
@@ -183,11 +194,13 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
     await receiver.evaluate(() => new Promise((r) => setTimeout(r, 1100)));
   }
   try {
+    productScript = await buildObservedFileProduct(report, false);
     {
       const { group } = await fresh('send-boundaries'), [source, victim] = group, victimId = await selfId(victim);
       await save(group);
       report.fileAdmissionInjection = await blockProductFileOffers(source);
       await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
+      scenario.fileDraft = await captureFileDraftAdmission(source);
       await check('8192 UTF-8 bytes preserve multibyte and whitespace; 8193 retain draft and attachment', async () => {
         const text = ' \n' + '界'.repeat(2730); assert.equal(Buffer.byteLength(text), 8192);
         await send(source, group.slice(1), text, { '已确认接收': 5 });
@@ -231,6 +244,8 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
         await source.evaluate(() => window.__mesh.pairs.forEach((p) => { delete p.pc.sctp.maxMessageSize; }));
         await send(source, group.slice(1), '  retained all-target draft\n🌏  ', { '已确认接收': 5 });
       });
+      scenario.finalFileAdmission = await assertFileDraftRetained(source);
+      scenario.finalFileResources = await assertNoFileAdmissionResources(group);
       await preserve(group); await finish(group);
     }
     for (const mode of ['frame-equal', 'frame-string-over', 'frame-utf8-over', 'rate-count', 'rate-bytes-equal', 'rate-bytes-over']) {
@@ -279,9 +294,9 @@ export async function verifyRtcLimitsBrowser({ base, signed, out }) {
       const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].text).toString('base64');
       report.queueFixtures = await verifyRtcQueueLimits({ browser, moduleUrl });
     });
-    assert.deepEqual(errors, []); report.passed = true; return report;
+    assert.deepEqual(errors, []); assert.deepEqual(report.browserDownloads, []); report.passed = true; return report;
   } catch (error) {
-    report.passed = false; report.failure = { stage, name: error.name, location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() };
+    report.passed = false; report.failure = { stage, name: error.name, message: error.message, location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() };
     throw new Error('Limits verification failed at ' + stage + ' (' + error.name + '); metadata report retained');
   } finally {
     if (scenario?.pages) { await collect(); delete scenario.pages; }

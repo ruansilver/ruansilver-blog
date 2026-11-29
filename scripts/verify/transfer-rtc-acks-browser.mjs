@@ -2,6 +2,8 @@ import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls
 import { messageVisibleText, normalizeMessageText } from './message-markdown-text.mjs';
 import { verifyRtcOriginal } from './transfer-rtc-frame-metadata.mjs';
 import { blockProductFileOffers } from './transfer-file-test-helpers.mjs';
+import { buildObservedFileProduct } from './transfer-file-product-observer.mjs';
+import { fileDraftAdmissionObserverScript, observeFileAdmissionReservations, captureFileDraftAdmission, assertFileDraftRetained, assertNoFileAdmissionResources } from './transfer-file-draft-admission-observer.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -16,6 +18,9 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
   const contexts = [], errors = [], pagesById = new Map();
   const report = { browser: browser.version(), checks: [], scenarios: [],
     boundary: 'S034 local six independent contexts per scenario; real signed JWT/JWKS -> Pages -> DO -> native RTC. ACK drops/native synthetic ACKs/old-channel DOM events explicitly marked. No cloud, TURN, device, precise S035 limits or S032 lifecycle claim.' };
+  let productScript;
+  report.productObservation = 'Current complete product with existing read-only owner/resource instrumentation; unchanged admission and native transport';
+  report.browserDownloads = [];
   let stage, scenario;
   async function check(name, work) {
     stage = name; await work(); report.checks.push(name); console.log(`PASS ACK: ${name}`);
@@ -27,8 +32,10 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': await signed({ sub: alias, exp: Math.floor(Date.now() / 1000) + 900 }) } });
     contexts.push(context); context.setDefaultTimeout(20000);
-    await context.addInitScript({ content: meshObserverScript });
+    await context.addInitScript({ content: meshObserverScript + '\n' + fileDraftAdmissionObserverScript });
+    await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: productScript }));
     const page = await context.newPage(); scenario.pages.push({ page, alias });
+    page.on('download', () => report.browserDownloads.push({ alias, atMs: Date.now() }));
     page.on('pageerror', (error) => errors.push({ alias, name: error.name }));
     page.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
       let frame; try { frame = JSON.parse(payload); } catch { errors.push({ alias, name: 'NonJsonWS' }); return; }
@@ -38,6 +45,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     }));
     await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#transfer-app[data-controller-ready="true"]');
+    await observeFileAdmissionReservations(page);
     return page;
   }
   async function join(page, code) {
@@ -169,12 +177,15 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
     await check(`${scenario.kind}: all native resources close before context teardown`, async () => {
       for (const page of group.slice(1)) await exit(page);
       await count(group[0], 1); await Promise.all(scenario.pages.map(({ page }) => closed(page))); await exit(group[0]);
+      scenario.closedFileBudgets = await Promise.all(scenario.pages.map(({ page }) => page.evaluate(() => window.__catalogResources.usedBytes)));
+      assert.ok(scenario.closedFileBudgets.every(bytes => bytes === 0));
     });
     await collect(); assert.ok(scenario.traffic.every((s) => !s.observationUnavailable && !s.errors.length));
     const closing = scenario.pages.map(({ page }) => page.context()); delete scenario.pages;
     await Promise.all(closing.map((context) => context.close()));
   }
   try {
+    productScript = await buildObservedFileProduct(report, false);
     {
       let { group, code } = await fresh('names-replacement');
       const [source, other, , , , victim] = group, sourceId = await selfId(source), victimId = await selfId(victim), otherId = await selfId(other);
@@ -185,6 +196,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
       const pending = await send(source, group.slice(1), 'waiting original 🌏', { '已确认接收': 4, '等待确认': 1 });
       report.fileAdmissionInjection = await blockProductFileOffers(source);
       await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
+      scenario.fileDraft = await captureFileDraftAdmission(source);
       await source.getByLabel('输入消息').fill('  retained draft\n🌏  ');
       // Establish the same reading gesture as a user. A bare scrollTop write
       // during composer/font resizing can be restored as layout movement.
@@ -262,8 +274,11 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         for (const page of survivors) assert.equal(await page.evaluate(() => window.__mesh.healthy.length === 4
           && window.__mesh.healthy.every(({ pair, pc, dc }) => pair.pc === pc && pair.textChannel === dc && pc.connectionState === 'connected' && dc.readyState === 'open')), true);
         assert.equal(await source.getByLabel('输入消息').inputValue(), '');
-        assert.equal(await source.evaluate(() => window.__mesh.retainedInput === document.querySelector('textarea')
-          && window.__mesh.retainedFile === document.querySelector('[data-pending-files] li')), true);
+        scenario.fileAdmission = await assertFileDraftRetained(source, 1);
+        scenario.fileResources = await assertNoFileAdmissionResources(group);
+        // Explicit submission re-renders the draft list. Its actual File and
+        // source identity are checked above; the text input must stay mounted.
+        assert.equal(await source.evaluate(() => window.__mesh.retainedInput === document.querySelector('textarea')), true);
       });
       await finish(group);
     }
@@ -299,6 +314,7 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
       await drop(victim, sourceId);
       report.fileAdmissionInjection = await blockProductFileOffers(source);
       await source.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'unsent.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata only') });
+      scenario.fileDraft = await captureFileDraftAdmission(source);
       await check('32 simultaneous pending broadcasts establish before first ten-second timeout', async () => {
         await source.evaluate(() => {
           const input = document.querySelector('textarea'), burst = window.__mesh.burst = [];
@@ -331,7 +347,8 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         assert.ok(scenario.capacity.busyAtMs - scenario.capacity.firstSubmitAtMs < 10000);
         assert.equal(await source.getByLabel('输入消息').inputValue(), draft);
         assert.equal(await source.locator('[data-notice-source="text-submit"]').textContent(), '等待中的消息较多，请稍后重试');
-        assert.equal(await source.locator('[data-notice-source="file-submit"]').textContent(), '附件尚未提交，已保留，可稍后重试或移除');
+        scenario.capacity.fileAdmission = await assertFileDraftRetained(source, 33);
+        scenario.capacity.fileResources = await assertNoFileAdmissionResources(group);
         assert.ok(await source.evaluate(() => window.__fileOfferFixture.blockedOffers > 0));
         assert.equal(await source.locator('[data-message-id].is-own').count(), 32);
         assert.equal(await source.locator('[data-pending-files] li').count(), 1);
@@ -357,12 +374,14 @@ export async function verifyRtcAcksBrowser({ base, signed, out }) {
         const frames = await source.evaluate(() => window.__mesh.frames.filter((f) => f.direction === 'sent' && f.channelKind === 'text' && f.type === 'text'));
         assert.equal(frames.length, 165);
         for (let n = 1; n <= 33; n++) assert.equal(new Set(frames.filter((f) => f.sequence === n).map((f) => f.remoteMemberId)).size, 5);
+        scenario.capacity.finalFileAdmission = await assertFileDraftRetained(source, 34);
+        scenario.capacity.finalFileResources = await assertNoFileAdmissionResources(group);
       });
       await finish(group);
     }
-    assert.deepEqual(errors, []); report.passed = true; return report;
+    assert.deepEqual(errors, []); assert.deepEqual(report.browserDownloads, []); report.passed = true; return report;
   } catch (error) {
-    report.passed = false; report.failure = { stage, name: error.name, location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() };
+    report.passed = false; report.failure = { stage, name: error.name, message: error.message, location: error.stack?.split('\n').slice(1).find(line => /\.mjs:\d+:\d+/.test(line))?.trim() };
     throw new Error(`ACK verification failed at ${stage} (${error.name}); metadata report retained`);
   } finally {
     if (scenario?.pages) { await collect(); delete scenario.pages; }
