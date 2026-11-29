@@ -9,7 +9,8 @@ import { build } from 'esbuild';
 // Keep the whole committed frontend graph: importing today's protocol into a
 // historical controller would silently turn a mixed-version test into new/new.
 export const FILE_V4_PRODUCT_REVISION = '6fd70186e632b76315c05ef6310878578d1d96a7';
-export async function buildFileV4Product(directory, { observe = false } = {}) {
+export async function buildFileV4Product(directory, { observe = false, contentCounters = false } = {}) {
+  assert.ok(!contentCounters || observe, 'Content counters require read-only observation');
   const execute = promisify(execFile);
   const { stdout: lockfile } = await execute('git', ['show', `${FILE_V4_PRODUCT_REVISION}:package-lock.json`], { maxBuffer: 4 * 1024 * 1024 });
   const lockfileSha256 = createHash('sha256').update(lockfile).digest('hex');
@@ -29,8 +30,18 @@ export async function buildFileV4Product(directory, { observe = false } = {}) {
       + (observe ? '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;' : ''),
     resolveDir: path.resolve(directory, 'src/pages'), loader: 'ts' }, bundle: true, write: false, format: 'esm',
     platform: 'browser', metafile: true, plugins: observe ? [{ name: 'observe-frozen-file-owners', setup(build) {
-      build.onLoad({ filter: /transfer-controller\.ts$/ }, async args => {
+      build.onLoad({ filter: contentCounters ? /(?:transfer-controller|file-protocol|file-download)\.ts$/ : /transfer-controller\.ts$/ }, async args => {
         const contents = await readFile(args.path, 'utf8');
+        if (args.path.endsWith('file-protocol.ts')) {
+          const anchor = 'export function createFileIntegrity(sizeBytes: number) {';
+          assert.equal(contents.split(anchor).length, 2);
+          return { loader: 'ts', contents: contents.replace(anchor, anchor + '\nwindow.__catalogCounters.integrity++;') };
+        }
+        if (args.path.endsWith('file-download.ts')) {
+          const anchor = 'export async function openFileDownload(suggestedName: string, sizeBytes: number, signal: AbortSignal): Promise<FileDownload> {';
+          assert.equal(contents.split(anchor).length, 2);
+          return { loader: 'ts', contents: contents.replace(anchor, anchor + '\nwindow.__catalogCounters.sinks++;') };
+        }
         const anchor = 'const notices = createComposerNotices(root);';
         assert.equal(contents.split(anchor).length, 2);
         return { loader: 'ts', contents: contents.replace(anchor, anchor
@@ -46,5 +57,5 @@ export async function buildFileV4Product(directory, { observe = false } = {}) {
   return { script: bundle.outputFiles[0].text, manifest: { revision: FILE_V4_PRODUCT_REVISION, inputs, dependencies,
     lockfileSha256, bundledDependencies,
     scriptSha256: createHash('sha256').update(bundle.outputFiles[0].text).digest('hex'),
-    observer: observe ? 'Read-only closure access; no production source edits or synthetic state callbacks.' : 'none' } };
+    observer: observe ? 'Read-only closure access; no production source edits or synthetic state callbacks.' : 'none', contentCounters } };
 }

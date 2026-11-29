@@ -199,8 +199,12 @@ export async function verifyFileCatalogMixedBrowser({ base, signed, out }) {
   try {
     // This is a source mapping check, explicitly separate from new-product UI.
     const controller = await readFile('src/lib/transfer/transfer-controller.ts', 'utf8');
-    assert.ok(controller.includes(`'version-mismatch': '${newHint}'`));
-    report.currentHintMapping = { path: 'src/lib/transfer/transfer-controller.ts', sha256: sha256(controller), hint: newHint, sourceOnly: true };
+    const hintPath = 'src/lib/transfer/file-failure-hints.ts', hintSource = await readFile(hintPath, 'utf8');
+    assert.ok(controller.includes("import { FILE_CHANNEL_HINTS, fileChannelHint } from './file-failure-hints';"));
+    assert.ok(controller.includes('fileChannelHint(capability.reason)'));
+    assert.ok(hintSource.includes(`'version-mismatch': '${newHint}'`));
+    report.currentHintMapping = { path: hintPath, sha256: sha256(hintSource),
+      consumer: { path: 'src/lib/transfer/transfer-controller.ts', sha256: sha256(controller) }, hint: newHint, sourceOnly: true };
     check('current-version-hint-source-mapping');
     for (let attempt = 0; attempt < 16 && roles.size < 2; attempt++) {
       const contexts = [], pages = [];

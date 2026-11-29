@@ -263,3 +263,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 ### Transfer历史阅读更新验证
 
 `npm run verify:transfer-file-catalog-product-history-ui`使用三个独立系统Chrome/default context、真实Pages/DO/RTC及默认SW。真实滚轮建立非following位置，暂存后原样发送实际text-read，并在第二/第三笔原生write完成后分别门控返回，观察非零进度及最终交付；不修改产品时限。两主题五宽度分别检查历史scrollTop±1px、另一端following底距±1px、原消息/时间/内容/控制节点、可用控件焦点和打开面板。快照期间禁止额外点击、按键和滚轮；真实文字及ACK/read按通道实例索引与序号对应，原生channel ID不能单独区分多个peer。30张用途图和20份系统文件大小/SHA，不替代Android硬件、短屏IME或跨机验证。该入口与其他catalog模式互斥。
+
+### Transfer完整v4混版验证
+
+`npm run verify:transfer-file-v4-product`独立运行完整当前页面对固定`6fd70186e632b76315c05ef6310878578d1d96a7`完整v4脚本图。每次自然连接使用两个独立headless系统Chrome/profile，经真实签名JWT/Pages/DO和页面创建/加入；最多16次取得新端initiator/responder，两端真实hello均到达才计入角色门槛，关闭竞态全部留证。当前静态页面壳/CSS明确另记，不宣称整站历史复原。可信附件入口选择两份同名磁盘文件，两次发送后核相同File身份/源ID/草稿及真实双方提示；零内容帧/读取/hash/sink/stream/writer/iframe/下载，控制预算退出后归零。每方向两条文字在同一原生PC/DC上逐消息核ACK、互动前未读、真实鼠标活动后read及后来消息独立截点。双端UI退出、浏览器/profile和本次launcher服务/state分别清理；新flag与所有其他参数互斥，不替代同版SW、队列、跨机、个人profile或TURN验收。原`--file-catalog-mixed`继续表示新模块对旧完整v4；`--file-product-download-mixed`仍只验证固定v2/v3。

@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileV4Product = process.argv.includes('--file-v4-product');
+if (withFileV4Product && process.argv.slice(2).some(argument => argument !== '--file-v4-product'))
+  throw new Error('Complete v4 product verification must run alone');
 const withBrowser = process.argv.includes('--browser');
 const withAndroidRoom = process.argv.includes('--android-room');
 const withResumeBrowser = process.argv.includes('--resume-browser');
@@ -115,6 +118,7 @@ const results = [];
 const processes = [];
 const sockets = new Set();
 const report = { results, cloud: { status: 'not-verified', reason: 'Local suite does not exercise Cloudflare Access or a cloud deployment.' } };
+if (withFileV4Product) report.selectedScope = 'complete-current-product-versus-pinned-v4';
 const androidRoomState = { browser: null, context: null, page: null, input: null, credentialPath: null };
 const releaseAndroidFileProbe = (page) => page.evaluate(() => window.__androidFileProbe?.release() ?? false);
 
@@ -659,6 +663,13 @@ export class TransferRoom extends ProductionTransferRoom {
       before: process.argv.includes('--file-catalog-product-before'), actions: process.argv.includes('--file-catalog-product-actions'), ui: process.argv.includes('--file-catalog-product-ui'),
       progressUi: process.argv.includes('--file-catalog-product-progress-ui'), failureUi: process.argv.includes('--file-catalog-product-failure-ui'), cleanupUi: process.argv.includes('--file-catalog-product-cleanup-ui'), dualErrors: process.argv.includes('--file-catalog-product-dual-errors'), cleanupFailedUi: process.argv.includes('--file-catalog-product-cleanup-failed-ui'), desktopUi: process.argv.includes('--file-catalog-product-desktop-ui'), touchUi: process.argv.includes('--file-catalog-product-touch-ui'), historyUi: process.argv.includes('--file-catalog-product-history-ui') });
     report.passed = report.fileCatalogProduct.passed;
+    return;
+  }
+  if (withFileV4Product) {
+    stage = 'fileV4Product';
+    const { verifyFileV4ProductBrowser } = await import('./transfer-file-v4-product-browser.mjs');
+    report.fileV4Product = await verifyFileV4ProductBrowser({ base, signed, out });
+    report.passed = report.fileV4Product.passed;
     return;
   }
   if (process.argv.includes('--file-catalog-mixed')) {
