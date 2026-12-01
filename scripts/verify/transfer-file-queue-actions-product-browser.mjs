@@ -9,7 +9,7 @@ import { holdProductWriteSettlement } from './transfer-file-multi-product-browse
 
 // The gate is the same actual native write settlement used by the multi-peer
 // scenario. Only trusted UI actions change the production queue or its owners.
-export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check }) {
+export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false }) {
   assert.equal(pages.length, 3);
   const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
   const snapshots = () => Promise.all(reads.map((_, i) => snapshot(i)));
@@ -141,6 +141,31 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     result.deliveries.push({ to, index: input.index, ...delivery }); report.downloads.push({ index: to, ...delivery });
     return delivery;
   }
+  async function closeSources() {
+    // Explicitly close each sender's remaining source references before the
+    // launcher's room/dispose cleanup. Historical receive rows are independent.
+    for (const input of result.inputs) {
+      await action(input.from, input.sourceId, '关闭文件');
+      await until(() => reads[input.from](id => !window.__catalogOwner().fileSender.get(id), input.sourceId), 'sender source released');
+    }
+    for (const read of reads) await until(() => read(() => !window.__catalogOwner().fileReceiver.records().some(r => r.available)
+      && !window.__catalogOwner().requestActivity.size && !window.__catalogOwner().fileActivity.size), 'all chosen intents and source owners settled');
+    result.closed = await snapshots();
+    for (const [i, s] of result.closed.entries()) {
+      assert.equal(s.sources.length, 0); assert.equal(s.draft.length, 0); assert.equal(s.received.length, 0);
+      assert.equal(s.protecting, 0); assert.equal(s.reservedBytes, result.readyBudgets[i]);
+    }
+    assert.equal(result.loadedScripts.length, 3);
+    check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
+  }
+
+  if (activeCancellation) {
+    const { verifyReceiverCancellation } = await import('./transfer-file-queue-cancellation-product-browser.mjs');
+    await verifyReceiverCancellation({ pages, reads, result, check, snapshot, snapshots, state, items,
+      action, screenshot, submit, resources, start, finish, localAction });
+    await closeSources();
+    return;
+  }
   const main = await submit(0, 8, 'queue-main'), side = await submit(2, 1, 'queue-side');
   const files = main.inputs, ids = files.map(f => f.sourceId);
   result.initial = await snapshots();
@@ -247,19 +272,5 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
   assert.equal(result.writeReleased.hits, 1); assert.equal(result.writeReleased.released, true);
   await screenshot(1, 'queue-actions-final', ids[1], 'delivered');
   check('cancelled-ready-reselection-starts-fresh-intent-SHA-no-unselected-or-wait-only-content');
-  // Explicitly close each sender's remaining source references before the
-  // launcher's room/dispose cleanup. Historical receive rows are independent.
-  for (const input of result.inputs) {
-    await action(input.from, input.sourceId, '关闭文件');
-    await until(() => reads[input.from](id => !window.__catalogOwner().fileSender.get(id), input.sourceId), 'sender source released');
-  }
-  for (const read of reads) await until(() => read(() => !window.__catalogOwner().fileReceiver.records().some(r => r.available)
-    && !window.__catalogOwner().requestActivity.size && !window.__catalogOwner().fileActivity.size), 'all chosen intents and source owners settled');
-  result.closed = await snapshots();
-  for (const [i, s] of result.closed.entries()) {
-    assert.equal(s.sources.length, 0); assert.equal(s.draft.length, 0); assert.equal(s.received.length, 0);
-    assert.equal(s.protecting, 0); assert.equal(s.reservedBytes, result.readyBudgets[i]);
-  }
-  assert.equal(result.loadedScripts.length, 3);
-  check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
+  await closeSources();
 }

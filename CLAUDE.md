@@ -357,3 +357,9 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-queue-actions-product`复用批量入口的三独立系统Chrome/default context、真实Pages/DO/RTC/default SW及原生下载delegate。八份主来源与另一member一份附件，实际首write结算门控下核queued队首/中间项取消、重选和局部关闭；真实交付后核ready关闭/取消、队尾重选、仅下一有效项ready及新可信继续。等待动作逐项对照完整源/intent、实际帧、sink/token/slot/iframe/预算；最后等待取消解除保护，未选和仅等待文件无内容读取。另一接收端、另一发送者独立完成，共5系统SHA与两条广播逐目标ACK/read，所选意图及源责任在关浏览器前结算。
 
 该入口独占运行；只读CDP `userGesture:false`，所有队列动作可信点击，附件为filechooser物理路径，不称实体OS选择。实际write结算门控复用多端场景，未改时限/owner/下载行为。覆盖纯等待撤销与交接；活动取消、换代、清理pending/failed/双错误、导航保护和两主题五宽度完整UI仍由对应步骤验证。
+
+### Transfer接收端活动取消与队列交接
+
+`npm run verify:transfer-file-queue-cancellation-product`复用queue-actions的可信提交、逐源操作、物理SHA与清理助手，沿batch launcher的三个独立系统Chrome/default context、真实Pages/DO/RTC/default SW和原生delegate。实际write结算门控下，主活动＋三queued经可信取消；原cancel/request/transfer完整身份、真实writer.closed AbortError、SW remove和iframe撤销分别观察。未结算仍占原槽/预算，另一member及同源另一接收者独立交付，原消息逐目标ACK/read保持。原write结算/清理成功后仅下一项ready，新可信继续和取消项显式重试共4系统大小/SHA；其余等待撤销、未选零内容，成功目标不重传。被动Page终态与chrome://downloads记录取消，物理目录不留取消项或临时文件。
+
+所有产品动作仍经可信UI，API门控只延迟原write结果；writer清理观察不改其Promise结果。默认等待动作和其余共享入口独立回归，页面责任先回收再关闭浏览器；不设置下载行为、不改时限、不声称实体OS选文件或GC。发送端取消、源关闭/换代/跨新房、清理失败、全导航/完整UI及旧delegate迁移沿2.4后续步骤。
