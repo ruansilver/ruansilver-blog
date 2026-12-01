@@ -12,6 +12,7 @@
     "verify:focus": "npm run build && node scripts/verify/verify-focus.mjs",
     "verify:transfer": "node scripts/verify/verify-transfer.mjs",
     "verify:transfer-receipts": "node scripts/verify/verify-transfer.mjs --receipts-only",
+    "verify:transfer-file-multi-product": "node scripts/verify/verify-transfer-rooms.mjs --file-multi-product",
     "verify:transfer-file-retained-product": "node scripts/verify/verify-transfer-rooms.mjs --file-retained-product",
     "verify:transfer-file-composer-product": "node scripts/verify/verify-transfer-rooms.mjs --file-composer-product",
     "verify:transfer-file-append-product": "node scripts/verify/verify-transfer-rooms.mjs --file-append-product",

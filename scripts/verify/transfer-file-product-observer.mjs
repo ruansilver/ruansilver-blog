@@ -12,15 +12,23 @@ export function observeFileProductReads() {
     File.prototype[method] = function(...args) { counters[counter]++; return Reflect.apply(original, this, args); };
   }
 }
-export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false, submissions = false } = {}) {
+export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false, submissions = false, peers = false } = {}) {
   const page = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = page.match(/<script>([\s\S]*?)<\/script>/)[1]
     + '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;';
   const bundle = await build({ stdin: { contents: entry, resolveDir: path.resolve('src/pages'), loader: 'ts' },
     bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true,
     plugins: [{ name: 'observe-catalog-product', setup(build) {
-      build.onLoad({ filter: /(?:transfer-controller|file-protocol|file-download|file-session)\.ts$/ }, async args => {
+      build.onLoad({ filter: /(?:transfer-controller|file-protocol|file-download|file-session|rtc-session)\.ts$/ }, async args => {
         let contents = await readFile(args.path, 'utf8');
+        if (args.path.endsWith('rtc-session.ts')) {
+          if (peers) {
+            const anchor = 'const peers = new Map<string, Peer>();';
+            assert.equal(contents.split(anchor).length, 2);
+            contents = contents.replace(anchor, anchor + '\nwindow.__productPeers = () => Array.from(peers.values(), peer => ({ memberId: peer.id, rtcGeneration: peer.rtcGeneration, connectionId: peer.connectionId, textChannelId: window.__downloadProbe.channels.indexOf(peer.channel), fileChannelId: window.__downloadProbe.channels.indexOf(peer.fileChannel) }));');
+          }
+          return { loader: 'ts', contents };
+        }
         const anchor = args.path.endsWith('transfer-controller.ts') ? 'const notices = createComposerNotices(root);'
           : args.path.endsWith('file-protocol.ts') ? 'export function createFileIntegrity(sizeBytes: number) {'
             : 'export async function openFileDownload(';

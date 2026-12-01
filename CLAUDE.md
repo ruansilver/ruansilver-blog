@@ -337,3 +337,10 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-retained-product`复用批量launcher，在paste/drop两场分别使用两个全新系统Chrome/default context、真实本地Pages/DO/RTC/default SW和原生下载delegate。以原磁盘字节构造真实File，明确通过API覆盖一项文件名，使其UTF-8超过1024字节，保留isTrusted:false、userGesture:false、preventDefault及drop遮罩证据。一次可信提交的真实sender结果须仅接管有效项；问题项保留原File/sourceId、准确提示和可用发送/移除按钮，sender及fileSources不持有该源，远端无其目录/请求/offer。
 
 已有一份交付和一份未选源时，三次可信按钮/Enter重交只保留问题草稿，旧target/intent/request/transfer、帧、文字和系统文件均不变。真实移除后新有效批与文字同交恢复，六份系统文件大小/SHA、四条本次文字的精确ACK/read、全部选择终结及源关闭/退房回收分别核对。引用释放不等于GC。全有效同交、三入口、批量、追加和正常队列保持独立回归；多端冻结/慢失败、完整队列UI和旧delegate迁移仍沿2.4 S140/S136/S127。
+
+
+### Transfer多端慢通知与写入隔离
+
+`npm run verify:transfer-file-multi-product`复用批量launcher，三个独立全新系统Chrome/default context、真实Pages/DO/RTC/default SW与原生delegate，一次可信提交文字和四份同名物理File。暂存一个真实目录ACK，健康端全部目录可见并完成系统SHA；按原通道原帧释放后慢端按原顺序继续，原30秒时限保持。一次真实writer.write结算门控期间，健康端同源交付及原文字逐目标ACK/read独立推进；慢端保留活动、预算、保护和本地queued，释放后ready必须新可信点击，五份磁盘大小/SHA及未选源零请求/下载分别验证。
+
+多端回执沿只读原生peer→channel索引、connectionId/generation绑定，逐目标核唯一text/ACK/read及原消息ID；不以一份广播ACK代替其他端。下载助手显式from/to和每页实测预算，两端原默认断言保留。File选择沿可信按钮＋filechooser物理路径，门控为明确API边界，不制造用户激活或设置下载行为。全部源关闭/意图终结及退房资源回收先于Chrome/profile/display回收。原队列、批量、三入口、追加、同交和retained各自回归；四端故障重试/后来成员冻结归S147，完整UI及旧delegate迁移仍S136/S127。

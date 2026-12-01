@@ -35,16 +35,31 @@ export async function assertProductTextReceipt({ pages, reads, from, text }) {
 }
 
 export async function receiveProductFile({ pages, reads, downloadReads, from, sourceId, rowId, input, fileIdentity,
-  directory, previousDeliveries, action = '接收文件' }) {
-  const to = 1 - from, until = waitForProductObservation;
+  directory, previousDeliveries, action = '接收文件', to, baselineBytes }) {
+  if (pages.length === 2) { to ??= 1 - from; baselineBytes ??= 32768; }
+  assert.ok(Number.isInteger(to) && to !== from && to >= 0 && to < pages.length);
+  assert.ok(Number.isInteger(baselineBytes) && baselineBytes > 0);
   const record = () => reads[to](id => window.__catalogOwner().fileReceiver.records().find(r => r.source.sourceId === id), sourceId);
   const items = () => downloadReads[to](() => Array.from(document.querySelector('downloads-manager')?.items_ ?? [])
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath })));
   const prior = new Set((await items()).map(item => item.id)), previous = await record();
   await pages[to].bringToFront();
   await pages[to].locator('[data-message-id=' + JSON.stringify(rowId) + ']').getByRole('button', { name: action, exact: true }).click();
+  const selectionGesture = await reads[to](() => window.__downloadProbe.clicks.at(-1));
+  return finishProductFile({ pages, reads, downloadReads, from, to, sourceId, input, fileIdentity,
+    directory, previousDeliveries, previous, prior: [...prior], baselineBytes, selectionGesture });
+}
+
+// Finish a selection already made by the caller (e.g. a real write still held).
+// Pair callers retain the original strict zero-activity/32768 default contract.
+export async function finishProductFile({ pages, reads, downloadReads, from, to, sourceId, input, fileIdentity,
+  directory, previousDeliveries, previous, prior, baselineBytes, expectedIntent, expectDrained = true, selectionGesture }) {
+  const until = waitForProductObservation;
+  const record = () => reads[to](id => window.__catalogOwner().fileReceiver.records().find(r => r.source.sourceId === id), sourceId);
+  const items = () => downloadReads[to](() => Array.from(document.querySelector('downloads-manager')?.items_ ?? [])
+    .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath })));
   const received = await until(async () => { const r = await record(); return r?.state === 'delivered' && r.cleanup === 'complete'
-    && r.intentId !== previous.intentId && r; }, 'application delivery');
+    && (expectedIntent ? r.intentId === expectedIntent : r.intentId !== previous.intentId) && r; }, 'application delivery');
   const senderTarget = await until(() => reads[from](({ sourceId, transferId }) => window.__catalogOwner().fileSender.get(sourceId)?.targets
     .find(t => t.transferId === transferId && t.content === 'delivered' && t.cleanup === 'complete'), { sourceId, transferId: received.transferId }), 'sender delivery');
   const s = await snapshotFileProduct({ evaluate: reads[to] });
@@ -61,15 +76,66 @@ export async function receiveProductFile({ pages, reads, downloadReads, from, so
   for (const key of sourceKeys) assert.equal(received.source[key], received.request[key]);
   const registered = s.downloads.find(e => e.type === 'register' && !previousDeliveries.some(d => d.registered.token === e.token));
   assert.ok(registered); assert.equal(registered.sizeBytes, input.sizeBytes);
-  const item = await until(async () => (await items()).find(item => !prior.has(item.id) && item.state === 2 && item.url.endsWith(registered.token)), 'native physical completion');
+  const item = await until(async () => (await items()).find(item => !prior.includes(item.id) && item.state === 2 && item.url.endsWith(registered.token)), 'native physical completion');
   assert.equal(path.dirname(item.filePath), directory);
   const actual = await hashFile(item.filePath), expected = { sizeBytes: input.sizeBytes, sha256: input.sha256 };
   assert.deepEqual(actual, expected);
   if (actual.sizeBytes) assert.equal(s.transfers[received.transferId].receivedBytes, actual.sizeBytes);
   const inputReads = await reads[from](() => window.__batchFiles.reads);
   if (actual.sizeBytes) assert.ok(inputReads.some(r => r.method === 'slice' && r.identity === fileIdentity && r.size === actual.sizeBytes));
-  const gesture = await reads[to](() => window.__downloadProbe.clicks.at(-1)); assert.ok(gesture.trusted && gesture.active);
-  await until(() => reads[to](() => !window.__catalogOwner().requestActivity.size && !window.__catalogOwner().fileActivity.size
-    && !window.__catalogOwner().protectingLeave && window.__catalogResources.usedBytes === 32768), 'selected resources drained');
+  const gesture = selectionGesture; assert.ok(gesture.trusted && gesture.active);
+  assert.equal(senderTarget.memberId, await reads[to](() => window.__catalogOwner().view.selfId));
+  assert.equal(received.memberId, await reads[from](() => window.__catalogOwner().view.selfId));
+  if (expectDrained) await until(() => reads[to](baselineBytes => !window.__catalogOwner().requestActivity.size && !window.__catalogOwner().fileActivity.size
+    && !window.__catalogOwner().protectingLeave && window.__catalogResources.usedBytes === baselineBytes, baselineBytes), 'selected resources drained');
   return { received, senderTarget, generations, request: request[0], offer: offer[0], delivered: delivered[0], registered, item, actual, expected, gesture };
+}
+
+// Multi-member callers name the exact recipient set. Native peer/channel
+// bindings are sampled from rtc-session; a broadcast ACK cannot stand in for
+// another target, even when channel-local sequence numbers happen to match.
+export async function assertProductTextRecipients({ pages, reads, from, recipients, text }) {
+  assert.equal(new Set(recipients).size, recipients.length);
+  assert.ok(recipients.length > 1 && !recipients.includes(from));
+  const members = await Promise.all(reads.map(read => read(() => window.__catalogOwner().view.selfId)));
+  const confirmed = await waitForProductObservation(() => reads[from](text => window.__catalogOwner().view.messages.find(m => m.text === text
+    && m.textReceipt?.recipients.every(r => r.status === 'confirmed')), text), 'all exact broadcast ACKs');
+  assert.deepEqual(confirmed.textReceipt.recipients.map(r => r.memberId).sort(), recipients.map(i => members[i]).sort());
+  const activity = [];
+  for (const to of recipients) {
+    const offset = await reads[to](() => window.__queueReadActivity.length);
+    await pages[to].bringToFront(); await pages[to].mouse.move(80, 120); await pages[to].mouse.move(160, 180);
+    const events = await reads[to](offset => window.__queueReadActivity.slice(offset), offset);
+    assert.ok(events.some(e => e.trusted && e.pointerType === 'mouse' && e.visible === 'visible' && e.focused));
+    activity.push({ to, events });
+  }
+  const message = await waitForProductObservation(() => reads[from](text => window.__catalogOwner().view.messages.find(m => m.text === text
+    && m.textReceipt?.recipients.every(r => r.readStatus === 'read')), text), 'all exact broadcast reads');
+  assert.equal(message.id, confirmed.id);
+  const frames = await Promise.all(reads.map(read => read(() => window.__queueText)));
+  const bindings = await Promise.all(reads.map(read => read(() => window.__productPeers())));
+  const copies = await Promise.all(reads.map(read => read(text => window.__catalogOwner().view.messages.filter(m => m.text === text), text)));
+  const sent = frames[from].filter(f => f.type === 'text' && f.direction === 'sent' && f.text === text);
+  assert.equal(sent.length, recipients.length);
+  const peers = [];
+  for (const to of recipients) {
+    const local = bindings[from].find(p => p.memberId === members[to]), remote = bindings[to].find(p => p.memberId === members[from]);
+    assert.ok(local && remote && local.textChannelId >= 0 && remote.textChannelId >= 0);
+    const receipt = message.textReceipt.recipients.find(r => r.memberId === members[to]);
+    assert.equal(receipt.peerConnectionId, local.connectionId); assert.equal(receipt.rtcGeneration, local.rtcGeneration);
+    const sentText = sent.filter(f => f.channelId === local.textChannelId);
+    const received = frames[to].filter(f => f.direction === 'received' && f.type === 'text' && f.text === text);
+    assert.equal(sentText.length, 1); assert.equal(received.length, 1); assert.equal(received[0].channelId, remote.textChannelId);
+    assert.equal(received[0].sequence, sentText[0].sequence); assert.equal(sentText[0].sequence, message.textReceipt.sequence);
+    const ack = frames[from].filter(f => f.direction === 'received' && ['text-ack', 'text-read'].includes(f.type)
+      && f.channelId === local.textChannelId && f.sequence === sentText[0].sequence);
+    const remoteAck = frames[to].filter(f => f.direction === 'sent' && ['text-ack', 'text-read'].includes(f.type)
+      && f.channelId === remote.textChannelId && f.sequence === received[0].sequence);
+    for (const type of ['text-ack', 'text-read']) { assert.equal(ack.filter(f => f.type === type).length, 1); assert.equal(remoteAck.filter(f => f.type === type).length, 1); }
+    assert.equal(copies[to].length, 1); assert.equal(copies[to][0].id, message.id);
+    peers.push({ to, receipt, local, remote, sent: sentText[0], received: received[0], acknowledgements: ack, remoteReceipts: remoteAck });
+  }
+  assert.equal(copies[from].length, 1);
+  for (const i of [from, ...recipients]) assert.equal(await pages[i].locator('[data-message-id=' + JSON.stringify(message.id) + ']').count(), 1);
+  return { from, recipients, message, confirmed, peers, activity };
 }
