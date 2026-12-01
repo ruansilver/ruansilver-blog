@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileRetainedProduct = process.argv.includes('--file-retained-product');
+if (withFileRetainedProduct && process.argv.slice(2).some(argument => argument !== '--file-retained-product'))
+  throw new Error('Complete retained file product verification must run alone');
 const withFileComposerProduct = process.argv.includes('--file-composer-product');
 if (withFileComposerProduct && process.argv.slice(2).some(argument => argument !== '--file-composer-product'))
   throw new Error('Complete file composer product verification must run alone');
@@ -675,10 +678,10 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (withFileComposerProduct || withFileAppendProduct || withFileBatchProduct || withFileInputProduct) {
-    stage = withFileComposerProduct ? 'fileComposerProduct' : withFileAppendProduct ? 'fileAppendProduct' : withFileInputProduct ? 'fileInputProduct' : 'fileBatchProduct';
+  if (withFileRetainedProduct || withFileComposerProduct || withFileAppendProduct || withFileBatchProduct || withFileInputProduct) {
+    stage = withFileRetainedProduct ? 'fileRetainedProduct' : withFileComposerProduct ? 'fileComposerProduct' : withFileAppendProduct ? 'fileAppendProduct' : withFileInputProduct ? 'fileInputProduct' : 'fileBatchProduct';
     const { verifyFileBatchProduct } = await import('./transfer-file-batch-product-browser.mjs');
-    report[stage] = await verifyFileBatchProduct({ base, signed, out, inputEntries: withFileInputProduct, appendBatches: withFileAppendProduct, composerSubmissions: withFileComposerProduct });
+    report[stage] = await verifyFileBatchProduct({ base, signed, out, inputEntries: withFileInputProduct, appendBatches: withFileAppendProduct, composerSubmissions: withFileComposerProduct, retainedDrafts: withFileRetainedProduct });
     report.passed = report[stage].passed;
     return;
   }

@@ -12,22 +12,23 @@ import { assertProductTextReceipt, receiveProductFile } from './transfer-file-pr
 
 const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-export async function verifyFileBatchProduct({ base, signed, out, inputEntries = false, appendBatches = false, composerSubmissions = false }) {
-  assert.ok([inputEntries, appendBatches, composerSubmissions].filter(Boolean).length <= 1, 'Product submission modes run separately');
-  const root = path.join(out, composerSubmissions ? 'file-composer-product' : appendBatches ? 'file-append-product' : inputEntries ? 'file-input-product' : 'file-batch-product'); await mkdir(root, { recursive: true });
+export async function verifyFileBatchProduct({ base, signed, out, inputEntries = false, appendBatches = false, composerSubmissions = false, retainedDrafts = false }) {
+  assert.ok([inputEntries, appendBatches, composerSubmissions, retainedDrafts].filter(Boolean).length <= 1, 'Product submission modes run separately');
+  const root = path.join(out, retainedDrafts ? 'file-retained-product' : composerSubmissions ? 'file-composer-product' : appendBatches ? 'file-append-product' : inputEntries ? 'file-input-product' : 'file-batch-product'); await mkdir(root, { recursive: true });
   const report = { startedAt: new Date().toISOString(), checks: [], cases: [], errors: [], downloads: [], cleanup: [],
     scope: (appendBatches ? 'Three batches in one unchanged room; trusted consecutive Enter submits and empty repeats. ' : '') + (inputEntries ? 'Three input cases: filechooser paths, synthetic paste and drop (isTrusted:false; not OS clipboard/physical drag). ' : '') + 'Complete current page, real local Pages/DO/RTC/default SW; fresh pair of system Chrome/default contexts per case. Native delegate, read-only CDP userGesture:false. Trusted attachment button and filechooser.setFiles with distinct on-disk paths (automation, not a physical OS picker). Transparent File identity/read observations; no gates, owner calls, download behavior setting or deadline change.' };
   if (composerSubmissions) report.scope += ' Same-room bidirectional text and multiple attachments in one trusted submission; real sender result observed.';
-  const script = await buildObservedFileProduct(report, false, { activity: true, slots: true, submissions: composerSubmissions });
+  if (retainedDrafts) report.scope += ' Paste/drop use explicit API File-name overrides with unchanged physical bytes; real metadata rejection, retained identity, repeat isolation and trusted removal/recovery. No GC claim.';
+  const script = await buildObservedFileProduct(report, false, { activity: true, slots: true, submissions: composerSubmissions || retainedDrafts });
   report.bundleSha256 = sha256(script);
   const display = startTestDisplay();
   const check = (name, detail = {}) => { report.checks.push({ name, ...detail }); console.log('PASS ' + name); };
   try {
     report.isolation = await display.ready;
-    const cases = (appendBatches || composerSubmissions) ? [{ count: 3, entry: 'file' }] : inputEntries ? ['file', 'paste', 'drop'].map(entry => ({ count: 3, entry }))
+    const cases = retainedDrafts ? ['paste', 'drop'].map(entry => ({ count: 3, entry })) : (appendBatches || composerSubmissions) ? [{ count: 3, entry: 'file' }] : inputEntries ? ['file', 'paste', 'drop'].map(entry => ({ count: 3, entry }))
       : [2, 33, 40].map(count => ({ count, entry: 'file' }));
     for (const { count, entry } of cases) {
-      const prefix = composerSubmissions ? 'composer' : appendBatches ? 'append' : inputEntries ? 'input-' + entry : 'batch-' + count;
+      const prefix = retainedDrafts ? 'retained-' + entry : composerSubmissions ? 'composer' : appendBatches ? 'append' : inputEntries ? 'input-' + entry : 'batch-' + count;
       const result = { count, entry, batches: [], repeats: [], inputs: [], deliveries: [], textReceipts: [], cleanup: [], browsers: [] };
       report.cases.push(result); report.stage = prefix;
       const owned = [], pages = [], reads = [], downloadReads = [];
@@ -61,6 +62,11 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
         for (const read of reads) await until(() => read(() => Array.from(window.__catalogOwner().fileCapabilities.values()).filter(c => c.ready).length === 1), 'both peers ready');
         result.members = await Promise.all(reads.map(read => read(() => window.__catalogOwner().view.selfId)));
         result.readyBudgets = await Promise.all(reads.map(read => read(() => window.__catalogResources.usedBytes)));
+        if (retainedDrafts) {
+          const { verifyRetainedDrafts } = await import('./transfer-file-retained-product-browser.mjs');
+          await verifyRetainedDrafts({ pages, reads, downloadReads, context: owned[0].context, result, report, root, check });
+          continue;
+        }
         if (composerSubmissions) {
           const { verifyComposerSubmissions } = await import('./transfer-file-composer-product-browser.mjs');
           await verifyComposerSubmissions({ pages, reads, downloadReads, result, report, root, check });
@@ -277,7 +283,7 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
         report.cleanup.push(...result.cleanup.map(c => ({ count, entry, ...c })));
       }
     }
-    assert.equal(report.downloads.length, composerSubmissions ? 4 : appendBatches ? 3 : inputEntries ? 12 : 11); assert.deepEqual(report.errors, []); report.passed = true;
+    assert.equal(report.downloads.length, retainedDrafts ? 6 : composerSubmissions ? 4 : appendBatches ? 3 : inputEntries ? 12 : 11); assert.deepEqual(report.errors, []); report.passed = true;
   } catch (error) {
     report.failure = { stage: report.stage, message: error.message, stack: error.stack }; throw error;
   } finally {

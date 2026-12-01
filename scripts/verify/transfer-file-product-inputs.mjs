@@ -71,9 +71,10 @@ export function observeProductFiles() {
 
 // Synthetic paste/drop exercise the page's event handlers, not an OS clipboard
 // or a physical drag. Keep these explicit mutations separate from read sampling.
-export async function dispatchProductFileInput({ context, page, files, entry, overlayScreenshot }) {
+export async function dispatchProductFileInput({ context, page, files, entry, overlayScreenshot, fileNames }) {
   assert.ok(['paste', 'drop'].includes(entry));
-  const data = await Promise.all(files.map(async file => ({ name: path.basename(file),
+  if (fileNames) assert.ok(fileNames.length === files.length && fileNames.every(name => typeof name === 'string'));
+  const data = await Promise.all(files.map(async (file, index) => ({ name: fileNames?.[index] ?? path.basename(file),
     base64: (await readFile(file)).toString('base64'), type: 'application/octet-stream' })));
   const session = await context.newCDPSession(page);
   let objectId;
@@ -107,7 +108,8 @@ export async function dispatchProductFileInput({ context, page, files, entry, ov
       await page.screenshot({ path: overlayScreenshot, fullPage: true });
     }
     events.push(await dispatch(entry)); assert.equal(events.at(-1).overlay, false);
-    return { method: 'test API DataTransfer with original physical fixture bytes', userGesture: false, events };
+    return { method: 'test API DataTransfer with original physical fixture bytes', userGesture: false,
+      ...(fileNames ? { metadataOverride: { fileNames } } : {}), events };
   } finally {
     if (objectId) await session.send('Runtime.releaseObject', { objectId });
     await session.detach();

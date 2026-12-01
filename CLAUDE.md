@@ -331,3 +331,9 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-composer-product`复用批量launcher、两独立系统Chrome/default context及真实本地Pages/DO/RTC/default SW，同房两个方向分别用一次可信发送按钮/Enter提交文字与三份真实同名File。测试构建只读记录提交前文字/对象身份/sourceId和真实sender.submit返回；逐源add/ACK、双端行、空草稿及目录阶段零提前内容资源。文字按本次原消息ID、各端原channel/sequence检查唯一text/ACK/read和可信鼠标活动，不把后来纯文字计入同交。每方向先接收末项、再接收空文件，另一项保持未选；四份系统大小/SHA、旧交付身份保持和全部源显式关闭后退房回收均检查。
 
 共享文字回执与下载断言在`transfer-file-product-receipts.mjs`，输入/只读观察仍在`transfer-file-product-inputs.mjs`，浏览器/display生命周期仍由原批量入口拥有。三入口、2/33/40批量、同房追加与正常队列须独立回归。原生delegate没有下载行为设置，文件选择为可信按钮＋filechooser物理路径，不是实体OS选文件操作。该模式只验全有效同交；无效metadata保留、重复隔离和删除恢复沿2.4 S145，多端/UI/旧delegate迁移沿S140/S136/S127。
+
+### Transfer未接管附件草稿验证
+
+`npm run verify:transfer-file-retained-product`复用批量launcher，在paste/drop两场分别使用两个全新系统Chrome/default context、真实本地Pages/DO/RTC/default SW和原生下载delegate。以原磁盘字节构造真实File，明确通过API覆盖一项文件名，使其UTF-8超过1024字节，保留isTrusted:false、userGesture:false、preventDefault及drop遮罩证据。一次可信提交的真实sender结果须仅接管有效项；问题项保留原File/sourceId、准确提示和可用发送/移除按钮，sender及fileSources不持有该源，远端无其目录/请求/offer。
+
+已有一份交付和一份未选源时，三次可信按钮/Enter重交只保留问题草稿，旧target/intent/request/transfer、帧、文字和系统文件均不变。真实移除后新有效批与文字同交恢复，六份系统文件大小/SHA、四条本次文字的精确ACK/read、全部选择终结及源关闭/退房回收分别核对。引用释放不等于GC。全有效同交、三入口、批量、追加和正常队列保持独立回归；多端冻结/慢失败、完整队列UI和旧delegate迁移仍沿2.4 S140/S136/S127。
