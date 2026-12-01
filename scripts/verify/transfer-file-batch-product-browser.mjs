@@ -12,28 +12,30 @@ import { assertProductTextReceipt, receiveProductFile } from './transfer-file-pr
 
 const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-export async function verifyFileBatchProduct({ base, signed, out, inputEntries = false, appendBatches = false, composerSubmissions = false, retainedDrafts = false, multiRecipients = false, retryRecipients = false, queueActions = false, queueCancellation = false, senderCancellation = false, sourceClosure = false }) {
-  assert.ok([inputEntries, appendBatches, composerSubmissions, retainedDrafts, multiRecipients, retryRecipients, queueActions, queueCancellation, senderCancellation, sourceClosure].filter(Boolean).length <= 1, 'Product submission modes run separately');
+export async function verifyFileBatchProduct({ base, signed, out, inputEntries = false, appendBatches = false, composerSubmissions = false, retainedDrafts = false, multiRecipients = false, retryRecipients = false, queueActions = false, queueCancellation = false, senderCancellation = false, sourceClosure = false, sourceGeneration = false }) {
+  assert.ok([inputEntries, appendBatches, composerSubmissions, retainedDrafts, multiRecipients, retryRecipients, queueActions, queueCancellation, senderCancellation, sourceClosure, sourceGeneration].filter(Boolean).length <= 1, 'Product submission modes run separately');
   const activeCancellation = queueCancellation || senderCancellation;
-  const root = path.join(out, sourceClosure ? 'file-queue-source-close-product' : senderCancellation ? 'file-queue-sender-cancellation-product' : queueCancellation ? 'file-queue-cancellation-product' : queueActions ? 'file-queue-actions-product' : retryRecipients ? 'file-retry-product' : multiRecipients ? 'file-multi-product' : retainedDrafts ? 'file-retained-product' : composerSubmissions ? 'file-composer-product' : appendBatches ? 'file-append-product' : inputEntries ? 'file-input-product' : 'file-batch-product'); await mkdir(root, { recursive: true });
+  const queueScenario = queueActions || activeCancellation || sourceClosure || sourceGeneration;
+  const root = path.join(out, sourceGeneration ? 'file-queue-generation-product' : sourceClosure ? 'file-queue-source-close-product' : senderCancellation ? 'file-queue-sender-cancellation-product' : queueCancellation ? 'file-queue-cancellation-product' : queueActions ? 'file-queue-actions-product' : retryRecipients ? 'file-retry-product' : multiRecipients ? 'file-multi-product' : retainedDrafts ? 'file-retained-product' : composerSubmissions ? 'file-composer-product' : appendBatches ? 'file-append-product' : inputEntries ? 'file-input-product' : 'file-batch-product'); await mkdir(root, { recursive: true });
   const report = { startedAt: new Date().toISOString(), checks: [], cases: [], errors: [], downloads: [], cleanup: [],
     scope: (appendBatches ? 'Three batches in one unchanged room; trusted consecutive Enter submits and empty repeats. ' : '') + (inputEntries ? 'Three input cases: filechooser paths, synthetic paste and drop (isTrusted:false; not OS clipboard/physical drag). ' : '') + 'Complete current page, real local Pages/DO/RTC/default SW; fresh pair of system Chrome/default contexts per case. Native delegate, read-only CDP userGesture:false. Trusted attachment button and filechooser.setFiles with distinct on-disk paths (automation, not a physical OS picker). Transparent File identity/read observations; no gates, owner calls, download behavior setting or deadline change.' };
-  if (queueActions || activeCancellation || sourceClosure) report.scope = 'Three independent system Chrome/default contexts, complete current page and real local Pages/DO/RTC/default SW with native download delegate. Trusted waiting or active receiver/specified sender-target cancel/close/reselect/head handoff and physical SHA; one actual writer.write completion gate, no owner mutation, timeout or download behavior override. Read-only CDP userGesture:false; trusted filechooser physical paths, not physical OS picker.';
+  if (queueScenario) report.scope = 'Three independent system Chrome/default contexts, complete current page and real local Pages/DO/RTC/default SW with native download delegate. Trusted waiting or active receiver/specified sender-target cancel/close/reselect/head handoff and physical SHA; one actual writer.write completion gate, no owner mutation, timeout or download behavior override. Read-only CDP userGesture:false; trusted filechooser physical paths, not physical OS picker.';
   if (sourceClosure) report.scope += ' Source close additionally holds one actual catalog ACK and releases its original frame/channel; File reference, per-target ACK, sender owner and receiver writer cleanup are observed separately.';
+  if (sourceGeneration) report.scope = 'Three independent system Chrome/default contexts, real local Pages/DO/RTC/default SW and native download delegate. Real source reloads replace RTC generations in the same room. Trusted filechooser paths and queue selections, original async results and channel closure, passive Page events, browser downloads list and physical SHA. Read-only observations use CDP userGesture:false.';
   if (composerSubmissions) report.scope += ' Same-room bidirectional text and multiple attachments in one trusted submission; real sender result observed.';
   if (multiRecipients) report.scope = 'Three independent system Chrome/default contexts, native download delegate, complete current page and real local Pages/DO/RTC/default SW. Read-only samples use userGesture:false. One actual catalog ACK is held and released unchanged on its original channel; one actual native write completion is held. No product timeout/owner mutation/download behavior override. Trusted attachment buttons and filechooser.setFiles use distinct physical same-name files, not a physical OS picker.';
   if (retryRecipients) report.scope = 'Four independent system Chrome/default contexts with native download delegate and real local Pages/DO/RTC/default SW. Three original members submit and reach real write failure/healthy delivery before the fourth joins. One explicit writer.write API failure, original cleanup, trusted target retry, frozen old targets and new-batch eligibility; passive Page download events, chrome://downloads and physical SHA. Read-only CDP userGesture:false; no deadlines or owner mutations.';
   if (retainedDrafts) report.scope += ' Paste/drop use explicit API File-name overrides with unchanged physical bytes; real metadata rejection, retained identity, repeat isolation and trusted removal/recovery. No GC claim.';
-  const script = await buildObservedFileProduct(report, false, { activity: true, slots: true, submissions: sourceClosure || activeCancellation || queueActions || composerSubmissions || retainedDrafts || multiRecipients || retryRecipients, peers: sourceClosure || activeCancellation || queueActions || multiRecipients || retryRecipients, errors: retryRecipients });
+  const script = await buildObservedFileProduct(report, false, { activity: true, slots: true, submissions: queueScenario || composerSubmissions || retainedDrafts || multiRecipients || retryRecipients, peers: queueScenario || multiRecipients || retryRecipients, errors: retryRecipients });
   report.bundleSha256 = sha256(script);
   const display = startTestDisplay();
   const check = (name, detail = {}) => { report.checks.push({ name, ...detail }); console.log('PASS ' + name); };
   try {
     report.isolation = await display.ready;
-    const cases = (activeCancellation || sourceClosure) ? [{ count: 5, entry: 'file' }] : queueActions ? [{ count: 8, entry: 'file' }] : retryRecipients ? [{ count: 3, entry: 'file' }] : multiRecipients ? [{ count: 4, entry: 'file' }] : retainedDrafts ? ['paste', 'drop'].map(entry => ({ count: 3, entry })) : (appendBatches || composerSubmissions) ? [{ count: 3, entry: 'file' }] : inputEntries ? ['file', 'paste', 'drop'].map(entry => ({ count: 3, entry }))
+    const cases = (activeCancellation || sourceClosure || sourceGeneration) ? [{ count: 5, entry: 'file' }] : queueActions ? [{ count: 8, entry: 'file' }] : retryRecipients ? [{ count: 3, entry: 'file' }] : multiRecipients ? [{ count: 4, entry: 'file' }] : retainedDrafts ? ['paste', 'drop'].map(entry => ({ count: 3, entry })) : (appendBatches || composerSubmissions) ? [{ count: 3, entry: 'file' }] : inputEntries ? ['file', 'paste', 'drop'].map(entry => ({ count: 3, entry }))
       : [2, 33, 40].map(count => ({ count, entry: 'file' }));
     for (const { count, entry } of cases) {
-      const prefix = sourceClosure ? 'queue-source-close' : senderCancellation ? 'queue-sender-cancellation' : queueCancellation ? 'queue-cancellation' : queueActions ? 'queue-actions' : retryRecipients ? 'retry' : multiRecipients ? 'multi' : retainedDrafts ? 'retained-' + entry : composerSubmissions ? 'composer' : appendBatches ? 'append' : inputEntries ? 'input-' + entry : 'batch-' + count;
+      const prefix = sourceGeneration ? 'queue-generation' : sourceClosure ? 'queue-source-close' : senderCancellation ? 'queue-sender-cancellation' : queueCancellation ? 'queue-cancellation' : queueActions ? 'queue-actions' : retryRecipients ? 'retry' : multiRecipients ? 'multi' : retainedDrafts ? 'retained-' + entry : composerSubmissions ? 'composer' : appendBatches ? 'append' : inputEntries ? 'input-' + entry : 'batch-' + count;
       const result = { count, entry, batches: [], repeats: [], inputs: [], deliveries: [], textReceipts: [], cleanup: [], browsers: [] };
       report.cases.push(result); report.stage = prefix;
       const owned = [], pages = [], reads = [], downloadReads = [];
@@ -43,7 +45,7 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
       const items = () => downloadReads[1](() => Array.from(document.querySelector('downloads-manager')?.items_ ?? [])
         .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath })));
       try {
-        for (let i = 0; i < (retryRecipients ? 4 : (multiRecipients || queueActions || activeCancellation || sourceClosure) ? 3 : 2); i++) {
+        for (let i = 0; i < (retryRecipients ? 4 : (multiRecipients || queueScenario) ? 3 : 2); i++) {
           const directory = path.join(root, prefix, 'downloads-' + i);
           const chrome = await launchProductDownloadChrome({ profile: '/tmp/ruansilver-batch-product-' + process.pid + '-' + prefix + '-' + i,
             downloads: directory, display: report.isolation.display });
@@ -58,7 +60,7 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
           });
           const page = await chrome.context.newPage(); pages.push(page); page.setDefaultTimeout(30000);
           reads.push(await createReadOnlyProductEvaluator(chrome.context, page));
-          if (retryRecipients || activeCancellation || sourceClosure) {
+          if (retryRecipients || activeCancellation || sourceClosure || sourceGeneration) {
             const session = await chrome.context.newCDPSession(page);
             for (const type of ['downloadWillBegin', 'downloadProgress']) session.on('Page.' + type, event => {
               (result.browserDownloadEvents ??= []).push({ index: i, type, ...event });
@@ -75,9 +77,9 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
         for (const read of reads.slice(0, retryRecipients ? 3 : reads.length)) await until(() => read(count => Array.from(window.__catalogOwner().fileCapabilities.values()).filter(c => c.ready).length === count - 1, retryRecipients ? 3 : pages.length), 'all peers ready');
         result.members = await Promise.all(reads.map(read => read(() => window.__catalogOwner().view.selfId)));
         result.readyBudgets = await Promise.all(reads.map(read => read(() => window.__catalogResources.usedBytes)));
-        if (queueActions || activeCancellation || sourceClosure) {
+        if (queueScenario) {
           const { verifyQueueActions } = await import('./transfer-file-queue-actions-product-browser.mjs');
-          await verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation, cancellationFrom: senderCancellation ? 'sender' : 'receiver', sourceClosure });
+          await verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation, cancellationFrom: senderCancellation ? 'sender' : 'receiver', sourceClosure, sourceGeneration, roomCode: code });
           continue;
         }
         if (retryRecipients) {
@@ -301,7 +303,7 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
       } finally {
         for (const [i, page] of pages.entries()) {
           try {
-            if (multiRecipients || queueActions || activeCancellation || sourceClosure) await reads[i](() => { window.__releaseMultiAck?.(); window.__releaseMultiWrite?.(); });
+            if (multiRecipients || queueScenario) await reads[i](() => { window.__releaseMultiAck?.(); window.__releaseMultiWrite?.(); });
             if (await page.locator('#transfer-app[data-screen=chat]').count()) await exitTransferRoom(page);
             await until(() => reads[i](() => window.__catalogResources.usedBytes === 0 && window.__downloadProbe.beforeUnload.size === 0
               && window.__downloadProbe.channels.every(c => c.readyState === 'closed')), 'page cleanup', 15000);
@@ -312,7 +314,7 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
         report.cleanup.push(...result.cleanup.map(c => ({ count, entry, ...c })));
       }
     }
-    assert.equal(report.downloads.length, (activeCancellation || sourceClosure) ? 4 : queueActions ? 5 : retryRecipients ? 5 : multiRecipients ? 5 : retainedDrafts ? 6 : composerSubmissions ? 4 : appendBatches ? 3 : inputEntries ? 12 : 11); assert.deepEqual(report.errors, []); report.passed = true;
+    assert.equal(report.downloads.length, (activeCancellation || sourceClosure || sourceGeneration) ? 4 : queueActions ? 5 : retryRecipients ? 5 : multiRecipients ? 5 : retainedDrafts ? 6 : composerSubmissions ? 4 : appendBatches ? 3 : inputEntries ? 12 : 11); assert.deepEqual(report.errors, []); report.passed = true;
   } catch (error) {
     report.failure = { stage: report.stage, message: error.message, stack: error.stack }; throw error;
   } finally {

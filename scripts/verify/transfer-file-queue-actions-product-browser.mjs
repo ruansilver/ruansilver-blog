@@ -9,7 +9,7 @@ import { holdProductWriteSettlement } from './transfer-file-multi-product-browse
 
 // The gate is the same actual native write settlement used by the multi-peer
 // scenario. Only trusted UI actions change the production queue or its owners.
-export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false }) {
+export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false, sourceGeneration = false, roomCode }) {
   assert.equal(pages.length, 3);
   const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
   const snapshots = () => Promise.all(reads.map((_, i) => snapshot(i)));
@@ -80,7 +80,8 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     assert.deepEqual(draft.map(({ sourceId, ...file }) => file), event.files);
     assert.equal(new Set(draft.map(f => f.identity)).size, count);
     assert.deepEqual(draft.map(f => f.size), inputs.map(f => f.sizeBytes));
-    for (const [i, f] of inputs.entries()) Object.assign(f, { sourceId: draft[i].sourceId, identity: draft[i].identity });
+    const documentEpoch = sourceGeneration ? { documentEpochMs: await reads[from](() => performance.timeOrigin) } : {};
+    for (const [i, f] of inputs.entries()) Object.assign(f, { sourceId: draft[i].sourceId, identity: draft[i].identity, ...documentEpoch });
     result.selected ??= { draft: [] }; result.selected.draft.push(...draft);
     const text = label + '：取消等待不影响其他文件和成员';
     await pages[from].getByLabel('输入消息').fill(text);
@@ -88,7 +89,10 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     await until(() => reads[from](ids => ids.every(id => window.__catalogOwner().fileSender.get(id)?.targets
       .length === 2 && window.__catalogOwner().fileSender.get(id).targets.every(t => t.notification === 'notified')), draft.map(f => f.sourceId)), 'all queue directories acknowledged');
     const all = await snapshots();
-    result.rowIds = all.map(s => Object.fromEntries(s.rows.map(r => [r.file.sourceId, r.id])));
+    result.rowIds = all.map((s, i) => ({
+      ...(sourceGeneration ? result.rowIds?.[i] : undefined),
+      ...Object.fromEntries(s.rows.map(r => [r.file.sourceId, r.id])),
+    }));
     const submission = await reads[from](() => window.__composerSubmissions.at(-1));
     assert.deepEqual(submission.result, { admitted: draft.map(f => f.sourceId), retained: [] });
     assert.ok(submission.gesture.trusted && submission.gesture.active);
@@ -98,7 +102,7 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
       assert.equal(received.memberId, result.members[from]); assert.deepEqual(received.source, target.source);
       assert.equal(received.source.sizeBytes, input.sizeBytes); assert.equal(received.state, 'idle');
     }
-    result.batches.push({ from, text, draft, submission, snapshots: all });
+    result.batches.push({ from, text, draft, submission, snapshots: all, ...documentEpoch });
     return { inputs, text };
   }
   // These are actual preparation/content resources. Pure local queue actions
@@ -180,10 +184,20 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
       assert.equal(s.sources.length, 0); assert.equal(s.draft.length, 0); assert.equal(s.received.length, 0);
       assert.equal(s.protecting, 0); assert.equal(s.reservedBytes, result.readyBudgets[i]);
     }
-    assert.equal(result.loadedScripts.length, 3);
+    if (sourceGeneration) {
+      assert.deepEqual(pages.map((_, i) => result.loadedScripts.filter(load => load.index === i).length), [3, 1, 1]);
+      assert.ok(result.loadedScripts.every(load => load.sha256 === report.bundleSha256));
+    } else assert.equal(result.loadedScripts.length, 3);
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (sourceGeneration) {
+    const { verifySourceGeneration } = await import('./transfer-file-queue-generation-product-browser.mjs');
+    await verifySourceGeneration({ pages, reads, downloadReads, result, report, root, check, roomCode,
+      snapshot, snapshots, state, items, row, action, screenshot, submit, resources, start, finish });
+    await closeSources();
+    return;
+  }
   if (sourceClosure) {
     const { verifySourceClosure } = await import('./transfer-file-queue-source-close-product-browser.mjs');
     await verifySourceClosure({ pages, reads, result, check, snapshot, snapshots, state, items, row,
