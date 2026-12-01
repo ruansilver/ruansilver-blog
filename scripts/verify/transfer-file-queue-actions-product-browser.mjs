@@ -9,7 +9,7 @@ import { holdProductWriteSettlement } from './transfer-file-multi-product-browse
 
 // The gate is the same actual native write settlement used by the multi-peer
 // scenario. Only trusted UI actions change the production queue or its owners.
-export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false }) {
+export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver' }) {
   assert.equal(pages.length, 3);
   const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
   const snapshots = () => Promise.all(reads.map((_, i) => snapshot(i)));
@@ -30,11 +30,23 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     (result.screenshots ??= []).push({ index: i, name, sourceId, target });
     await pages[i].screenshot({ path: path.join(root, name + '.png'), fullPage: true });
   };
-  const action = async (i, id, label) => {
-    await pages[i].bringToFront(); await row(i, id).getByRole('button', { name: label, exact: true }).click();
+  const action = async (i, id, label, memberId) => {
+    await pages[i].bringToFront();
+    const sourceRow = row(i, id);
+    if (memberId) {
+      const details = sourceRow.locator('details');
+      if (!await details.getAttribute('open').then(value => value !== null)) await details.locator('summary').click();
+    }
+    const button = sourceRow.getByRole('button', { name: label, exact: true });
+    const target = memberId ? button.and(sourceRow.locator('[data-member-id=' + JSON.stringify(memberId) + ']')) : button;
+    if (memberId) {
+      assert.equal(await target.getAttribute('data-member-id'), memberId);
+      assert.equal(await target.getAttribute('data-action'), 'cancel-file');
+    }
+    await target.click();
     const gesture = await reads[i](() => window.__queueInputs.filter(e => e.type === 'click').at(-1));
     assert.ok(gesture.trusted && gesture.active);
-    (result.actions ??= []).push({ index: i, sourceId: id, label, gesture });
+    (result.actions ??= []).push({ index: i, sourceId: id, label, ...(memberId ? { memberId, rowId: result.rowIds[i][id] } : {}), gesture });
   };
   async function submit(from, count, label) {
     const inputs = [];
@@ -160,9 +172,9 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
   }
 
   if (activeCancellation) {
-    const { verifyReceiverCancellation } = await import('./transfer-file-queue-cancellation-product-browser.mjs');
-    await verifyReceiverCancellation({ pages, reads, result, check, snapshot, snapshots, state, items,
-      action, screenshot, submit, resources, start, finish, localAction });
+    const { verifyActiveCancellation } = await import('./transfer-file-queue-cancellation-product-browser.mjs');
+    await verifyActiveCancellation({ pages, reads, result, check, snapshot, snapshots, state, items,
+      action, screenshot, submit, resources, start, finish, localAction, cancellationFrom });
     await closeSources();
     return;
   }
