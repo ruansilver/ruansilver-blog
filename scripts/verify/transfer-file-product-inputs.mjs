@@ -21,6 +21,9 @@ export async function waitForProductObservation(predicate, label, timeoutMs = 30
 }
 export function observeProductInputsAndText() {
   window.__queueInputs = []; window.__queueText = [];
+  window.__queueReadActivity = [];
+  document.addEventListener('pointermove', event => window.__queueReadActivity.push({ type: event.type, pointerType: event.pointerType,
+    trusted: event.isTrusted, at: performance.now(), visible: document.visibilityState, focused: document.hasFocus() }), true);
   for (const type of ['pointerdown', 'pointerup', 'keydown', 'click']) document.addEventListener(type, event => {
     window.__queueInputs.push({ type, trusted: event.isTrusted, at: performance.now(), active: navigator.userActivation.isActive,
       action: event.target?.closest?.('[data-action]')?.dataset.action,

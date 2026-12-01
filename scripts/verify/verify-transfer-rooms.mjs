@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileComposerProduct = process.argv.includes('--file-composer-product');
+if (withFileComposerProduct && process.argv.slice(2).some(argument => argument !== '--file-composer-product'))
+  throw new Error('Complete file composer product verification must run alone');
 const withFileAppendProduct = process.argv.includes('--file-append-product');
 if (withFileAppendProduct && process.argv.slice(2).some(argument => argument !== '--file-append-product'))
   throw new Error('Complete file append product verification must run alone');
@@ -672,10 +675,10 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (withFileAppendProduct || withFileBatchProduct || withFileInputProduct) {
-    stage = withFileAppendProduct ? 'fileAppendProduct' : withFileInputProduct ? 'fileInputProduct' : 'fileBatchProduct';
+  if (withFileComposerProduct || withFileAppendProduct || withFileBatchProduct || withFileInputProduct) {
+    stage = withFileComposerProduct ? 'fileComposerProduct' : withFileAppendProduct ? 'fileAppendProduct' : withFileInputProduct ? 'fileInputProduct' : 'fileBatchProduct';
     const { verifyFileBatchProduct } = await import('./transfer-file-batch-product-browser.mjs');
-    report[stage] = await verifyFileBatchProduct({ base, signed, out, inputEntries: withFileInputProduct, appendBatches: withFileAppendProduct });
+    report[stage] = await verifyFileBatchProduct({ base, signed, out, inputEntries: withFileInputProduct, appendBatches: withFileAppendProduct, composerSubmissions: withFileComposerProduct });
     report.passed = report[stage].passed;
     return;
   }

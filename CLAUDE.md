@@ -325,3 +325,9 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-append-product`复用批量产品夹具，两个独立系统Chrome/default context在同一房间连续三批、每批三份同名物理File。各批提交与空草稿重复操作都用连续六次可信Enter，观察key/code/目标/时间及输入长度；九源逐项只有一次add/ACK，旧源、旧intent/request/transfer和已交付目标不变，新批目录阶段没有额外读取/hash/sink/iframe/request。每批只可信接收末项，首批未选源一直保留，三份原生系统文件大小/SHA核验。双向文字各一条连续Enter，按各端原channel索引与sequence核唯一text/ACK/read；合计78次可信Enter，空内容时发送按钮保持disabled。
 
 全部源显式关闭并退房清空产品责任后再收Chrome/profile/display；原三入口、2/33/40批量、正常队列各自回归。此模式与其他CLI参数互斥，沿可信附件按钮＋filechooser.setFiles磁盘路径边界；不修改生产时限、下载许可或调用owner提交。文字附件同交和无效元数据保留归S143，多端冻结/慢失败归S140，完整队列UI及旧delegate迁移继续沿原步骤。
+
+### Transfer文字附件同次提交验证
+
+`npm run verify:transfer-file-composer-product`复用批量launcher、两独立系统Chrome/default context及真实本地Pages/DO/RTC/default SW，同房两个方向分别用一次可信发送按钮/Enter提交文字与三份真实同名File。测试构建只读记录提交前文字/对象身份/sourceId和真实sender.submit返回；逐源add/ACK、双端行、空草稿及目录阶段零提前内容资源。文字按本次原消息ID、各端原channel/sequence检查唯一text/ACK/read和可信鼠标活动，不把后来纯文字计入同交。每方向先接收末项、再接收空文件，另一项保持未选；四份系统大小/SHA、旧交付身份保持和全部源显式关闭后退房回收均检查。
+
+共享文字回执与下载断言在`transfer-file-product-receipts.mjs`，输入/只读观察仍在`transfer-file-product-inputs.mjs`，浏览器/display生命周期仍由原批量入口拥有。三入口、2/33/40批量、同房追加与正常队列须独立回归。原生delegate没有下载行为设置，文件选择为可信按钮＋filechooser物理路径，不是实体OS选文件操作。该模式只验全有效同交；无效metadata保留、重复隔离和删除恢复沿2.4 S145，多端/UI/旧delegate迁移沿S140/S136/S127。

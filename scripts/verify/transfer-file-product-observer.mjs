@@ -12,7 +12,7 @@ export function observeFileProductReads() {
     File.prototype[method] = function(...args) { counters[counter]++; return Reflect.apply(original, this, args); };
   }
 }
-export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false } = {}) {
+export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false, submissions = false } = {}) {
   const page = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = page.match(/<script>([\s\S]*?)<\/script>/)[1]
     + '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;';
@@ -35,6 +35,13 @@ export async function buildObservedFileProduct(report, before, { slots = false, 
           contents = contents.replace(anchor, anchor + '\nwindow.__catalogOwner = () => ({ view, rtc: rtcSession, fileDraft, fileSources, fileCapabilities, fileActivity, requestActivity, '
             + (activity ? 'wakeDesired, protectingLeave, fileCleanupFailed, ' : '')
             + (before ? 'fileDispatch, fileRequests' : 'fileSender, fileReceiver') + ' });');
+          if (submissions) {
+            const start = "if (!input) return;\n    notices.set('text-submit', '');";
+            const submit = 'const result = fileSender.submit(entries, recipients.map(({ id }) => id));';
+            assert.equal(contents.split(start).length, 2); assert.equal(contents.split(submit).length, 2);
+            contents = contents.replace(start, "if (!input) return;\n    const observedSubmission = { text: input.value, at: performance.now(), gesture: window.__queueInputs.at(-1), entries: fileDraft.entries().map(({ sourceId, file }) => ({ sourceId, ...window.__batchFiles.describe(file) })) };\n    notices.set('text-submit', '');");
+            contents = contents.replace(submit, submit + '\n(window.__composerSubmissions ??= []).push({ ...observedSubmission, result: structuredClone(result), memberIds: recipients.map(({ id }) => id) });');
+          }
         } else if (args.path.endsWith('file-protocol.ts')) {
           assert.equal(contents.split(anchor).length, 2);
           contents = contents.replace(anchor, anchor + '\nwindow.__catalogCounters.integrity++;');
