@@ -299,3 +299,9 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 `npm run verify:transfer-file-queue-product`独占运行完整当前页面、真实本地Pages/DO/RTC/default SW和三个独立系统Chrome/default context。未调用下载行为设置、cancelDownload或acceptDownloads；只读chrome://downloads与物理SHA观察原生delegate。首份实际writer.write结算门控下，可信乱序选后项、取消/重选，queued和ready各真实超过15秒且无输入、prepare/request/token/iframe/额外预算。保留完整源/intent/双generation及原生request/offer/delivered身份；队首撤销后下一项就绪，每项新的可信继续沿同一intent启动。三份同发送者、另一接收端和另一member共5份系统大小/SHA，6对逐消息ACK/read；全部意图显式交付/撤销后保护和实际payload资源回收。纯等待只检查controller的Wake Lock意图，不宣称物理屏幕锁实测。
 
 此入口不替代询问保存/取消、2/33/40和全部提交入口、清理故障/换代/导航、两主题五宽度、跨机或TURN。`--file-activity`的受控下载夹具现复用真实错误名、阶段分类与写入上限；完整28模式保留原Promise、预算、双错误及导航检查。同房目录替换和原生换代时，新源可登记queued，旧清理完成后仅ready，新的可信继续点击才启动；清理失败仍封实际准入。该矩阵使用受控sink/Wake Lock，不替代默认SW、系统文件或物理屏幕锁验证。
+
+### Transfer队列询问保存与系统取消
+
+`verify:transfer-file-queue-product-prompt-save`和`verify:transfer-file-queue-product-prompt-cancel`分别独占运行三个全新系统Chrome/profile、真实Pages/DO/RTC/default SW，在主接收端启动前设置询问保存位置。复用正常队列、实际write结算门控、可信选择/取消等待/继续和原生GTK助手；每轮queued/ready均超过15秒，其他member及接收端独立完成。应用两端delivered/cleanup与系统保存结果分账，保存仍核物理大小/SHA；取消在应用交付后操作真实GTK，原交付和其他意图不变，后项再等待超过15秒后以新可信点击保存。
+
+Chrome会从下载列表省略未确定目标路径就取消的项，因此该项结合真实GTK取消、被动`Page.downloadProgress`终态及目标不存在核验；Page通知仅观察终态，不证明下载许可或落盘。全链不调用下载行为设置、cancelDownload或acceptDownloads。GTK目标和用途图沿本run的`file-product-native`守卫；默认队列入口仍须独立回归。这两个策略不覆盖S135全部提交、S136完整故障/UI、S127旧观察迁移或跨机/TURN。

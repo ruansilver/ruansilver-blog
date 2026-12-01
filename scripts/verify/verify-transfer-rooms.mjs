@@ -39,8 +39,11 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 let stage = 'setup';
 async function runLauncher() {
 const withFileQueueProduct = process.argv.includes('--file-queue-product');
+const queuePromptFlag = process.argv.find(argument => ['--file-queue-product-prompt-save', '--file-queue-product-prompt-cancel'].includes(argument));
 if (withFileQueueProduct && process.argv.slice(2).some(argument => argument !== '--file-queue-product'))
   throw new Error('Complete file queue product verification must run alone');
+if (queuePromptFlag && process.argv.slice(2).some(argument => argument !== queuePromptFlag))
+  throw new Error('File queue product prompt save or cancel must run alone');
 const withFileQueuePolicyProbe = process.argv.includes('--file-queue-policy-probe');
 if (withFileQueuePolicyProbe && process.argv.slice(2).some(argument => argument !== '--file-queue-policy-probe'))
   throw new Error('File queue policy probe must run alone');
@@ -660,10 +663,11 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (withFileQueueProduct) {
-    stage = 'fileQueueProduct';
+  if (withFileQueueProduct || queuePromptFlag) {
+    stage = queuePromptFlag ? 'fileQueueProductPrompt' : 'fileQueueProduct';
     const { verifyFileQueueProduct } = await import('./transfer-file-queue-product-browser.mjs');
-    report.fileQueueProduct = await verifyFileQueueProduct({ base, signed, out });
+    report.fileQueueProduct = await verifyFileQueueProduct({ base, signed, out,
+      promptPolicy: queuePromptFlag ? queuePromptFlag.endsWith('-save') ? 'save' : 'cancel' : null });
     report.passed = report.fileQueueProduct.passed;
     return;
   }

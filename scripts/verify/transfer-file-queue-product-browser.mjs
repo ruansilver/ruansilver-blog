@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startTestDisplay } from './x11-test-display.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
@@ -10,6 +12,7 @@ import { observeProduct, launchProductDownloadChrome, bounded, hashFile } from '
 
 const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
 const requestKeys = [...sourceKeys, 'requestId', 'requestSequence', 'requestGeneration'];
+const exec = promisify(execFile);
 async function reader(context, page) {
   const session = await context.newCDPSession(page);
   return async (fn, argument = null) => {
@@ -63,10 +66,15 @@ function holdWrite() {
   };
 }
 
-export async function verifyFileQueueProduct({ base, signed, out }) {
-  const root = path.join(out, 'file-queue-product'); await mkdir(root, { recursive: true });
+export async function verifyFileQueueProduct({ base, signed, out, promptPolicy = null }) {
+  assert.ok([null, 'save', 'cancel'].includes(promptPolicy));
+  const native = path.join(out, 'file-product-native');
+  const root = promptPolicy ? path.join(native, 'queue-prompt-' + promptPolicy) : path.join(out, 'file-queue-product');
+  if (!promptPolicy) await mkdir(root, { recursive: true });
   const report = { startedAt: new Date().toISOString(), checks: [], errors: [], cleanup: [], downloads: [],
-    scope: 'Complete current page, real local Pages/DO/RTC/default SW; three new system Chrome default contexts with native delegate. Only an actual write completion is held. No receiver.select override, synthetic sink, timeout change, download behavior setting or download interception.' };
+    policy: promptPolicy ? 'prompt-' + promptPolicy : 'default', applicationDeliveries: [], systemOutcomes: [], dialogs: [],
+    browserDownloadEvents: [],
+    scope: 'Complete current page, real local Pages/DO/RTC/default SW; three new system Chrome default contexts with native delegate. Only an actual write completion is held. Prompt cases set the primary receiver preference before launch and operate real GTK. Passive Page download events observe terminal state only, never prove permission or disk persistence. No receiver.select override, synthetic sink, timeout change, download behavior setting or download interception.' };
   const script = await buildObservedFileProduct(report, false, { activity: true, slots: true });
   report.bundleSha256 = createHash('sha256').update(script).digest('hex');
   const display = startTestDisplay(), owned = [], pages = [], reads = [], downloadReads = [], directories = [];
@@ -86,7 +94,7 @@ export async function verifyFileQueueProduct({ base, signed, out }) {
         && s.targets.every(t => t.notification === 'notified');
     })), files.map(f => f.name)), 'all directory ACKs');
   }
-  async function finish(index, file, expectedIntent) {
+  async function applicationDelivery(index, file, expectedIntent) {
     const record = await until(async () => { const r = await state(index, file.name); return r?.state === 'delivered' && r.cleanup === 'complete' && r; }, 'delivery ' + file.name);
     if (expectedIntent) assert.equal(record.intentId, expectedIntent);
     const s = await snapshot(index);
@@ -100,13 +108,75 @@ export async function verifyFileQueueProduct({ base, signed, out }) {
     assert.equal(record.source.sourceGeneration, generations.remote);
     assert.equal(record.request.requestGeneration, generations.local);
     assert.equal(s.transfers[record.transferId].receivedBytes, file.buffer.length);
+    const senderIndex = await until(async () => {
+      for (let i = 0; i < reads.length; i++) if (await reads[i](id => window.__catalogOwner().view.selfId === id, record.memberId)) return { index: i };
+    }, 'source member identity');
+    const senderTarget = await until(() => reads[senderIndex.index](transferId => {
+      const owner = window.__catalogOwner();
+      return Array.from(owner.fileSources.keys(), id => owner.fileSender.get(id)).flatMap(source => source.targets)
+        .find(target => target.transferId === transferId && target.content === 'delivered' && target.cleanup === 'complete');
+    }, record.transferId), 'sender delivery and cleanup');
+    assert.deepEqual(senderTarget.source, record.source);
+    assert.ok(!s.received.some(r => r.source.name === file.name && r.cleanup === 'pending'));
+    const evidence = { index, record, generations, senderIndex: senderIndex.index, senderTarget,
+      request: request[0], offer: offer[0], delivered: delivered[0] };
+    report.applicationDeliveries.push(evidence);
+    return { evidence, snapshot: s };
+  }
+  async function nativeDialog(index, file, action) {
+    assert.ok(promptPolicy && index === 1);
+    const target = path.join(directories[index], file.name);
+    const screenshot = path.join(root, file.name + '-' + action + '-dialog.png');
+    const startedAtMs = Date.now();
+    const result = await exec('python3', ['scripts/verify/x11-file-dialog.py', '--run-pid', String(process.pid),
+      '--display', report.isolation.display, '--action', action, '--path', target, '--screenshot', screenshot], { timeout: 30000 });
+    const dialog = { index, fileName: file.name, action, target, screenshot, startedAtMs, finishedAtMs: Date.now(), ...JSON.parse(result.stdout) };
+    assert.equal(dialog.browserPid, report.chromeResources[index].pid);
+    assert.equal(dialog.hostUnmapped, true);
+    report.dialogs.push(dialog);
+    return dialog;
+  }
+  async function finish(index, file, expectedIntent, systemAction = 'save') {
+    const { evidence, snapshot: s } = await applicationDelivery(index, file, expectedIntent);
+    const beforeSystem = promptPolicy && index === 1 ? await Promise.all([0, 1, 2].map(snapshot)) : null;
+    if (beforeSystem) {
+      await pages[index].screenshot({ path: path.join(root, file.name + '-application-delivered.png'), fullPage: true });
+      // The first save dialog is handled while its real write is held so that
+      // subsequent selections use the actual page, unobstructed by the picker.
+      if (!report.dialogs.some(d => d.index === index && d.fileName === file.name)) await nativeDialog(index, file, systemAction);
+    }
+    if (systemAction === 'cancel') {
+      assert.ok(beforeSystem);
+      const begin = report.browserDownloadEvents.find(event => event.index === index && event.type === 'downloadWillBegin'
+        && event.suggestedFilename === file.name);
+      assert.ok(begin);
+      const terminal = await until(() => report.browserDownloadEvents.find(event => event.index === index
+        && event.type === 'downloadProgress' && event.guid === begin.guid && event.state === 'canceled'), 'native browser cancellation ' + file.name);
+      const dialog = report.dialogs.find(dialog => dialog.index === index && dialog.fileName === file.name);
+      assert.equal(dialog.action, 'cancel'); assert.ok(terminal.atMs >= dialog.startedAtMs);
+      const browserItems = await items(index);
+      assert.ok(!browserItems.some(item => item.url === begin.url), 'Chrome omits the picker-cancelled item without a target path');
+      const target = path.join(directories[index], file.name);
+      await assert.rejects(stat(target), { code: 'ENOENT' });
+      assert.ok(s.downloads.some(event => event.type === 'register' && event.name === file.name && begin.url.endsWith(event.token)));
+      const afterSystem = await Promise.all([0, 1, 2].map(snapshot));
+      for (let i = 0; i < 3; i++) {
+        assert.deepEqual(afterSystem[i].received, beforeSystem[i].received);
+        assert.deepEqual(afterSystem[i].sources, beforeSystem[i].sources);
+        assert.deepEqual(afterSystem[i].counters, beforeSystem[i].counters);
+        assert.deepEqual(afterSystem[i].frames, beforeSystem[i].frames);
+      }
+      report.systemOutcomes.push({ ...evidence, action: systemAction, begin, terminal, browserItems, target, targetAbsent: true, beforeSystem, afterSystem });
+      check('system-cancel-keeps-original-application-delivery-errors-and-waiting-intents');
+      return;
+    }
     const item = await until(async () => (await items(index)).find(item => item.state === 2 && item.fileName === file.name), 'native browser completion ' + file.name);
     assert.equal(item.filePath, path.join(directories[index], file.name));
     const actual = await hashFile(item.filePath), expected = { sizeBytes: file.buffer.length, sha256: createHash('sha256').update(file.buffer).digest('hex') };
     assert.deepEqual(actual, expected);
     assert.ok(s.downloads.some(event => event.type === 'register' && event.name === file.name && item.url.endsWith(event.token)));
-    assert.ok(!s.received.some(r => r.source.name === file.name && r.cleanup === 'pending'));
-    report.downloads.push({ index, record, generations, item, actual, expected, request: request[0], offer: offer[0], delivered: delivered[0] });
+    report.downloads.push({ ...evidence, item, actual, expected });
+    report.systemOutcomes.push({ ...evidence, action: systemAction, item, actual, expected, beforeSystem });
   }
   async function text(from, label) {
     const value = `queue-product-${label}-${from}`;
@@ -152,18 +222,31 @@ export async function verifyFileQueueProduct({ base, signed, out }) {
   }
   try {
     report.isolation = await display.ready;
+    await mkdir(root, { recursive: true });
     stage('launch');
     for (let index = 0; index < 3; index++) {
       const directory = path.join(root, `downloads-${index}`); directories.push(directory);
-      const chrome = await launchProductDownloadChrome({ profile: `/tmp/ruansilver-queue-product-${process.pid}-${index}`, downloads: directory, display: report.isolation.display });
+      const prompt = !!promptPolicy && index === 1;
+      const chrome = await launchProductDownloadChrome({ profile: `/tmp/ruansilver-queue-product-${process.pid}-${promptPolicy ?? 'default'}-${index}`,
+        downloads: directory, display: report.isolation.display, prompt });
       owned.push(chrome); report.browser = chrome.browser.version();
-      (report.chromeResources ??= []).push({ index, pid: chrome.chromePid, debuggingPort: chrome.debuggingPort });
+      (report.chromeResources ??= []).push({ index, pid: chrome.chromePid, debuggingPort: chrome.debuggingPort, prompt });
       const downloadsPage = await chrome.context.newPage(); await downloadsPage.goto('chrome://downloads/');
       downloadReads.push(await reader(chrome.context, downloadsPage));
       await chrome.context.setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': await signed({ sub: `queue-product-${process.pid}-${index}` }) });
       for (const observer of [observeProduct, observeFileProductReads, observeQueue]) await chrome.context.addInitScript(observer);
       await chrome.context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: script }));
       const page = await chrome.context.newPage(); pages.push(page); reads.push(await reader(chrome.context, page));
+      if (promptPolicy) {
+        // Passive Page notifications observe the native DownloadItem even when
+        // Chrome omits a cancelled save picker from its visible downloads list.
+        // Page.enable does not install a DevTools download delegate.
+        const session = await chrome.context.newCDPSession(page);
+        for (const type of ['downloadWillBegin', 'downloadProgress']) session.on('Page.' + type, event => {
+          report.browserDownloadEvents.push({ index, type, atMs: Date.now(), ...event });
+        });
+        await session.send('Page.enable');
+      }
       page.on('pageerror', error => report.errors.push({ index, message: error.message }));
       await page.goto(base + '/transfer/'); await page.waitForSelector('#transfer-app[data-controller-ready=true]');
     }
@@ -180,6 +263,7 @@ export async function verifyFileQueueProduct({ base, signed, out }) {
     check('all-five-directories-visible-before-any-selection');
     await reads[1](holdWrite); await action(1, files[0].name, '接收文件');
     await until(() => reads[1](() => !!window.__releaseQueueWrite), 'real first write held');
+    if (promptPolicy) await nativeDialog(1, files[0], 'save');
     stage('queue-selection');
     report.occupied = await snapshot(1);
     assert.equal(await row(1, files[4].name).getByRole('button', { name: '接收文件', exact: true }).isDisabled(), false,
@@ -221,12 +305,20 @@ export async function verifyFileQueueProduct({ base, signed, out }) {
     for (const i of [2, 4]) {
       const ready = await state(1, files[i].name); assert.equal(ready.state, 'ready');
       const count = (await snapshot(1)).counters.sinks;
-      await action(1, files[i].name, '继续下载文件'); await finish(1, files[i], ready.intentId);
-      assert.equal((await snapshot(1)).counters.sinks, count + 1);
+      await action(1, files[i].name, '继续下载文件');
       const gesture = await reads[1](() => window.__downloadProbe.clicks.at(-1)); assert.ok(gesture.trusted && gesture.active);
+      const systemAction = promptPolicy === 'cancel' && i === 2 ? 'cancel' : 'save';
+      await finish(1, files[i], ready.intentId, systemAction);
+      assert.equal((await snapshot(1)).counters.sinks, count + 1);
       (report.readyClicks ??= []).push(gesture);
+      if (systemAction === 'cancel') {
+        assert.equal((await state(1, files[4].name)).state, 'ready');
+        await pages[1].screenshot({ path: path.join(root, 'system-cancel-next-ready.png'), fullPage: true });
+        await waitWithoutInput('ready-after-system-cancel', [files[4].name]);
+      }
     }
-    check('ready-cancel-hands-off-head-and-new-clicks-complete-three-same-sender-native-files');
+    check(promptPolicy === 'cancel' ? 'new-trusted-click-after-system-cancel-saves-next-file-with-same-intent'
+      : 'ready-cancel-hands-off-head-and-new-clicks-complete-three-same-sender-native-files');
     await until(() => reads[1](() => !window.__catalogOwner().requestActivity.size && !window.__catalogOwner().fileActivity.size
       && !window.__catalogOwner().protectingLeave && !window.__catalogOwner().wakeDesired), 'all local choices drained');
     report.final = await Promise.all([0, 1, 2].map(snapshot));
@@ -240,11 +332,18 @@ export async function verifyFileQueueProduct({ base, signed, out }) {
     await text(1, 'drained'); await text(2, 'drained');
     await pages[1].bringToFront(); await row(1, files[4].name).scrollIntoViewIfNeeded();
     await pages[1].screenshot({ path: path.join(root, 'drained.png'), fullPage: true });
-    check('five-native-files-match-independent-SHA-and-six-exact-text-ACK-read-pairs');
+    assert.equal(report.applicationDeliveries.length, 5);
+    assert.equal(report.downloads.length, promptPolicy === 'cancel' ? 4 : 5);
+    assert.equal(report.systemOutcomes.filter(item => item.action === 'cancel').length, promptPolicy === 'cancel' ? 1 : 0);
+    assert.equal(report.textReceipts.flatMap(receipt => receipt.sent).length, 6);
+    if (promptPolicy) assert.equal(report.dialogs.length, 4);
+    check(promptPolicy === 'cancel' ? 'four-native-SHA-one-system-cancel-and-six-exact-text-ACK-read-pairs'
+      : 'five-native-files-match-independent-SHA-and-six-exact-text-ACK-read-pairs');
     assert.deepEqual(report.errors, []); report.passed = true;
   } catch (error) {
     report.failure = { stage: report.stage, message: error.message, stack: error.stack };
     report.failureSnapshots = await Promise.all(reads.map(read => snapshotFileProduct({ evaluate: read }).catch(() => null)));
+    report.failureBrowserItems = await Promise.all(downloadReads.map((_, index) => items(index).catch(() => null)));
     throw error;
   } finally {
     for (const [index, page] of pages.entries()) {
@@ -258,7 +357,11 @@ export async function verifyFileQueueProduct({ base, signed, out }) {
     }
     for (const [index, chrome] of owned.entries()) (report.chromeCleanup ??= []).push({ index, ...await chrome.close() });
     display.child.stdin.end(); report.displayExit = await bounded(display.exited);
+    report.displayCleanup = await readFile(path.join(native, 'isolation-closed.json'), 'utf8').then(JSON.parse)
+      .catch(error => ({ error: error.message, output: display.output }));
+    if (report.passed && (report.displayExit.code !== 0 || report.displayCleanup.error)) report.passed = false;
     if (report.passed && !report.cleanup.every(r => r.resourcesZero)) { report.passed = false; report.cleanupFailure = true; }
+    await mkdir(root, { recursive: true });
     report.finishedAt = new Date().toISOString(); await writeFile(path.join(root, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   }
   assert.equal(report.passed, true);
