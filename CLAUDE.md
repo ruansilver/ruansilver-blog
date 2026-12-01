@@ -344,3 +344,9 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-multi-product`复用批量launcher，三个独立全新系统Chrome/default context、真实Pages/DO/RTC/default SW与原生delegate，一次可信提交文字和四份同名物理File。暂存一个真实目录ACK，健康端全部目录可见并完成系统SHA；按原通道原帧释放后慢端按原顺序继续，原30秒时限保持。一次真实writer.write结算门控期间，健康端同源交付及原文字逐目标ACK/read独立推进；慢端保留活动、预算、保护和本地queued，释放后ready必须新可信点击，五份磁盘大小/SHA及未选源零请求/下载分别验证。
 
 多端回执沿只读原生peer→channel索引、connectionId/generation绑定，逐目标核唯一text/ACK/read及原消息ID；不以一份广播ACK代替其他端。下载助手显式from/to和每页实测预算，两端原默认断言保留。File选择沿可信按钮＋filechooser物理路径，门控为明确API边界，不制造用户激活或设置下载行为。全部源关闭/意图终结及退房资源回收先于Chrome/profile/display回收。原队列、批量、三入口、追加、同交和retained各自回归；四端故障重试/后来成员冻结归S147，完整UI及旧delegate迁移仍S136/S127。
+
+### Transfer四端失败重试与后来成员
+
+`npm run verify:transfer-file-retry-product`复用批量launcher，四个独立全新系统Chrome/default context、真实Pages/DO/RTC/default SW和原生下载delegate。前三端先同交文字与两份同名物理File，一端实际writer.write一次QuotaExceededError并完成原生清理，健康端完成系统SHA，之后第四端才入房。核旧targets冻结、后来成员无旧目录/帧/内容；可信逐目标重新通知必须依次close/ACK、新add/ACK，新sourceSequence及新intent/request/transfer/token恢复失败端，健康端完整状态和物理文件不变。旧owner清理释放，旧消息行保留失败提示。
+
+新批同交文字并纳入三个接收者，每端新可信接收；合计五份物理大小/SHA和五对原消息逐目标ACK/read。每页预算加入前后实测，完整快照在原生路径采样完成后比较。失败下载以被动Page终态、下载列表和空物理目录分别核对；不调用下载行为设置或cancelDownload。共享下载断言按所点击行的完整源身份和点击前token集合识别本次尝试，原正常断言保持。全部源/意图与页面责任先清，再回收浏览器/profile/display；原multi、批量、三入口、追加、同交、retained及正常队列各自回归。两主题完整队列UI、旧下载delegate迁移、跨机及实际TURN仍沿S136/S127/S011。

@@ -39,23 +39,32 @@ export async function receiveProductFile({ pages, reads, downloadReads, from, so
   if (pages.length === 2) { to ??= 1 - from; baselineBytes ??= 32768; }
   assert.ok(Number.isInteger(to) && to !== from && to >= 0 && to < pages.length);
   assert.ok(Number.isInteger(baselineBytes) && baselineBytes > 0);
-  const record = () => reads[to](id => window.__catalogOwner().fileReceiver.records().find(r => r.source.sourceId === id), sourceId);
+  const source = await reads[to](rowId => window.__catalogOwner().view.messages.find(m => m.id === rowId)?.file, rowId);
+  assert.equal(source?.sourceId, sourceId);
+  const record = () => readProductFileRecord(reads[to], source);
   const items = () => downloadReads[to](() => Array.from(document.querySelector('downloads-manager')?.items_ ?? [])
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath })));
   const prior = new Set((await items()).map(item => item.id)), previous = await record();
+  const priorTokens = await reads[to](() => window.__downloadProbe.downloads.filter(e => e.type === 'register').map(e => e.token));
   await pages[to].bringToFront();
   await pages[to].locator('[data-message-id=' + JSON.stringify(rowId) + ']').getByRole('button', { name: action, exact: true }).click();
   const selectionGesture = await reads[to](() => window.__downloadProbe.clicks.at(-1));
   return finishProductFile({ pages, reads, downloadReads, from, to, sourceId, input, fileIdentity,
-    directory, previousDeliveries, previous, prior: [...prior], baselineBytes, selectionGesture });
+    directory, previousDeliveries, previous, prior: [...prior], priorTokens, baselineBytes, selectionGesture });
+}
+
+function readProductFileRecord(read, source) {
+  return read(source => window.__catalogOwner().fileReceiver.records().find(r =>
+    ['sourceId', 'sourceGeneration', 'sourceSequence'].every(key => r.source[key] === source[key])), source);
 }
 
 // Finish a selection already made by the caller (e.g. a real write still held).
 // Pair callers retain the original strict zero-activity/32768 default contract.
 export async function finishProductFile({ pages, reads, downloadReads, from, to, sourceId, input, fileIdentity,
-  directory, previousDeliveries, previous, prior, baselineBytes, expectedIntent, expectDrained = true, selectionGesture }) {
+  directory, previousDeliveries, previous, prior, priorTokens, baselineBytes, expectedIntent, expectDrained = true, selectionGesture }) {
   const until = waitForProductObservation;
-  const record = () => reads[to](id => window.__catalogOwner().fileReceiver.records().find(r => r.source.sourceId === id), sourceId);
+  assert.equal(previous.source.sourceId, sourceId);
+  const record = () => readProductFileRecord(reads[to], previous.source);
   const items = () => downloadReads[to](() => Array.from(document.querySelector('downloads-manager')?.items_ ?? [])
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath })));
   const received = await until(async () => { const r = await record(); return r?.state === 'delivered' && r.cleanup === 'complete'
@@ -74,7 +83,10 @@ export async function finishProductFile({ pages, reads, downloadReads, from, to,
   assert.equal(request.length, 1); assert.equal(offer.length, 1); assert.equal(delivered.length, 1);
   for (const key of requestKeys) { assert.equal(request[0][key], received.request[key]); assert.equal(offer[0][key], received.request[key]); }
   for (const key of sourceKeys) assert.equal(received.source[key], received.request[key]);
-  const registered = s.downloads.find(e => e.type === 'register' && !previousDeliveries.some(d => d.registered.token === e.token));
+  const registers = s.downloads.filter(e => e.type === 'register' && (priorTokens
+    ? !priorTokens.includes(e.token) : !previousDeliveries.some(d => d.registered.token === e.token)));
+  assert.equal(registers.length, 1);
+  const registered = registers[0];
   assert.ok(registered); assert.equal(registered.sizeBytes, input.sizeBytes);
   const item = await until(async () => (await items()).find(item => !prior.includes(item.id) && item.state === 2 && item.url.endsWith(registered.token)), 'native physical completion');
   assert.equal(path.dirname(item.filePath), directory);

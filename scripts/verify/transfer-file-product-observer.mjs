@@ -74,7 +74,7 @@ export async function snapshotFileProduct(page) {
     return { draft: owner.fileDraft.entries().map(({ sourceId }) => sourceId),
       sources: Array.from(owner.fileSources.keys(), id => (owner.fileSender ?? owner.fileDispatch)?.get(id)),
       received: (owner.fileReceiver ?? owner.fileRequests)?.records(),
-      rows: owner.view.messages.filter(message => message.file).map(({ id, file }) => ({ id, file })),
+      rows: (owner.view.messages ?? []).filter(message => message.file).map(({ id, file }) => ({ id, file })),
       counters: { ...window.__catalogCounters }, frames: window.__downloadProbe.frames,
       binaryBytes: window.__downloadProbe.binaryBytes, transfers: window.__downloadProbe.transfers, downloads: window.__downloadProbe.downloads,
       pickerCalls: window.__downloadProbe.pickerCalls, iframes: document.querySelectorAll('iframe').length,
