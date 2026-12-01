@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readdir } from 'node:fs/promises';
 import { snapshotFileProduct } from './transfer-file-product-observer.mjs';
-import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
+import { captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextReceipt, receiveProductFile } from './transfer-file-product-receipts.mjs';
 
 // Uses the batch launcher's real room, native Chrome delegate and teardown.
@@ -45,7 +45,7 @@ export async function verifyComposerSubmissions({ pages, reads, downloadReads, r
     assert.ok(draft.every(d => d.name === 'same-name.bin'));
     result.selected.draft.push(...draft.map(d => ({ from, ...d })));
     assert.equal(await pages[from].locator('[data-file-input="file"]').inputValue(), '');
-    await pages[from].screenshot({ path: path.join(root, label + '-draft.png'), fullPage: true });
+    await captureProductViewport({ page: pages[from], path: path.join(root, label + '-draft.png'), evaluate: reads[from], captures: (result.captures ??= []) });
     const inputOffset = await reads[from](() => window.__queueInputs.length);
     if (from === 0) await pages[from].getByRole('button', { name: '发送', exact: true }).click();
     else await pages[from].getByLabel('输入消息').press('Enter');
@@ -105,7 +105,7 @@ export async function verifyComposerSubmissions({ pages, reads, downloadReads, r
     check(label + '-all-file-add-ACKs-and-both-rows-with-zero-early-content-and-old-targets-unchanged');
     const receipt = await assertProductTextReceipt({ pages, reads, from, text }); result.textReceipts.push(receipt);
     for (const page of pages) assert.equal(await page.locator('[data-message-id]').count(), (from + 1) * 4);
-    for (let i = 0; i < 2; i++) await pages[i].screenshot({ path: path.join(root, label + '-catalog-' + i + '.png'), fullPage: true });
+    for (let i = 0; i < 2; i++) await captureProductViewport({ page: pages[i], path: path.join(root, label + '-catalog-' + i + '.png'), evaluate: reads[i], captures: (result.captures ??= []) });
     check(label + '-same-submission-text-original-message-ID-and-exact-both-channel-ACK-read');
     for (const index of [2, 0]) {
       const delivery = await receiveProductFile({ pages, reads, downloadReads, from, sourceId: ids[index],
@@ -119,7 +119,7 @@ export async function verifyComposerSubmissions({ pages, reads, downloadReads, r
         check(label + '-last-delivered-while-first-still-unselected');
       }
     }
-    await pages[to].screenshot({ path: path.join(root, label + '-delivered.png'), fullPage: true });
+    await captureProductViewport({ page: pages[to], path: path.join(root, label + '-delivered.png'), evaluate: reads[to], captures: (result.captures ??= []) });
   }
   result.final = await snapshots();
   for (const delivery of result.deliveries) {

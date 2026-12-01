@@ -10,7 +10,7 @@ import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls
 import { buildObservedFileProduct, observeFileProductReads, snapshotFileProduct } from './transfer-file-product-observer.mjs';
 import { observeProduct, launchProductDownloadChrome, bounded, hashFile } from './transfer-file-product-download-browser.mjs';
 
-import { createReadOnlyProductEvaluator as reader, waitForProductObservation as until, observeProductInputsAndText as observeQueue } from './transfer-file-product-inputs.mjs';
+import { captureProductViewport, createReadOnlyProductEvaluator as reader, waitForProductObservation as until, observeProductInputsAndText as observeQueue } from './transfer-file-product-inputs.mjs';
 
 const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
 const requestKeys = [...sourceKeys, 'requestId', 'requestSequence', 'requestGeneration'];
@@ -107,7 +107,7 @@ export async function verifyFileQueueProduct({ base, signed, out, promptPolicy =
     const { evidence, snapshot: s } = await applicationDelivery(index, file, expectedIntent);
     const beforeSystem = promptPolicy && index === 1 ? await Promise.all([0, 1, 2].map(snapshot)) : null;
     if (beforeSystem) {
-      await pages[index].screenshot({ path: path.join(root, file.name + '-application-delivered.png'), fullPage: true });
+      await captureProductViewport({ page: pages[index], path: path.join(root, file.name + '-application-delivered.png'), evaluate: reads[index], captures: (report.captures ??= []) });
       // The first save dialog is handled while its real write is held so that
       // subsequent selections use the actual page, unobstructed by the picker.
       if (!report.dialogs.some(d => d.index === index && d.fileName === file.name)) await nativeDialog(index, file, systemAction);
@@ -246,7 +246,7 @@ export async function verifyFileQueueProduct({ base, signed, out, promptPolicy =
     assert.equal(report.queued.counters.sinks, report.occupied.counters.sinks);
     assert.equal(report.queued.frames.filter(f => f.type === 'file-source-request').length, 1);
     check('trusted-out-of-order-selections-cancel-and-reselect-use-only-receiver-queue');
-    await pages[1].screenshot({ path: path.join(root, 'queued.png'), fullPage: true });
+    await captureProductViewport({ page: pages[1], path: path.join(root, 'queued.png'), evaluate: reads[1], captures: (report.captures ??= []) });
     await waitWithoutInput('queued', [files[4].name, files[2].name]);
     stage('independent-peers');
     await action(2, files[1].name, '接收文件'); await finish(2, files[1]);
@@ -260,7 +260,7 @@ export async function verifyFileQueueProduct({ base, signed, out, promptPolicy =
     report.readyActivity = await reads[1](() => ({ wakeDesired: window.__catalogOwner().wakeDesired,
       protecting: window.__catalogOwner().protectingLeave, requests: window.__catalogOwner().requestActivity.size }));
     assert.deepEqual(report.readyActivity, { wakeDesired: false, protecting: true, requests: 2 });
-    await pages[1].bringToFront(); await pages[1].screenshot({ path: path.join(root, 'ready.png'), fullPage: true });
+    await pages[1].bringToFront(); await captureProductViewport({ page: pages[1], path: path.join(root, 'ready.png'), evaluate: reads[1], captures: (report.captures ??= []) });
     await waitWithoutInput('ready', [files[4].name, files[2].name]);
     check('pure-waiting-retains-leave-protection-without-wake-lock-desire');
     const readyBeforeCancel = await state(1, files[4].name);
@@ -280,7 +280,7 @@ export async function verifyFileQueueProduct({ base, signed, out, promptPolicy =
       (report.readyClicks ??= []).push(gesture);
       if (systemAction === 'cancel') {
         assert.equal((await state(1, files[4].name)).state, 'ready');
-        await pages[1].screenshot({ path: path.join(root, 'system-cancel-next-ready.png'), fullPage: true });
+        await captureProductViewport({ page: pages[1], path: path.join(root, 'system-cancel-next-ready.png'), evaluate: reads[1], captures: (report.captures ??= []) });
         await waitWithoutInput('ready-after-system-cancel', [files[4].name]);
       }
     }
@@ -298,7 +298,7 @@ export async function verifyFileQueueProduct({ base, signed, out, promptPolicy =
     check('all-selected-intents-explicitly-drained-unselected-and-cancelled-files-never-started');
     await text(1, 'drained'); await text(2, 'drained');
     await pages[1].bringToFront(); await row(1, files[4].name).scrollIntoViewIfNeeded();
-    await pages[1].screenshot({ path: path.join(root, 'drained.png'), fullPage: true });
+    await captureProductViewport({ page: pages[1], path: path.join(root, 'drained.png'), evaluate: reads[1], captures: (report.captures ??= []) });
     assert.equal(report.applicationDeliveries.length, 5);
     assert.equal(report.downloads.length, promptPolicy === 'cancel' ? 4 : 5);
     assert.equal(report.systemOutcomes.filter(item => item.action === 'cancel').length, promptPolicy === 'cancel' ? 1 : 0);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 // Read-only page sampling must not grant transient user activation.
@@ -13,6 +13,37 @@ export async function createReadOnlyProductEvaluator(context, page) {
     assert.equal(result.exceptionDetails, undefined, JSON.stringify(result.exceptionDetails));
     return result.result.value;
   };
+}
+// Functional evidence captures the actual painted viewport, as in the existing
+// product-browser helper. Remote font completion is observed, not fabricated.
+export async function captureProductViewport({ page, path: file, evaluate, captures }) {
+  const session = await page.context().newCDPSession(page);
+  const read = evaluate ?? (async fn => {
+    const r = await session.send('Runtime.evaluate', { expression: `(${fn.toString()})()`, returnByValue: true, awaitPromise: true, userGesture: false });
+    assert.equal(r.exceptionDetails, undefined); return r.result.value;
+  });
+  const inspect = () => read(() => ({ width: innerWidth, height: innerHeight, scale: devicePixelRatio,
+    pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
+    fonts: { status: document.fonts.status, loading: Array.from(document.fonts).filter(f => f.status === 'loading').map(f => ({ family: f.family, weight: f.weight })) } }));
+  let timer;
+  try {
+    await read(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const before = await inspect();
+    assert.ok(before.pageWidth <= before.width && before.pageHeight <= before.height, 'viewport covers product page shell');
+    const capture = await Promise.race([
+      session.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false, fromSurface: true }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Current viewport capture timed out')), 20000); }),
+    ]);
+    const png = Buffer.from(capture.data, 'base64'), dimensions = { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+    assert.equal(dimensions.width, Math.round(before.width * before.scale));
+    assert.equal(dimensions.height, Math.round(before.height * before.scale));
+    const after = await inspect();
+    assert.equal(after.width, before.width); assert.equal(after.height, before.height);
+    assert.ok(after.pageWidth <= after.width && after.pageHeight <= after.height);
+    await writeFile(file, png);
+    const evidence = { file, method: 'CDP actual rendered viewport after two animation frames; font status recorded separately', before, after, png: dimensions };
+    captures?.push(evidence); return evidence;
+  } finally { clearTimeout(timer); await session.detach(); }
 }
 export async function waitForProductObservation(predicate, label, timeoutMs = 30000) {
   const end = performance.now() + timeoutMs;
@@ -100,16 +131,16 @@ export async function dispatchProductFileInput({ context, page, files, entry, ov
       assert.equal(result.exceptionDetails, undefined, JSON.stringify(result.exceptionDetails));
       const event = result.result.value; assert.equal(event.trusted, false); assert.equal(event.defaultPrevented, true); return event;
     };
-    const events = [];
+    const events = []; let overlayCapture;
     if (entry === 'drop') {
       events.push(await dispatch('dragenter'), await dispatch('dragover'));
       assert.ok(events.every(event => event.overlay));
       await page.locator('[data-drop-overlay]').waitFor({ state: 'visible' });
-      await page.screenshot({ path: overlayScreenshot, fullPage: true });
+      overlayCapture = await captureProductViewport({ page, path: overlayScreenshot });
     }
     events.push(await dispatch(entry)); assert.equal(events.at(-1).overlay, false);
     return { method: 'test API DataTransfer with original physical fixture bytes', userGesture: false,
-      ...(fileNames ? { metadataOverride: { fileNames } } : {}), events };
+      ...(fileNames ? { metadataOverride: { fileNames } } : {}), ...(overlayCapture ? { overlayCapture } : {}), events };
   } finally {
     if (objectId) await session.send('Runtime.releaseObject', { objectId });
     await session.detach();

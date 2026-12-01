@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { snapshotFileProduct } from './transfer-file-product-observer.mjs';
-import { dispatchProductFileInput, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
+import { dispatchProductFileInput, captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextReceipt, receiveProductFile } from './transfer-file-product-receipts.mjs';
 
 // This scenario only drives real UI actions and samples the existing owners.
@@ -96,7 +96,7 @@ export async function verifyRetainedDrafts({ pages, reads, downloadReads, contex
     assert.equal(new Set(result.selected.draft.map(e => e.identity)).size, result.selected.draft.length);
     if (mixed) rejected = entries[1];
     const valid = entries.filter(e => e.sourceId !== rejected.sourceId), ids = valid.map(e => e.sourceId);
-    await pages[0].screenshot({ path: path.join(root, label + '-draft.png'), fullPage: true });
+    await captureProductViewport({ page: pages[0], path: path.join(root, label + '-draft.png'), evaluate: reads[0], captures: (result.captures ??= []) });
     batch.submit = await submit(text, entries, ids, mixed ? [rejected.sourceId] : [], mixed ? 'click' : 'enter');
     check(label + '-actual-File-events-and-trusted-submission-preserve-exact-admitted-retained-identities');
     await until(() => reads[0](ids => ids.every(id => window.__catalogOwner().fileSender.get(id)?.targets.every(t => t.notification === 'notified')), ids), 'valid mixed/recovery directory ACKs');
@@ -141,7 +141,7 @@ export async function verifyRetainedDrafts({ pages, reads, downloadReads, contex
     check(label + '-exact-valid-add-ACKs-zero-early-content-and-no-rejected-source-ownership-or-frames');
     const receipt = await assertProductTextReceipt({ pages, reads, from: 0, text }); result.textReceipts.push(receipt);
     check(label + '-same-submit-original-text-ID-with-exact-both-channel-ACK-read');
-    for (let i = 0; i < 2; i++) await pages[i].screenshot({ path: path.join(root, label + '-catalog-' + i + '.png'), fullPage: true });
+    for (let i = 0; i < 2; i++) await captureProductViewport({ page: pages[i], path: path.join(root, label + '-catalog-' + i + '.png'), evaluate: reads[i], captures: (result.captures ??= []) });
     return batch;
   }
   async function receive(source) {
@@ -164,7 +164,7 @@ export async function verifyRetainedDrafts({ pages, reads, downloadReads, contex
     result.repeats.push({ action, submission, state, before: stable, after, textBefore, itemsBefore, diskBefore });
   }
   check(prefix + '-three-trusted-repeats-retain-original-File-without-duplicate-add-ACK-text-download-or-old-intent-changes');
-  await pages[0].screenshot({ path: path.join(root, prefix + '-repeated-retained.png'), fullPage: true });
+  await captureProductViewport({ page: pages[0], path: path.join(root, prefix + '-repeated-retained.png'), evaluate: reads[0], captures: (result.captures ??= []) });
   const offset = await reads[0](() => window.__queueInputs.length);
   await pages[0].locator('[data-remove-file=' + JSON.stringify(rejected.sourceId) + ']').click();
   result.removal = { gestures: await reads[0](offset => window.__queueInputs.slice(offset), offset), responsibility: await responsibility(), snapshots: await snapshots() };
@@ -178,7 +178,7 @@ export async function verifyRetainedDrafts({ pages, reads, downloadReads, contex
   assert.deepEqual(result.removal.snapshots, withoutDraft);
   assert.deepEqual(await textFrames(), textBefore); assert.deepEqual(await items(), itemsBefore); assert.deepEqual(await disk(), diskBefore);
   check(prefix + '-real-remove-button-releases-draft-reference-without-changing-old-sender-or-receiver');
-  await pages[0].screenshot({ path: path.join(root, prefix + '-removed.png'), fullPage: true });
+  await captureProductViewport({ page: pages[0], path: path.join(root, prefix + '-removed.png'), evaluate: reads[0], captures: (result.captures ??= []) });
   const recovery = await publish('recovery');
   for (const source of recovery.directoryEvidence) await receive(source);
   result.final = await snapshots(); absentFromRemote(result.final);
@@ -191,7 +191,7 @@ export async function verifyRetainedDrafts({ pages, reads, downloadReads, contex
   assert.deepEqual(await Promise.all(reads.map(read => read(() => window.__catalogOwner().view.selfId))), result.members);
   assert.equal(result.loadedScripts.length, 2);
   check(prefix + '-new-valid-batch-and-text-recover-with-original-delivered-and-unselected-targets-unchanged');
-  await pages[1].screenshot({ path: path.join(root, prefix + '-recovered.png'), fullPage: true });
+  await captureProductViewport({ page: pages[1], path: path.join(root, prefix + '-recovered.png'), evaluate: reads[1], captures: (result.captures ??= []) });
   for (const source of sources) {
     await pages[0].bringToFront();
     await pages[0].locator('[data-message-id=' + JSON.stringify(source.rowIds[0]) + ']').getByRole('button', { name: '关闭文件', exact: true }).click();

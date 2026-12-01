@@ -7,7 +7,7 @@ import { waitForProductObservation as until } from './transfer-file-product-inpu
 
 // Observe the same writer used by the real download, without settling its
 // promises or replacing abort/closed. The outer write gate owns the delay.
-function observeCancellationWriter() {
+export function observeCancellationWriter() {
   const original = WritableStreamDefaultWriter.prototype.write;
   WritableStreamDefaultWriter.prototype.write = function(chunk) {
     WritableStreamDefaultWriter.prototype.write = original;

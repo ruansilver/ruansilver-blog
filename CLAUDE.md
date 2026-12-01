@@ -362,11 +362,20 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 
 `npm run verify:transfer-file-queue-cancellation-product`复用queue-actions的可信提交、逐源操作、物理SHA与清理助手，沿batch launcher的三个独立系统Chrome/default context、真实Pages/DO/RTC/default SW和原生delegate。实际write结算门控下，主活动＋三queued经可信取消；原cancel/request/transfer完整身份、真实writer.closed AbortError、SW remove和iframe撤销分别观察。未结算仍占原槽/预算，另一member及同源另一接收者独立交付，原消息逐目标ACK/read保持。原write结算/清理成功后仅下一项ready，新可信继续和取消项显式重试共4系统大小/SHA；其余等待撤销、未选零内容，成功目标不重传。被动Page终态与chrome://downloads记录取消，物理目录不留取消项或临时文件。
 
-所有产品动作仍经可信UI，API门控只延迟原write结果；writer清理观察不改其Promise结果。默认等待动作和其余共享入口独立回归，页面责任先回收再关闭浏览器；不设置下载行为、不改时限、不声称实体OS选文件或GC。源关闭/换代/跨新房、清理失败、全导航/完整UI及旧delegate迁移沿2.4后续步骤；发送端逐目标取消见下一节。
+所有产品动作仍经可信UI，API门控只延迟原write结果；writer清理观察不改其Promise结果。默认等待动作和其余共享入口独立回归，页面责任先回收再关闭浏览器；不设置下载行为、不改时限、不声称实体OS选文件或GC。源关闭见本页对应入口；换代/跨新房、清理失败、全导航/完整UI及旧delegate迁移沿2.4后续步骤；发送端逐目标取消见下一节。
 
 
 ### Transfer发送端逐目标活动取消
 
 `npm run verify:transfer-file-queue-sender-cancellation-product`沿原生batch launcher和三个独立系统Chrome，复用接收活动取消的实际write结算门控、三份本地等待及default SW。发送者展开准确源的接收详情，只点击指定member的“取消传输”；分别核发送和接收页唯一cancel、原source/request/transfer与双方generation，目录closure保持none。发送侧清理可先完成，接收侧仍须保留原预算/槽/保护至真实writer清理成功，才让原队首ready；可信继续和取消项重选共4份系统SHA，健康端原记录/token/物理文件保持，另一member独立交付及原消息逐目标ACK/read通过后才计验收。
 
-`verify:transfer-file-queue-cancellation-product`仍独立验证接收取消。两入口均用被动Page事件、chrome://downloads与物理目录核取消终态，页面责任先于Chrome/profile/display回收；不设置下载行为或改变产品时限。源关闭、换代、跨房、清理失败和完整UI沿后续步骤。
+`verify:transfer-file-queue-cancellation-product`仍独立验证接收取消。两入口均用被动Page事件、chrome://downloads与物理目录核取消终态，页面责任先于Chrome/profile/display回收；不设置下载行为或改变产品时限。源关闭见本页对应入口；换代、跨房、清理失败和完整UI沿后续步骤。
+
+
+### Transfer活动源与等待源关闭
+
+`npm run verify:transfer-file-queue-source-close-product`独占使用三独立系统Chrome/default context、真实Pages/DO/RTC/default SW和原生下载delegate。主活动及三queued下可信发送端关闭活动源，一笔真实close ACK暂存并在原通道原样释放；立即File释放、各目标准确close/ACK、sender.get/size/activeCount回收与接收writer仍pending分别核验。queued源关闭仅撤销对应等待，实际write结算后仅下一有效项ready，再关闭ready源只提升后项，新可信继续沿原intent完成系统SHA。
+
+健康端原交付历史、请求/transfer/token和物理文件保持但已关闭源不可再次下载；同批另一源与另一member在pending期间独立交付。共4份系统大小/SHA和逐目标文字ACK/read；被动Page取消终态、下载列表和磁盘残留分账。收尾直接检查所有sender/receiver责任后再退出页面及Chrome，不以行消失代替owner释放。真实API门控不改产品时限，可信filechooser物理路径不等于实体OS选择；同房换代、跨房、清理失败、全导航及完整UI仍按各自步骤验收。
+
+队列动作/取消/源关闭用途图复用已有产品截图的CDP当前视口方式，保留双RAF、截图前后目标完整可见性和PNG像素尺寸检查。逐图记录字体加载状态；实际回退字形与Web字体分别呈现，不把远程字体网络结算作为活动测试门槛，不修改字体响应、下载许可或产品时限。原PNG与人工审阅证据保留，完整字体/布局矩阵仍单独验证。

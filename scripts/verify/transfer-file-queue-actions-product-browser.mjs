@@ -3,13 +3,13 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readdir } from 'node:fs/promises';
 import { snapshotFileProduct } from './transfer-file-product-observer.mjs';
-import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
+import { captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextRecipients, finishProductFile } from './transfer-file-product-receipts.mjs';
 import { holdProductWriteSettlement } from './transfer-file-multi-product-browser.mjs';
 
 // The gate is the same actual native write settlement used by the multi-peer
 // scenario. Only trusted UI actions change the production queue or its owners.
-export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver' }) {
+export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false }) {
   assert.equal(pages.length, 3);
   const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
   const snapshots = () => Promise.all(reads.map((_, i) => snapshot(i)));
@@ -19,16 +19,26 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath })));
   const screenshot = async (i, name, sourceId, phase) => {
     await pages[i].bringToFront(); await row(i, sourceId).scrollIntoViewIfNeeded();
-    const target = await reads[i](id => {
+    await reads[i](() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const inspect = () => reads[i](id => {
       const element = [...document.querySelectorAll('[data-message-id]')].find(e => e.dataset.messageId === id);
-      const bounds = e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; };
+      const bounds = e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
       return { id, phase: element.dataset.filePhase, row: bounds(element), stream: bounds(document.querySelector('[data-message-stream]')),
-        text: element.innerText, visible: element.checkVisibility() };
+        text: element.innerText, visible: element.checkVisibility(), viewport: { width: innerWidth, height: innerHeight, scale: devicePixelRatio },
+        pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight };
     }, result.rowIds[i][sourceId]);
-    assert.equal(target.phase, phase); assert.equal(target.visible, true);
-    assert.ok(target.row.top >= target.stream.top - 1 && target.row.bottom <= target.stream.bottom + 1);
-    (result.screenshots ??= []).push({ index: i, name, sourceId, target });
-    await pages[i].screenshot({ path: path.join(root, name + '.png'), fullPage: true });
+    const visible = target => {
+      assert.equal(target.phase, phase); assert.equal(target.visible, true);
+      assert.ok(target.row.top >= target.stream.top - 1 && target.row.bottom <= target.stream.bottom + 1);
+      assert.ok(target.row.left >= 0 && target.row.right <= target.viewport.width);
+      assert.ok(target.pageWidth <= target.viewport.width && target.pageHeight <= target.viewport.height);
+    };
+    const target = await inspect(); visible(target);
+    const evidence = { index: i, name, sourceId, target };
+    (result.screenshots ??= []).push(evidence);
+    evidence.capture = await captureProductViewport({ page: pages[i], path: path.join(root, name + '.png'), evaluate: reads[i] });
+    evidence.after = await inspect(); visible(evidence.after);
+
   };
   const action = async (i, id, label, memberId) => {
     await pages[i].bringToFront();
@@ -157,12 +167,15 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     // Explicitly close each sender's remaining source references before the
     // launcher's room/dispose cleanup. Historical receive rows are independent.
     for (const input of result.inputs) {
-      await action(input.from, input.sourceId, '关闭文件');
+      if (await row(input.from, input.sourceId).count()) await action(input.from, input.sourceId, '关闭文件');
+      else assert.equal(await reads[input.from](id => window.__catalogOwner().fileSender.get(id), input.sourceId), undefined);
       await until(() => reads[input.from](id => !window.__catalogOwner().fileSender.get(id), input.sourceId), 'sender source released');
     }
     for (const read of reads) await until(() => read(() => !window.__catalogOwner().fileReceiver.records().some(r => r.available)
       && !window.__catalogOwner().requestActivity.size && !window.__catalogOwner().fileActivity.size), 'all chosen intents and source owners settled');
     result.closed = await snapshots();
+    result.closedSenderOwners = await Promise.all(reads.map(read => read(() => ({ size: window.__catalogOwner().fileSender.size, activeCount: window.__catalogOwner().fileSender.activeCount }))));
+    for (const owner of result.closedSenderOwners) assert.deepEqual(owner, { size: 0, activeCount: 0 });
     for (const [i, s] of result.closed.entries()) {
       assert.equal(s.sources.length, 0); assert.equal(s.draft.length, 0); assert.equal(s.received.length, 0);
       assert.equal(s.protecting, 0); assert.equal(s.reservedBytes, result.readyBudgets[i]);
@@ -171,6 +184,13 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (sourceClosure) {
+    const { verifySourceClosure } = await import('./transfer-file-queue-source-close-product-browser.mjs');
+    await verifySourceClosure({ pages, reads, result, check, snapshot, snapshots, state, items, row,
+      action, screenshot, submit, resources, start, finish });
+    await closeSources();
+    return;
+  }
   if (activeCancellation) {
     const { verifyActiveCancellation } = await import('./transfer-file-queue-cancellation-product-browser.mjs');
     await verifyActiveCancellation({ pages, reads, result, check, snapshot, snapshots, state, items,

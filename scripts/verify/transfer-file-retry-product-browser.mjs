@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readdir } from 'node:fs/promises';
 import { snapshotFileProduct } from './transfer-file-product-observer.mjs';
-import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
+import { captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextRecipients, receiveProductFile } from './transfer-file-product-receipts.mjs';
 import { hashFile } from './transfer-file-product-download-browser.mjs';
 
@@ -48,7 +48,7 @@ export async function verifyRetryRecipientIsolation({ pages, reads, downloadRead
   const row = (i, id) => pages[i].locator('[data-message-id=' + JSON.stringify(id) + ']');
   const rowFor = async (i, source) => reads[i](source => window.__catalogOwner().view.messages.find(m => m.file
     && ['sourceId', 'sourceGeneration', 'sourceSequence'].every(k => m.file[k] === source[k]))?.id, source);
-  const screenshot = async (i, name) => { await pages[i].bringToFront(); await pages[i].screenshot({ path: path.join(root, name + '.png'), fullPage: true }); };
+  const screenshot = async (i, name) => { await pages[i].bringToFront(); await captureProductViewport({ page: pages[i], path: path.join(root, name + '.png'), evaluate: reads[i], captures: (result.captures ??= []) }); };
   const drained = async () => {
     for (const [i, read] of reads.entries()) await until(() => read(bytes => !window.__catalogOwner().fileActivity.size
       && !window.__catalogOwner().requestActivity.size && !window.__catalogOwner().protectingLeave

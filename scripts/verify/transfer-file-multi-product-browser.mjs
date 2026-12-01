@@ -3,12 +3,12 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readdir } from 'node:fs/promises';
 import { snapshotFileProduct } from './transfer-file-product-observer.mjs';
-import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
+import { captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextRecipients, receiveProductFile, finishProductFile } from './transfer-file-product-receipts.mjs';
 
 // Both controls operate on the real platform boundary. Observation and release
 // use CDP userGesture:false; every product selection remains a trusted UI action.
-function holdAck(memberId) {
+export function holdProductCatalogAck(memberId) {
   const peer = window.__productPeers().find(p => p.memberId === memberId);
   const channel = window.__downloadProbe.channels[peer.fileChannelId], send = channel.send;
   const gate = window.__multiAck = { peer, hits: 0, released: false };
@@ -57,7 +57,7 @@ export async function verifyMultiRecipientIsolation({ pages, reads, downloadRead
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath })));
   const row = (i, id) => pages[i].locator('[data-message-id=' + JSON.stringify(result.rowIds[i][id]) + ']');
   const action = async (i, id, label) => { await pages[i].bringToFront(); await row(i, id).getByRole('button', { name: label, exact: true }).click(); };
-  const screenshot = async (i, name) => { await pages[i].bringToFront(); await pages[i].screenshot({ path: path.join(root, name + '.png'), fullPage: true }); };
+  const screenshot = async (i, name) => { await pages[i].bringToFront(); await captureProductViewport({ page: pages[i], path: path.join(root, name + '.png'), evaluate: reads[i], captures: (result.captures ??= []) }); };
   const target = (s, id, to) => s.sources.find(source => source.sourceId === id).targets.find(t => t.memberId === result.members[to]);
   const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
   result.initial = await snapshots();
@@ -85,7 +85,7 @@ export async function verifyMultiRecipientIsolation({ pages, reads, downloadRead
   const ids = result.selected.draft.map(f => f.sourceId); assert.equal(new Set(ids).size, 4);
   const text = '同次文字与四份同名附件：慢端隔离';
   await pages[0].getByLabel('输入消息').fill(text); await screenshot(0, 'multi-draft');
-  await reads[1](holdAck, result.members[0]);
+  await reads[1](holdProductCatalogAck, result.members[0]);
   await pages[0].bringToFront(); await pages[0].getByRole('button', { name: '发送', exact: true }).click();
   await until(() => reads[1](() => window.__multiAck.hits === 1), 'real catalog ACK held');
   await until(() => reads[0](memberId => window.__catalogOwner().fileSources.size === 4

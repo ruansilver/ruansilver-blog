@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileQueueSourceCloseProduct = process.argv.includes('--file-queue-source-close-product');
+if (withFileQueueSourceCloseProduct && process.argv.slice(2).some(argument => argument !== '--file-queue-source-close-product'))
+  throw new Error('Complete source closure product verification must run alone');
 const withFileQueueSenderCancellationProduct = process.argv.includes('--file-queue-sender-cancellation-product');
 if (withFileQueueSenderCancellationProduct && process.argv.slice(2).some(argument => argument !== '--file-queue-sender-cancellation-product'))
   throw new Error('Complete active sender cancellation product verification must run alone');
@@ -693,10 +696,10 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (withFileQueueSenderCancellationProduct || withFileQueueCancellationProduct || withFileQueueActionsProduct || withFileRetryProduct || withFileMultiProduct || withFileRetainedProduct || withFileComposerProduct || withFileAppendProduct || withFileBatchProduct || withFileInputProduct) {
-    stage = withFileQueueSenderCancellationProduct ? 'fileQueueSenderCancellationProduct' : withFileQueueCancellationProduct ? 'fileQueueCancellationProduct' : withFileQueueActionsProduct ? 'fileQueueActionsProduct' : withFileRetryProduct ? 'fileRetryProduct' : withFileMultiProduct ? 'fileMultiProduct' : withFileRetainedProduct ? 'fileRetainedProduct' : withFileComposerProduct ? 'fileComposerProduct' : withFileAppendProduct ? 'fileAppendProduct' : withFileInputProduct ? 'fileInputProduct' : 'fileBatchProduct';
+  if (withFileQueueSourceCloseProduct || withFileQueueSenderCancellationProduct || withFileQueueCancellationProduct || withFileQueueActionsProduct || withFileRetryProduct || withFileMultiProduct || withFileRetainedProduct || withFileComposerProduct || withFileAppendProduct || withFileBatchProduct || withFileInputProduct) {
+    stage = withFileQueueSourceCloseProduct ? 'fileQueueSourceCloseProduct' : withFileQueueSenderCancellationProduct ? 'fileQueueSenderCancellationProduct' : withFileQueueCancellationProduct ? 'fileQueueCancellationProduct' : withFileQueueActionsProduct ? 'fileQueueActionsProduct' : withFileRetryProduct ? 'fileRetryProduct' : withFileMultiProduct ? 'fileMultiProduct' : withFileRetainedProduct ? 'fileRetainedProduct' : withFileComposerProduct ? 'fileComposerProduct' : withFileAppendProduct ? 'fileAppendProduct' : withFileInputProduct ? 'fileInputProduct' : 'fileBatchProduct';
     const { verifyFileBatchProduct } = await import('./transfer-file-batch-product-browser.mjs');
-    report[stage] = await verifyFileBatchProduct({ base, signed, out, inputEntries: withFileInputProduct, appendBatches: withFileAppendProduct, composerSubmissions: withFileComposerProduct, retainedDrafts: withFileRetainedProduct, multiRecipients: withFileMultiProduct, retryRecipients: withFileRetryProduct, queueActions: withFileQueueActionsProduct, queueCancellation: withFileQueueCancellationProduct, senderCancellation: withFileQueueSenderCancellationProduct });
+    report[stage] = await verifyFileBatchProduct({ base, signed, out, inputEntries: withFileInputProduct, appendBatches: withFileAppendProduct, composerSubmissions: withFileComposerProduct, retainedDrafts: withFileRetainedProduct, multiRecipients: withFileMultiProduct, retryRecipients: withFileRetryProduct, queueActions: withFileQueueActionsProduct, queueCancellation: withFileQueueCancellationProduct, senderCancellation: withFileQueueSenderCancellationProduct, sourceClosure: withFileQueueSourceCloseProduct });
     report.passed = report[stage].passed;
     return;
   }
