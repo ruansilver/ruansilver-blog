@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 // Read-only page sampling must not grant transient user activation.
@@ -36,4 +38,72 @@ export function observeProductInputsAndText() {
     constructor(...args) { super(...args); this.addEventListener('datachannel', event => watch(event.channel)); }
     createDataChannel(...args) { const channel = super.createDataChannel(...args); watch(channel); return channel; }
   };
+}
+
+export function observeProductFiles() {
+  const ids = new WeakMap(); let nextId = 0;
+  const identity = file => { if (!ids.has(file)) ids.set(file, ++nextId); return ids.get(file); };
+  const describe = file => ({ identity: identity(file), name: file.name, size: file.size, type: file.type });
+  const state = window.__batchFiles = { changes: [], events: [], reads: [], describe };
+  for (const type of ['change', 'paste', 'dragenter', 'dragover', 'drop']) document.addEventListener(type, event => {
+    const files = event.type === 'change' ? event.target instanceof HTMLInputElement && event.target.type === 'file' && event.target.files
+      : event.clipboardData?.files ?? event.dataTransfer?.files;
+    if (!files) return;
+    const input = { type, trusted: event.isTrusted, active: navigator.userActivation.isActive, at: performance.now(),
+      target: event.target.tagName, files: Array.from(files, describe) };
+    state.events.push(input);
+    if (type === 'change') state.changes.push(input);
+  }, true);
+  for (const method of ['slice', 'arrayBuffer', 'stream']) {
+    const original = File.prototype[method];
+    File.prototype[method] = function(...args) {
+      state.reads.push({ method, ...describe(this) });
+      return Reflect.apply(original, this, args);
+    };
+  }
+}
+
+// Synthetic paste/drop exercise the page's event handlers, not an OS clipboard
+// or a physical drag. Keep these explicit mutations separate from read sampling.
+export async function dispatchProductFileInput({ context, page, files, entry, overlayScreenshot }) {
+  assert.ok(['paste', 'drop'].includes(entry));
+  const data = await Promise.all(files.map(async file => ({ name: path.basename(file),
+    base64: (await readFile(file)).toString('base64'), type: 'application/octet-stream' })));
+  const session = await context.newCDPSession(page);
+  let objectId;
+  try {
+    const created = await session.send('Runtime.evaluate', {
+      expression: `(${function(data) {
+        const transfer = new DataTransfer();
+        for (const file of data) transfer.items.add(new File([Uint8Array.from(atob(file.base64), c => c.charCodeAt(0))], file.name, { type: file.type }));
+        return transfer;
+      }.toString()})(${JSON.stringify(data)})`, returnByValue: false, userGesture: false,
+    });
+    assert.equal(created.exceptionDetails, undefined); objectId = created.result.objectId; assert.ok(objectId);
+    const dispatch = async type => {
+      const result = await session.send('Runtime.callFunctionOn', { objectId, arguments: [{ value: type }], returnByValue: true, userGesture: false,
+        functionDeclaration: function(type) {
+          const target = document.querySelector(type === 'paste' ? '#transfer-app textarea' : '#transfer-app .transfer-chat');
+          const event = type === 'paste' ? new ClipboardEvent(type, { clipboardData: this, bubbles: true, cancelable: true })
+            : new DragEvent(type, { dataTransfer: this, bubbles: true, cancelable: true });
+          target.dispatchEvent(event);
+          return { type, trusted: event.isTrusted, defaultPrevented: event.defaultPrevented,
+            overlay: Boolean(document.querySelector('[data-drop-overlay]')), files: Array.from(this.files, window.__batchFiles.describe) };
+        }.toString() });
+      assert.equal(result.exceptionDetails, undefined, JSON.stringify(result.exceptionDetails));
+      const event = result.result.value; assert.equal(event.trusted, false); assert.equal(event.defaultPrevented, true); return event;
+    };
+    const events = [];
+    if (entry === 'drop') {
+      events.push(await dispatch('dragenter'), await dispatch('dragover'));
+      assert.ok(events.every(event => event.overlay));
+      await page.locator('[data-drop-overlay]').waitFor({ state: 'visible' });
+      await page.screenshot({ path: overlayScreenshot, fullPage: true });
+    }
+    events.push(await dispatch(entry)); assert.equal(events.at(-1).overlay, false);
+    return { method: 'test API DataTransfer with original physical fixture bytes', userGesture: false, events };
+  } finally {
+    if (objectId) await session.send('Runtime.releaseObject', { objectId });
+    await session.detach();
+  }
 }

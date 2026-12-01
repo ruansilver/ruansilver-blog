@@ -311,3 +311,11 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-batch-product`独占运行2/33/40三场完整页面、真实本地Pages/DO/RTC/default SW；每场两个全新系统Chrome/default context，原生下载delegate且只读CDP明确userGesture:false。不同目录下的同名物理文件经可信附件按钮及filechooser.setFiles一次选入；记录真实change、File WeakMap身份/大小、sourceId及逐源add/ACK，不把API选文件描述为实体OS对话框操作。选前零读取/hash/sink/iframe/payload，全部目录可见；先选末项而首项仍idle，随后不同内容、空文件及再次下载共11份系统大小/SHA，六条精确双向文字ACK/read。关闭全部源后退出，再回收Chrome/profile及独占display。
 
 本入口与其他验证参数互斥，复用正常队列的只读输入/文字观察。正常队列须独立回归；三入口、追加/重复/文字附件、未接管草稿以及多端冻结目标/慢失败端仍由2.4 S139/S140承接，完整队列UI/清理与旧下载delegate迁移仍S136/S127。没有修改生产逻辑或放宽产品时限。
+
+### Transfer三种附件入口验证
+
+`npm run verify:transfer-file-input-product`复用批量产品夹具，独占运行文件选择、paste、drop三场；每场两个全新系统Chrome/default context、真实本地Pages/DO/RTC/default SW，三份同名独立File一次提交，记录逐对象/sourceId和精确add/ACK，目录阶段零提前读取/hash/sink/iframe/payload。先接收末项而首项仍idle，多块/空文件/再次下载共12份系统大小/SHA，6条双向精确文字ACK/read；原2/33/40批量和正常队列入口独立回归。
+
+文件选择沿可信附件按钮及filechooser.setFiles物理路径，change可信且input随后清空，不称实体OS选择。paste/drop用原物理夹具字节构造DataTransfer，经CDP userGesture:false派发实际页面事件，isTrusted:false与preventDefault留证；drop的dragenter/dragover遮罩出现、drop后消失及相同File身份均检查。这只证明页面事件接线，不是系统剪贴板或实体拖放。接收/再次下载始终使用新的可信点击；不设置下载行为、不调用owner选择、不改产品时限。全部File源显式关闭后退房，再回收Chrome/profile/display。
+
+此入口承担2.4 S141；S139已拆为S141入口、S142追加重复、S143文字附件同次提交与未接管草稿。多端冻结/慢失败仍S140、完整队列UI/清理仍S136、旧下载delegate迁移仍S127。

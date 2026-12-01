@@ -6,43 +6,26 @@ import { startTestDisplay } from './x11-test-display.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 import { buildObservedFileProduct, observeFileProductReads, snapshotFileProduct } from './transfer-file-product-observer.mjs';
 import { observeProduct, launchProductDownloadChrome, bounded, hashFile } from './transfer-file-product-download-browser.mjs';
-import { createReadOnlyProductEvaluator, waitForProductObservation as until, observeProductInputsAndText } from './transfer-file-product-inputs.mjs';
+import { createReadOnlyProductEvaluator, waitForProductObservation as until, observeProductInputsAndText, observeProductFiles, dispatchProductFileInput } from './transfer-file-product-inputs.mjs';
 
 const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
 const requestKeys = [...sourceKeys, 'requestId', 'requestSequence', 'requestGeneration'];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-function observeSelectedFiles() {
-  const ids = new WeakMap(); let nextId = 0;
-  const identity = file => { if (!ids.has(file)) ids.set(file, ++nextId); return ids.get(file); };
-  const describe = file => ({ identity: identity(file), name: file.name, size: file.size, type: file.type });
-  const state = window.__batchFiles = { changes: [], reads: [], describe };
-  document.addEventListener('change', event => {
-    if (event.target instanceof HTMLInputElement && event.target.type === 'file') {
-      state.changes.push({ trusted: event.isTrusted, files: Array.from(event.target.files, describe) });
-    }
-  }, true);
-  for (const method of ['slice', 'arrayBuffer', 'stream']) {
-    const original = File.prototype[method];
-    File.prototype[method] = function(...args) {
-      state.reads.push({ method, ...describe(this) });
-      return Reflect.apply(original, this, args);
-    };
-  }
-}
-
-export async function verifyFileBatchProduct({ base, signed, out }) {
-  const root = path.join(out, 'file-batch-product'); await mkdir(root, { recursive: true });
+export async function verifyFileBatchProduct({ base, signed, out, inputEntries = false }) {
+  const root = path.join(out, inputEntries ? 'file-input-product' : 'file-batch-product'); await mkdir(root, { recursive: true });
   const report = { startedAt: new Date().toISOString(), checks: [], cases: [], errors: [], downloads: [], cleanup: [],
-    scope: 'Complete current page, real local Pages/DO/RTC/default SW; fresh pair of system Chrome/default contexts per 2/33/40 case. Native delegate, read-only CDP userGesture:false. Trusted attachment button and filechooser.setFiles with distinct on-disk paths (automation, not a physical OS picker). Transparent File identity/read observations; no gates, owner calls, download behavior setting or deadline change.' };
+    scope: (inputEntries ? 'Three input cases: filechooser paths, synthetic paste and drop (isTrusted:false; not OS clipboard/physical drag). ' : '') + 'Complete current page, real local Pages/DO/RTC/default SW; fresh pair of system Chrome/default contexts per case. Native delegate, read-only CDP userGesture:false. Trusted attachment button and filechooser.setFiles with distinct on-disk paths (automation, not a physical OS picker). Transparent File identity/read observations; no gates, owner calls, download behavior setting or deadline change.' };
   const script = await buildObservedFileProduct(report, false, { activity: true, slots: true });
   report.bundleSha256 = sha256(script);
   const display = startTestDisplay();
   const check = (name, detail = {}) => { report.checks.push({ name, ...detail }); console.log('PASS ' + name); };
   try {
     report.isolation = await display.ready;
-    for (const count of [2, 33, 40]) {
-      const prefix = 'batch-' + count;
-      const result = { count, inputs: [], deliveries: [], textReceipts: [], cleanup: [], browsers: [] };
+    const cases = inputEntries ? ['file', 'paste', 'drop'].map(entry => ({ count: 3, entry }))
+      : [2, 33, 40].map(count => ({ count, entry: 'file' }));
+    for (const { count, entry } of cases) {
+      const prefix = inputEntries ? 'input-' + entry : 'batch-' + count;
+      const result = { count, entry, inputs: [], deliveries: [], textReceipts: [], cleanup: [], browsers: [] };
       report.cases.push(result); report.stage = prefix;
       const owned = [], pages = [], reads = [], downloadReads = [];
       const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
@@ -53,13 +36,13 @@ export async function verifyFileBatchProduct({ base, signed, out }) {
       try {
         for (let i = 0; i < 2; i++) {
           const directory = path.join(root, prefix, 'downloads-' + i);
-          const chrome = await launchProductDownloadChrome({ profile: '/tmp/ruansilver-batch-product-' + process.pid + '-' + count + '-' + i,
+          const chrome = await launchProductDownloadChrome({ profile: '/tmp/ruansilver-batch-product-' + process.pid + '-' + prefix + '-' + i,
             downloads: directory, display: report.isolation.display });
           owned.push(chrome); result.browsers.push({ index: i, pid: chrome.chromePid, port: chrome.debuggingPort, version: chrome.browser.version(), directory });
           const downloads = await chrome.context.newPage(); await downloads.goto('chrome://downloads/');
           downloadReads.push(await createReadOnlyProductEvaluator(chrome.context, downloads));
-          await chrome.context.setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': await signed({ sub: 'batch-product-' + process.pid + '-' + count + '-' + i }) });
-          for (const observer of [observeProduct, observeFileProductReads, observeProductInputsAndText, observeSelectedFiles]) await chrome.context.addInitScript(observer);
+          await chrome.context.setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': await signed({ sub: 'batch-product-' + process.pid + '-' + prefix + '-' + i }) });
+          for (const observer of [observeProduct, observeFileProductReads, observeProductInputsAndText, observeProductFiles]) await chrome.context.addInitScript(observer);
           await chrome.context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', async route => {
             (result.loadedScripts ??= []).push({ index: i, url: new URL(route.request().url()).pathname, sha256: sha256(script) });
             await route.fulfill({ contentType: 'text/javascript', body: script });
@@ -82,20 +65,32 @@ export async function verifyFileBatchProduct({ base, signed, out }) {
           await writeFile(file, bytes); files.push(file);
           result.inputs.push({ index: i, path: file, name: path.basename(file), sizeBytes: bytes.length, sha256: sha256(bytes) });
         }
-        await pages[0].bringToFront(); await pages[0].getByRole('button', { name: '添加附件', exact: true }).click();
-        const choosing = pages[0].waitForEvent('filechooser');
-        await pages[0].getByRole('button', { name: '文件', exact: true }).click();
-        const chooser = await choosing; assert.equal(chooser.isMultiple(), true); await chooser.setFiles(files);
-        result.selected = await reads[0](() => ({ changes: window.__batchFiles.changes,
+        await pages[0].bringToFront();
+        if (entry === 'file') {
+          await pages[0].getByRole('button', { name: '添加附件', exact: true }).click();
+          const choosing = pages[0].waitForEvent('filechooser');
+          await pages[0].getByRole('button', { name: '文件', exact: true }).click();
+          const chooser = await choosing; assert.equal(chooser.isMultiple(), true); await chooser.setFiles(files);
+          result.inputBoundary = { method: 'trusted attachment buttons and filechooser.setFiles with physical paths; not physical OS picker' };
+          assert.equal(await pages[0].locator('[data-file-input="file"]').inputValue(), '');
+        } else {
+          result.inputBoundary = await dispatchProductFileInput({ context: owned[0].context, page: pages[0], files, entry,
+            overlayScreenshot: path.join(root, prefix + '-overlay.png') });
+        }
+        result.selected = await reads[0](() => ({ changes: window.__batchFiles.changes, events: window.__batchFiles.events,
           draft: window.__catalogOwner().fileDraft.entries().map(({ sourceId, file }) => ({ sourceId, ...window.__batchFiles.describe(file) })) }));
-        assert.equal(result.selected.changes.length, 1); assert.equal(result.selected.changes[0].trusted, true);
+        const events = result.selected.events;
+        assert.deepEqual(events.map(event => event.type), entry === 'file' ? ['change'] : entry === 'paste' ? ['paste'] : ['dragenter', 'dragover', 'drop']);
+        assert.ok(events.every(event => event.trusted === (entry === 'file')));
+        assert.equal(result.selected.changes.length, entry === 'file' ? 1 : 0);
         assert.equal(result.selected.draft.length, count);
         assert.equal(new Set(result.selected.draft.map(d => d.sourceId)).size, count);
         assert.equal(new Set(result.selected.draft.map(d => d.identity)).size, count);
-        assert.deepEqual(result.selected.draft.map(({ sourceId, ...file }) => file), result.selected.changes[0].files);
+        for (const event of events) assert.deepEqual(result.selected.draft.map(({ sourceId, ...file }) => file), event.files);
         assert.deepEqual(result.selected.draft.map(d => d.size), result.inputs.map(f => f.sizeBytes));
+        if (inputEntries) await pages[0].screenshot({ path: path.join(root, prefix + '-draft.png'), fullPage: true });
         const sourceIds = result.selected.draft.map(d => d.sourceId);
-        check(prefix + '-trusted-file-change-keeps-all-distinct-same-name-File-identities-and-sizes');
+        check(prefix + '-' + entry + '-event-keeps-all-distinct-same-name-File-identities-and-sizes');
         await pages[0].getByRole('button', { name: '发送', exact: true }).click();
         result.submitGesture = await reads[0](() => window.__queueInputs.filter(e => e.type === 'click' && e.action === 'send').at(-1));
         assert.ok(result.submitGesture?.trusted && result.submitGesture.active);
@@ -165,7 +160,7 @@ export async function verifyFileBatchProduct({ base, signed, out }) {
           if (actual.sizeBytes) assert.ok(inputReads.some(r => r.method === 'slice' && r.identity === result.selected.draft[fileIndex].identity && r.size === actual.sizeBytes));
           const gesture = await reads[1](() => window.__downloadProbe.clicks.at(-1)); assert.ok(gesture.trusted && gesture.active);
           const evidence = { fileIndex, action, received, senderTarget, generations, request: request[0], offer: offer[0], delivered: delivered[0], registered, item, actual, expected, gesture };
-          result.deliveries.push(evidence); report.downloads.push({ count, ...evidence });
+          result.deliveries.push(evidence); report.downloads.push({ count, entry, ...evidence });
           await until(() => reads[1](() => !window.__catalogOwner().requestActivity.size && !window.__catalogOwner().fileActivity.size
             && !window.__catalogOwner().protectingLeave && window.__catalogResources.usedBytes === 32768), 'selected resources drained');
           check(prefix + '-file-' + fileIndex + '-' + action + '-exact-request-native-system-SHA');
@@ -225,10 +220,10 @@ export async function verifyFileBatchProduct({ base, signed, out }) {
           } catch (error) { result.cleanup.push({ index: i, error: error.message }); }
         }
         for (const [i, chrome] of owned.entries()) (result.chromeCleanup ??= []).push({ index: i, ...await chrome.close() });
-        report.cleanup.push(...result.cleanup.map(c => ({ count, ...c })));
+        report.cleanup.push(...result.cleanup.map(c => ({ count, entry, ...c })));
       }
     }
-    assert.equal(report.downloads.length, 11); assert.deepEqual(report.errors, []); report.passed = true;
+    assert.equal(report.downloads.length, inputEntries ? 12 : 11); assert.deepEqual(report.errors, []); report.passed = true;
   } catch (error) {
     report.failure = { stage: report.stage, message: error.message, stack: error.stack }; throw error;
   } finally {
