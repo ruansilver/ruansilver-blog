@@ -350,3 +350,10 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-retry-product`复用批量launcher，四个独立全新系统Chrome/default context、真实Pages/DO/RTC/default SW和原生下载delegate。前三端先同交文字与两份同名物理File，一端实际writer.write一次QuotaExceededError并完成原生清理，健康端完成系统SHA，之后第四端才入房。核旧targets冻结、后来成员无旧目录/帧/内容；可信逐目标重新通知必须依次close/ACK、新add/ACK，新sourceSequence及新intent/request/transfer/token恢复失败端，健康端完整状态和物理文件不变。旧owner清理释放，旧消息行保留失败提示。
 
 新批同交文字并纳入三个接收者，每端新可信接收；合计五份物理大小/SHA和五对原消息逐目标ACK/read。每页预算加入前后实测，完整快照在原生路径采样完成后比较。失败下载以被动Page终态、下载列表和空物理目录分别核对；不调用下载行为设置或cancelDownload。共享下载断言按所点击行的完整源身份和点击前token集合识别本次尝试，原正常断言保持。全部源/意图与页面责任先清，再回收浏览器/profile/display；原multi、批量、三入口、追加、同交、retained及正常队列各自回归。两主题完整队列UI、旧下载delegate迁移、跨机及实际TURN仍沿S136/S127/S011。
+
+
+### Transfer等待队列取消关闭与队首交接
+
+`npm run verify:transfer-file-queue-actions-product`复用批量入口的三独立系统Chrome/default context、真实Pages/DO/RTC/default SW及原生下载delegate。八份主来源与另一member一份附件，实际首write结算门控下核queued队首/中间项取消、重选和局部关闭；真实交付后核ready关闭/取消、队尾重选、仅下一有效项ready及新可信继续。等待动作逐项对照完整源/intent、实际帧、sink/token/slot/iframe/预算；最后等待取消解除保护，未选和仅等待文件无内容读取。另一接收端、另一发送者独立完成，共5系统SHA与两条广播逐目标ACK/read，所选意图及源责任在关浏览器前结算。
+
+该入口独占运行；只读CDP `userGesture:false`，所有队列动作可信点击，附件为filechooser物理路径，不称实体OS选择。实际write结算门控复用多端场景，未改时限/owner/下载行为。覆盖纯等待撤销与交接；活动取消、换代、清理pending/failed/双错误、导航保护和两主题五宽度完整UI仍由对应步骤验证。

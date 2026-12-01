@@ -28,7 +28,7 @@ function holdAck(memberId) {
     return Reflect.apply(send, this, [data]);
   };
 }
-function holdWrite() {
+export function holdProductWriteSettlement() {
   const original = WritableStreamDefaultWriter.prototype.write;
   const gate = window.__multiWrite = { hits: 0, released: false };
   WritableStreamDefaultWriter.prototype.write = function(chunk) {
@@ -176,7 +176,7 @@ export async function verifyMultiRecipientIsolation({ pages, reads, downloadRead
     result.ackHealthyComplete[0].sources.map(s => s.targets.find(t => t.memberId === result.members[2])));
   check('healthy-native-SHA-finishes-before-original-ACK-release-then-all-eight-add-ACKs-match-peer-and-generation');
   const previous = await state(1, ids[1]), prior = (await items(1)).map(item => item.id);
-  await reads[1](holdWrite); await action(1, ids[1], '接收文件');
+  await reads[1](holdProductWriteSettlement); await action(1, ids[1], '接收文件');
   const writeSelectionGesture = await reads[1](() => window.__downloadProbe.clicks.at(-1));
   await until(() => reads[1](() => !!window.__releaseMultiWrite), 'actual native write settled and held');
   const active = await state(1, ids[1]); assert.equal(active.state, 'transferring');
