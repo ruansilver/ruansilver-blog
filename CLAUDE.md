@@ -319,3 +319,9 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 文件选择沿可信附件按钮及filechooser.setFiles物理路径，change可信且input随后清空，不称实体OS选择。paste/drop用原物理夹具字节构造DataTransfer，经CDP userGesture:false派发实际页面事件，isTrusted:false与preventDefault留证；drop的dragenter/dragover遮罩出现、drop后消失及相同File身份均检查。这只证明页面事件接线，不是系统剪贴板或实体拖放。接收/再次下载始终使用新的可信点击；不设置下载行为、不调用owner选择、不改产品时限。全部File源显式关闭后退房，再回收Chrome/profile/display。
 
 此入口承担2.4 S141；S139已拆为S141入口、S142追加重复、S143文字附件同次提交与未接管草稿。多端冻结/慢失败仍S140、完整队列UI/清理仍S136、旧下载delegate迁移仍S127。
+
+### Transfer同房分批追加与重复提交验证
+
+`npm run verify:transfer-file-append-product`复用批量产品夹具，两个独立系统Chrome/default context在同一房间连续三批、每批三份同名物理File。各批提交与空草稿重复操作都用连续六次可信Enter，观察key/code/目标/时间及输入长度；九源逐项只有一次add/ACK，旧源、旧intent/request/transfer和已交付目标不变，新批目录阶段没有额外读取/hash/sink/iframe/request。每批只可信接收末项，首批未选源一直保留，三份原生系统文件大小/SHA核验。双向文字各一条连续Enter，按各端原channel索引与sequence核唯一text/ACK/read；合计78次可信Enter，空内容时发送按钮保持disabled。
+
+全部源显式关闭并退房清空产品责任后再收Chrome/profile/display；原三入口、2/33/40批量、正常队列各自回归。此模式与其他CLI参数互斥，沿可信附件按钮＋filechooser.setFiles磁盘路径边界；不修改生产时限、下载许可或调用owner提交。文字附件同交和无效元数据保留归S143，多端冻结/慢失败归S140，完整队列UI及旧delegate迁移继续沿原步骤。

@@ -23,7 +23,10 @@ export function observeProductInputsAndText() {
   window.__queueInputs = []; window.__queueText = [];
   for (const type of ['pointerdown', 'pointerup', 'keydown', 'click']) document.addEventListener(type, event => {
     window.__queueInputs.push({ type, trusted: event.isTrusted, at: performance.now(), active: navigator.userActivation.isActive,
-      action: event.target?.closest?.('[data-action]')?.dataset.action });
+      action: event.target?.closest?.('[data-action]')?.dataset.action,
+      key: event.key, code: event.code, repeat: event.repeat,
+      target: { tag: event.target?.tagName, id: event.target?.id, label: event.target?.getAttribute?.('aria-label') },
+      valueLength: typeof event.target?.value === 'string' ? event.target.value.length : undefined });
   }, true);
   const PC = window.RTCPeerConnection;
   const watch = channel => {

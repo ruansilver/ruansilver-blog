@@ -11,21 +11,22 @@ import { createReadOnlyProductEvaluator, waitForProductObservation as until, obs
 const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
 const requestKeys = [...sourceKeys, 'requestId', 'requestSequence', 'requestGeneration'];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-export async function verifyFileBatchProduct({ base, signed, out, inputEntries = false }) {
-  const root = path.join(out, inputEntries ? 'file-input-product' : 'file-batch-product'); await mkdir(root, { recursive: true });
+export async function verifyFileBatchProduct({ base, signed, out, inputEntries = false, appendBatches = false }) {
+  assert.ok(!(inputEntries && appendBatches), 'Input and append cases run separately');
+  const root = path.join(out, appendBatches ? 'file-append-product' : inputEntries ? 'file-input-product' : 'file-batch-product'); await mkdir(root, { recursive: true });
   const report = { startedAt: new Date().toISOString(), checks: [], cases: [], errors: [], downloads: [], cleanup: [],
-    scope: (inputEntries ? 'Three input cases: filechooser paths, synthetic paste and drop (isTrusted:false; not OS clipboard/physical drag). ' : '') + 'Complete current page, real local Pages/DO/RTC/default SW; fresh pair of system Chrome/default contexts per case. Native delegate, read-only CDP userGesture:false. Trusted attachment button and filechooser.setFiles with distinct on-disk paths (automation, not a physical OS picker). Transparent File identity/read observations; no gates, owner calls, download behavior setting or deadline change.' };
+    scope: (appendBatches ? 'Three batches in one unchanged room; trusted consecutive Enter submits and empty repeats. ' : '') + (inputEntries ? 'Three input cases: filechooser paths, synthetic paste and drop (isTrusted:false; not OS clipboard/physical drag). ' : '') + 'Complete current page, real local Pages/DO/RTC/default SW; fresh pair of system Chrome/default contexts per case. Native delegate, read-only CDP userGesture:false. Trusted attachment button and filechooser.setFiles with distinct on-disk paths (automation, not a physical OS picker). Transparent File identity/read observations; no gates, owner calls, download behavior setting or deadline change.' };
   const script = await buildObservedFileProduct(report, false, { activity: true, slots: true });
   report.bundleSha256 = sha256(script);
   const display = startTestDisplay();
   const check = (name, detail = {}) => { report.checks.push({ name, ...detail }); console.log('PASS ' + name); };
   try {
     report.isolation = await display.ready;
-    const cases = inputEntries ? ['file', 'paste', 'drop'].map(entry => ({ count: 3, entry }))
+    const cases = appendBatches ? [{ count: 3, entry: 'file' }] : inputEntries ? ['file', 'paste', 'drop'].map(entry => ({ count: 3, entry }))
       : [2, 33, 40].map(count => ({ count, entry: 'file' }));
     for (const { count, entry } of cases) {
-      const prefix = inputEntries ? 'input-' + entry : 'batch-' + count;
-      const result = { count, entry, inputs: [], deliveries: [], textReceipts: [], cleanup: [], browsers: [] };
+      const prefix = appendBatches ? 'append' : inputEntries ? 'input-' + entry : 'batch-' + count;
+      const result = { count, entry, batches: [], repeats: [], inputs: [], deliveries: [], textReceipts: [], cleanup: [], browsers: [] };
       report.cases.push(result); report.stage = prefix;
       const owned = [], pages = [], reads = [], downloadReads = [];
       const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
@@ -58,80 +59,131 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
         for (const read of reads) await until(() => read(() => Array.from(window.__catalogOwner().fileCapabilities.values()).filter(c => c.ready).length === 1), 'both peers ready');
         result.members = await Promise.all(reads.map(read => read(() => window.__catalogOwner().view.selfId)));
         result.readyBudgets = await Promise.all(reads.map(read => read(() => window.__catalogResources.usedBytes)));
-        const files = [];
-        for (let i = 0; i < count; i++) {
-          const directory = path.join(root, prefix, 'inputs', String(i)); await mkdir(directory, { recursive: true });
-          const file = path.join(directory, 'same-name.bin'), bytes = Buffer.alloc(i ? 262147 + i : 0, 31 + i);
-          await writeFile(file, bytes); files.push(file);
-          result.inputs.push({ index: i, path: file, name: path.basename(file), sizeBytes: bytes.length, sha256: sha256(bytes) });
+        const sourceIds = [];
+        async function submitBatch(cycle) {
+          const offset = result.inputs.length, total = offset + count, label = prefix + '-cycle-' + cycle;
+          const before = await Promise.all([0, 1].map(snapshot));
+          const beforeReads = await reads[0](() => window.__batchFiles.reads);
+          const beforeItems = await items(), beforeDisk = await readdir(result.browsers[1].directory);
+          const eventOffset = await reads[0](() => window.__batchFiles.events.length);
+          const batch = { cycle, before, beforeReads, beforeItems, beforeDisk }; result.batches.push(batch);
+          const files = [];
+          for (let i = offset; i < total; i++) {
+            const directory = path.join(root, prefix, 'inputs', String(i)); await mkdir(directory, { recursive: true });
+            const file = path.join(directory, 'same-name.bin'), bytes = Buffer.alloc(i ? 262147 + i : 0, 31 + i);
+            await writeFile(file, bytes); files.push(file);
+            result.inputs.push({ index: i, path: file, name: path.basename(file), sizeBytes: bytes.length, sha256: sha256(bytes) });
+          }
+          await pages[0].bringToFront();
+          if (entry === 'file') {
+            await pages[0].getByRole('button', { name: '添加附件', exact: true }).click();
+            const choosing = pages[0].waitForEvent('filechooser');
+            await pages[0].getByRole('button', { name: '文件', exact: true }).click();
+            const chooser = await choosing; assert.equal(chooser.isMultiple(), true); await chooser.setFiles(files);
+            result.inputBoundary = { method: 'trusted attachment buttons and filechooser.setFiles with physical paths; not physical OS picker' };
+            assert.equal(await pages[0].locator('[data-file-input="file"]').inputValue(), '');
+          } else {
+            result.inputBoundary = await dispatchProductFileInput({ context: owned[0].context, page: pages[0], files, entry,
+              overlayScreenshot: path.join(root, prefix + '-overlay.png') });
+          }
+          batch.selected = await reads[0](() => ({ changes: window.__batchFiles.changes, events: window.__batchFiles.events,
+            draft: window.__catalogOwner().fileDraft.entries().map(({ sourceId, file }) => ({ sourceId, ...window.__batchFiles.describe(file) })) }));
+          const selected = batch.selected, events = selected.events.slice(eventOffset);
+          result.selected ??= { draft: [] }; result.selected.draft.push(...selected.draft);
+          assert.deepEqual(events.map(event => event.type), entry === 'file' ? ['change'] : entry === 'paste' ? ['paste'] : ['dragenter', 'dragover', 'drop']);
+          assert.ok(events.every(event => event.trusted === (entry === 'file')));
+          assert.equal(selected.changes.length, entry === 'file' ? cycle + 1 : 0);
+          assert.equal(selected.draft.length, count);
+          assert.equal(new Set(result.selected.draft.map(d => d.sourceId)).size, total);
+          assert.equal(new Set(result.selected.draft.map(d => d.identity)).size, total);
+          for (const event of events) assert.deepEqual(selected.draft.map(({ sourceId, ...file }) => file), event.files);
+          assert.deepEqual(result.selected.draft.map(d => d.size), result.inputs.map(f => f.sizeBytes));
+          if (inputEntries || appendBatches) await pages[0].screenshot({ path: path.join(root, label + '-draft.png'), fullPage: true });
+          sourceIds.push(...selected.draft.map(d => d.sourceId));
+          check(label + '-' + entry + '-event-keeps-all-distinct-same-name-File-identities-and-sizes');
+          if (appendBatches) batch.submitGestures = await enterBurst(0);
+          else {
+            await pages[0].getByRole('button', { name: '发送', exact: true }).click();
+            result.submitGesture = await reads[0](() => window.__queueInputs.filter(e => e.type === 'click' && e.action === 'send').at(-1));
+            assert.ok(result.submitGesture?.trusted && result.submitGesture.active);
+          }
+          await until(() => reads[0](count => window.__catalogOwner().fileSources.size === count && Array.from(window.__catalogOwner().fileSources.keys())
+            .every(id => window.__catalogOwner().fileSender.get(id)?.targets.every(t => t.notification === 'notified')), total), 'all exact directory ACKs');
+          batch.after = await Promise.all([0, 1].map(snapshot));
+          result.initial ??= batch.after;
+          result.rowIds = batch.after.map(s => Object.fromEntries(s.rows.map(r => [r.file.sourceId, r.id])));
+          batch.directoryEvidence = [];
+          for (let i = 0; i < total; i++) {
+            const source = batch.after[0].sources.find(s => s.sourceId === sourceIds[i]);
+            assert.equal(source.hasSource, true); assert.equal(source.targets.length, 1);
+            const target = source.targets[0], received = batch.after[1].received.find(r => r.source.sourceId === sourceIds[i]);
+            assert.equal(target.memberId, result.members[1]); assert.equal(received.memberId, result.members[0]);
+            assert.deepEqual(received.source, target.source); assert.equal(received.source.name, 'same-name.bin');
+            assert.equal(received.source.sizeBytes, result.inputs[i].sizeBytes); assert.equal(received.source.mediaType, result.selected.draft[i].type);
+            const add = batch.after[0].frames.filter(f => f.type === 'file-source-add' && f.direction === 'sent' && f.sourceId === sourceIds[i]);
+            const remoteAdd = batch.after[1].frames.filter(f => f.type === 'file-source-add' && f.direction === 'received' && f.sourceId === sourceIds[i]);
+            assert.equal(add.length, 1); assert.equal(remoteAdd.length, 1);
+            for (const key of [...sourceKeys, 'catalogSequence']) assert.equal(remoteAdd[0][key], add[0][key]);
+            for (const key of sourceKeys) assert.equal(add[0][key], target.source[key]);
+            const ack = batch.after[0].frames.filter(f => f.type === 'file-source-ack' && f.direction === 'received'
+              && f.sourceGeneration === add[0].sourceGeneration && f.catalogSequence === add[0].catalogSequence && f.channelId === add[0].channelId);
+            assert.equal(ack.length, 1); assert.equal(remoteAdd[0].trusted, true); assert.equal(ack[0].trusted, true);
+            batch.directoryEvidence.push({ sourceId: sourceIds[i], target, received, add: add[0], remoteAdd: remoteAdd[0], ack: ack[0] });
+          }
+          for (const [i, s] of batch.after.entries()) {
+            assert.deepEqual(s.counters, before[i].counters);
+            if (!cycle) assert.deepEqual(s.counters, { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 });
+            assert.equal(s.rows.length, total); assert.equal(s.binaryBytes, before[i].binaryBytes);
+            assert.equal(s.iframes, before[i].iframes); assert.deepEqual(s.downloads, before[i].downloads);
+            assert.deepEqual(s.sources.slice(0, before[i].sources.length), before[i].sources);
+            assert.deepEqual(s.received.slice(0, before[i].received.length), before[i].received);
+            assert.deepEqual(s.rows.slice(0, before[i].rows.length), before[i].rows);
+            assert.deepEqual(s.transfers, before[i].transfers);
+            assert.ok(s.frames.slice(before[i].frames.length).every(f => ['file-source-add', 'file-source-ack'].includes(f.type)));
+            assert.equal(new Set(s.rows.map(r => r.id)).size, total);
+            assert.equal(s.requestActivity, 0); assert.equal(s.fileActivity, 0); assert.equal(s.protecting, 0);
+            assert.equal(s.reservedBytes, result.readyBudgets[i]); assert.equal(s.reservedBytes, 32768);
+            assert.deepEqual(await reads[i](() => window.__batchFiles.reads), i === 0 ? beforeReads : []);
+            if (!cycle) assert.ok(!s.frames.some(f => ['file-source-request', 'file-offer'].includes(f.type)));
+            assert.equal(await pages[i].locator('[data-message-id][data-direction]').count(), total);
+          }
+          assert.equal(batch.after[0].draft.length, 0); assert.equal(batch.after[1].received.length, total);
+          assert.deepEqual(await items(), beforeItems); assert.deepEqual(await readdir(result.browsers[1].directory), beforeDisk);
+          for (const id of selected.draft.map(d => d.sourceId)) {
+            assert.equal(await row(1, id).isVisible(), true);
+            assert.equal(await row(1, id).getByRole('button', { name: '接收文件', exact: true }).isEnabled(), true);
+          }
+          for (let i = 0; i < 2; i++) await pages[i].screenshot({ path: path.join(root, label + '-catalog-' + i + '.png'), fullPage: true });
+          check(label + '-all-directories-exact-add-ACKs-no-early-content-old-source-and-target-unchanged');
+          if (appendBatches) await emptyRepeat(0, label + '-after-admission');
         }
-        await pages[0].bringToFront();
-        if (entry === 'file') {
-          await pages[0].getByRole('button', { name: '添加附件', exact: true }).click();
-          const choosing = pages[0].waitForEvent('filechooser');
-          await pages[0].getByRole('button', { name: '文件', exact: true }).click();
-          const chooser = await choosing; assert.equal(chooser.isMultiple(), true); await chooser.setFiles(files);
-          result.inputBoundary = { method: 'trusted attachment buttons and filechooser.setFiles with physical paths; not physical OS picker' };
-          assert.equal(await pages[0].locator('[data-file-input="file"]').inputValue(), '');
-        } else {
-          result.inputBoundary = await dispatchProductFileInput({ context: owned[0].context, page: pages[0], files, entry,
-            overlayScreenshot: path.join(root, prefix + '-overlay.png') });
-        }
-        result.selected = await reads[0](() => ({ changes: window.__batchFiles.changes, events: window.__batchFiles.events,
-          draft: window.__catalogOwner().fileDraft.entries().map(({ sourceId, file }) => ({ sourceId, ...window.__batchFiles.describe(file) })) }));
-        const events = result.selected.events;
-        assert.deepEqual(events.map(event => event.type), entry === 'file' ? ['change'] : entry === 'paste' ? ['paste'] : ['dragenter', 'dragover', 'drop']);
-        assert.ok(events.every(event => event.trusted === (entry === 'file')));
-        assert.equal(result.selected.changes.length, entry === 'file' ? 1 : 0);
-        assert.equal(result.selected.draft.length, count);
-        assert.equal(new Set(result.selected.draft.map(d => d.sourceId)).size, count);
-        assert.equal(new Set(result.selected.draft.map(d => d.identity)).size, count);
-        for (const event of events) assert.deepEqual(result.selected.draft.map(({ sourceId, ...file }) => file), event.files);
-        assert.deepEqual(result.selected.draft.map(d => d.size), result.inputs.map(f => f.sizeBytes));
-        if (inputEntries) await pages[0].screenshot({ path: path.join(root, prefix + '-draft.png'), fullPage: true });
-        const sourceIds = result.selected.draft.map(d => d.sourceId);
-        check(prefix + '-' + entry + '-event-keeps-all-distinct-same-name-File-identities-and-sizes');
-        await pages[0].getByRole('button', { name: '发送', exact: true }).click();
-        result.submitGesture = await reads[0](() => window.__queueInputs.filter(e => e.type === 'click' && e.action === 'send').at(-1));
-        assert.ok(result.submitGesture?.trusted && result.submitGesture.active);
-        await until(() => reads[0](count => window.__catalogOwner().fileSources.size === count && Array.from(window.__catalogOwner().fileSources.keys())
-          .every(id => window.__catalogOwner().fileSender.get(id)?.targets.every(t => t.notification === 'notified')), count), 'all exact directory ACKs');
-        result.initial = await Promise.all([0, 1].map(snapshot));
-        result.rowIds = result.initial.map(s => Object.fromEntries(s.rows.map(r => [r.file.sourceId, r.id])));
-        result.directoryEvidence = [];
-        for (let i = 0; i < count; i++) {
-          const source = result.initial[0].sources.find(s => s.sourceId === sourceIds[i]);
-          assert.equal(source.hasSource, true); assert.equal(source.targets.length, 1);
-          const target = source.targets[0], received = result.initial[1].received.find(r => r.source.sourceId === sourceIds[i]);
-          assert.equal(target.memberId, result.members[1]); assert.equal(received.memberId, result.members[0]);
-          assert.deepEqual(received.source, target.source); assert.equal(received.source.name, 'same-name.bin');
-          assert.equal(received.source.sizeBytes, result.inputs[i].sizeBytes); assert.equal(received.source.mediaType, result.selected.draft[i].type);
-          const add = result.initial[0].frames.filter(f => f.type === 'file-source-add' && f.direction === 'sent' && f.sourceId === sourceIds[i]);
-          const remoteAdd = result.initial[1].frames.filter(f => f.type === 'file-source-add' && f.direction === 'received' && f.sourceId === sourceIds[i]);
-          assert.equal(add.length, 1); assert.equal(remoteAdd.length, 1);
-          for (const key of [...sourceKeys, 'catalogSequence']) assert.equal(remoteAdd[0][key], add[0][key]);
-          for (const key of sourceKeys) assert.equal(add[0][key], target.source[key]);
-          const ack = result.initial[0].frames.filter(f => f.type === 'file-source-ack' && f.direction === 'received'
-            && f.sourceGeneration === add[0].sourceGeneration && f.catalogSequence === add[0].catalogSequence && f.channelId === add[0].channelId);
-          assert.equal(ack.length, 1); assert.equal(remoteAdd[0].trusted, true); assert.equal(ack[0].trusted, true);
-          result.directoryEvidence.push({ sourceId: sourceIds[i], target, received, add: add[0], remoteAdd: remoteAdd[0], ack: ack[0] });
-        }
-        for (const [i, s] of result.initial.entries()) {
-          assert.deepEqual(s.counters, { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 });
-          assert.equal(s.rows.length, count); assert.equal(s.binaryBytes, 0); assert.equal(s.iframes, 0); assert.equal(s.downloads.length, 0);
-          assert.equal(s.requestActivity, 0); assert.equal(s.fileActivity, 0); assert.equal(s.protecting, 0);
-          assert.equal(s.reservedBytes, result.readyBudgets[i]); assert.equal(s.reservedBytes, 32768);
-          assert.deepEqual(await reads[i](() => window.__batchFiles.reads), []);
-          assert.ok(!s.frames.some(f => ['file-source-request', 'file-offer'].includes(f.type)));
-        }
-        assert.equal(result.initial[0].draft.length, 0); assert.equal(result.initial[1].received.length, count);
-        for (const id of sourceIds) {
-          assert.equal(await row(1, id).isVisible(), true);
-          assert.equal(await row(1, id).getByRole('button', { name: '接收文件', exact: true }).isEnabled(), true);
-        }
-        for (let i = 0; i < 2; i++) await pages[i].screenshot({ path: path.join(root, prefix + '-catalog-' + i + '.png'), fullPage: true });
-        check(prefix + '-all-directories-and-exact-add-ACKs-with-zero-early-content');
 
+        async function enterBurst(index) {
+          await pages[index].bringToFront(); await pages[index].getByLabel('输入消息').focus();
+          const offset = await reads[index](() => window.__queueInputs.length);
+          for (let n = 0; n < 6; n++) await pages[index].keyboard.press('Enter');
+          const events = await reads[index](offset => window.__queueInputs.slice(offset), offset);
+          assert.equal(events.length, 6);
+          assert.ok(events.every(e => e.type === 'keydown' && e.key === 'Enter' && e.code === 'Enter'
+            && e.trusted && e.active && e.target.tag === 'TEXTAREA' && e.target.label === '输入消息'));
+          assert.ok(events.slice(1).every((e, i) => e.at >= events[i].at));
+          assert.equal(await pages[index].getByLabel('输入消息').inputValue(), '');
+          assert.equal(await pages[index].getByRole('button', { name: '发送', exact: true }).isDisabled(), true);
+          return events;
+        }
+        async function emptyRepeat(index, label) {
+          const before = await Promise.all([0, 1].map(snapshot));
+          const textBefore = await Promise.all(reads.map(read => read(() => window.__queueText)));
+          const itemsBefore = await items(), diskBefore = await readdir(result.browsers[1].directory);
+          const gestures = await enterBurst(index);
+          const after = await Promise.all([0, 1].map(snapshot));
+          assert.deepEqual(after, before);
+          assert.deepEqual(await Promise.all(reads.map(read => read(() => window.__queueText))), textBefore);
+          assert.deepEqual(await items(), itemsBefore); assert.deepEqual(await readdir(result.browsers[1].directory), diskBefore);
+          assert.ok(gestures.every(e => e.valueLength === 0));
+          result.repeats.push({ label, index, gestures, before, after, textBefore, itemsBefore, diskBefore });
+          check(label + '-six-trusted-empty-Enters-preserve-sources-targets-frames-and-system-files');
+        }
         async function receive(fileIndex, action = '接收文件') {
           const sourceId = sourceIds[fileIndex], prior = new Set((await items()).map(item => item.id));
           const previous = await record(sourceId);
@@ -165,14 +217,23 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
             && !window.__catalogOwner().protectingLeave && window.__catalogResources.usedBytes === 32768), 'selected resources drained');
           check(prefix + '-file-' + fileIndex + '-' + action + '-exact-request-native-system-SHA');
         }
-        await receive(count - 1);
-        assert.equal((await record(sourceIds[0])).intentId, undefined); assert.equal((await record(sourceIds[0])).state, 'idle');
-        check(prefix + '-last-file-delivered-while-first-is-unselected');
-        if (count > 2) await receive(Math.floor(count / 2));
-        await receive(0); await receive(count - 1, '再次下载文件');
+        for (let cycle = 0; cycle < (appendBatches ? 3 : 1); cycle++) {
+          await submitBatch(cycle);
+          await receive(sourceIds.length - 1);
+          assert.equal((await record(sourceIds[0])).intentId, undefined); assert.equal((await record(sourceIds[0])).state, 'idle');
+          check(prefix + '-cycle-' + cycle + '-last-file-delivered-while-first-is-unselected');
+          if (appendBatches) {
+            await emptyRepeat(0, prefix + '-cycle-' + cycle + '-after-delivery');
+            await row(1, sourceIds.at(-1)).scrollIntoViewIfNeeded();
+            await pages[1].screenshot({ path: path.join(root, prefix + '-cycle-' + cycle + '-delivered.png'), fullPage: true });
+          } else {
+            if (count > 2) await receive(Math.floor(count / 2));
+            await receive(0); await receive(count - 1, '再次下载文件');
+          }
+        }
         for (let from = 0; from < 2; from++) {
           const text = prefix + '-exact-message-' + from;
-          await pages[from].bringToFront(); await pages[from].getByLabel('输入消息').fill(text); await pages[from].getByLabel('输入消息').press('Enter');
+          await pages[from].bringToFront(); await pages[from].getByLabel('输入消息').fill(text); const gestures = appendBatches ? await enterBurst(from) : (await pages[from].getByLabel('输入消息').press('Enter'), undefined);
           await until(() => reads[from](text => window.__catalogOwner().view.messages.some(m => m.text === text && m.textReceipt?.recipients.length === 1
             && m.textReceipt.recipients[0].status === 'confirmed'), text), 'exact text ACK');
           await pages[1 - from].bringToFront(); await pages[1 - from].mouse.move(80, 120); await pages[1 - from].mouse.move(160, 180);
@@ -182,11 +243,37 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
           const sent = frames.filter(f => f.type === 'text' && f.direction === 'sent' && f.text === text); assert.equal(sent.length, 1);
           const acknowledgements = frames.filter(f => f.direction === 'received' && ['text-ack', 'text-read'].includes(f.type)
             && f.channelId === sent[0].channelId && f.sequence === sent[0].sequence);
-          for (const type of ['text-ack', 'text-read']) assert.ok(acknowledgements.some(f => f.type === type));
-          result.textReceipts.push({ from, message, sent: sent[0], acknowledgements });
+          for (const type of ['text-ack', 'text-read']) assert.equal(acknowledgements.filter(f => f.type === type).length, 1);
+          const remoteFrames = await reads[1 - from](() => window.__queueText);
+          const receivedText = remoteFrames.filter(f => f.type === 'text' && f.direction === 'received' && f.text === text);
+          assert.equal(receivedText.length, 1); assert.equal(receivedText[0].sequence, sent[0].sequence);
+          const remoteReceipts = remoteFrames.filter(f => f.direction === 'sent' && ['text-ack', 'text-read'].includes(f.type)
+            && f.channelId === receivedText[0].channelId && f.sequence === receivedText[0].sequence);
+          for (const type of ['text-ack', 'text-read']) assert.equal(remoteReceipts.filter(f => f.type === type).length, 1);
+          if (gestures) {
+            assert.equal(gestures[0].valueLength, text.length);
+            assert.ok(gestures.slice(1).every(e => e.valueLength === 0));
+          }
+          assert.equal(await reads[from](text => window.__catalogOwner().view.messages.filter(m => m.text === text).length, text), 1);
+          assert.equal(await reads[1 - from](text => window.__catalogOwner().view.messages.filter(m => m.text === text).length, text), 1);
+          result.textReceipts.push({ from, message, sent: sent[0], acknowledgements, receivedText: receivedText[0], remoteReceipts, gestures });
+          if (appendBatches) await emptyRepeat(from, prefix + '-text-' + from + '-after-read');
         }
         check(prefix + '-both-directions-exact-text-ACK-read');
         result.final = await Promise.all([0, 1].map(snapshot));
+        if (appendBatches) {
+          for (const delivery of result.deliveries) {
+            const id = sourceIds[delivery.fileIndex];
+            assert.deepEqual(result.final[0].sources.find(s => s.sourceId === id).targets[0], delivery.senderTarget);
+            assert.deepEqual(result.final[1].received.find(r => r.source.sourceId === id), delivery.received);
+            for (const [type, direction, identity] of [['file-source-request', 'sent', 'requestId'],
+              ['file-offer', 'received', 'transferId'], ['file-delivered', 'sent', 'transferId']]) {
+              const value = identity === 'requestId' ? delivery.received.request.requestId : delivery.received.transferId;
+              assert.equal(result.final[1].frames.filter(f => f.type === type && f.direction === direction && f[identity] === value).length, 1);
+            }
+          }
+          check(prefix + '-all-original-delivered-targets-and-intents-unchanged-after-later-batches-and-text');
+        }
         const selected = new Set(result.deliveries.map(d => sourceIds[d.fileIndex]));
         for (const r of result.final[1].received) if (!selected.has(r.source.sourceId)) {
           assert.equal(r.intentId, undefined); assert.equal(r.request, undefined); assert.equal(r.state, 'idle');
@@ -194,6 +281,8 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
         assert.equal(result.final[1].frames.filter(f => f.type === 'file-source-request' && f.direction === 'sent').length, result.deliveries.length);
         assert.equal((await readdir(result.browsers[1].directory)).length, result.deliveries.length);
         assert.equal((await readdir(result.browsers[0].directory)).length, 0);
+        assert.equal(result.loadedScripts.length, 2);
+        assert.deepEqual(await Promise.all(reads.map(read => read(() => window.__catalogOwner().view.selfId))), result.members);
         result.fileReads = await reads[0](() => window.__batchFiles.reads);
         assert.ok(result.fileReads.every(r => selected.has(result.selected.draft.find(d => d.identity === r.identity)?.sourceId)));
         await row(1, sourceIds[count - 1]).scrollIntoViewIfNeeded();
@@ -223,7 +312,7 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
         report.cleanup.push(...result.cleanup.map(c => ({ count, entry, ...c })));
       }
     }
-    assert.equal(report.downloads.length, inputEntries ? 12 : 11); assert.deepEqual(report.errors, []); report.passed = true;
+    assert.equal(report.downloads.length, appendBatches ? 3 : inputEntries ? 12 : 11); assert.deepEqual(report.errors, []); report.passed = true;
   } catch (error) {
     report.failure = { stage: report.stage, message: error.message, stack: error.stack }; throw error;
   } finally {
