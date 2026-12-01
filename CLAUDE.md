@@ -305,3 +305,9 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 `verify:transfer-file-queue-product-prompt-save`和`verify:transfer-file-queue-product-prompt-cancel`分别独占运行三个全新系统Chrome/profile、真实Pages/DO/RTC/default SW，在主接收端启动前设置询问保存位置。复用正常队列、实际write结算门控、可信选择/取消等待/继续和原生GTK助手；每轮queued/ready均超过15秒，其他member及接收端独立完成。应用两端delivered/cleanup与系统保存结果分账，保存仍核物理大小/SHA；取消在应用交付后操作真实GTK，原交付和其他意图不变，后项再等待超过15秒后以新可信点击保存。
 
 Chrome会从下载列表省略未确定目标路径就取消的项，因此该项结合真实GTK取消、被动`Page.downloadProgress`终态及目标不存在核验；Page通知仅观察终态，不证明下载许可或落盘。全链不调用下载行为设置、cancelDownload或acceptDownloads。GTK目标和用途图沿本run的`file-product-native`守卫；默认队列入口仍须独立回归。这两个策略不覆盖S135全部提交、S136完整故障/UI、S127旧观察迁移或跨机/TURN。
+
+### Transfer批量目录与同名文件验证
+
+`npm run verify:transfer-file-batch-product`独占运行2/33/40三场完整页面、真实本地Pages/DO/RTC/default SW；每场两个全新系统Chrome/default context，原生下载delegate且只读CDP明确userGesture:false。不同目录下的同名物理文件经可信附件按钮及filechooser.setFiles一次选入；记录真实change、File WeakMap身份/大小、sourceId及逐源add/ACK，不把API选文件描述为实体OS对话框操作。选前零读取/hash/sink/iframe/payload，全部目录可见；先选末项而首项仍idle，随后不同内容、空文件及再次下载共11份系统大小/SHA，六条精确双向文字ACK/read。关闭全部源后退出，再回收Chrome/profile及独占display。
+
+本入口与其他验证参数互斥，复用正常队列的只读输入/文字观察。正常队列须独立回归；三入口、追加/重复/文字附件、未接管草稿以及多端冻结目标/慢失败端仍由2.4 S139/S140承接，完整队列UI/清理与旧下载delegate迁移仍S136/S127。没有修改生产逻辑或放宽产品时限。

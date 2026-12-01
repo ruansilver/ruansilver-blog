@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileBatchProduct = process.argv.includes('--file-batch-product');
+if (withFileBatchProduct && process.argv.slice(2).some(argument => argument !== '--file-batch-product'))
+  throw new Error('Complete file batch product verification must run alone');
 const withFileQueueProduct = process.argv.includes('--file-queue-product');
 const queuePromptFlag = process.argv.find(argument => ['--file-queue-product-prompt-save', '--file-queue-product-prompt-cancel'].includes(argument));
 if (withFileQueueProduct && process.argv.slice(2).some(argument => argument !== '--file-queue-product'))
@@ -661,6 +664,13 @@ export class TransferRoom extends ProductionTransferRoom {
     report.textReadCapability = await verifyTextReadCapabilityBrowser({ base, signed, out,
       legacyServer: process.argv.includes('--text-read-legacy-server'), connect, frame, send, leave, createRoom, check });
     report.passed = true;
+    return;
+  }
+  if (withFileBatchProduct) {
+    stage = 'fileBatchProduct';
+    const { verifyFileBatchProduct } = await import('./transfer-file-batch-product-browser.mjs');
+    report.fileBatchProduct = await verifyFileBatchProduct({ base, signed, out });
+    report.passed = report.fileBatchProduct.passed;
     return;
   }
   if (withFileQueueProduct || queuePromptFlag) {
