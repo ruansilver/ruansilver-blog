@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { parkTestDisplayPointer } from './x11-test-display.mjs';
 import { createHash } from 'node:crypto';
 import { fileCatalogUiChecks } from './transfer-file-catalog-ui-checks.mjs';
 import { observeChannelPreparation } from './transfer-file-channel-observer.mjs';
+import { observeActivity } from './transfer-text-read-activity-browser.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 
 // Actual product messages and owners. Only the real SW consumed callback is
@@ -93,10 +94,23 @@ export async function verifyFileCatalogProductTouchUi({ base, owned, downloadPag
     const futureText = '**下一条资料**：这条文字在滑动之后到达，等待下一次活动。';
     await pages[0].getByLabel('输入消息').fill(futureText);
     const sendPoint = await point(0, pages[0].getByRole('button', { name: '发送', exact: true }));
+    // Hold the original RTC callbacks while the sender uses a separate browser.
+    // Keep the capture on the trusted move and prove the later frame arrived
+    // before releasing those callbacks, independent of CDP scheduling latency.
+    const recipients = pages.slice(1);
+    await Promise.all(recipients.map(page => page.evaluate(() => { window.__activity.hold = true; })));
     await Promise.all([1, 2].map(move));
+    await Promise.all(recipients.map(page => page.waitForFunction(() => window.__activity.timers.size === 1
+      && window.__activity.events.some(event => event.type === 'touchmove' && event.trusted))));
     await tapPoint(0, sendPoint);
     await Promise.all([1, 2].map(end));
     const future = await message(futureText);
+    await Promise.all(recipients.map(page => page.waitForFunction(text => window.__touchTextFrames
+      .some(frame => frame.type === 'text' && frame.direction === 'received' && frame.text === text), futureText)));
+    await Promise.all(recipients.map(page => page.evaluate(() => {
+      window.__activity.hold = false;
+      window.__activity.flush();
+    })));
     await pages[0].waitForFunction(id => window.__catalogOwner().view.messages.find(m => m.id === id)
       .textReceipt.recipients.every(t => t.readStatus === 'read'), first.id);
     await pages[0].evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
@@ -211,19 +225,11 @@ export async function verifyFileCatalogProductTouchUi({ base, owned, downloadPag
     // Activating a native Chrome window can synthesize a real mouse movement at
     // the X server's pointer position. Park only our owned Xephyr pointer in
     // browser chrome, outside every page; retain all DOM event observation.
-    report.parkedPointer = JSON.parse(execFileSync('python3', ['-c', `
-import ctypes as C,json,sys
-x=C.CDLL('libX11.so.6');x.XOpenDisplay.restype=C.c_void_p
-x.XDefaultRootWindow.argtypes=[C.c_void_p];x.XDefaultRootWindow.restype=C.c_ulong
-x.XWarpPointer.argtypes=[C.c_void_p,C.c_ulong,C.c_ulong,C.c_int,C.c_int,C.c_uint,C.c_uint,C.c_int,C.c_int]
-x.XSync.argtypes=[C.c_void_p,C.c_int];x.XCloseDisplay.argtypes=[C.c_void_p]
-d=x.XOpenDisplay(sys.argv[1].encode());assert d
-x.XWarpPointer(d,0,x.XDefaultRootWindow(d),0,0,0,0,0,0);x.XSync(d,0);x.XCloseDisplay(d)
-print(json.dumps({'display':sys.argv[1],'x':0,'y':0}))
-`, report.isolation.display], { encoding: 'utf8' }));
+    report.parkedPointer = parkTestDisplayPointer(report.isolation.display);
     for (const [index, chrome] of owned.entries()) {
       const page = await chrome.context.newPage(); pages.push(page); page.setDefaultTimeout(30000);
       await page.addInitScript(observeChannelPreparation);
+    await page.addInitScript(observeActivity);
       const cdp = await chrome.context.newCDPSession(page); touchSessions.push(cdp);
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
       await page.setViewportSize({ width: 1280, height: 1000 });

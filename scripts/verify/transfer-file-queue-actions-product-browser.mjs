@@ -160,10 +160,11 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     (result.localActions ??= []).push({ id, label, old, current, before, after, resources: budget, owner });
     return current;
   }
-  async function start(to, input, label) {
+  async function start(to, input, label, activate) {
     const previous = await state(to, input.sourceId), prior = (await items(to)).map(item => item.id);
     const priorTokens = await reads[to](() => window.__downloadProbe.downloads.filter(e => e.type === 'register').map(e => e.token));
-    await action(to, input.sourceId, label);
+    if (activate) await activate(to, row(to, input.sourceId).getByRole('button', { name: label, exact: true }));
+    else await action(to, input.sourceId, label);
     return { previous, prior, priorTokens, selectionGesture: await reads[to](() => window.__downloadProbe.clicks.at(-1)) };
   }
   async function finish(to, input, selection, expectDrained = false) {
@@ -198,6 +199,12 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (result.inputMode) {
+    const { verifyQueueInteractions } = await import('./transfer-file-queue-interaction-product.mjs');
+    await verifyQueueInteractions({ pages, reads, result, root, check, state, items, row, submit, start, finish, display: report.isolation.display });
+    await closeSources();
+    return;
+  }
   if (result.viewport) {
     const { verifyQueueStateUi } = await import('./transfer-file-queue-state-ui-product.mjs');
     const submitLongNames = (from, count, label) => submit(from, count, `现场交接记录_跨成员传送_Transfer_下载资料_${label}`);

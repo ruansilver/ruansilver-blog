@@ -117,8 +117,8 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-action-feedback{position:absolute;top:calc(100% + 8px);left:16px;z-index:2;max-width:calc(100% - 32px);padding:8px 12px;border:1px solid var(--transfer-border);border-radius:8px;background:var(--bg);font-size:14px}
 .transfer-page select{font-size:14px;min-height:44px;padding:8px}
 .transfer-mobile{display:none}
-.transfer-timeline{position:relative;min-height:0;overflow:hidden}
-.transfer-message-stream{height:100%;overflow-y:auto;overscroll-behavior:contain;padding:24px 0;scrollbar-gutter:stable;overflow-anchor:none}
+.transfer-timeline{position:relative;display:grid;grid-template-rows:minmax(0,1fr) auto;min-height:0;overflow:hidden}
+.transfer-message-stream{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:24px 0;scrollbar-gutter:stable;overflow-anchor:none}
 .transfer-message[data-message-enter]{animation:transfer-message-enter 160ms cubic-bezier(.2,.8,.2,1)}
 @keyframes transfer-message-enter{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 /* Shared border-box columns keep message and composer content aligned. */
@@ -297,7 +297,7 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-notice[data-level="error"]{color:var(--transfer-danger)}
 .transfer-notice[data-notice-label]::before{content:attr(data-notice-label);font-weight:600;margin-right:8px}
 .transfer-notice-panel>button{font-size:13px;display:block;margin-left:auto;text-decoration:underline;text-underline-offset:3px}
-.transfer-latest{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);white-space:nowrap;background:var(--bg);font-size:14px!important}
+.transfer-latest{justify-self:center;margin-block:4px;white-space:nowrap;background:var(--bg);font-size:14px!important}
 .transfer-dialog{position:fixed;inset:auto;top:calc(var(--transfer-viewport-top,0px) + var(--transfer-viewport-height,100dvh) / 2);left:50%;transform:translate(-50%,-50%);width:min(420px,calc(100% - 32px));margin:0;padding:20px;border:1px solid var(--transfer-border);border-radius:8px;background:var(--bg);color:var(--ink);max-height:calc(var(--transfer-viewport-height,100dvh) - 24px);overflow:auto}
 .transfer-dialog-grip{display:none}
 .transfer-dialog::backdrop{background:rgb(0 0 0 / .4)}

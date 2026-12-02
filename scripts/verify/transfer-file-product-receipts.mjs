@@ -106,7 +106,7 @@ export async function finishProductFile({ pages, reads, downloadReads, from, to,
 // Multi-member callers name the exact recipient set. Native peer/channel
 // bindings are sampled from rtc-session; a broadcast ACK cannot stand in for
 // another target, even when channel-local sequence numbers happen to match.
-export async function assertProductTextRecipients({ pages, reads, from, recipients, text }) {
+export async function assertProductTextRecipients({ pages, reads, from, recipients, text, activate }) {
   assert.equal(new Set(recipients).size, recipients.length);
   assert.ok(recipients.length > 1 && !recipients.includes(from));
   const members = await Promise.all(reads.map(read => read(() => window.__catalogOwner().view.selfId)));
@@ -115,6 +115,10 @@ export async function assertProductTextRecipients({ pages, reads, from, recipien
   assert.deepEqual(confirmed.textReceipt.recipients.map(r => r.memberId).sort(), recipients.map(i => members[i]).sort());
   const activity = [];
   for (const to of recipients) {
+    if (activate) {
+      activity.push({ to, events: await activate(to, confirmed) });
+      continue;
+    }
     const offset = await reads[to](() => window.__queueReadActivity.length);
     await pages[to].bringToFront(); await pages[to].mouse.move(80, 120); await pages[to].mouse.move(160, 180);
     const events = await reads[to](offset => window.__queueReadActivity.slice(offset), offset);

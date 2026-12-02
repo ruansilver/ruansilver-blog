@@ -34,9 +34,14 @@ export async function verifyTransferReading({ browser, baseUrl, fixture, chatFix
     return page.evaluate(distance => {
       const root = document.getElementById('transfer-app');
       const stream = root.querySelector('[data-message-stream]');
-      stream.scrollTop = stream.scrollHeight - stream.clientHeight - distance;
+      const originalViewport = stream.clientHeight;
+      stream.scrollTop = stream.scrollHeight - originalViewport - distance;
+      const requestedTop = stream.scrollTop;
+      const originalDistance = stream.scrollHeight - originalViewport - requestedTop;
       stream.dispatchEvent(new Event('scroll'));
-      return { top: stream.scrollTop, distance: stream.scrollHeight - stream.clientHeight - stream.scrollTop };
+      return { top: stream.scrollTop, requestedTop, originalDistance,
+        distance: stream.scrollHeight - stream.clientHeight - stream.scrollTop,
+        reservedHeight: originalViewport - stream.clientHeight };
     }, distance);
   }
   async function settle() {
@@ -49,7 +54,11 @@ export async function verifyTransferReading({ browser, baseUrl, fixture, chatFix
       for (const kind of ['text', 'file', 'system']) {
         await mount();
         const before = await position(distance);
-        assert.equal(before.distance, distance, 'user scroll stays at the requested boundary');
+        assert.equal(before.originalDistance, distance, 'scroll reaches the requested boundary before the latest control is laid out');
+        assert.equal(before.top, before.requestedTop, 'showing the latest control preserves the reading position');
+        assert.equal(before.distance, distance + before.reservedHeight);
+        if (distance >= 80) assert.ok(before.reservedHeight >= 44);
+        else assert.equal(before.reservedHeight, 0);
         const result = await page.evaluate(kind => {
           const root = document.getElementById('transfer-app');
           const stream = root.querySelector('[data-message-stream]');

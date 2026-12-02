@@ -72,25 +72,32 @@ export async function verifyFileCatalogProductHistoryUi({ base, owned, downloadP
   }
   async function history(index, target) {
     const page = pages[index]; await page.bringToFront();
-    const stream = await page.locator('[data-message-stream]').boundingBox();
+    const streamLocator = page.locator('[data-message-stream]');
+    await settled(page);
+    const stream = await streamLocator.boundingBox();
     const targetBox = await target.boundingBox(); assert.ok(targetBox);
-    const delta = targetBox.y - stream.y - Math.max(24, (stream.height - targetBox.height) / 2);
-    const previous = await page.locator('[data-message-stream]').evaluate(e => e.scrollTop);
-    if (Math.abs(delta) > 1) {
+    const stateBefore = await streamLocator.evaluate(element => ({ top: element.scrollTop,
+      gap: element.scrollHeight - element.scrollTop - element.clientHeight }));
+    const targetVisible = targetBox.y >= stream.y && targetBox.y + targetBox.height <= stream.y + stream.height;
+    if (!targetVisible || stateBefore.gap < 80) {
+      const delta = Math.round(targetBox.y - stream.y - Math.max(24, (stream.height - targetBox.height) / 2));
+      const inputOffset = await page.evaluate(() => window.__historyEvents.length);
       await page.mouse.move(stream.x + 8, stream.y + stream.height / 2);
       await page.mouse.wheel(0, delta);
-      await page.waitForFunction(({ previous, delta }) => Math.abs(document.querySelector('[data-message-stream]').scrollTop - previous - delta) <= 1,
-        { previous, delta });
+      await page.waitForFunction(offset => window.__historyEvents.slice(offset).some(event => event.type === 'wheel' && event.trusted), inputOffset);
+      await page.waitForFunction(top => Math.abs(document.querySelector('[data-message-stream]').scrollTop - top) > 1, stateBefore.top);
+      await settled(page);
     }
-    await settled(page);
-    const state = await page.evaluate(() => {
+    const state = await target.evaluate(element => {
       const s = document.querySelector('[data-message-stream]');
+      const row = element.getBoundingClientRect(), stream = s.getBoundingClientRect();
       return { top: s.scrollTop, height: s.scrollHeight, viewport: s.clientHeight,
         bottomGap: s.scrollHeight - s.scrollTop - s.clientHeight, latest: !document.querySelector('[data-action=latest]').hidden,
+        targetVisible: row.top >= stream.top - 1 && row.bottom <= stream.bottom + 1,
         wheel: window.__historyEvents.filter(e => e.type === 'wheel').at(-1) };
     });
-    assert.ok(state.top > 0 && state.bottomGap >= 80 && state.latest, JSON.stringify(state));
-    assert.ok(state.wheel?.trusted && Math.abs(state.wheel.deltaY) > 1, JSON.stringify(state));
+    assert.ok(state.top > 0 && state.bottomGap >= 80 && state.latest && state.targetVisible, JSON.stringify(state));
+    if (!targetVisible || stateBefore.gap < 80) assert.ok(state.wheel?.trusted && Math.abs(state.wheel.deltaY) > 1, JSON.stringify(state));
     return state;
   }
   // Read-only capture: no focus(), scrollIntoView(), viewport or input changes.

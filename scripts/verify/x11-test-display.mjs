@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 // The caller retains ownership of shutdown (stdin EOF) and awaits exited.
@@ -38,4 +38,18 @@ export function startTestDisplay({ cwd = process.cwd() } = {}) {
   // A caller may do asynchronous bookkeeping before awaiting ready.
   ready.catch(() => {});
   return { child, ready, exited, output };
+}
+
+// Park the pointer on the caller-owned nested display at the browser chrome.
+export function parkTestDisplayPointer(display) {
+  return JSON.parse(execFileSync('python3', ['-c', `
+import ctypes as C,json,sys
+x=C.CDLL('libX11.so.6');x.XOpenDisplay.restype=C.c_void_p
+x.XDefaultRootWindow.argtypes=[C.c_void_p];x.XDefaultRootWindow.restype=C.c_ulong
+x.XWarpPointer.argtypes=[C.c_void_p,C.c_ulong,C.c_ulong,C.c_int,C.c_int,C.c_uint,C.c_uint,C.c_int,C.c_int]
+x.XSync.argtypes=[C.c_void_p,C.c_int];x.XCloseDisplay.argtypes=[C.c_void_p]
+d=x.XOpenDisplay(sys.argv[1].encode());assert d
+x.XWarpPointer(d,0,x.XDefaultRootWindow(d),0,0,0,0,0,0);x.XSync(d,0);x.XCloseDisplay(d)
+print(json.dumps({'display':sys.argv[1],'x':0,'y':0}))
+`, display], { encoding: 'utf8' }));
 }

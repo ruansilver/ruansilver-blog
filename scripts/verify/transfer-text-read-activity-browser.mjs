@@ -8,7 +8,7 @@ import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls
 
 // Test-only event observation and a controllable RTC flush boundary. All
 // product captures come from browser input, never from the public capture API.
-function observeActivity() {
+export function observeActivity() {
   const probe = window.__activity = { events: [], hold: false, timers: new Map(), retained: null };
   for (const type of ['pointermove', 'pointercancel', 'touchstart', 'touchmove', 'touchend', 'keydown', 'wheel']) {
     document.addEventListener(type, event => probe.events.push({ type, trusted: event.isTrusted,
