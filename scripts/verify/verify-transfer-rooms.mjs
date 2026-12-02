@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileQueueNavigationProduct = process.argv.includes('--file-queue-navigation-product');
+if (withFileQueueNavigationProduct && process.argv.slice(2).length !== 1)
+  throw new Error('Protected queue navigation scenarios must run alone');
 const withFileQueueReloadProduct = process.argv.includes('--file-queue-reload-product');
 if (withFileQueueReloadProduct && process.argv.slice(2).length !== 1)
   throw new Error('Native receiver reload scenarios must run alone');
@@ -711,10 +714,10 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (withFileQueueReloadProduct || withFileQueueExitProduct) {
-    stage = withFileQueueReloadProduct ? 'fileQueueReloadProduct' : 'fileQueueWaitExitProduct';
+  if (withFileQueueNavigationProduct || withFileQueueReloadProduct || withFileQueueExitProduct) {
+    stage = withFileQueueNavigationProduct ? 'fileQueueNavigationProduct' : withFileQueueReloadProduct ? 'fileQueueReloadProduct' : 'fileQueueWaitExitProduct';
     const { verifyFileBatchProduct } = await import('./transfer-file-batch-product-browser.mjs');
-    report[stage] = await verifyFileBatchProduct({ base, signed, out, queueReload: withFileQueueReloadProduct, queueExit: withFileQueueExitProduct });
+    report[stage] = await verifyFileBatchProduct({ base, signed, out, queueNavigation: withFileQueueNavigationProduct, queueReload: withFileQueueReloadProduct, queueExit: withFileQueueExitProduct });
     report.passed = report[stage].passed;
     return;
   }

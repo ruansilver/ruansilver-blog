@@ -198,6 +198,11 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (result.navigationPhase) {
+    const { verifyQueueReceiverNavigation } = await import('./transfer-file-queue-navigation-product-browser.mjs');
+    await verifyQueueReceiverNavigation({ pages, reads, result, report, check, roomCode, state, items, action, submit, start, finish });
+    return;
+  }
   if (result.reloadPhase) {
     const { verifyQueueReceiverReload } = await import('./transfer-file-queue-reload-product-browser.mjs');
     await verifyQueueReceiverReload({ pages, reads, result, check, roomCode, state, items, action, submit, start, finish });
