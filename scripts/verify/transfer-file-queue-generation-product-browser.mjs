@@ -8,7 +8,7 @@ import { waitForProductObservation as until } from './transfer-file-product-inpu
 
 // Capture and forward the real consumed reply. Retain the original callback,
 // port and event so later observation never substitutes a new SW message.
-function observeOriginalConsumption() {
+export function observeOriginalConsumption() {
   const descriptor = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
   Object.defineProperty(MessagePort.prototype, 'onmessage', { ...descriptor, set(callback) {
     return Reflect.apply(descriptor.set, this, [typeof callback !== 'function' ? callback : function(event) {

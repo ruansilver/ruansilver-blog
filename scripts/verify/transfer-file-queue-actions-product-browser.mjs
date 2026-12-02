@@ -9,7 +9,7 @@ import { holdProductWriteSettlement } from './transfer-file-multi-product-browse
 
 // The gate is the same actual native write settlement used by the multi-peer
 // scenario. Only trusted UI actions change the production queue or its owners.
-export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false, sourceGeneration = false, roomCode }) {
+export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false, sourceGeneration = false, roomReplacement = false, roomCode }) {
   assert.equal(pages.length, 3);
   const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
   const snapshots = () => Promise.all(reads.map((_, i) => snapshot(i)));
@@ -58,7 +58,7 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     assert.ok(gesture.trusted && gesture.active);
     (result.actions ??= []).push({ index: i, sourceId: id, label, ...(memberId ? { memberId, rowId: result.rowIds[i][id] } : {}), gesture });
   };
-  async function submit(from, count, label) {
+  async function submit(from, count, label, members = result.members) {
     const inputs = [];
     for (let i = 0; i < count; i++) {
       const directory = path.join(root, 'queue-actions/inputs', label, String(i)); await mkdir(directory, { recursive: true });
@@ -90,7 +90,7 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
       .length === 2 && window.__catalogOwner().fileSender.get(id).targets.every(t => t.notification === 'notified')), draft.map(f => f.sourceId)), 'all queue directories acknowledged');
     const all = await snapshots();
     result.rowIds = all.map((s, i) => ({
-      ...(sourceGeneration ? result.rowIds?.[i] : undefined),
+      ...((sourceGeneration || roomReplacement) ? result.rowIds?.[i] : undefined),
       ...Object.fromEntries(s.rows.map(r => [r.file.sourceId, r.id])),
     }));
     const submission = await reads[from](() => window.__composerSubmissions.at(-1));
@@ -98,8 +98,8 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     assert.ok(submission.gesture.trusted && submission.gesture.active);
     for (const input of inputs) for (const to of [0, 1, 2].filter(i => i !== from)) {
       const received = all[to].received.find(r => r.source.sourceId === input.sourceId);
-      const target = all[from].sources.find(s => s.sourceId === input.sourceId).targets.find(t => t.memberId === result.members[to]);
-      assert.equal(received.memberId, result.members[from]); assert.deepEqual(received.source, target.source);
+      const target = all[from].sources.find(s => s.sourceId === input.sourceId).targets.find(t => t.memberId === members[to]);
+      assert.equal(received.memberId, members[from]); assert.deepEqual(received.source, target.source);
       assert.equal(received.source.sizeBytes, input.sizeBytes); assert.equal(received.state, 'idle');
     }
     result.batches.push({ from, text, draft, submission, snapshots: all, ...documentEpoch });
@@ -191,6 +191,12 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (roomReplacement) {
+    const { verifyRoomReplacement } = await import('./transfer-file-queue-room-product-browser.mjs');
+    await verifyRoomReplacement({ pages, reads, result, check, roomCode, snapshot, snapshots, state, items,
+      action, screenshot, submit, start, finish, closeSources });
+    return;
+  }
   if (sourceGeneration) {
     const { verifySourceGeneration } = await import('./transfer-file-queue-generation-product-browser.mjs');
     await verifySourceGeneration({ pages, reads, downloadReads, result, report, root, check, roomCode,
