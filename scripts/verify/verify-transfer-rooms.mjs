@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileQueueReloadProduct = process.argv.includes('--file-queue-reload-product');
+if (withFileQueueReloadProduct && process.argv.slice(2).length !== 1)
+  throw new Error('Native receiver reload scenarios must run alone');
 const withFileQueueExitProduct = process.argv.includes('--file-queue-exit-product');
 if (withFileQueueExitProduct && process.argv.slice(2).length !== 1)
   throw new Error('Native queue exit scenarios must run alone');
@@ -708,10 +711,10 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (withFileQueueExitProduct) {
-    stage = 'fileQueueWaitExitProduct';
+  if (withFileQueueReloadProduct || withFileQueueExitProduct) {
+    stage = withFileQueueReloadProduct ? 'fileQueueReloadProduct' : 'fileQueueWaitExitProduct';
     const { verifyFileBatchProduct } = await import('./transfer-file-batch-product-browser.mjs');
-    report[stage] = await verifyFileBatchProduct({ base, signed, out, queueExit: true });
+    report[stage] = await verifyFileBatchProduct({ base, signed, out, queueReload: withFileQueueReloadProduct, queueExit: withFileQueueExitProduct });
     report.passed = report[stage].passed;
     return;
   }

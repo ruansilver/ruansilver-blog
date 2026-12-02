@@ -58,9 +58,16 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     assert.ok(gesture.trusted && gesture.active);
     (result.actions ??= []).push({ index: i, sourceId: id, label, ...(memberId ? { memberId, rowId: result.rowIds[i][id] } : {}), gesture });
   };
-  async function submit(from, count, label, members = result.members) {
+  async function submit(from, count, label, members = result.members, reselectFiles) {
     const inputs = [];
+    if (reselectFiles) assert.equal(reselectFiles.length, count);
     for (let i = 0; i < count; i++) {
+      if (reselectFiles) {
+        const { path, name, sizeBytes, sha256 } = reselectFiles[i];
+        const input = { from, index: result.inputs.length, path, name, sizeBytes, sha256 };
+        inputs.push(input); result.inputs.push(input);
+        continue;
+      }
       const directory = path.join(root, 'queue-actions/inputs', label, String(i)); await mkdir(directory, { recursive: true });
       const file = path.join(directory, label + '-' + i + '.bin'), bytes = Buffer.alloc(262147 + i, 61 + from + i);
       await writeFile(file, bytes);
@@ -184,13 +191,19 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
       assert.equal(s.sources.length, 0); assert.equal(s.draft.length, 0); assert.equal(s.received.length, 0);
       assert.equal(s.protecting, 0); assert.equal(s.reservedBytes, result.readyBudgets[i]);
     }
-    if (sourceGeneration) {
-      assert.deepEqual(pages.map((_, i) => result.loadedScripts.filter(load => load.index === i).length), [3, 1, 1]);
+    if (sourceGeneration || result.reloadPhase) {
+      assert.deepEqual(pages.map((_, i) => result.loadedScripts.filter(load => load.index === i).length), sourceGeneration ? [3, 1, 1] : [1, 2, 1]);
       assert.ok(result.loadedScripts.every(load => load.sha256 === report.bundleSha256));
     } else assert.equal(result.loadedScripts.length, 3);
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (result.reloadPhase) {
+    const { verifyQueueReceiverReload } = await import('./transfer-file-queue-reload-product-browser.mjs');
+    await verifyQueueReceiverReload({ pages, reads, result, check, roomCode, state, items, action, submit, start, finish });
+    await closeSources();
+    return;
+  }
   if (result.exitPhase) {
     const { verifyQueueRoomExit } = await import('./transfer-file-queue-exit-product-browser.mjs');
     await verifyQueueRoomExit({ pages, reads, result, check, roomCode, state, items, action, submit, start, finish });

@@ -4,7 +4,7 @@ import { waitForProductObservation as until } from './transfer-file-product-inpu
 
 // Capture each room's actual owners before opening the panel. Sample only
 // file state and member identity; opening a modal also moves focus and history.
-function observeProtectedRoom() {
+export function observeProtectedRoom() {
   const original = window.__catalogOwner();
   window.__protectedRoomState = () => {
     const owner = window.__catalogOwner(), probe = window.__downloadProbe;

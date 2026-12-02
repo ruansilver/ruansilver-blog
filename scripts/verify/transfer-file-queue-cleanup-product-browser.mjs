@@ -14,7 +14,7 @@ const identity = ['memberId', 'source', 'intentId', 'request', 'transferId'];
 
 // Tap the promises returned to the product, including the disposal invoked by
 // a real room exit. All callers still receive the original promise object.
-function observeCleanupOperations() {
+export function observeCleanupOperations() {
   const { rtc, fileReceiver } = window.__catalogOwner();
   const operations = [], diagnostics = [], promises = new WeakMap();
   for (const [owner, method, label] of [[rtc.files, 'cancel', 'transfer'], [fileReceiver, 'cancel', 'intent'],
@@ -38,7 +38,7 @@ function observeCleanupOperations() {
     return Reflect.apply(log, console, args);
   };
   window.__queueCleanupEvidence = () => ({ operations, diagnostics, boundaries: window.__catalogSessionFailures ?? [],
-    writer: window.__channelWriter.writers, writeFailure: window.__failureUiWrite && { hits: window.__failureUiWrite.hits,
+    writer: window.__channelWriter?.writers ?? [], writeFailure: window.__failureUiWrite && { hits: window.__failureUiWrite.hits,
       closedError: window.__failureUiWrite.closedError, sizeBytes: window.__failureUiWrite.sizeBytes },
     slots: window.__catalogSlots(), reservedBytes: window.__catalogResources.usedBytes,
     channels: window.__downloadProbe.channels.map(c => c.readyState), protecting: window.__downloadProbe.beforeUnload.size,
