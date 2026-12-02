@@ -391,3 +391,9 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-queue-room-product` 使用三个独立系统 Chrome 的默认上下文。接收页通过确认按钮退出旧房，在同一文档创建新房，另外两页通过房间码加入。验证保留原接收写入与处置 Promise，记录旧房等待撤销、原生通道关闭及每个房间的真实成员和目录。新房占用独立下载槽后按选择顺序排队。释放旧写入时，测试逐项核对新队列、页面预算、下载槽和提示，再通过可信点击继续新下载。
 
 成功下载按浏览器记录、物理文件大小和 SHA-256 验收，取消按原 token 与 Chrome 终态验收。文字在各自房间按目标成员和原通道核对 ACK/read。每个 RTC 会话从头分配连接序号，跨房识别使用实际 owner、房间成员、RTC 代际和原生通道。测试在结束 Chrome 前核对两代 sender、receiver、RTC 处置和页面资源。
+
+### Transfer 多文件等待时的下载清理
+
+`npm run verify:transfer-file-queue-cleanup-product` 分别启动两个三端 Chrome 房间。一个房间在等待默认 SW 的消费回调时取消接收，另一个房间在 writer 写入时报错。两个场景都让 writer.closed 先结算，再在 releaseLock 调用处注入独立异常。验证记录同一传输的清理 Promise、文件行提示、下载槽和退出后的实际预留字节。
+
+同一来源有三个等待项，另一来源保有 ready 和 queued 两项。故障页上的继续下载和新目录接收都会禁用，用户仍可逐个取消已有等待。已交付目标通过下载 token、磁盘大小和 SHA-256 复核，故障后的文字按各目标的原通道核对 ACK/read。清理成功后由队首继续下载的对照入口是 `npm run verify:transfer-file-queue-cancellation-product`。

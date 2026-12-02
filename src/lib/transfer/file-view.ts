@@ -128,7 +128,8 @@ export function receiverFileView(snapshot: FileReceiverSnapshot, context: Receiv
   const unavailable = !snapshot.available && (state === 'idle' || state === 'declined');
   const phase = unavailable ? 'unavailable' : state === 'idle' ? 'available' : state === 'declined' ? 'declined' : state === 'preparing' ? 'opening'
     : state === 'requesting' ? 'waiting' : state;
-  const status = unavailable ? '文件源已失效' : state === 'idle' ? '等待选择接收' : state === 'declined' ? '暂不接收，仍可选择接收'
+  const status = queued && context.blocked ? '当前无法下载，可取消等待'
+    : unavailable ? '文件源已失效' : state === 'idle' ? '等待选择接收' : state === 'declined' ? '暂不接收，仍可选择接收'
     : state === 'queued' ? '已选择，正在排队' : state === 'ready' ? '可以下载，点击继续'
       : state === 'preparing' ? '正在准备下载' : state === 'requesting' ? '正在请求文件'
       : state === 'waiting' ? '等待原发送者响应' : state === 'offered' ? '正在准备接收'

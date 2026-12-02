@@ -239,8 +239,10 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
     button.disabled = Boolean(file.cleanup) && action !== 'close-file';
   }
   const hint = content.querySelector<HTMLElement>('[data-file-hint]')!;
-  const notes = [...new Set([file.phase === 'queued' || file.phase === 'ready' ? '等待下载期间请保持此页面打开。'
-    : receiveOffer ? '' : active ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '',
+  const waiting = file.phase === 'queued' || file.phase === 'ready';
+  const activityHint = waiting ? (file.requestHint ? '' : '等待下载期间请保持此页面打开。')
+    : active && !receiveOffer ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '';
+  const notes = [...new Set([activityHint,
     file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? '', file.requestHint ?? ''].filter(Boolean))];
   hint.hidden = !notes.length;
   setText(hint, notes.join('；'));

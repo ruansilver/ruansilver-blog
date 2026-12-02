@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileQueueCleanupProduct = process.argv.includes('--file-queue-cleanup-product');
+if (withFileQueueCleanupProduct && process.argv.slice(2).length !== 1)
+  throw new Error('Native queue cleanup scenarios must run alone');
 const withFileQueueRoomProduct = process.argv.includes('--file-queue-room-product');
 if (withFileQueueRoomProduct && process.argv.slice(2).some(argument => argument !== '--file-queue-room-product'))
   throw new Error('Complete cross-room queue verification must run alone');
@@ -702,10 +705,10 @@ export class TransferRoom extends ProductionTransferRoom {
     report.passed = true;
     return;
   }
-  if (withFileQueueRoomProduct || withFileQueueGenerationProduct || withFileQueueSourceCloseProduct || withFileQueueSenderCancellationProduct || withFileQueueCancellationProduct || withFileQueueActionsProduct || withFileRetryProduct || withFileMultiProduct || withFileRetainedProduct || withFileComposerProduct || withFileAppendProduct || withFileBatchProduct || withFileInputProduct) {
-    stage = withFileQueueRoomProduct ? 'fileQueueRoomProduct' : withFileQueueGenerationProduct ? 'fileQueueGenerationProduct' : withFileQueueSourceCloseProduct ? 'fileQueueSourceCloseProduct' : withFileQueueSenderCancellationProduct ? 'fileQueueSenderCancellationProduct' : withFileQueueCancellationProduct ? 'fileQueueCancellationProduct' : withFileQueueActionsProduct ? 'fileQueueActionsProduct' : withFileRetryProduct ? 'fileRetryProduct' : withFileMultiProduct ? 'fileMultiProduct' : withFileRetainedProduct ? 'fileRetainedProduct' : withFileComposerProduct ? 'fileComposerProduct' : withFileAppendProduct ? 'fileAppendProduct' : withFileInputProduct ? 'fileInputProduct' : 'fileBatchProduct';
+  if (withFileQueueCleanupProduct || withFileQueueRoomProduct || withFileQueueGenerationProduct || withFileQueueSourceCloseProduct || withFileQueueSenderCancellationProduct || withFileQueueCancellationProduct || withFileQueueActionsProduct || withFileRetryProduct || withFileMultiProduct || withFileRetainedProduct || withFileComposerProduct || withFileAppendProduct || withFileBatchProduct || withFileInputProduct) {
+    stage = withFileQueueCleanupProduct ? 'fileQueueCleanupProduct' : withFileQueueRoomProduct ? 'fileQueueRoomProduct' : withFileQueueGenerationProduct ? 'fileQueueGenerationProduct' : withFileQueueSourceCloseProduct ? 'fileQueueSourceCloseProduct' : withFileQueueSenderCancellationProduct ? 'fileQueueSenderCancellationProduct' : withFileQueueCancellationProduct ? 'fileQueueCancellationProduct' : withFileQueueActionsProduct ? 'fileQueueActionsProduct' : withFileRetryProduct ? 'fileRetryProduct' : withFileMultiProduct ? 'fileMultiProduct' : withFileRetainedProduct ? 'fileRetainedProduct' : withFileComposerProduct ? 'fileComposerProduct' : withFileAppendProduct ? 'fileAppendProduct' : withFileInputProduct ? 'fileInputProduct' : 'fileBatchProduct';
     const { verifyFileBatchProduct } = await import('./transfer-file-batch-product-browser.mjs');
-    report[stage] = await verifyFileBatchProduct({ base, signed, out, inputEntries: withFileInputProduct, appendBatches: withFileAppendProduct, composerSubmissions: withFileComposerProduct, retainedDrafts: withFileRetainedProduct, multiRecipients: withFileMultiProduct, retryRecipients: withFileRetryProduct, queueActions: withFileQueueActionsProduct, queueCancellation: withFileQueueCancellationProduct, senderCancellation: withFileQueueSenderCancellationProduct, sourceClosure: withFileQueueSourceCloseProduct, sourceGeneration: withFileQueueGenerationProduct, roomReplacement: withFileQueueRoomProduct });
+    report[stage] = await verifyFileBatchProduct({ base, signed, out, inputEntries: withFileInputProduct, appendBatches: withFileAppendProduct, composerSubmissions: withFileComposerProduct, retainedDrafts: withFileRetainedProduct, multiRecipients: withFileMultiProduct, retryRecipients: withFileRetryProduct, queueActions: withFileQueueActionsProduct, queueCancellation: withFileQueueCancellationProduct, senderCancellation: withFileQueueSenderCancellationProduct, sourceClosure: withFileQueueSourceCloseProduct, sourceGeneration: withFileQueueGenerationProduct, roomReplacement: withFileQueueRoomProduct, queueCleanup: withFileQueueCleanupProduct });
     report.passed = report[stage].passed;
     return;
   }

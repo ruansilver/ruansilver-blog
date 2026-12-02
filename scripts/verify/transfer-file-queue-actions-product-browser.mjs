@@ -9,7 +9,7 @@ import { holdProductWriteSettlement } from './transfer-file-multi-product-browse
 
 // The gate is the same actual native write settlement used by the multi-peer
 // scenario. Only trusted UI actions change the production queue or its owners.
-export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false, sourceGeneration = false, roomReplacement = false, roomCode }) {
+export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false, sourceGeneration = false, roomReplacement = false, cleanupFault, roomCode }) {
   assert.equal(pages.length, 3);
   const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
   const snapshots = () => Promise.all(reads.map((_, i) => snapshot(i)));
@@ -191,6 +191,11 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (cleanupFault) {
+    const { verifyQueueCleanup } = await import('./transfer-file-queue-cleanup-product-browser.mjs');
+    await verifyQueueCleanup({ pages, reads, result, check, snapshot, snapshots, state, items, row, action, screenshot, submit, start, finish });
+    return;
+  }
   if (roomReplacement) {
     const { verifyRoomReplacement } = await import('./transfer-file-queue-room-product-browser.mjs');
     await verifyRoomReplacement({ pages, reads, result, check, roomCode, snapshot, snapshots, state, items,

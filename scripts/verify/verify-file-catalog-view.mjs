@@ -110,6 +110,10 @@ try {
       assert.ok(values.every(v => v.actions.some(a => a.action === 'cancel-file' && !a.disabled)));
       assert.ok(values[1].actions.some(a => a.action === 'accept-file' && a.disabled));
       assert.ok(values.every(v => v.text.includes('传输资源清理失败，请退出房间后重试')));
+      for (const { text } of values) {
+        assert.match(text, /当前无法下载，可取消等待/);
+        assert.doesNotMatch(text, /点击继续|保持此页面打开|正在排队/);
+      }
     });
     await check('notification-and-withdrawal-states-are-distinct', async () => {
       const observed = await page.evaluate(() => {
