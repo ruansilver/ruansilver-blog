@@ -198,6 +198,14 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (result.viewport) {
+    const { verifyQueueStateUi } = await import('./transfer-file-queue-state-ui-product.mjs');
+    const submitLongNames = (from, count, label) => submit(from, count, `现场交接记录_跨成员传送_Transfer_下载资料_${label}`);
+    await verifyQueueStateUi({ pages, reads, result, root, check, snapshot, snapshots, state, items, row, action, screenshot,
+      submit: submitLongNames, start, finish });
+    if (!cleanupFault) await closeSources();
+    return;
+  }
   if (fontGate) {
     const { verifyWaitingQueueUi } = await import('./transfer-file-queue-wait-ui-product.mjs');
     await verifyWaitingQueueUi({ pages, reads, result, root, check, roomCode, state, items, action, submit, start, finish }, fontGate);

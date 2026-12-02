@@ -233,6 +233,7 @@ body:has(#transfer-app[data-screen="chat"])>.foot{display:none}
 .transfer-file-actions>button{min-width:44px;touch-action:manipulation}
 [data-file-presentation="catalog"] .transfer-file-actions{grid-column:1 / -1;grid-row:auto;justify-self:end;flex-wrap:wrap}
 [data-file-presentation="catalog"] .transfer-file-actions>button{padding-inline:6px}
+[data-file-presentation="catalog"] button:disabled{color:var(--transfer-muted);cursor:default;background:transparent}
 .transfer-file-phase{color:var(--ink)}
 .transfer-file-meter{grid-column:1 / -1;display:flex;align-items:center;gap:12px}
 .transfer-meta{font-size:13px;color:var(--transfer-muted);white-space:nowrap}

@@ -133,6 +133,12 @@ function fileBytes(writtenBytes: number | undefined, size: number): string {
   return Number.isFinite(writtenBytes) ? formatFileSize(Math.max(0, writtenBytes!)) + ' / ' + formatFileSize(size) : formatFileSize(size);
 }
 
+function fileProgressLabel(percent: number): string {
+  if (!Number.isFinite(percent)) return '等待进度';
+  if (percent >= 100) return '100%';
+  return `${Math.min(99, Math.max(0, Math.round(percent)))}%`;
+}
+
 function fileSpeed(speedBytesPerSecond: number | undefined, phase?: string): string {
   return phase === 'transferring' && Number.isFinite(speedBytesPerSecond) && speedBytesPerSecond! >= 0
     ? formatFileSize(Math.round(speedBytesPerSecond!)) + ' /s' : '';
@@ -217,7 +223,7 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   if (Number.isFinite(file.progress)) progress.value = Math.max(0, Math.min(100, file.progress));
   else progress.removeAttribute('value');
   progress.setAttribute('aria-label', `${file.name}传输进度`);
-  setText(content.querySelector('[data-file-percent]')!, Number.isFinite(file.progress) ? `${Math.round(progress.value)}%` : '等待进度');
+  setText(content.querySelector('[data-file-percent]')!, fileProgressLabel(file.progress));
   content.querySelector<HTMLElement>('.transfer-file-meter')!.hidden = file.phase !== 'transferring';
   const status = content.querySelector<HTMLElement>('[data-file-status]')!;
   status.hidden = file.status === undefined && (file.phase === 'transferring' || file.phase === 'delivered');
@@ -267,10 +273,9 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
       setText(item.firstElementChild!, receiver.name);
       if (receiver.transferId) item.dataset.transferId = receiver.transferId; else delete item.dataset.transferId;
       const state = receiver.phase && ({ queued: '等待发送', unavailable: '未发送', offered: '等待接收', opening: '正在准备下载',
-        transferring: `${Math.round(receiver.progress)}%`, 'waiting-delivered': '等待接收确认', delivering: '正在交给浏览器',
+        transferring: fileProgressLabel(receiver.progress), 'waiting-delivered': '等待接收确认', delivering: '正在交给浏览器',
         delivered: '', rejected: '已拒绝', cancelled: '已取消', failed: '传输失败' } as Record<string, string>)[receiver.phase];
-      setText(item.querySelector('.transfer-meta')!, (receiver.status ?? state ?? (receiver.complete ? '' : Number.isFinite(receiver.progress)
-        ? `${Math.round(Math.max(0, Math.min(100, receiver.progress)))}%` : '等待进度'))
+      setText(item.querySelector('.transfer-meta')!, (receiver.status ?? state ?? (receiver.complete ? '' : fileProgressLabel(receiver.progress)))
         + (receiver.cleanup === 'pending' ? ' · 正在清理' : receiver.cleanup === 'failed' ? ' · 清理失败' : ''));
       const receiverBytes = item.querySelector<HTMLElement>('[data-receiver-bytes]')!;
       receiverBytes.hidden = !Number.isFinite(receiver.writtenBytes);

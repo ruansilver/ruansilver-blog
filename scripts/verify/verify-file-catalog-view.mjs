@@ -82,6 +82,28 @@ try {
     assert.ok(observed.meter); assert.doesNotMatch(observed.hint, /传输中|保持前台|已保存/);
   });
   if (!baseline) {
+    await check('written-progress-reserves-100-percent-for-all-bytes', async () => {
+      const labels = await page.evaluate(() => [0, 2048, 4095, 4096].map(writtenBytes => {
+        show([incoming({ state: 'transferring', writtenBytes })]);
+        return row().querySelector('[data-file-percent]').textContent;
+      }));
+      assert.deepEqual(labels, ['0%', '50%', '99%', '100%']);
+    });
+    await check('sealed-ready-action-looks-disabled-in-each-theme', async () => {
+      for (const theme of ['dark', 'light']) {
+        const styles = await page.evaluate(theme => {
+          document.documentElement.dataset.theme = theme;
+          show([incoming({ state: 'ready', intentId: 'waiting' }, { blocked: '传输资源清理失败' })]);
+          return ['accept-file', 'cancel-file'].map(action => {
+            const button = row().querySelector(`[data-action="${action}"]`), style = getComputedStyle(button);
+            return { disabled: button.disabled, color: style.color, cursor: style.cursor };
+          });
+        }, theme);
+        assert.deepEqual(styles.map(s => s.disabled), [true, false]);
+        assert.notEqual(styles[0].color, styles[1].color);
+        assert.deepEqual(styles.map(s => s.cursor), ['default', 'pointer']);
+      }
+    });
     await check('queued-and-ready-express-local-waiting-and-new-click-without-transfer-facts', async () => {
       const values = await page.evaluate(() => ['queued', 'ready'].map(state => {
         const file = incoming({ state, intentId: 'queue-intent' }, { path: 'direct', speedBytesPerSecond: 1024 }); show([file]);

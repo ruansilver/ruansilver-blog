@@ -54,18 +54,12 @@ function checkPureSelection(record, source, phase) {
   assert.equal(record.cleanup, 'none');
 }
 
-export async function verifyQueueCleanup({ pages, reads, result, check, snapshot, snapshots, state, items, row,
-  action, screenshot, submit, start, finish }) {
-  const mode = result.fault, cancelled = mode === 'cancel-cleanup';
-  assert.ok(cancelled || mode === 'write-cleanup');
-  const read = reads[1], evidence = () => read(() => window.__queueCleanupEvidence());
-  const mark = name => check(mode + '-' + name);
+export async function prepareCleanupQueue({ reads, result, check, snapshots, state, row, action, submit, start, finish }, mode) {
+  const read = reads[1];
   const main = await submit(0, 5, mode + '-main'), side = await submit(2, 4, mode + '-side');
-  const [active, first, second, third, idle] = main.inputs;
-  const [sideActive, sideQueued, sideReady, sideIdle] = side.inputs;
+  const [active] = main.inputs;
+  const [sideActive, sideQueued, sideReady] = side.inputs;
   const button = (input, label) => row(1, input.sourceId).getByRole('button', { name: label, exact: true });
-  const originalHint = cancelled ? '文件连接暂时不可用，请双方退出房间后重新加入' : '文件写入失败，请检查浏览器下载记录和保存位置后重试';
-  const recordState = cancelled ? 'cancelled' : 'failed', cleanupName = cancelled ? 'AggregateError' : 'SecurityError';
   result.initial = await snapshots();
   for (const [i, s] of result.initial.entries()) {
     assert.deepEqual(s.counters, { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 });
@@ -85,7 +79,22 @@ export async function verifyQueueCleanup({ pages, reads, result, check, snapshot
   result.sideWaits = await Promise.all([sideReady, sideQueued].map(input => state(1, input.sourceId)));
   checkPureSelection(result.sideWaits[0], sideReady, 'ready'); checkPureSelection(result.sideWaits[1], sideQueued, 'queued');
   assert.equal(await button(sideReady, '继续下载文件').isEnabled(), true);
-  mark('live-peer-ready-and-queued-after-native-delivery-healthy-target-on-disk');
+  check(mode + '-live-peer-ready-and-queued-after-native-delivery-healthy-target-on-disk');
+  return { main, side, healthy, sideDelivery };
+}
+
+export async function verifyQueueCleanup(context, ui) {
+  const { pages, reads, result, check, snapshot, snapshots, state, items, row, action, screenshot, submit, start } = context;
+  const mode = result.fault, cancelled = mode === 'cancel-cleanup';
+  assert.ok(cancelled || mode === 'write-cleanup');
+  const read = reads[1], evidence = () => read(() => window.__queueCleanupEvidence());
+  const mark = name => check(mode + '-' + name);
+  const { main, side, healthy, sideDelivery } = await prepareCleanupQueue(context, mode);
+  const [active, first, second, third, idle] = main.inputs;
+  const [sideActive, sideQueued, sideReady, sideIdle] = side.inputs;
+  const button = (input, label) => row(1, input.sourceId).getByRole('button', { name: label, exact: true });
+  const originalHint = cancelled ? '文件连接暂时不可用，请双方退出房间后重新加入' : '文件写入失败，请检查浏览器下载记录和保存位置后重试';
+  const recordState = cancelled ? 'cancelled' : 'failed', cleanupName = cancelled ? 'AggregateError' : 'SecurityError';
 
   await read(observeChannelWriter); await read(observeChannelPreparation); await read(observeCleanupOperations);
   await read(cancel => { window.__channelWriter.armed = 'release-failed'; window.__channelPreparation.armed = cancel; }, cancelled);
@@ -136,6 +145,7 @@ export async function verifyQueueCleanup({ pages, reads, result, check, snapshot
   }
   await action(1, first.sourceId, '取消等待'); checkPureSelection(await state(1, first.sourceId), first, 'cancelled');
   mark('three-same-peer-waits-and-original-slot-budget-protection-during-actual-cleanup');
+  await ui?.rememberHistory(main.text);
   await read(() => window.__channelWriter.release());
   await until(async () => (await state(1, active.sourceId))?.cleanup === 'failed', 'receiver publishes both results');
   const senderTarget = id => reads[0](({ sourceId, memberId }) => window.__catalogOwner().fileSender.get(sourceId)?.targets.find(t => t.memberId === memberId),
@@ -170,6 +180,7 @@ export async function verifyQueueCleanup({ pages, reads, result, check, snapshot
   assert.equal(failure.reservedBytes, before.reservedBytes - controlBytes);
   assert.ok(failure.notice.includes(blockedHint));
   assert.equal(await row(1, active.sourceId).locator('[data-file-hint]').innerText(), blockedHint + '；' + originalHint);
+  await ui?.checkHistory();
   await screenshot(1, mode + '-failed', active.sourceId, recordState);
   result.failureEvidence = { failed, failedTarget, api: failure, page: await snapshot(1) };
   for (const input of queued) {
@@ -204,6 +215,7 @@ export async function verifyQueueCleanup({ pages, reads, result, check, snapshot
     assert.equal(await row(1, input.sourceId).locator('[data-file-hint]').innerText(), blockedHint);
   }
   await screenshot(1, mode + '-sealed-ready', sideReady.sourceId, 'ready');
+  await ui?.captureFailure({ active, sideQueued, sideReady, healthy, failed, originalHint });
   for (const [i, input] of [sideReady, sideQueued].entries()) {
     assert.equal(await button(input, '取消等待').isEnabled(), true);
     await action(1, input.sourceId, '取消等待');
