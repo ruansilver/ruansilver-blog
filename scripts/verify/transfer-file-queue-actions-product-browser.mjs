@@ -9,7 +9,7 @@ import { holdProductWriteSettlement } from './transfer-file-multi-product-browse
 
 // The gate is the same actual native write settlement used by the multi-peer
 // scenario. Only trusted UI actions change the production queue or its owners.
-export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false, sourceGeneration = false, roomReplacement = false, cleanupFault, roomCode }) {
+export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false, sourceGeneration = false, roomReplacement = false, cleanupFault, roomCode, fontGate }) {
   assert.equal(pages.length, 3);
   const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
   const snapshots = () => Promise.all(reads.map((_, i) => snapshot(i)));
@@ -198,6 +198,12 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (fontGate) {
+    const { verifyWaitingQueueUi } = await import('./transfer-file-queue-wait-ui-product.mjs');
+    await verifyWaitingQueueUi({ pages, reads, result, root, check, roomCode, state, items, action, submit, start, finish }, fontGate);
+    await closeSources();
+    return;
+  }
   if (result.navigationPhase) {
     const { verifyQueueReceiverNavigation } = await import('./transfer-file-queue-navigation-product-browser.mjs');
     await verifyQueueReceiverNavigation({ pages, reads, result, report, check, roomCode, state, items, action, submit, start, finish });

@@ -415,3 +415,9 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-queue-navigation-product` 在十个独立的三端 Chrome 房间验证两种离开方式。接收者点击站点首页链接，或遍历到入房前访问的首页历史项。每种方式都覆盖纯等待、实际写入、清理挂起、取消后清理失败、写入及清理双重失败。每场先操作同 URL 的房间面板及页内锚点，再分别取消和接受跨页确认。
 
 测试用 `astro:before-swap`、`performance.timeOrigin`、原生对话框、房间信令及对端通道核对实际离开。接收者在同一文档重新入房后，旧 SW 回调和写入结算分别与新队列比对。报告保存原处置 Promise、占用的槽和字节、逐目标文字 ACK/read，以及与 Chrome 下载记录对应的磁盘文件摘要。
+
+### Transfer 等待队列与字体切换
+
+`npm run verify:transfer-file-queue-wait-ui-product` 在三个系统 Chrome 的本地房间中发送文字和三个长文件名附件。接收者先选择全部文件，待第一份交付后保留 ready 队首和 queued 后项。在原字体样式表返回前后，各采集深浅主题的 320、359、360、640、1280px 视口，并记录正文、文件名前后段和房间码实际使用的字体。运行此入口需能访问站点配置的 Google Fonts。
+
+报告 `file-queue-wait-ui-product/report.json` 将每张原图和行、意图、按钮命中、焦点、几何数据对应起来。接收者逐项点击继续后，脚本核对原生下载终态、磁盘大小和 SHA-256。两名接收者的文字回执按各自通道核验。
