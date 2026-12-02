@@ -6,6 +6,7 @@ import { holdProductWriteSettlement } from './transfer-file-multi-product-browse
 import { hashFile } from './transfer-file-product-download-browser.mjs';
 import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextRecipients } from './transfer-file-product-receipts.mjs';
+import { verifyProtectedRoomExit } from './transfer-file-exit-confirmation-product.mjs';
 import { exitTransferRoom } from './transfer-room-controls.mjs';
 
 const blockedHint = '传输资源清理失败，请退出房间后重试';
@@ -236,12 +237,15 @@ export async function verifyQueueCleanup({ pages, reads, result, check, snapshot
   result.browserTerminal = { begin, end, browserItems }; result.final = await snapshots();
   assert.equal(result.loadedScripts.length, 3);
   mark('healthy-target-file-and-token-preserved-native-terminal-and-six-exact-text-receipts');
+  result.beforeProtectedExit = await evidence();
+  await verifyProtectedRoomExit({ page: pages[1], reads, result, phase: 'cleanup-failed' });
+  mark('failed-cleanup-remains-protected-after-staying-and-confirmation-removes-member');
 }
 
 export async function exitFailedReceiver(page, read, result) {
   await read(() => { window.__releaseMultiWrite?.(); window.__failureUiWrite?.release?.(); window.__channelWriter?.release?.(); window.__channelPreparation?.release?.(); });
   await page.bringToFront();
-  const before = await read(() => window.__queueCleanupEvidence?.() ?? null);
+  const before = result.beforeProtectedExit ?? await read(() => window.__queueCleanupEvidence?.() ?? null);
   if (result.failure && !before?.sealed) {
     if (await page.locator('#transfer-app[data-screen=chat]').count()) await exitTransferRoom(page);
     // An assertion may interrupt the case before the intended fault. Report
@@ -250,7 +254,7 @@ export async function exitFailedReceiver(page, read, result) {
       slots: window.__catalogSlots?.() ?? [], protecting: window.__downloadProbe.beforeUnload.size }));
     return { index: 1, interrupted: true, resourcesZero: false, observed };
   }
-  await exitTransferRoom(page);
+  if (await page.locator('#transfer-app[data-screen=chat]').count()) await exitTransferRoom(page);
   const after = await until(() => read(() => {
     const sample = window.__queueCleanupEvidence();
     return sample.channels.every(s => s === 'closed') && ['receiver-dispose', 'rtc-dispose'].every(label =>

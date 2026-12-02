@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
+import { verifyProtectedRoomExit } from './transfer-file-exit-confirmation-product.mjs';
 import { hashFile } from './transfer-file-product-download-browser.mjs';
 import { holdProductWriteSettlement } from './transfer-file-multi-product-browser.mjs';
 import { observeCancellationWriter } from './transfer-file-queue-cancellation-product-browser.mjs';
@@ -11,7 +12,7 @@ import { waitForProductObservation as until } from './transfer-file-product-inpu
 
 // Retain the real room owners and observe their original disposal promises.
 // fileSources is controller-scoped. Capture this room's keys before it clears.
-function observeRoomOwners(label) {
+export function observeRoomOwners(label) {
   const { rtc, fileSender: sender, fileReceiver: receiver, fileSources, view } = window.__catalogOwner();
   const ids = [...fileSources.keys()];
   const peers = window.__productPeers().map(peer => ({ ...peer, generations: rtc.files.generations(peer.memberId) }));
@@ -71,7 +72,7 @@ function observeOldRoomExit(sourceMember) {
   };
 }
 
-function readCurrentRoom() {
+export function readCurrentRoom() {
   const owner = window.__catalogOwner();
   return { room: owner.view.roomCode, member: owner.view.selfId, epoch: performance.timeOrigin,
     records: owner.fileReceiver.records(), rows: owner.view.messages.filter(m => m.file).map(({ id, file }) => ({ id,
@@ -80,10 +81,11 @@ function readCurrentRoom() {
     notices: Array.from(document.querySelectorAll('[data-compose-notice],[data-file-hint]'), e => e.textContent),
     slots: window.__catalogSlots(), bytes: window.__catalogResources.usedBytes, downloads: window.__downloadProbe.downloads,
     content: window.__downloadProbe.frames.filter(f => ['file-source-request', 'file-offer', 'file-delivered'].includes(f.type)),
-    fileActivity: owner.fileActivity.size, requestActivity: owner.requestActivity.size, protecting: owner.protectingLeave };
+    fileActivity: owner.fileActivity.size, requestActivity: owner.requestActivity.size, protecting: owner.protectingLeave,
+    wakeDesired: owner.wakeDesired, sinks: window.__catalogCounters.sinks };
 }
 
-function assertReleasedOwners(observed) {
+export function assertReleasedOwners(observed) {
   for (const owner of observed) {
     assert.deepEqual(owner.attached, { rtc: false, sender: false, receiver: false });
     assert.ok(owner.channels.flat().every(state => state === 'closed'));
@@ -137,7 +139,7 @@ export async function verifyRoomReplacement({ pages, reads, result, check, roomC
     await receipt(0, main.text); await receipt(2, side.text);
     check('old-room-active-native-write-and-three-local-intents-with-healthy-target-and-original-text-receipts');
 
-    await receiver.bringToFront(); await exitTransferRoom(receiver);
+    await verifyProtectedRoomExit({ page: receiver, reads, result, phase: 'active' });
     await receiver.locator('#transfer-app[data-screen=lobby]').waitFor();
     old.exit = await read(() => window.__oldRoomExit);
     assert.deepEqual(old.exit.confirmations, [{ trusted: true, active: true }]); assert.equal(old.exit.leaves, 1);

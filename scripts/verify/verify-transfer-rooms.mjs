@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withFileQueueExitProduct = process.argv.includes('--file-queue-exit-product');
+if (withFileQueueExitProduct && process.argv.slice(2).length !== 1)
+  throw new Error('Native queue exit scenarios must run alone');
 const withFileQueueCleanupProduct = process.argv.includes('--file-queue-cleanup-product');
 if (withFileQueueCleanupProduct && process.argv.slice(2).length !== 1)
   throw new Error('Native queue cleanup scenarios must run alone');
@@ -703,6 +706,13 @@ export class TransferRoom extends ProductionTransferRoom {
     report.textReadCapability = await verifyTextReadCapabilityBrowser({ base, signed, out,
       legacyServer: process.argv.includes('--text-read-legacy-server'), connect, frame, send, leave, createRoom, check });
     report.passed = true;
+    return;
+  }
+  if (withFileQueueExitProduct) {
+    stage = 'fileQueueWaitExitProduct';
+    const { verifyFileBatchProduct } = await import('./transfer-file-batch-product-browser.mjs');
+    report[stage] = await verifyFileBatchProduct({ base, signed, out, queueExit: true });
+    report.passed = report[stage].passed;
     return;
   }
   if (withFileQueueCleanupProduct || withFileQueueRoomProduct || withFileQueueGenerationProduct || withFileQueueSourceCloseProduct || withFileQueueSenderCancellationProduct || withFileQueueCancellationProduct || withFileQueueActionsProduct || withFileRetryProduct || withFileMultiProduct || withFileRetainedProduct || withFileComposerProduct || withFileAppendProduct || withFileBatchProduct || withFileInputProduct) {

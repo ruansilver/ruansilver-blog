@@ -12,16 +12,17 @@ import { assertProductTextReceipt, receiveProductFile } from './transfer-file-pr
 
 const sourceKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'name', 'sizeBytes', 'mediaType'];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-export async function verifyFileBatchProduct({ base, signed, out, inputEntries = false, appendBatches = false, composerSubmissions = false, retainedDrafts = false, multiRecipients = false, retryRecipients = false, queueActions = false, queueCancellation = false, senderCancellation = false, sourceClosure = false, sourceGeneration = false, roomReplacement = false, queueCleanup = false }) {
-  assert.ok([inputEntries, appendBatches, composerSubmissions, retainedDrafts, multiRecipients, retryRecipients, queueActions, queueCancellation, senderCancellation, sourceClosure, sourceGeneration, roomReplacement, queueCleanup].filter(Boolean).length <= 1, 'Product submission modes run separately');
+export async function verifyFileBatchProduct({ base, signed, out, inputEntries = false, appendBatches = false, composerSubmissions = false, retainedDrafts = false, multiRecipients = false, retryRecipients = false, queueActions = false, queueCancellation = false, senderCancellation = false, sourceClosure = false, sourceGeneration = false, roomReplacement = false, queueCleanup = false, queueExit = false }) {
+  assert.ok([inputEntries, appendBatches, composerSubmissions, retainedDrafts, multiRecipients, retryRecipients, queueActions, queueCancellation, senderCancellation, sourceClosure, sourceGeneration, roomReplacement, queueCleanup, queueExit].filter(Boolean).length <= 1, 'Product submission modes run separately');
   const activeCancellation = queueCancellation || senderCancellation;
-  const queueScenario = queueCleanup || queueActions || activeCancellation || sourceClosure || sourceGeneration || roomReplacement;
-  const root = path.join(out, queueCleanup ? 'file-queue-cleanup-product' : roomReplacement ? 'file-queue-room-product' : sourceGeneration ? 'file-queue-generation-product' : sourceClosure ? 'file-queue-source-close-product' : senderCancellation ? 'file-queue-sender-cancellation-product' : queueCancellation ? 'file-queue-cancellation-product' : queueActions ? 'file-queue-actions-product' : retryRecipients ? 'file-retry-product' : multiRecipients ? 'file-multi-product' : retainedDrafts ? 'file-retained-product' : composerSubmissions ? 'file-composer-product' : appendBatches ? 'file-append-product' : inputEntries ? 'file-input-product' : 'file-batch-product'); await mkdir(root, { recursive: true });
+  const queueScenario = queueExit || queueCleanup || queueActions || activeCancellation || sourceClosure || sourceGeneration || roomReplacement;
+  const root = path.join(out, queueExit ? 'file-queue-wait-exit-product' : queueCleanup ? 'file-queue-cleanup-product' : roomReplacement ? 'file-queue-room-product' : sourceGeneration ? 'file-queue-generation-product' : sourceClosure ? 'file-queue-source-close-product' : senderCancellation ? 'file-queue-sender-cancellation-product' : queueCancellation ? 'file-queue-cancellation-product' : queueActions ? 'file-queue-actions-product' : retryRecipients ? 'file-retry-product' : multiRecipients ? 'file-multi-product' : retainedDrafts ? 'file-retained-product' : composerSubmissions ? 'file-composer-product' : appendBatches ? 'file-append-product' : inputEntries ? 'file-input-product' : 'file-batch-product'); await mkdir(root, { recursive: true });
   const report = { startedAt: new Date().toISOString(), checks: [], cases: [], errors: [], downloads: [], cleanup: [],
     scope: (appendBatches ? 'Three batches in one unchanged room; trusted consecutive Enter submits and empty repeats. ' : '') + (inputEntries ? 'Three input cases: filechooser paths, synthetic paste and drop (isTrusted:false; not OS clipboard/physical drag). ' : '') + 'Complete current page, real local Pages/DO/RTC/default SW; fresh pair of system Chrome/default contexts per case. Native delegate, read-only CDP userGesture:false. Trusted attachment button and filechooser.setFiles with distinct on-disk paths (automation, not a physical OS picker). Transparent File identity/read observations; no gates, owner calls, download behavior setting or deadline change.' };
   if (queueScenario) report.scope = 'Three independent system Chrome/default contexts, complete current page and real local Pages/DO/RTC/default SW with native download delegate. Trusted waiting or active receiver/specified sender-target cancel/close/reselect/head handoff and physical SHA; one actual writer.write completion gate, no owner mutation, timeout or download behavior override. Read-only CDP userGesture:false; trusted filechooser physical paths, not physical OS picker.';
   if (sourceClosure) report.scope += ' Source close additionally holds one actual catalog ACK and releases its original frame/channel; File reference, per-target ACK, sender owner and receiver writer cleanup are observed separately.';
   if (sourceGeneration) report.scope = 'Three independent system Chrome/default contexts, real local Pages/DO/RTC/default SW and native download delegate. Real source reloads replace RTC generations in the same room. Trusted filechooser paths and queue selections, original async results and channel closure, passive Page events, browser downloads list and physical SHA. Read-only observations use CDP userGesture:false.';
+  if (queueExit) report.scope = 'Two three-member rooms in independent system Chrome default contexts. Real RTC, default SW and native downloads. Cancel and confirm the room exit with only local waits or with native cleanup pending. Original owners, channels, same-document rejoin, late result, disk SHA and per-target text receipts.';
   if (queueCleanup) report.scope = 'Two independent three-Chrome rooms, real local Pages/DO/RTC/default SW, native download delegate. Controlled receiver write/closed settlements and releaseLock failure. Per-member queued and ready intents, retained cleanup promises, failed-page admission, DOM actions, native files and text receipts.';
   if (roomReplacement) report.scope = 'Three independent system Chrome default contexts, real local Pages/DO/RTC and native SW downloads. Trusted leave confirmation and new-room admission in the same document. Independent old and new native write settlements, page budgets, download slots, physical files and peer receipts.';
   if (composerSubmissions) report.scope += ' Same-room bidirectional text and multiple attachments in one trusted submission; real sender result observed.';
@@ -34,12 +35,14 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
   const check = (name, detail = {}) => { report.checks.push({ name, ...detail }); console.log('PASS ' + name); };
   try {
     report.isolation = await display.ready;
-    const cases = queueCleanup ? ['cancel-cleanup', 'write-cleanup'].map(fault => ({ count: 5, entry: 'file', fault }))
+    const cases = queueExit ? ['waiting', 'cleanup-pending'].map(exitPhase => ({ count: 3, entry: 'file', exitPhase }))
+      : queueCleanup ? ['cancel-cleanup', 'write-cleanup'].map(fault => ({ count: 5, entry: 'file', fault }))
       : (activeCancellation || sourceClosure || sourceGeneration || roomReplacement) ? [{ count: 5, entry: 'file' }] : queueActions ? [{ count: 8, entry: 'file' }] : retryRecipients ? [{ count: 3, entry: 'file' }] : multiRecipients ? [{ count: 4, entry: 'file' }] : retainedDrafts ? ['paste', 'drop'].map(entry => ({ count: 3, entry })) : (appendBatches || composerSubmissions) ? [{ count: 3, entry: 'file' }] : inputEntries ? ['file', 'paste', 'drop'].map(entry => ({ count: 3, entry }))
       : [2, 33, 40].map(count => ({ count, entry: 'file' }));
-    for (const { count, entry, fault } of cases) {
-      const prefix = fault ?? (roomReplacement ? 'queue-room' : sourceGeneration ? 'queue-generation' : sourceClosure ? 'queue-source-close' : senderCancellation ? 'queue-sender-cancellation' : queueCancellation ? 'queue-cancellation' : queueActions ? 'queue-actions' : retryRecipients ? 'retry' : multiRecipients ? 'multi' : retainedDrafts ? 'retained-' + entry : composerSubmissions ? 'composer' : appendBatches ? 'append' : inputEntries ? 'input-' + entry : 'batch-' + count);
+    for (const { count, entry, fault, exitPhase } of cases) {
+      const prefix = exitPhase ?? fault ?? (roomReplacement ? 'queue-room' : sourceGeneration ? 'queue-generation' : sourceClosure ? 'queue-source-close' : senderCancellation ? 'queue-sender-cancellation' : queueCancellation ? 'queue-cancellation' : queueActions ? 'queue-actions' : retryRecipients ? 'retry' : multiRecipients ? 'multi' : retainedDrafts ? 'retained-' + entry : composerSubmissions ? 'composer' : appendBatches ? 'append' : inputEntries ? 'input-' + entry : 'batch-' + count);
       const result = { count, entry, batches: [], repeats: [], inputs: [], deliveries: [], textReceipts: [], cleanup: [], browsers: [] };
+      if (exitPhase) result.exitPhase = exitPhase;
       if (fault) result.fault = fault;
       report.cases.push(result); report.stage = prefix;
       const owned = [], pages = [], reads = [], downloadReads = [];
@@ -64,7 +67,7 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
           });
           const page = await chrome.context.newPage(); pages.push(page); page.setDefaultTimeout(30000);
           reads.push(await createReadOnlyProductEvaluator(chrome.context, page));
-          if (queueCleanup || retryRecipients || activeCancellation || sourceClosure || sourceGeneration || roomReplacement) {
+          if (queueExit || queueCleanup || retryRecipients || activeCancellation || sourceClosure || sourceGeneration || roomReplacement) {
             const session = await chrome.context.newCDPSession(page);
             for (const type of ['downloadWillBegin', 'downloadProgress']) session.on('Page.' + type, event => {
               (result.browserDownloadEvents ??= []).push({ index: i, type, ...event });
@@ -325,7 +328,7 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
         report.cleanup.push(...result.cleanup.map(c => ({ count, entry, ...(fault ? { fault } : {}), ...c })));
       }
     }
-    assert.equal(report.downloads.length, (queueCleanup || activeCancellation || sourceClosure || sourceGeneration || roomReplacement) ? 4 : queueActions ? 5 : retryRecipients ? 5 : multiRecipients ? 5 : retainedDrafts ? 6 : composerSubmissions ? 4 : appendBatches ? 3 : inputEntries ? 12 : 11); assert.deepEqual(report.errors, []); report.passed = true;
+    assert.equal(report.downloads.length, queueExit ? 7 : (queueCleanup || activeCancellation || sourceClosure || sourceGeneration || roomReplacement) ? 4 : queueActions ? 5 : retryRecipients ? 5 : multiRecipients ? 5 : retainedDrafts ? 6 : composerSubmissions ? 4 : appendBatches ? 3 : inputEntries ? 12 : 11); assert.deepEqual(report.errors, []); report.passed = true;
   } catch (error) {
     report.failure = { stage: report.stage, message: error.message, stack: error.stack }; throw error;
   } finally {

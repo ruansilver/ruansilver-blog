@@ -5,12 +5,12 @@ import { exitTransferRoom, setTranslationLanguage } from './transfer-room-contro
 const confirmation = page => page.getByRole('dialog', { name: '退出房间？', exact: true });
 const more = page => page.getByRole('dialog', { name: '更多操作', exact: true });
 
-export async function openExitConfirmation(page) {
+export async function openExitConfirmation(page, { waitForAnimations = true } = {}) {
   if (await confirmation(page).isVisible()) return confirmation(page);
   if (!await more(page).isVisible()) await page.getByRole('button', { name: '更多', exact: true }).click();
   await more(page).getByRole('button', { name: '退出房间', exact: true }).click();
   await confirmation(page).waitFor({ state: 'visible' });
-  await confirmation(page).evaluate(async element => {
+  if (waitForAnimations) await confirmation(page).evaluate(async element => {
     await Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {})));
   });
   return confirmation(page);

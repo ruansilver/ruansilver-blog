@@ -397,3 +397,9 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 `npm run verify:transfer-file-queue-cleanup-product` 分别启动两个三端 Chrome 房间。一个房间在等待默认 SW 的消费回调时取消接收，另一个房间在 writer 写入时报错。两个场景都让 writer.closed 先结算，再在 releaseLock 调用处注入独立异常。验证记录同一传输的清理 Promise、文件行提示、下载槽和退出后的实际预留字节。
 
 同一来源有三个等待项，另一来源保有 ready 和 queued 两项。故障页上的继续下载和新目录接收都会禁用，用户仍可逐个取消已有等待。已交付目标通过下载 token、磁盘大小和 SHA-256 复核，故障后的文字按各目标的原通道核对 ACK/read。清理成功后由队首继续下载的对照入口是 `npm run verify:transfer-file-queue-cancellation-product`。
+
+### Transfer 文件队列的房内退出
+
+`npm run verify:transfer-file-queue-exit-product` 依次启动五个三端房间。两个房间分别保有纯等待和取消接收后仍未结算的写入。另三个房间复用活动换房及两种清理失败场景。每场都在退出弹窗点击一次“取消”，核对三端成员、文件源、原意图、下载 token、槽和预算，再打开弹窗点击“确认退出”。留在房间的两端都要看到成员离开和原通道关闭。
+
+单跑纯等待与清理挂起两场可用 `node scripts/verify/verify-transfer-rooms.mjs --file-queue-exit-product`。接收者从大厅重新加入原房间，取得新成员身份。旧 SW 消费回调和旧写入结算时，脚本会检查新队列、页面提示和物理文件摘要。清理失败场的报告保存退出后仍占用的下载槽、字节数和原处置异常。

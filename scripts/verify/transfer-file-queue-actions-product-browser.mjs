@@ -191,6 +191,11 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (result.exitPhase) {
+    const { verifyQueueRoomExit } = await import('./transfer-file-queue-exit-product-browser.mjs');
+    await verifyQueueRoomExit({ pages, reads, result, check, roomCode, state, items, action, submit, start, finish });
+    return;
+  }
   if (cleanupFault) {
     const { verifyQueueCleanup } = await import('./transfer-file-queue-cleanup-product-browser.mjs');
     await verifyQueueCleanup({ pages, reads, result, check, snapshot, snapshots, state, items, row, action, screenshot, submit, start, finish });
