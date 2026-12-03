@@ -9,7 +9,7 @@ import { hashFile } from './transfer-file-product-download-browser.mjs';
 
 // Fail exactly the first nonempty real writer call. Cleanup remains native;
 // neither owner state nor writer.closed/releaseLock/SW results are fabricated.
-function failNextWrite() {
+export function failNextWrite() {
   const prototype = WritableStreamDefaultWriter.prototype, write = prototype.write;
   const probe = window.__retryWrite = { failures: 0, releaseCalls: 0, released: false };
   prototype.write = function(chunk) {

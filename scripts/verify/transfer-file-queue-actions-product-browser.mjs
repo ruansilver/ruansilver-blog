@@ -9,7 +9,7 @@ import { holdProductWriteSettlement } from './transfer-file-multi-product-browse
 
 // The gate is the same actual native write settlement used by the multi-peer
 // scenario. Only trusted UI actions change the production queue or its owners.
-export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false, sourceGeneration = false, roomReplacement = false, cleanupFault, roomCode, fontGate }) {
+export async function verifyQueueActions({ pages, reads, downloadReads, result, report, root, check, continuousTurnover = false, activeCancellation = false, cancellationFrom = 'receiver', sourceClosure = false, sourceGeneration = false, roomReplacement = false, cleanupFault, roomCode, fontGate }) {
   assert.equal(pages.length, 3);
   const snapshot = i => snapshotFileProduct({ evaluate: reads[i] });
   const snapshots = () => Promise.all(reads.map((_, i) => snapshot(i)));
@@ -87,7 +87,7 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     assert.deepEqual(draft.map(({ sourceId, ...file }) => file), event.files);
     assert.equal(new Set(draft.map(f => f.identity)).size, count);
     assert.deepEqual(draft.map(f => f.size), inputs.map(f => f.sizeBytes));
-    const documentEpoch = sourceGeneration ? { documentEpochMs: await reads[from](() => performance.timeOrigin) } : {};
+    const documentEpoch = (sourceGeneration || continuousTurnover) ? { documentEpochMs: await reads[from](() => performance.timeOrigin) } : {};
     for (const [i, f] of inputs.entries()) Object.assign(f, { sourceId: draft[i].sourceId, identity: draft[i].identity, ...documentEpoch });
     result.selected ??= { draft: [] }; result.selected.draft.push(...draft);
     const text = label + '：取消等待不影响其他文件和成员';
@@ -97,7 +97,7 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
       .length === 2 && window.__catalogOwner().fileSender.get(id).targets.every(t => t.notification === 'notified')), draft.map(f => f.sourceId)), 'all queue directories acknowledged');
     const all = await snapshots();
     result.rowIds = all.map((s, i) => ({
-      ...((sourceGeneration || roomReplacement) ? result.rowIds?.[i] : undefined),
+      ...((sourceGeneration || roomReplacement || continuousTurnover) ? result.rowIds?.[i] : undefined),
       ...Object.fromEntries(s.rows.map(r => [r.file.sourceId, r.id])),
     }));
     const submission = await reads[from](() => window.__composerSubmissions.at(-1));
@@ -175,10 +175,10 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     result.deliveries.push({ to, index: input.index, ...delivery }); report.downloads.push({ index: to, ...delivery });
     return delivery;
   }
-  async function closeSources() {
+  async function closeSources(inputs = result.inputs) {
     // Explicitly close each sender's remaining source references before the
     // launcher's room/dispose cleanup. Historical receive rows are independent.
-    for (const input of result.inputs) {
+    for (const input of inputs) {
       if (await row(input.from, input.sourceId).count()) await action(input.from, input.sourceId, '关闭文件');
       else assert.equal(await reads[input.from](id => window.__catalogOwner().fileSender.get(id), input.sourceId), undefined);
       await until(() => reads[input.from](id => !window.__catalogOwner().fileSender.get(id), input.sourceId), 'sender source released');
@@ -192,13 +192,21 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
       assert.equal(s.sources.length, 0); assert.equal(s.draft.length, 0); assert.equal(s.received.length, 0);
       assert.equal(s.protecting, 0); assert.equal(s.reservedBytes, result.readyBudgets[i]);
     }
-    if (sourceGeneration || result.reloadPhase) {
+    if (continuousTurnover) {
+      assert.ok(result.loadedScripts.every(load => load.sha256 === report.bundleSha256));
+    } else if (sourceGeneration || result.reloadPhase) {
       assert.deepEqual(pages.map((_, i) => result.loadedScripts.filter(load => load.index === i).length), sourceGeneration ? [3, 1, 1] : [1, 2, 1]);
       assert.ok(result.loadedScripts.every(load => load.sha256 === report.bundleSha256));
     } else assert.equal(result.loadedScripts.length, 3);
     check('all-selected-intents-delivered-or-revoked-and-sources-release-before-browser-close');
   }
 
+  if (continuousTurnover) {
+    const { verifyContinuousFileTurnover } = await import('./transfer-file-turnover-product-browser.mjs');
+    await verifyContinuousFileTurnover({ pages, reads, result, report, root, check, roomCode, snapshot, snapshots, state, items, row,
+      action, screenshot, submit, resources, start, finish, localAction, closeSources });
+    return;
+  }
   if (result.inputMode) {
     const { verifyQueueInteractions } = await import('./transfer-file-queue-interaction-product.mjs');
     await verifyQueueInteractions({ pages, reads, result, root, check, state, items, row, submit, start, finish, display: report.isolation.display });

@@ -28,7 +28,7 @@ export function observeFileProductReads() {
     File.prototype[method] = function(...args) { counters[counter]++; return Reflect.apply(original, this, args); };
   }
 }
-export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false, submissions = false, peers = false } = {}) {
+export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false, submissions = false, peers = false, retirements = false } = {}) {
   const page = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = page.match(/<script>([\s\S]*?)<\/script>/)[1]
     + '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;';
@@ -38,6 +38,11 @@ export async function buildObservedFileProduct(report, before, { slots = false, 
       build.onLoad({ filter: /(?:transfer-controller|file-protocol|file-download|file-session|rtc-session)\.ts$/ }, async args => {
         let contents = await readFile(args.path, 'utf8');
         if (args.path.endsWith('rtc-session.ts')) {
+          if (retirements) {
+            const anchor = 'let fileCleanupFailed = false;';
+            assert.equal(contents.split(anchor).length, 2);
+            contents = contents.replace(anchor, anchor + '\nwindow.__productFileCleanup = () => ({ pending: fileCleanups.size, failed: fileCleanupFailed });');
+          }
           if (peers) {
             const anchor = 'const peers = new Map<string, Peer>();';
             assert.equal(contents.split(anchor).length, 2);
