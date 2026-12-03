@@ -1,3 +1,4 @@
+import { observeNativeProductDownloads } from './transfer-file-product-observer.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -12,7 +13,7 @@ export async function verifyFileCatalogProductCleanupUi({ base, owned, downloadP
   const row = (index, name) => pages[index].locator('[data-file-presentation=catalog]').filter({ hasText: name }).last();
   const identityKeys = ['sourceId', 'sourceGeneration', 'sourceSequence', 'requestId', 'requestGeneration', 'requestSequence'];
   const name = '现场资料_中英混排_transfer_取消等待与资源清理说明_2026-final.bin';
-  const localHint = '正在清理传输资源；此发送者仍有文件待处理，请等待传输或清理完成后重试';
+  const localHint = '正在清理传输资源';
   const baseSnapshot = snapshot;
   snapshot = async page => ({ ...await baseSnapshot(page), ...await page.evaluate(() => ({
     slots: window.__catalogSlots?.() ?? [],
@@ -79,6 +80,7 @@ export async function verifyFileCatalogProductCleanupUi({ base, owned, downloadP
     report.stage = 'cleanup-ui-join';
     for (const [index, chrome] of owned.entries()) {
       const page = await chrome.context.newPage(); pages.push(page); page.setDefaultTimeout(30000);
+      await observeNativeProductDownloads(page, report, { index });
       await page.addInitScript(observeChannelPreparation); await page.addInitScript(observeChannelWriter);
       page.on('pageerror', error => report.errors.push({ index, message: error.message }));
       await page.goto(base + '/transfer/'); await page.waitForSelector('#transfer-app[data-controller-ready=true]');
@@ -137,13 +139,36 @@ export async function verifyFileCatalogProductCleanupUi({ base, owned, downloadP
     assert.equal(pending.binaryBytes, 0); assert.equal(pending.frames.filter(f => f.type === 'file-accept').length, 0);
     assert.equal(pending.frames.filter(f => f.type === 'file-delivered').length, 0);
     assert.equal(pending.frames.filter(f => f.type === 'file-cancel' && f.transferId === old.transferId && f.reason === 'cancelled').length, 1);
-    assert.equal(await row(1, '稍后处理_未选择文件.txt').getByRole('button', { name: '接收文件', exact: true }).isEnabled(), false);
+    const otherRow = row(1, '稍后处理_未选择文件.txt');
+    await pages[1].bringToFront();
+    const selectOther = otherRow.getByRole('button', { name: '接收文件', exact: true });
+    assert.equal(await selectOther.isEnabled(), true);
+    await selectOther.click();
+    const queued = await snapshot(pages[1]), queuedRecord = queued.received.find(r => r.source.sourceId === other);
+    assert.equal(queuedRecord.state, 'queued'); assert.ok(queuedRecord.intentId);
+    assert.deepEqual(queuedRecord.source, pending.received.find(r => r.source.sourceId === other).source);
+    assert.equal(queuedRecord.request, undefined); assert.equal(queuedRecord.transferId, undefined);
+    assert.equal(queuedRecord.cleanup, 'none'); assert.equal(queuedRecord.writtenBytes, 0);
+    assert.equal(queued.requestActivity, pending.requestActivity + 1);
+    await otherRow.getByRole('button', { name: '取消等待', exact: true }).click();
+    const queueCancelled = await snapshot(pages[1]);
+    assert.deepEqual(queueCancelled.received.find(r => r.source.sourceId === other), { ...queuedRecord, state: 'cancelled' });
+    assert.equal(queueCancelled.requestActivity, pending.requestActivity);
+    for (const state of [queued, queueCancelled]) {
+      assert.deepEqual(state.received.find(r => r.source.sourceId === id), pendingRecord);
+      for (const key of ['counters', 'binaryBytes', 'downloads', 'slots', 'reservedBytes', 'fileActivity', 'protecting'])
+        assert.deepEqual(state[key], pending[key], key);
+      for (const type of ['file-source-request', 'file-offer', 'file-cancel'])
+        assert.equal(state.frames.filter(f => f.type === type).length, pending.frames.filter(f => f.type === type).length);
+    }
+    report.queueDuringCleanup = { queued, queueCancelled };
+
     await pages[1].evaluate(() => { window.__channelPreparation.release(); window.__channelPreparation.release(); });
     const late = await snapshot(pages[1]);
     for (const key of ['received', 'counters', 'binaryBytes', 'slots', 'reservedBytes', 'protecting', 'requestActivity'])
-      assert.deepEqual(late[key], pending[key], key);
+      assert.deepEqual(late[key], queueCancelled[key], key);
     report.pending = { selected, old, offer, pending, register, late };
-    check('cleanup-ui-real-consumed-cancellation-native-closed-pending-slot-and-admission-barrier');
+    check('cleanup-ui-real-consumed-cancellation-pending-slot-and-queued-selection-without-new-IO');
     // The other target starts and finishes while the first still owns cleanup.
     const previousGood = (await items(2)).map(item => item.id);
     await pages[2].bringToFront(); await row(2, name).getByRole('button', { name: '接收文件', exact: true }).click();
@@ -168,7 +193,7 @@ export async function verifyFileCatalogProductCleanupUi({ base, owned, downloadP
     assert.equal(settled.requestActivity, 0); assert.equal(settled.fileActivity, 0);
     assert.equal(settled.reservedBytes, report.initial[1].reservedBytes);
     assert.equal(settled.received.find(r => r.source.sourceId === id).errorName, undefined);
-    assert.equal(await row(1, '稍后处理_未选择文件.txt').getByRole('button', { name: '接收文件', exact: true }).isEnabled(), true);
+    assert.equal(await otherRow.getByRole('button', { name: '重试接收文件', exact: true }).isEnabled(), true);
     await pages[1].evaluate(() => { window.__channelPreparation.release(); window.__channelWriter.release(); });
     const lateAfter = await snapshot(pages[1]);
     for (const key of ['received', 'counters', 'binaryBytes', 'slots', 'reservedBytes', 'protecting', 'requestActivity'])
@@ -188,10 +213,10 @@ export async function verifyFileCatalogProductCleanupUi({ base, owned, downloadP
     assert.equal(recovered.errorName, undefined); assert.equal(recovered.errorStage, undefined);
     assert.deepEqual((await snapshot(pages[0])).sources.find(s => s.sourceId === id).targets.find(t => t.memberId === ids[2]), goodBefore);
     assert.deepEqual(await items(2), goodDownloads);
-    for (const page of pages.slice(1)) {
-      const record = (await snapshot(page)).received.find(r => r.source.sourceId === other);
-      assert.equal(record.state, 'idle'); assert.equal(record.intentId, undefined); assert.equal(record.transferId, undefined);
-    }
+    const untouched = (await snapshot(pages[2])).received.find(r => r.source.sourceId === other);
+    assert.equal(untouched.state, 'idle'); assert.equal(untouched.intentId, undefined); assert.equal(untouched.transferId, undefined);
+    assert.deepEqual((await snapshot(pages[1])).received.find(r => r.source.sourceId === other),
+      { ...queuedRecord, state: 'cancelled' });
     await text(1, '清理完成后已重新接收，另一端不用重复接收。');
     report.recovery = { settled, lateAfter, recovered, goodBefore, goodDownloads, browserItems: await items(1) };
     check('cleanup-ui-real-release-restores-admission-trusted-new-request-and-second-system-SHA');

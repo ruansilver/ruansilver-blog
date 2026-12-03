@@ -1,3 +1,4 @@
+import { observeNativeProductDownloads } from './transfer-file-product-observer.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -193,6 +194,7 @@ export async function verifyFileCatalogProductHistoryUi({ base, owned, downloadP
     report.stage = 'history-ui-join';
     for (const [index, chrome] of owned.entries()) {
       const page = await chrome.context.newPage(); pages.push(page); page.setDefaultTimeout(15000);
+      await observeNativeProductDownloads(page, report, { index });
       await page.addInitScript(() => {
         window.__historyEvents = []; window.__historyLastScroll = 0; window.__historyLastWheel = 0;
         for (const type of ['wheel', 'scroll', 'pointermove', 'click', 'keydown']) document.addEventListener(type, e => {

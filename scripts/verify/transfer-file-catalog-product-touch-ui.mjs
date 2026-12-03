@@ -1,3 +1,4 @@
+import { observeNativeProductDownloads } from './transfer-file-product-observer.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { parkTestDisplayPointer } from './x11-test-display.mjs';
@@ -228,6 +229,7 @@ export async function verifyFileCatalogProductTouchUi({ base, owned, downloadPag
     report.parkedPointer = parkTestDisplayPointer(report.isolation.display);
     for (const [index, chrome] of owned.entries()) {
       const page = await chrome.context.newPage(); pages.push(page); page.setDefaultTimeout(30000);
+      await observeNativeProductDownloads(page, report, { index });
       await page.addInitScript(observeChannelPreparation);
     await page.addInitScript(observeActivity);
       const cdp = await chrome.context.newCDPSession(page); touchSessions.push(cdp);

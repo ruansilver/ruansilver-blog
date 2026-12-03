@@ -4,6 +4,22 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 
+// Subscribe before navigating each product page. Page notifications keep Chrome's
+// native download delegate; the CDP session ends when its owning page closes.
+export async function observeNativeProductDownloads(page, report, identity) {
+  const session = await page.context().newCDPSession(page);
+  session.on('Page.downloadWillBegin', event => (report.downloadEvents ??= []).push({
+    ...identity, ...event, observedAtMs: Date.now(),
+  }));
+  session.on('Page.downloadProgress', event => {
+    if (event.state !== 'inProgress') (report.downloadCompletions ??= []).push({
+      ...identity, ...event, observedAtMs: Date.now(),
+    });
+  });
+  await session.send('Page.enable');
+  report.downloadObservation = 'Passive Page events on each product page; no download behavior override';
+}
+
 // Read-only observation of the complete product; owns no browser, display or report.
 export function observeFileProductReads() {
   const counters = window.__catalogCounters = { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 };

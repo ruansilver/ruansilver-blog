@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { observeFileProductReads, buildObservedFileProduct, snapshotFileProduct } from './transfer-file-product-observer.mjs';
+import { observeFileProductReads, buildObservedFileProduct, snapshotFileProduct, observeNativeProductDownloads } from './transfer-file-product-observer.mjs';
 import { observeProduct, launchProductDownloadChrome, bounded, hashFile } from './transfer-file-product-download-browser.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 import { verifyFileCatalogProductActions } from './transfer-file-catalog-product-actions.mjs';
@@ -15,6 +15,7 @@ import { verifyFileCatalogProductHistoryUi } from './transfer-file-catalog-produ
 import { verifyFileCatalogProductTouchUi } from './transfer-file-catalog-product-touch-ui.mjs';
 import { verifyFileCatalogProductDesktopUi } from './transfer-file-catalog-product-desktop-ui.mjs';
 import { verifyFileCatalogProductUi } from './transfer-file-catalog-product-ui.mjs';
+import { createReadOnlyProductEvaluator } from './transfer-file-product-inputs.mjs';
 
 export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false, ui = false, progressUi = false, failureUi = false, cleanupUi = false, dualErrors = false, cleanupFailedUi = false, desktopUi = false, touchUi = false, historyUi = false }) {
   assert.ok([before, actions, ui, progressUi, failureUi, cleanupUi, dualErrors, cleanupFailedUi, desktopUi, touchUi, historyUi].filter(Boolean).length <= 1, 'Catalog product modes are exclusive');
@@ -35,9 +36,9 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
   const displaySession = startTestDisplay();
   const display = displaySession.child;
   const displayExit = displaySession.exited.then(({ code, signal }) => [code, signal]);
-  const owned = [], downloadPages = [];
+  const owned = [], downloadPages = [], downloadReads = [];
   const check = (name, detail = {}) => { report.checks.push({ name, passed: true, ...detail }); console.log('PASS ' + name); };
-  const items = index => downloadPages[index].evaluate(() => Array.from(document.querySelector('downloads-manager')?.items_ ?? [])
+  const items = index => downloadReads[index](() => Array.from(document.querySelector('downloads-manager')?.items_ ?? [])
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath, receivedBytes: item.receivedBytes })));
   try {
     report.isolation = await displaySession.ready;
@@ -46,17 +47,11 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
         downloads: path.join(out, `downloads-${index}`), display: report.isolation.display });
       owned.push(chrome); report.browser = chrome.browser.version();
       (report.chromeResources ??= []).push({ index, pid: chrome.chromePid, debuggingPort: chrome.debuggingPort });
-      const cdp = await chrome.browser.newBrowserCDPSession();
-      cdp.on('Browser.downloadWillBegin', event => (report.downloadEvents ??= []).push({ index, ...event }));
-      cdp.on('Browser.downloadProgress', event => {
-        if (event.state !== 'inProgress') (report.downloadCompletions ??= []).push({ index, ...event });
-      });
-      // Retain the profile's default policy; only enable observation events.
-      await cdp.send('Browser.setDownloadBehavior', { behavior: 'default', eventsEnabled: true });
       await chrome.context.setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': await signed({ sub: `catalog-product-${process.pid}-${index}` }) });
       await chrome.context.addInitScript(observeProduct); await chrome.context.addInitScript(observeFileProductReads);
       await chrome.context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route => route.fulfill({ contentType: 'text/javascript', body: script }));
       const page = await chrome.context.newPage(); await page.goto('chrome://downloads/'); downloadPages.push(page);
+      downloadReads.push(await createReadOnlyProductEvaluator(chrome.context, page));
     }
     if (historyUi) await verifyFileCatalogProductHistoryUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
     else if (touchUi) await verifyFileCatalogProductTouchUi({ base, owned, downloadPages, items, report, check, out, snapshot: snapshotFileProduct });
@@ -73,6 +68,7 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
       try {
         for (const [index, chrome] of owned.entries()) {
           const page = await chrome.context.newPage(); pages.push(page); page.setDefaultTimeout(30000);
+          await observeNativeProductDownloads(page, report, { index });
           page.on('pageerror', error => report.errors.push({ count, index, message: error.message }));
           await page.goto(base + '/transfer/'); await page.waitForSelector('#transfer-app[data-controller-ready=true]');
         }

@@ -1,3 +1,4 @@
+import { observeNativeProductDownloads } from './transfer-file-product-observer.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -138,6 +139,7 @@ export async function verifyFileCatalogProductDesktopUi({ base, owned, downloadP
     report.stage = 'desktop-ui-join';
     for (const [index, chrome] of owned.entries()) {
       const page = await chrome.context.newPage(); pages.push(page); page.setDefaultTimeout(30000);
+      await observeNativeProductDownloads(page, report, { index });
       await page.addInitScript(observeChannelPreparation);
       await page.addInitScript(() => {
         window.__desktopEvents = [];

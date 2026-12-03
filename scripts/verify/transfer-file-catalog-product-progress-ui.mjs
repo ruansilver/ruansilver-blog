@@ -1,3 +1,4 @@
+import { observeNativeProductDownloads } from './transfer-file-product-observer.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -201,6 +202,7 @@ export async function verifyFileCatalogProductProgressUi({ base, owned, download
     report.stage = 'progress-ui-join';
     for (const [index, chrome] of owned.entries()) {
       const page = await chrome.context.newPage(); pages.push(page); page.setDefaultTimeout(30000);
+      await observeNativeProductDownloads(page, report, { index });
       await page.addInitScript(observeChannelPreparation);
       page.on('pageerror', error => report.errors.push({ index, message: error.message }));
       await page.goto(base + '/transfer/'); await page.waitForSelector('#transfer-app[data-controller-ready=true]');

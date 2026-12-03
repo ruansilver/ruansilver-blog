@@ -16,8 +16,9 @@ import { verifyFileGenerationRecovery } from './transfer-file-generation-recover
 import { verifyFileSourceReadRecovery } from './transfer-file-source-read-recovery-browser.mjs';
 import { verifyFileReceiveRecovery } from './transfer-file-receive-recovery-browser.mjs';
 import { verifyFileDeliveryRecovery } from './transfer-file-delivery-recovery-browser.mjs';
-import { observeFileProductReads, buildObservedFileProduct, snapshotFileProduct } from './transfer-file-product-observer.mjs';
+import { observeFileProductReads, buildObservedFileProduct, snapshotFileProduct, observeNativeProductDownloads } from './transfer-file-product-observer.mjs';
 import { holdCancelledDownloadNavigation } from './transfer-file-cancelled-navigation-browser.mjs';
+import { createReadOnlyProductEvaluator } from './transfer-file-product-inputs.mjs';
 
 const navigationCleanups = [];
 const exec = promisify(execFile);
@@ -919,42 +920,53 @@ async function verifyRequestAdmission({ source, receiver, row, receiverId, retry
       assert.ok(state.fileActivity > 0 && state.protecting > 0 && state.reservedBytes > 32 * 1024);
     }
     assert.equal(sourceTarget(active, identity).content, 'transferring');
-    stage('default:local-second-selection-blocked');
+    stage('default:local-second-selection-queued');
+    const previousDelivery = recordFor(active, receiverId);
     const second = row.getByRole('button', { name: '再次下载文件', exact: true });
-    assert.equal(await second.isDisabled(), true);
-    const clickCount = await receiver.evaluate(() => {
-      document.addEventListener('pointerdown', event => { window.__downloadProbe.blockedPointer = {
-        trusted: event.isTrusted, disabled: event.target.closest('button')?.disabled,
-        action: event.target.closest('button')?.dataset.action }; }, { capture: true, once: true });
-      return window.__downloadProbe.clicks.length;
-    });
-    await second.scrollIntoViewIfNeeded(); const bounds = await second.boundingBox(); assert.ok(bounds);
-    await receiver.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-    assert.equal(await receiver.evaluate(() => window.__downloadProbe.clicks.length), clickCount);
-    const blockedPointer = await receiver.evaluate(() => window.__downloadProbe.blockedPointer);
-    assert.deepEqual(blockedPointer, { trusted: true, disabled: true, action: 'redownload-file' });
-    occupancy.blockedPointer = blockedPointer;
-    // The UI is disabled; separately exercise the real owner's guard without
-    // replacing prepare or asserting this direct call is a trusted user action.
-    const localError = await receiver.evaluate(sourceId => {
+    assert.equal(await second.isEnabled(), true);
+    await second.click();
+    const queued = await snapshots(), waiting = recordFor(queued, receiverId);
+    assert.equal(waiting.state, 'queued'); assert.equal(waiting.cleanup, 'none');
+    assert.equal(waiting.available, true); assert.equal(waiting.writtenBytes, 0);
+    assert.deepEqual(waiting.source, previousDelivery.source);
+    assert.ok(waiting.intentId); assert.notEqual(waiting.intentId, previousDelivery.intentId);
+    assert.equal(waiting.request, undefined); assert.equal(waiting.transferId, undefined);
+    const queueClick = await receiver.evaluate(() => window.__downloadProbe.clicks.at(-1));
+    assert.deepEqual({ action: queueClick.action, trusted: queueClick.trusted, active: queueClick.active },
+      { action: 'redownload-file', trusted: true, active: true });
+    // Repeating the real owner's selection is idempotent while queued; this
+    // explicit diagnostic call is not counted as a trusted UI gesture.
+    const repeated = await receiver.evaluate(sourceId => {
       const owner = window.__catalogOwner(), record = owner.fileReceiver.records().find(record => record.source.sourceId === sourceId);
-      try { owner.fileReceiver.select(record.memberId, record.source); return null; }
-      catch (error) { return { name: error.name, message: error.message }; }
-    }, recordFor(active, receiverId).source.sourceId);
-    assert.deepEqual(localError, { name: 'InvalidStateError', message: 'File receiver is busy' });
-    const blocked = await snapshots(); Object.assign(occupancy, { blocked, localError });
-    assert.deepEqual(blocked[1].received, active[1].received);
-    for (const [index, state] of blocked.entries()) {
-      assert.deepEqual(state.counters, active[index].counters); assert.deepEqual(state.downloads, active[index].downloads);
-      assert.equal(state.frames.filter(frame => frame.type === 'file-source-request').length,
-        active[index].frames.filter(frame => frame.type === 'file-source-request').length);
-      assert.equal(state.frames.filter(frame => frame.type === 'file-source-reject').length,
-        active[index].frames.filter(frame => frame.type === 'file-source-reject').length);
-      assert.equal(state.binaryBytes, active[index].binaryBytes);
+      return owner.fileReceiver.select(record.memberId, record.source);
+    }, waiting.source.sourceId);
+    assert.deepEqual(repeated, waiting);
+    const repeatedStates = await snapshots();
+    assert.deepEqual(repeatedStates[1].received, queued[1].received);
+    await row.getByRole('button', { name: '取消等待', exact: true }).click();
+    const unqueued = await snapshots(), withdrawn = recordFor(unqueued, receiverId);
+    assert.deepEqual(withdrawn, { ...waiting, state: 'cancelled' });
+    for (const states of [queued, repeatedStates, unqueued]) {
+      assert.deepEqual(states[0].sources, active[0].sources);
+      assert.deepEqual(states[1].received.filter(item => item.source.sourceId !== waiting.source.sourceId),
+        active[1].received.filter(item => item.source.sourceId !== waiting.source.sourceId));
+      for (const [index, state] of states.entries()) {
+        assert.deepEqual(state.counters, active[index].counters); assert.deepEqual(state.downloads, active[index].downloads);
+        assert.equal(state.iframes, active[index].iframes); assert.equal(state.reservedBytes, active[index].reservedBytes);
+        assert.equal(state.fileActivity, active[index].fileActivity);
+        for (const type of ['file-source-request', 'file-source-reject', 'file-offer', 'file-cancel']) {
+          assert.equal(state.frames.filter(frame => frame.type === type).length,
+            active[index].frames.filter(frame => frame.type === type).length);
+        }
+        assert.equal(state.binaryBytes, active[index].binaryBytes);
+      }
+      await assertUnrelated(active, states);
     }
-    await assertUnrelated(active, blocked);
-    await receiver.screenshot({ path: path.join(out, 'product-admission-local-blocked.png') });
-    check('product-local-busy-disables-second-choice-and-owner-rejects-before-new-intent-prepare-request');
+    assert.equal(queued[1].requestActivity, active[1].requestActivity + 1);
+    assert.equal(unqueued[1].requestActivity, active[1].requestActivity);
+    Object.assign(occupancy, { previousDelivery, queued, repeated, unqueued, queueClick });
+    await receiver.screenshot({ path: path.join(out, 'product-admission-local-queue-cancelled.png') });
+    check('product-local-busy-queues-second-intent-idempotently-and-cancels-with-zero-new-content-resources');
 
     stage('default:busy-cancel-retains-sender-read-cleanup');
     await blocker.getByRole('button', { name: '取消接收', exact: true }).click();
@@ -970,18 +982,19 @@ async function verifyRequestAdmission({ source, receiver, row, receiverId, retry
       assert.equal(cancel.length, 1); assert.equal(cancel[0].reason, 'cancelled');
     }
     await assertStoppedPreparation(published, cancelled, occupancy);
-    assert.equal(await second.isEnabled(), true);
+    const retryAfterQueue = row.getByRole('button', { name: '重试接收文件', exact: true });
+    assert.equal(await retryAfterQueue.isEnabled(), true);
     stage('default:remote-real-busy');
     const busy = { reason: 'busy', before: cancelled, completedBefore: await completed() }; attempts.push(busy);
-    await observePreparation(); await second.click(); await quiescent(receiver);
+    await observePreparation(); await retryAfterQueue.click(); await quiescent(receiver);
     const rejected = await snapshots(), denied = recordFor(rejected, receiverId);
     Object.assign(busy, { rejected, denied });
     assert.equal(denied.state, 'rejected'); assert.equal(denied.reason, 'busy'); assert.equal(denied.cleanup, 'complete');
     assert.ok(denied.intentId && denied.request); assert.equal(denied.transferId, undefined); assert.equal(denied.available, true);
     assert.equal(denied.failureStage, undefined); assert.equal(denied.errorName, undefined);
     const previous = recordFor(cancelled, receiverId);
-    assert.notEqual(denied.intentId, previous.intentId); assert.notEqual(denied.request.requestId, previous.request.requestId);
-    assert.ok(denied.request.requestSequence > previous.request.requestSequence);
+    assert.notEqual(denied.intentId, previous.intentId); assert.notEqual(denied.request.requestId, previousDelivery.request.requestId);
+    assert.ok(denied.request.requestSequence > previousDelivery.request.requestSequence);
     for (const [index, state] of rejected.entries()) {
       const request = state.frames.filter(frame => frame.type === 'file-source-request' && frame.requestId === denied.request.requestId);
       const reject = state.frames.filter(frame => frame.type === 'file-source-reject' && frame.requestId === denied.request.requestId);
@@ -1575,18 +1588,12 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
     await context.addInitScript(observeFileProductReads);
     await context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js', route =>
       route.fulfill({ contentType: 'text/javascript', body: script }));
-    const cdp = await browser.newBrowserCDPSession();
-    cdp.on('Browser.downloadWillBegin', event => (report.downloadEvents ??= []).push({ mode, ...event, observedAtMs: Date.now() }));
-    cdp.on('Browser.downloadProgress', event => {
-      if (event.state !== 'inProgress') (report.downloadCompletions ??= []).push({ mode, ...event, observedAtMs: Date.now() });
-    });
-    // Observe Chrome's normal download policy without intercepting files or granting permission.
-    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default', eventsEnabled: true });
     const requests = [];
     context.on('request', request => { if (new URL(request.url()).pathname.startsWith('/transfer/download/')) requests.push(request.url()); });
     const pages = await Promise.all([context.newPage(), context.newPage()]);
     productPages.push(...pages);
-    for (const page of pages) {
+    for (const [pageIndex, page] of pages.entries()) {
+      await observeNativeProductDownloads(page, report, { mode, pageIndex });
       page.setDefaultTimeout(30000); page.on('pageerror', error => report.pageErrors.push(error.name));
       await page.setExtraHTTPHeaders({ 'Cf-Access-Jwt-Assertion': await signed({ sub: 'file-download-' + (prompt ? 'prompt' : 'default') }) });
       await page.goto(base + '/transfer/', { waitUntil: 'domcontentloaded' });
@@ -1641,7 +1648,8 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
     assert.equal(requests.length, 0, 'Receiving a directory notification must not start a download');
     assert.equal(await receiver.evaluate(() => window.__downloadProbe.pickerCalls), 0);
     const downloadsPage = await context.newPage(); await downloadsPage.goto('chrome://downloads/');
-    items = () => downloadsPage.evaluate(() => Array.from(document.querySelector('downloads-manager')?.items_ || [])
+    const readDownloads = await createReadOnlyProductEvaluator(context, downloadsPage);
+    items = () => readDownloads(() => Array.from(document.querySelector('downloads-manager')?.items_ || [])
       .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state,
         receivedBytes: item.receivedBytes, totalBytes: item.totalBytes, filePath: item.filePath,
         lastReasonText: item.lastReasonText, isPaused: item.isPaused, dangerType: item.dangerType })));
@@ -1715,23 +1723,35 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
       assert.equal(row.status, index ? '已交给浏览器' : '已交给对方浏览器'); assert.equal(row.statusHidden, false);
       assert.doesNotMatch(row.text, /已保存|对端已保存/);
     }
+    const registers = final[1].downloads.filter(item => item.type === 'register');
+    assert.equal(registers.length, 1);
+    const token = registers[0].token;
+    assert.equal(final[1].downloads.filter(item => item.type === 'remove' && item.token === token).length, 1);
+    const downloadUrl = base + '/transfer/download/' + token;
+    const event = await until(() => report.downloadEvents?.find(item => item.mode === mode
+      && item.pageIndex === 1 && item.url === downloadUrl));
+    assert.equal(event.suggestedFilename, name);
+    Object.assign(report.policies.at(-1), { token, browserEvent: event });
     if (prompt && action === 'cancel') {
       assert.equal((await readdir(downloads)).includes(name), false);
       const browserItems = await items();
-      const event = await until(() => report.downloadEvents?.find(event => event.mode === mode));
       await until(() => report.downloadCompletions?.some(item => item.guid === event.guid && item.state === 'canceled'));
+      const physicalAfterCancel = await inspectPhysicalDownloads(downloads);
+      // Chrome's canceled notification may precede deletion of its temporary
+      // file. Require actual directory cleanup before closing the browser.
+      await until(async () => (await inspectPhysicalDownloads(downloads)).length === 0, 10000);
       assert.deepEqual(await inspectPhysicalDownloads(downloads), []);
       Object.assign(report.policies.at(-1), { browserEvent: event, browserCompletion: report.downloadCompletions.find(item => item.guid === event.guid) });
       assert.equal(browserItems.some(item => item.fileName === name && item.state === 2), false);
       report.downloads.push({ mode: 'prompt-cancel', sizeBytes, sha256: sourceHash.sha256,
-        deliveredBeforeCancelAtMs, cancelFinishedAtMs: Date.now(), finalFileAbsent: true, browserItems });
+        deliveredBeforeCancelAtMs, cancelFinishedAtMs: Date.now(), physicalAfterCancel, finalFileAbsent: true, browserItems });
       check('product-default-download-prompt-cancel', { acceptance, browserItems });
     } else {
       await until(async () => (await items()).some(item => item.fileName === name && item.state === 2), 60000);
       const browserItem = (await items()).find(item => item.fileName === name && item.state === 2);
       assert.equal(browserItem.filePath, targetPath);
+      assert.equal(browserItem.url, downloadUrl);
       const targetHash = await hashFile(browserItem.filePath); assert.deepEqual(targetHash, sourceHash);
-      const event = await until(() => report.downloadEvents?.find(event => event.mode === mode && event.url === browserItem.url));
       await until(() => report.downloadCompletions?.some(item => item.guid === event.guid && item.state === 'completed'));
       Object.assign(report.policies.at(-1), { browserEvent: event, browserCompletion: report.downloadCompletions.find(item => item.guid === event.guid) });
       report.downloads.push({ mode, sizeBytes, source: sourceHash, target: targetHash,
@@ -1758,6 +1778,15 @@ async function runPolicy({ base, signed, display, script, prompt, action = 'save
     await exitTransferRoom(source);
     await receiver.bringToFront();
     await exitTransferRoom(receiver);
+    for (const [pageIndex, page] of pages.entries()) {
+      await page.waitForFunction(() => window.__catalogResources.usedBytes === 0
+        && window.__downloadProbe.beforeUnload.size === 0
+        && window.__downloadProbe.channels.every(channel => channel.readyState === 'closed'), null, { polling: 100 });
+      (report.pageCleanup ??= []).push({ mode, pageIndex, ...await page.evaluate(() => ({
+        reservedBytes: window.__catalogResources.usedBytes, protecting: window.__downloadProbe.beforeUnload.size,
+        channels: window.__downloadProbe.channels.map(channel => channel.readyState), iframes: document.querySelectorAll('iframe').length,
+      })) });
+    }
   } catch (error) {
     report.downloadFailure = { mode, atMs: Date.now(),
       browserItems: await bounded(items?.(), 3000).catch(failure => ({ error: failure.message })),
