@@ -9,10 +9,11 @@ import { chromium } from 'playwright';
 import { buildObservedFileProduct, observeFileProductReads, observeNativeProductDownloads, snapshotFileProduct } from './transfer-file-product-observer.mjs';
 import { observeProduct, launchProductDownloadChrome, hashFile } from './transfer-file-product-download-browser.mjs';
 import { createReadOnlyProductEvaluator, observeProductInputsAndText, observeProductFiles, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
-import { finishProductFile, assertProductTextReceipt } from './transfer-file-product-receipts.mjs';
+import { finishProductFile, assertProductTextReceipt, assertProductTextRecipients } from './transfer-file-product-receipts.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 import { startTestDisplay } from './x11-test-display.mjs';
 import { enterTransferFromHome } from './transfer-file-protected-navigation-product.mjs';
+import { assertReleasedOwners } from './transfer-file-queue-room-product-browser.mjs';
 import { generateTurnCredentials, revokeTurnCredential } from '../../server/transfer/turn-cloudflare.mjs';
 const exec = promisify(execFile), hash = value => createHash('sha256').update(value).digest('hex');
 
@@ -57,11 +58,14 @@ function observeIce(policy) {
 export async function verifyCrossDeviceProduct({ base, signed, out }) {
   assert.ok(process.env.TRANSFER_CROSS_DEVICE_CONFIG, 'Explicit attached-browser configuration required');
   const config = JSON.parse(await readFile(process.env.TRANSFER_CROSS_DEVICE_CONFIG, 'utf8'));
-  const root = path.join(out, 'cross-device-product'); await mkdir(root);
+  assert.ok(config.scenario === undefined || config.scenario === 'isolation');
+  const isolation = config.scenario === 'isolation';
+  const root = path.join(out, isolation ? 'cross-device-isolation-product' : 'cross-device-product'); await mkdir(root);
   const report = { startedAt: new Date().toISOString(), localHost: hostname(), checks: [], modes: [], cleanup: [],
     scope: 'Current candidate on two physical Ubuntu hosts. Real local Pages/DO over owned SSH reverse forwarding; existing remote Chrome default profile, native downloads and physical hashes. This does not deploy the candidate or exercise candidate Cloudflare Access. Natural ICE and explicitly forced relay are recorded separately. TURN credentials are real, issued through the existing provider/key for this bounded test; the local test endpoint bypasses production control-plane admission.' };
   const save = () => writeFile(path.join(root, 'report.json'), JSON.stringify(report, null, 2) + '\n');
-  let remote, display, local, forward;
+  if (isolation) report.scope += ' Three members: local sender, remote healthy receiver and a second independent local Chrome for slow/failed reception. Real catalog ACK/write settlement gates and one explicit write failure reuse existing product controls.';
+  let remote, display, local, extraLocal, forward;
   const remoteTabs = [], credentials = [], downloadedFiles = [], taskPages = [], taskReads = [];
   const remoteRoot = '/tmp/ruansilver-s011-cross-' + process.pid;
   const sshArgs = ['-S', config.sshControl, '-o', 'BatchMode=yes', '-p', String(config.port), config.username + '@' + config.host];
@@ -75,11 +79,12 @@ export async function verifyCrossDeviceProduct({ base, signed, out }) {
     remote = await chromium.connectOverCDP(config.webSocketUrl, { noDefaults: true, timeout: config.attachTimeoutMs ?? 30000 });
     const remoteContext = remote.contexts()[0];
     display = startTestDisplay(); report.display = await display.ready;
-    const script = await buildObservedFileProduct(report, false, { slots: true, activity: true, submissions: true, peers: true });
+    const script = await buildObservedFileProduct(report, false, { slots: true, errors: isolation, activity: true, submissions: true, peers: true });
     report.bundleSha256 = hash(script);
     const turnConfig = JSON.parse(await readFile('.local/cloudflare-turn.json', 'utf8'));
-    const modeNames = config.modes ?? ['natural', 'relay'];
+    const modeNames = config.modes ?? (isolation ? ['natural'] : ['natural', 'relay']);
     assert.ok(modeNames.length && modeNames.every(m => ['natural', 'relay'].includes(m)));
+    if (isolation) assert.deepEqual(modeNames, ['natural'], 'Isolation supplements the already verified two-host relay path');
     for (const mode of modeNames) {
       report.stage = mode + ': setup'; await save();
       const result = { mode, files: [], submissions: [], deliveries: [], textReceipts: [], exits: [], loadedScripts: [] }; report.modes.push(result);
@@ -88,14 +93,23 @@ export async function verifyCrossDeviceProduct({ base, signed, out }) {
       result.local = { pid: local.chromePid, port: local.debuggingPort, version: local.browser.version(), downloads: path.join(root, mode, 'downloads') };
       const pages = [await local.context.newPage(), await remoteContext.newPage()]; remoteTabs.push(pages[1]); taskPages.push(...pages);
       const downloadPages = [await local.context.newPage(), await remoteContext.newPage()]; remoteTabs.push(downloadPages[1]);
+      const contexts = [local.context, remoteContext];
+      const directories = [result.local.downloads, report.remote.downloads];
+      if (isolation) {
+        const downloads = path.join(root, mode, 'slow-downloads');
+        extraLocal = await launchProductDownloadChrome({ profile: '/tmp/ruansilver-s011-cross-slow-' + process.pid, downloads, display: report.display.display });
+        result.slow = { pid: extraLocal.chromePid, port: extraLocal.debuggingPort, version: extraLocal.browser.version(), downloads };
+        pages.push(await extraLocal.context.newPage()); taskPages.push(pages.at(-1));
+        downloadPages.push(await extraLocal.context.newPage()); contexts.push(extraLocal.context); directories.push(downloads);
+      }
       const reads = [], downloadReads = [];
       let turn;
       if (mode === 'relay') {
         turn = await generateTurnCredentials(turnConfig, 600); credentials.push({ env: turnConfig, username: turn.username });
         result.turn = { provider: 'Cloudflare TURN', ttlSeconds: 600, issuedAtMs: Date.now(), urls: turn.iceServers.flatMap(s => s.urls), credentialCount: 1 };
       }
-      for (let i = 0; i < 2; i++) {
-        const page = pages[i], context = i ? remoteContext : local.context;
+      for (let i = 0; i < pages.length; i++) {
+        const page = pages[i], context = contexts[i];
         await downloadPages[i].goto('chrome://downloads/');
         const rawDownloads = await createReadOnlyProductEvaluator(context, downloadPages[i]);
         // Only this task origin's download entries leave the browser.
@@ -131,22 +145,27 @@ export async function verifyCrossDeviceProduct({ base, signed, out }) {
       await pages[0].getByRole('button', { name: '创建房间', exact: true }).click();
       await pages[0].locator('#transfer-app[data-screen=chat]').waitFor();
       result.roomCode = await readTransferRoomCode(pages[0]);
-      await pages[1].getByLabel('房间码', { exact: true }).fill(result.roomCode);
-      for (const read of reads) await until(() => read(() => Array.from(window.__catalogOwner().fileCapabilities.values()).some(c => c.ready)), 'cross-host file hello', 45000);
+      for (const page of pages.slice(1)) { await page.bringToFront(); await page.getByLabel('房间码', { exact: true }).fill(result.roomCode); }
+      for (const read of reads) await until(() => read(count => Array.from(window.__catalogOwner().fileCapabilities.values()).filter(c => c.ready).length === count - 1, pages.length), 'cross-host file hello', 45000);
       result.beforeReload = await Promise.all(reads.map(read => read(() => ({ member: window.__catalogOwner().view.selfId, epoch: performance.timeOrigin, room: window.__catalogOwner().view.roomCode }))));
       await pages[0].reload({ waitUntil: 'domcontentloaded' });
-      for (const read of reads) await until(() => read(() => Array.from(window.__catalogOwner().fileCapabilities.values()).some(c => c.ready)), 'fresh file hello after actual reload', 45000);
+      for (const read of reads) await until(() => read(count => Array.from(window.__catalogOwner().fileCapabilities.values()).filter(c => c.ready).length === count - 1, pages.length), 'fresh file hello after actual reload', 45000);
       result.afterReload = await Promise.all(reads.map(read => read(() => ({ member: window.__catalogOwner().view.selfId, epoch: performance.timeOrigin, room: window.__catalogOwner().view.roomCode }))));
       assert.notEqual(result.beforeReload[0].epoch, result.afterReload[0].epoch);
-      for (let i = 0; i < 2; i++) { assert.equal(result.beforeReload[i].member, result.afterReload[i].member); assert.equal(result.beforeReload[i].room, result.afterReload[i].room); }
+      for (let i = 0; i < pages.length; i++) { assert.equal(result.beforeReload[i].member, result.afterReload[i].member); assert.equal(result.beforeReload[i].room, result.afterReload[i].room); }
       result.ready = await Promise.all(reads.map(read => read(() => ({ member: window.__catalogOwner().view.selfId, bytes: window.__catalogResources.usedBytes }))));
       result.initialIce = await Promise.all(reads.map(read => read(() => window.__crossDeviceIce())));
       result.iceBefore = await until(async () => { const value = await Promise.all(reads.map(read => read(() => window.__crossDeviceIce())));
-        return value.every(pcs => pcs.some(pc => pc.state === 'connected' && pc.pair?.state === 'succeeded')) && value; }, 'selected native candidate pairs succeed', 30000);
+        return value.every(pcs => pcs.filter(pc => pc.state === 'connected' && pc.pair?.state === 'succeeded').length === pages.length - 1) && value; }, 'selected native candidate pairs succeed', 30000);
       assert.ok(result.iceBefore.every(pcs => pcs.some(pc => pc.state === 'connected' && pc.pair?.state === 'succeeded')));
       if (mode === 'relay') assert.ok(result.iceBefore.every(pcs => pcs.some(pc => pc.pair?.local.candidateType === 'relay')), 'Real selected relay at both endpoints');
       const remoteHash = file => remotePython(config, `import json,hashlib\nfrom pathlib import Path\np=Path(${JSON.stringify(file)});b=p.read_bytes();print(json.dumps({'sizeBytes':len(b),'sha256':hashlib.sha256(b).hexdigest()}))\n`);
-      for (let from = 0; from < 2; from++) {
+      if (isolation) {
+        const { verifyCrossDeviceIsolation } = await import('./transfer-cross-device-isolation-product.mjs');
+        await verifyCrossDeviceIsolation({ pages, reads, downloadReads, result, root, directories, remoteHash, save,
+          recordDownload: delivery => downloadedFiles.push({ remote: delivery.to === 1, file: delivery.item.filePath, ...delivery.actual }) });
+      }
+      for (let from = 0; !isolation && from < 2; from++) {
         const to = 1 - from, count = mode === 'natural' && from === 0 ? 34 : 4;
         const files = [];
         for (let index = 0; index < count; index++) {
@@ -200,32 +219,44 @@ export async function verifyCrossDeviceProduct({ base, signed, out }) {
           return assertProductTextReceipt({ pages, reads, from, text: next });
         })());
       }
-      result.iceAfter = await Promise.all(reads.map(read => read(() => window.__crossDeviceIce())));
+      result.iceAfter = await until(async () => { const value = await Promise.all(reads.map(read => read(() => window.__crossDeviceIce())));
+        return value.every(pcs => pcs.filter(pc => pc.state === 'connected' && pc.pair?.state === 'succeeded').length === pages.length - 1) && value; }, 'final selected native candidate pairs succeed', 30000);
       result.workerAssets = await Promise.all(reads.map(read => read(async () => { const response = await fetch('/transfer/download/worker.js'); const bytes = await response.arrayBuffer(); return { status: response.status, sizeBytes: bytes.byteLength, sha256: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join(''), registrations: (await navigator.serviceWorker.getRegistrations()).map(r => ({ scope: r.scope, scriptURL: r.active?.scriptURL, state: r.active?.state })) }; })));
-      for (let i = 0; i < 2; i++) {
-        const before = result.iceBefore[i].find(pc => pc.state === 'connected' && pc.pair)?.pair, after = result.iceAfter[i].find(pc => pc.state === 'connected' && pc.pair)?.pair;
-        assert.equal(after.id, before.id); assert.ok(after.bytesSent > before.bytesSent && after.bytesReceived > before.bytesReceived);
+      for (let i = 0; i < pages.length; i++) {
+        for (const before of result.iceBefore[i].filter(pc => pc.state === 'connected' && pc.pair).map(pc => pc.pair)) {
+          const after = result.iceAfter[i].find(pc => pc.state === 'connected' && pc.pair?.id === before.id)?.pair;
+          assert.ok(after); assert.ok(after.bytesSent > before.bytesSent && after.bytesReceived > before.bytesReceived);
+        }
         await pages[i].screenshot({ path: path.join(root, mode + '-peer-' + i + '.png') });
       }
-      for (let i = 0; i < 2; i++) result.exits.push(await exitTransferRoom(pages[i]));
+      for (const page of pages) result.exits.push(await exitTransferRoom(page));
+      if (isolation) {
+        result.isolation.ownersAfterExit = await until(async () => {
+          const values = await Promise.all(reads.map(read => read(() => window.__roomOwnerSamples.crossIsolation())));
+          return values.every(value => ['rtc', 'sender', 'receiver'].every(key => value.disposals[key]?.state === 'complete')) && values;
+        }, 'three original owner disposal promises settle');
+        assertReleasedOwners(result.isolation.ownersAfterExit);
+      }
       result.final = await Promise.all(reads.map(read => read(() => ({ screen: window.__catalogOwner().view.screen,
-        bytes: window.__catalogResources.usedBytes, slots: window.__catalogSlots?.(), channels: window.__downloadProbe.channels.map(c => c.readyState) }))));
+        bytes: window.__catalogResources.usedBytes, slots: window.__catalogSlots?.() ?? [], slotObserver: typeof window.__catalogSlots === 'function', sinks: window.__catalogCounters.sinks, iframes: document.querySelectorAll('iframe').length, channels: window.__downloadProbe.channels.map(c => c.readyState) }))));
+      for (const state of result.final) if (!state.slotObserver) { assert.equal(state.sinks, 0); assert.equal(state.iframes, 0); }
       assert.ok(result.final.every(s => s.screen === 'lobby' && s.bytes === 0 && s.slots.every(s => !s.busy) && s.channels.every(c => c === 'closed')));
       const epochs = await Promise.all(reads.map(read => read(() => performance.timeOrigin)));
       await pages[0].bringToFront(); await pages[0].getByRole('button', { name: '创建房间', exact: true }).click();
       await pages[0].locator('#transfer-app[data-screen=chat]').waitFor();
       result.reenteredRoom = await readTransferRoomCode(pages[0]);
-      await pages[1].bringToFront(); await pages[1].getByLabel('房间码', { exact: true }).fill(result.reenteredRoom);
-      for (const read of reads) await until(() => read(() => Array.from(window.__catalogOwner().fileCapabilities.values()).some(c => c.ready)), 'same-document reentry file hello', 45000);
+      for (const page of pages.slice(1)) { await page.bringToFront(); await page.getByLabel('房间码', { exact: true }).fill(result.reenteredRoom); }
+      for (const read of reads) await until(() => read(count => Array.from(window.__catalogOwner().fileCapabilities.values()).filter(c => c.ready).length === count - 1, pages.length), 'same-document reentry file hello', 45000);
       result.reentered = await Promise.all(reads.map(read => read(() => ({ epoch: performance.timeOrigin, member: window.__catalogOwner().view.selfId }))));
-      for (let i = 0; i < 2; i++) { assert.equal(result.reentered[i].epoch, epochs[i]); assert.notEqual(result.reentered[i].member, result.ready[i].member); }
+      for (let i = 0; i < pages.length; i++) { assert.equal(result.reentered[i].epoch, epochs[i]); assert.notEqual(result.reentered[i].member, result.ready[i].member); }
       const resumedText = 'S011 same-document reentry ' + mode + '/' + process.pid;
       await pages[0].bringToFront(); await pages[0].getByLabel('输入消息', { exact: true }).fill(resumedText); await pages[0].getByRole('button', { name: '发送', exact: true }).click();
-      result.textReceipts.push(await assertProductTextReceipt({ pages, reads, from: 0, text: resumedText }));
+      result.textReceipts.push(await (isolation ? assertProductTextRecipients({ pages, reads, from: 0, recipients: [1, 2], text: resumedText }) : assertProductTextReceipt({ pages, reads, from: 0, text: resumedText })));
       for (const page of pages) result.exits.push(await exitTransferRoom(page));
       for (const page of pages) await page.evaluate(async () => { for (const registration of await navigator.serviceWorker.getRegistrations()) if (new URL(registration.scope).pathname === '/transfer/download/') await registration.unregister(); });
       await pages[1].close(); await downloadPages[1].close(); report.cleanup.push(await local.close()); local = null;
-      result.passed = true; report.checks.push({ name: mode + '-cross-host-bidirectional-physical-downloads-and-text', passed: true }); await save();
+      if (extraLocal) { report.cleanup.push(await extraLocal.close()); extraLocal = null; }
+      result.passed = true; report.checks.push({ name: isolation ? 'three-members-two-hosts-slow-failed-target-isolation-and-retry' : mode + '-cross-host-bidirectional-physical-downloads-and-text', passed: true }); await save();
     }
     report.passed = true;
   } catch (error) {
@@ -238,6 +269,16 @@ export async function verifyCrossDeviceProduct({ base, signed, out }) {
     }
     throw error;
   } finally {
+    if (isolation) for (const [index, page] of taskPages.entries()) if (!page.isClosed()) {
+      try {
+        await taskReads[index](() => { window.__releaseMultiAck?.(); window.__releaseMultiWrite?.(); });
+        if (await page.locator('#transfer-app[data-screen=chat]').count()) await exitTransferRoom(page);
+        const state = await taskReads[index](() => ({ screen: window.__catalogOwner().view.screen, bytes: window.__catalogResources.usedBytes, slots: window.__catalogSlots?.() ?? [], slotObserver: typeof window.__catalogSlots === 'function', sinks: window.__catalogCounters.sinks, iframes: document.querySelectorAll('iframe').length }));
+        if (!state.slotObserver) { assert.equal(state.sinks, 0); assert.equal(state.iframes, 0); }
+        report.cleanup.push({ index, product: state });
+        if (state.screen !== 'lobby' || state.bytes || state.slots.some(slot => slot.busy)) report.passed = false;
+      } catch (error) { report.cleanup.push({ index, productCleanupError: error.message }); report.passed = false; }
+    }
     for (const page of taskPages) if (!page.isClosed() && new URL(page.url()).origin === base) {
       try { const registrations = await page.evaluate(async () => { const results = []; for (const registration of await navigator.serviceWorker.getRegistrations()) if (new URL(registration.scope).pathname === '/transfer/download/') results.push({ scope: registration.scope, removed: await registration.unregister() }); return results; }); report.cleanup.push({ taskServiceWorkers: registrations }); }
       catch (error) { report.cleanup.push({ taskServiceWorkerCleanupError: error.message }); report.passed = false; }
@@ -247,6 +288,7 @@ export async function verifyCrossDeviceProduct({ base, signed, out }) {
       catch (error) { report.cleanup.push({ remoteTaskTabCloseError: error.message }); report.passed = false; }
     }
     if (local) { try { report.cleanup.push(await local.close()); } catch (error) { report.cleanup.push({ localCloseError: error.message }); report.passed = false; } }
+    if (extraLocal) { try { report.cleanup.push(await extraLocal.close()); } catch (error) { report.cleanup.push({ slowCloseError: error.message }); report.passed = false; } }
     // connectOverCDP's server-side browserProcess.close only disconnects its
     // websocket transport. No CDP Browser.close is sent to the user's Chrome.
     if (remote) { try { await remote.close(); report.remoteDisconnected = true; } catch (error) { report.cleanup.push({ remoteDisconnectError: error.message }); report.passed = false; } }

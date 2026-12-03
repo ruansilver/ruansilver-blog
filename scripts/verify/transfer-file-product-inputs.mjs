@@ -23,6 +23,7 @@ export async function captureProductViewport({ page, path: file, evaluate, captu
     assert.equal(r.exceptionDetails, undefined); return r.result.value;
   });
   const inspect = () => read(() => ({ width: innerWidth, height: innerHeight, scale: devicePixelRatio,
+    visual: { width: visualViewport?.width ?? innerWidth, height: visualViewport?.height ?? innerHeight, scale: visualViewport?.scale ?? 1 },
     pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
     fonts: { status: document.fonts.status, loading: Array.from(document.fonts).filter(f => f.status === 'loading').map(f => ({ family: f.family, weight: f.weight })) } }));
   let timer;
@@ -35,10 +36,13 @@ export async function captureProductViewport({ page, path: file, evaluate, captu
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Current viewport capture timed out')), 20000); }),
     ]);
     const png = Buffer.from(capture.data, 'base64'), dimensions = { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
-    assert.equal(dimensions.width, Math.round(before.width * before.scale));
-    assert.equal(dimensions.height, Math.round(before.height * before.scale));
+    // Browser zoom can leave a fractional CSS viewport while innerHeight is
+    // truncated. The rendered surface still includes that final device pixel.
+    assert.equal(dimensions.width, Math.round(before.visual.width * before.scale * before.visual.scale));
+    assert.equal(dimensions.height, Math.round(before.visual.height * before.scale * before.visual.scale));
     const after = await inspect();
     assert.equal(after.width, before.width); assert.equal(after.height, before.height);
+    assert.deepEqual(after.visual, before.visual);
     assert.ok(after.pageWidth <= after.width && after.pageHeight <= after.height);
     await writeFile(file, png);
     const evidence = { file, method: 'CDP actual rendered viewport after two animation frames; font status recorded separately', before, after, png: dimensions };
