@@ -116,8 +116,8 @@ export async function verifyMemberBrowser({ out, report, check, pageFor, open, s
     await first.locator('[data-action="copy-code"]').click();
     await first.waitForFunction(() => document.querySelector('[data-action-feedback]')?.textContent.includes('系统复制'));
     assert.equal(await first.evaluate(() => getSelection().toString()), code);
-    await first.setViewportSize({ width: 390, height: 844 }); await first.getByRole('button', { name: '更多', exact: true }).click();
-    await first.getByRole('button', { name: '分享', exact: true }).last().click();
+    await first.setViewportSize({ width: 390, height: 844 });
+    await first.getByRole('button', { name: '分享房间', exact: true }).click();
     const fallback = first.getByLabel('分享链接', { exact: true });
     assert.equal(await fallback.inputValue(), `${new URL(first.url()).origin}/transfer/?room=${code}`);
     assert.equal(await fallback.evaluate((node) => node.selectionEnd - node.selectionStart), (await fallback.inputValue()).length);
@@ -125,9 +125,9 @@ export async function verifyMemberBrowser({ out, report, check, pageFor, open, s
       const frame = JSON.parse(payload); return frame.type === 'peer-list' && frame.members.some((member) => member.displayName === '菜单仍开');
     } });
     await rename(second, '菜单仍开'); await updated;
-    assert.equal(await first.getByRole('dialog', { name: '更多操作', exact: true }).isVisible(), true);
+    assert.equal(await first.getByRole('dialog', { name: '分享房间', exact: true }).isVisible(), true);
     assert.equal(await fallback.evaluate((node) => node.selectionEnd - node.selectionStart), (await fallback.inputValue()).length);
-    await first.getByRole('button', { name: '关闭菜单', exact: true }).click(); await first.setViewportSize({ width: 1440, height: 900 });
+    await first.getByRole('button', { name: '关闭分享面板', exact: true }).click(); await first.setViewportSize({ width: 1440, height: 900 });
   });
   for (const page of pages) {
     if (await page.locator('.transfer-member-dialog').count()) await page.getByRole('button', { name: '关闭成员', exact: true }).click();

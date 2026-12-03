@@ -2806,10 +2806,9 @@ export async function verifyFileProductBrowser({ base, signed, out }) {
           savedCount: 1, total: 2, goodTargetUnchanged: true, host: hostState(sink) });
         await rowFor(target, receiverId).getByRole('button', { name: '关闭文件', exact: true }).click();
         assert.equal(await rowFor(target, receiverId).count(), 0);
-        for (const page of [target, good, source]) {
-          await page.getByRole('button', { name: '更多', exact: true }).click();
-          await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '退出房间', exact: true }).click();
-        }
+        // These pages use current dist even though the native-picker fixture
+        // retains historical protocol assertions elsewhere in this harness.
+        for (const page of [target, good, source]) await exitTransferRoom(page);
         for (const page of [target, good, source]) await page.context().close();
       });
     }

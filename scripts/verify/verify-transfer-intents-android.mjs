@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const ROOT = '#transfer-app';
-const MORE = ROOT + ' dialog[open][aria-label="更多操作"]';
-const SHARE = MORE + ' [data-action=share]';
+const SHARE = ROOT + ' .transfer-chat-bar [data-action=share]';
+const SHARE_FALLBACK = ROOT + ' dialog[open][aria-labelledby="transfer-share-title"]';
 const ATTACH = ROOT + ' [data-action=attach]';
 const PANEL = ROOT + ' dialog[open].transfer-attachment-dialog';
 const CHROME = /com\.android\.chrome\//;
@@ -20,7 +20,7 @@ function installIntentProbe() {
   const writeDescriptor = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
   const listeners = new AbortController();
   const options = { capture: true, signal: listeners.signal };
-  const trace = { shares: [], writes: [], clicks: [], inputs: [], more: null, denyClipboard: false };
+  const trace = { shares: [], writes: [], clicks: [], inputs: [], shareButton: root.querySelector('.transfer-chat-bar [data-action=share]'), denyClipboard: false };
   Object.defineProperty(navigator, 'share', { configurable: true, value: async function (payload) {
     const entry = { ...payload, activated: navigator.userActivation.isActive };
     trace.shares.push(entry);
@@ -78,14 +78,15 @@ function readIntentProbe() {
   const root = document.querySelector('#transfer-app');
   const trace = window.__s091Intents;
   if (!root || !trace) return { error: 'transfer intent probe lost its page root' };
-  const more = root.querySelector('dialog[open][aria-label="更多操作"]');
-  const share = more?.querySelector('[data-action=share]');
-  const feedback = more?.querySelector('[data-action-feedback]');
-  const link = more?.querySelector('[data-share-fallback] input[readonly]');
+  const share = root.querySelector('.transfer-chat-bar [data-action=share]');
+  const fallback = root.querySelector('dialog[open][aria-labelledby="transfer-share-title"]');
+  const feedback = root.querySelector('.transfer-chat-bar [data-action-feedback]');
+  const link = fallback?.querySelector('[data-share-fallback] input[readonly]');
   const active = document.activeElement;
   return { shares: trace.shares, writes: trace.writes, clicks: trace.clicks, inputs: trace.inputs,
-    owner: history.state?.__rsTransferPanel, sameMore: !!more && more === trace.more,
-    moreScroll: more?.scrollTop, moreFocus: !!more?.contains(active) && active.checkVisibility(),
+    owner: history.state?.__rsTransferPanel, sameShare: !!share && share === trace.shareButton,
+    shareFocus: active === share && active.checkVisibility(), fallbackOpen: !!fallback,
+    roomMoreCount: root.querySelectorAll('.transfer-chat-bar [data-action=more]').length,
     focus: active?.dataset.action ?? active?.getAttribute('aria-label') ?? active?.tagName,
     attachmentFocus: active === root.querySelector('[data-action=attach]') && active.checkVisibility(),
     locked: document.documentElement.classList.contains('rs-lock'), busy: share?.getAttribute('aria-busy'),
@@ -169,10 +170,19 @@ export async function verifyIntents({ evaluate, call, touch, snapshot, wait, com
     observation.actions = actions;
     return observation;
   }
-  function confirmShareContext(before, after) {
-    assert.ok(after.sameMore && after.moreFocus && after.locked, JSON.stringify(after));
-    assert.equal(after.moreScroll, before.moreScroll);
-    assert.deepEqual(after.owner, before.owner);
+  function confirmShareContext(before, after, fallback = false) {
+    assert.ok(after.sameShare, JSON.stringify(after));
+    assert.equal(after.roomMoreCount, 0);
+    assert.equal(after.hasDialog, fallback);
+    assert.equal(after.fallbackOpen, fallback);
+    assert.equal(after.locked, fallback);
+    if (fallback) {
+      assert.equal(after.owner?.panel, true);
+      assert.equal(after.fallback?.focused, true);
+    } else {
+      assert.ok(after.shareFocus);
+      assert.deepEqual(after.owner, before.owner);
+    }
     assert.equal(after.busy, null);
     assert.equal(after.shareDisabled, false);
     assert.deepEqual(after.pending, before.pending);
@@ -191,9 +201,10 @@ export async function verifyIntents({ evaluate, call, touch, snapshot, wait, com
     roomLink.searchParams.set('room', new URL(initial.url).searchParams.get('room') ?? '');
     assert.match(roomLink.searchParams.get('room'), /^\d{6}$/);
     const chrome = await waitForeground(state => CHROME.test(state.focus), 'owned Chrome before native launch');
-    await touch(ROOT + ' [data-action=more]');
-    await wait('!!' + locate(SHARE) + ' && !!history.state?.__rsTransferPanel?.panel');
-    await call(selector => { window.__s091Intents.more = document.querySelector(selector); }, MORE);
+    await wait('!!' + locate(SHARE));
+    const header = await read();
+    assert.equal(header.roomMoreCount, 0);
+    assert.equal(header.hasDialog, false);
     if (!backdrop) evidence.shareBackdrop = 'Review share-back-native.png to identify an empty backdrop point.';
     evidence.nativeShareSkipped = process.env.TRANSFER_ANDROID_SKIP_NATIVE_SHARE === '1';
     for (const method of process.env.TRANSFER_ANDROID_SKIP_NATIVE_SHARE === '1' ? [] : backdrop ? ['back', 'outside'] : ['back']) {
@@ -246,7 +257,7 @@ export async function verifyIntents({ evaluate, call, touch, snapshot, wait, com
       const after = entry.after = await read();
       entry.afterRoom = await probe();
       retained(beforeRoom, entry.afterRoom);
-      confirmShareContext(before, after);
+      confirmShareContext(before, after, denied);
       clicked(after, 'share');
       assert.equal(after.shares.length, before.shares.length);
       assert.equal(after.writes.length, before.writes.length + 1);
@@ -259,10 +270,17 @@ export async function verifyIntents({ evaluate, call, touch, snapshot, wait, com
         assert.equal(after.fallback ?? null, null);
       }
         await snapshot('share-' + entry.method);
+        if (denied) {
+          await touch(SHARE_FALLBACK + ' [data-action=close-dialog]');
+          await wait('!' + locate(SHARE_FALLBACK) + ' && !history.state?.__rsTransferPanel?.panel');
+          const closed = entry.closed = await read();
+          assert.ok(closed.sameShare && closed.shareFocus && !closed.locked && !closed.hasDialog);
+          assert.equal(closed.owner?.id, after.owner.id);
+          assert.equal(closed.owner?.panel, false);
+        }
       }
     }
-    await touch(MORE + ' [data-action=close-dialog]');
-    await wait('!history.state?.__rsTransferPanel?.panel && !' + locate(MORE));
+    assert.equal((await read()).hasDialog, false);
 
     for (const { kind, accept, capture, multiple, surface } of [
       { kind: 'file', accept: '', capture: null, multiple: true, surface: PICKER },

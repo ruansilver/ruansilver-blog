@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import { verifyMemberBrowser } from './transfer-member-browser.mjs';
 import { verifyRoomLifecycleBrowser } from './transfer-room-lifecycle-browser.mjs';
 import { readRtcSignal } from '../../src/lib/transfer/rtc-signal.mjs';
+import { TEXT_READ_VERSION } from '../../src/lib/transfer/text-read-protocol.mjs';
 
 // Called by the real JWT/JWKS + Pages/DO harness. No auth bypass or UI chat fixture.
 export async function verifyRoomBrowser({ base, signed, out }) {
@@ -80,15 +81,9 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     } finally { page.off('request', observe); }
   }
   async function exit(page) {
-    const approve = async (dialog) => {
-      assert.equal(dialog.type(), 'confirm');
-      assert.match(dialog.message(), /离开会取消传输/);
-      await dialog.accept();
-    };
-    page.on('dialog', approve);
-    try { await exitTransferRoom(page); }
-    finally { page.off('dialog', approve); }
+    await exitTransferRoom(page);
   }
+
   let first, second, third, roomCode, shareUrl;
   try {
     await check('old invitation recovers by explicit create and refresh resumes the new room', async () => {
@@ -277,7 +272,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await first.getByRole('button', { name: '关闭成员', exact: true }).click();
       const shot = path.join(out, 'real-three-members.png'); await first.screenshot({ path: shot }); report.screenshots.push(shot);
     });
-    await check('unified product submit sends text and offers the actual attachment to current peers', async () => {
+    await check('unified product submit sends text and notifies the actual attachment to current peers', async () => {
       await first.waitForSelector('#transfer-app[data-connection="connected"]');
       await first.getByLabel('输入消息').press('Enter');
       await second.getByText('local draft', { exact: true }).waitFor();
@@ -286,7 +281,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.equal(await first.locator('[data-pending-files] li').count(), 0);
       assert.equal(await first.locator('.transfer-message-text').count(), 1);
       assert.equal(await first.locator('[data-direction=send]').count(), 1);
-      await second.locator('[data-direction=receive][data-file-phase=offered]').waitFor();
+      await second.locator('[data-direction=receive][data-file-phase=available]').waitFor();
     });
     await check('real text failure retains the draft and coarse Enter inserts a newline before button send', async () => {
       const input = first.getByLabel('输入消息', { exact: true });
@@ -359,45 +354,56 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       const countBefore = await second.locator('.transfer-message-text').count();
       await first.getByLabel('输入消息', { exact: true }).press('Enter');
       assert.equal(await second.locator('.transfer-message-text').count(), countBefore);
-      // Resolve the preceding offer before exercising the next per-peer dispatch slot.
-      await Promise.all([second, third].map(page => page.getByRole('button', { name: '拒绝文件', exact: true }).click()));
+      // v5 decline is local. It neither consumes content nor blocks notification
+      // of other sources; the whole batch leaves the draft in one submission.
+      await Promise.all([second, third].map(page => page.getByRole('button', { name: '暂不接收文件', exact: true }).click()));
       await first.getByLabel('选择文件', { exact: true }).setInputFiles([
         { name: 'empty-code-attachment.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment') },
-        { name: 'queued-attachment.txt', mimeType: 'text/plain', buffer: Buffer.from('queued attachment') },
+        { name: 'second-attachment.txt', mimeType: 'text/plain', buffer: Buffer.from('second attachment') },
       ]);
       await first.getByRole('button', { name: '发送', exact: true }).click();
-      await second.getByText('empty-code-attachment.txt', { exact: true }).waitFor();
+      for (const page of [second, third]) for (const name of ['empty-code-attachment.txt', 'second-attachment.txt']) {
+        const row = page.locator('[data-direction=receive][data-file-phase=available]').filter({ hasText: name });
+        await row.waitFor();
+        await row.getByRole('button', { name: '暂不接收文件', exact: true }).click();
+      }
       assert.equal(await second.locator('.transfer-message-text').count(), countBefore);
-      assert.equal(await first.locator('[data-pending-files] li').count(), 1);
-      assert.match(await first.locator('[data-compose-notice]').textContent(), /1 份附件已排队/);
-      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByRole('button', { name: '拒绝文件', exact: true }).click()));
-      await Promise.all([second, third].map(page => page.getByText('queued-attachment.txt', { exact: true }).waitFor()));
-      await first.waitForFunction(() => document.querySelectorAll('[data-pending-files] li').length === 0);
-      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByRole('button', { name: '拒绝文件', exact: true }).click()));
+      assert.equal(await first.locator('[data-pending-files] li').count(), 0);
+      assert.match(await first.locator('[data-compose-notice]').textContent(), /附件已提交/);
       await first.getByLabel('输入消息', { exact: true }).fill('');
       report.messageMembership = { initialBaseline: true, realJoins: 3, duplicateServiceSnapshots: 3,
         nicknameAndConnectionStable: true, timestampAndBodyStable: true, emptyTextFiltered: true, attachmentIndependent: true,
-        queuedAttachments: 2, recipientsPerAttachment: 2 };
+        submittedAttachments: 2, recipientsPerAttachment: 2, wholeBatchNotified: true, localDecline: true };
     });
-    await check('blocked historical file retry clears its feedback after a successful new attempt', async () => {
+    await check('explicit notification retry coexists with another unselected catalog and clears prior submit feedback', async () => {
       const row = first.locator('[data-direction=send]').filter({ hasText: 'metadata-only.txt' });
-      await first.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'retry-slot-busy.txt', mimeType: 'text/plain', buffer: Buffer.from('busy') });
+      await first.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'independent-unselected.txt', mimeType: 'text/plain', buffer: Buffer.from('independent') });
       await first.getByRole('button', { name: '发送', exact: true }).click();
-      await Promise.all([second, third].map(page => page.getByText('retry-slot-busy.txt', { exact: true }).waitFor()));
-      await row.getByRole('button', { name: '重试文件', exact: true }).click();
-      assert.match(await first.locator('[data-compose-notice]').textContent(), /此接收方仍有文件待处理/);
-      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByRole('button', { name: '拒绝文件', exact: true }).click()));
-      await first.waitForFunction(() => {
-        const busy = [...document.querySelectorAll('[data-direction=send]')].find(row => row.textContent.includes('retry-slot-busy.txt'));
-        const retry = busy?.querySelector('[data-action=retry-file]');
-        return busy?.dataset.filePhase === 'rejected' && retry && !retry.disabled && !retry.hidden;
-      });
-      await row.getByRole('button', { name: '重试文件', exact: true }).click();
-      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByText('metadata-only.txt', { exact: true }).waitFor()));
+      const recipients = [second, third];
+      for (const page of recipients) await page.locator('[data-direction=receive][data-file-phase=available]').filter({ hasText: 'independent-unselected.txt' }).waitFor();
+      const details = row.locator('details');
+      await details.locator('summary').click();
+      const cancels = details.getByRole('button', { name: '取消通知', exact: true });
+      assert.equal(await cancels.count(), 2);
+      while (await cancels.count()) await cancels.first().click();
+      for (const page of recipients) await page.locator('[data-direction=receive]').filter({ hasText: 'metadata-only.txt' }).filter({ hasText: '文件源已失效' }).waitFor();
+      const oldRows = await Promise.all(recipients.map(page => page.locator('[data-direction=receive]').filter({ hasText: 'metadata-only.txt' }).getAttribute('data-message-id')));
+      const retries = details.getByRole('button', { name: '重新通知', exact: true });
+      await retries.first().waitFor();
+      assert.equal(await retries.count(), 2);
+      while (await retries.count()) await retries.first().click();
+      const newRows = [];
+      for (const page of recipients) {
+        const current = page.locator('[data-direction=receive][data-file-phase=available]').filter({ hasText: 'metadata-only.txt' });
+        await current.waitFor(); newRows.push(await current.getAttribute('data-message-id'));
+        await page.locator('[data-direction=receive][data-file-phase=available]').filter({ hasText: 'independent-unselected.txt' }).waitFor();
+        await current.getByRole('button', { name: '暂不接收文件', exact: true }).click();
+      }
+      assert.ok(newRows.every((id, index) => id !== oldRows[index]));
       assert.doesNotMatch(await first.locator('[data-compose-notice]').textContent(), /此接收方仍有文件待处理/);
-      await Promise.all([second, third].map(page => page.locator('[data-file-phase=offered]').getByRole('button', { name: '拒绝文件', exact: true }).click()));
-      report.fileRetryNotice = { layer: 'real local RTC, actual file offers/rejections and dispatch peer slot',
-        blockedFeedback: true, successfulRetryCleared: true };
+      report.fileRetryNotice = { layer: 'real local v5 RTC catalog close and fresh explicit retry with another unselected source',
+        previousBusyGuard: 'superseded by whole-batch catalog notification; not required before retry',
+        oldRows, newRows, otherCatalogUnaffected: true, successfulRetryCleared: true };
     });
     await check('explicit exit updates peers; last exit expires old code and re-create sends POST', async () => {
       await exit(third); await screen(third, 'lobby'); await count(first, 2);
@@ -492,9 +498,10 @@ export async function verifyRoomBrowser({ base, signed, out }) {
     await verifyRoomLifecycleBrowser(helpers);
     for (const frame of sentFrames) {
       if (frame.type === 'rtc-signal') { assert.ok(readRtcSignal(frame, 'targetMemberId')); continue; }
-      const keys = { join: ['type', 'nextResumeToken'], resume: ['type', 'resumeToken', 'nextResumeToken', 'rebuildRtc'],
+      const keys = { join: ['type', 'nextResumeToken', 'textReadVersion'], resume: ['type', 'resumeToken', 'nextResumeToken', 'rebuildRtc', 'textReadVersion'],
         leave: ['type'], rename: ['type', 'displayName'] }[frame.type];
-      assert.ok(keys && Object.keys(frame).every(key => keys.includes(key)));
+      assert.ok(keys && Object.keys(frame).every(key => keys.includes(key)), JSON.stringify({ type: frame.type, keys: Object.keys(frame) }));
+      if (Object.hasOwn(frame, 'textReadVersion')) assert.equal(frame.textReadVersion, TEXT_READ_VERSION);
     }
     report.checkedClientFrames = sentFrames.length;
     assert.deepEqual(errors, []);

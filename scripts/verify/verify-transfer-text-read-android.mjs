@@ -194,11 +194,10 @@ try {
   await wait('innerWidth < innerHeight');
   check('physical landscape receipt fits the visual viewport; an offscreen source dismisses and can be reopened with a native tap');
   stage = 'receipt-exit';
-  await nativeTap('.transfer-chat-bar [data-action=more]');
-  await wait('document.querySelector("dialog[open] [data-action=exit]")');
-  assert.equal(await call(() => document.querySelectorAll('[data-receipt-details]:popover-open').length), 0);
-  await nativeTap('dialog[open] [data-action=exit]');
+  assert.equal(await call(() => document.querySelectorAll('.transfer-chat-bar [data-action=more]').length), 0);
+  await nativeTap('.transfer-chat-bar [data-action=exit]');
   await wait('document.querySelector("#transfer-app").dataset.screen === "lobby" && __mesh.pairs.every(p => p.pc.connectionState === "closed")');
+  assert.equal(await call(() => document.querySelectorAll('.transfer-exit-dialog, [data-confirm-exit], [data-receipt-details]:popover-open').length), 0);
   report.receiptEvents = await call(() => window.__receiptEvents);
   assert.ok(report.receiptEvents.some(event => event.type === 'click' && event.trusted && event.receiptTrigger));
   assert.equal(await call(() => document.querySelectorAll('[data-receipt-details]').length), 0);

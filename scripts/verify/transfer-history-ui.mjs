@@ -53,7 +53,7 @@ export async function verifyRoomPanelHistory(page) {
   await observe(page, true);
   await page.getByLabel('输入消息', { exact: true }).fill('history draft');
   const input = page.getByLabel('输入消息', { exact: true });
-  for (const kind of ['members', 'more', 'attach']) {
+  for (const kind of ['members', 'attach']) {
     await page.locator(`[data-action="${kind}"]`).filter({ visible: true }).first().click();
     await page.getByRole('dialog').waitFor({ state: 'visible' });
     await traverse(page, -1);
@@ -85,7 +85,7 @@ export async function verifyProtectedPanelHistory(page) {
   const dismiss = async dialog => { dialogs.push(dialog.type()); await dialog.dismiss(); };
   page.on('dialog', dismiss);
   try {
-    await page.locator('.transfer-chat-bar [data-action="more"]').click();
+    await page.locator('.transfer-chat-bar [data-action="members"]').click();
     await traverse(page, -1);
     await page.getByRole('dialog').waitFor({ state: 'detached' });
     await identities(page);
@@ -164,7 +164,7 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
     await identities(page);
   }
   try {
-    for (const kind of ['members', 'language', 'more', 'attach', 'share']) {
+    for (const kind of ['members', 'language', 'attach', 'share']) {
       await check(kind + ' native Back', async () => {
         await page.getByLabel('输入消息', { exact: true }).fill('保留历史草稿');
         const state = await page.evaluate(() => history.state);
@@ -179,7 +179,7 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
     await check('explicit dismissal, retired Forward and repeated cycles', async () => {
       let length;
       for (let i = 0; i < 5; i++) {
-        await open('more');
+        await open('members');
         const currentLength = await page.evaluate(() => history.length);
         length ??= currentLength;
         assert.equal(currentLength, length);
@@ -193,18 +193,19 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
       await traverse(page, -1);
       await closed();
     });
-    await check('more to language replaces one owner', async () => {
+    await check('controlled members-to-language replacement retains one history owner', async () => {
       await page.setViewportSize({ width: 320, height: 844 });
-      await open('more');
+      await open('members');
       const before = await page.evaluate(() => ({ length: history.length, owner: history.state.__rsTransferPanel.id }));
-      await page.getByRole('dialog').getByRole('button', { name: '翻译显示语言', exact: true }).click();
+      // Exercise shared replacement ownership without claiming an inert header is user reachable.
+      await page.evaluate(() => document.querySelector('.transfer-chat-bar [data-action="language"]').click());
       assert.deepEqual(await page.evaluate(() => ({ length: history.length, owner: history.state.__rsTransferPanel.id })), before);
       await traverse(page, -1);
       await closed();
       await page.setViewportSize({ width: 390, height: 844 });
     });
     await check('close and reopen in one click stack', async () => {
-      await open('more');
+      await open('members');
       const id = await page.evaluate(() => history.state.__rsTransferPanel.id);
       await page.evaluate(() => {
         document.querySelector('dialog [data-action="close-dialog"]').click();
@@ -215,7 +216,7 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
       await closed();
     });
     await check('reopen after back starts and before popstate', async () => {
-      await open('more');
+      await open('members');
       await page.evaluate(() => {
         const listener = event => {
           if (event.navigationType !== 'traverse') return;
@@ -279,7 +280,7 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
       });
       await page.locator('#history-link').click();
       await page.waitForURL('**/#history-target');
-      await open('more');
+      await open('members');
       await traverse(page, -1);
       await closed();
       assert.ok(page.url().endsWith('#history-target'));
@@ -291,7 +292,7 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
       await identities(page);
     });
     await check('disposal before queued Back and stale callbacks', async () => {
-      await open('more');
+      await open('members');
       const before = await page.evaluate(() => history.length);
       await page.evaluate(() => {
         window.__oldPanel = document.querySelector('dialog');
@@ -308,7 +309,7 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
       assert.equal(await page.getByLabel('输入消息', { exact: true }).count(), 1);
     });
     await check('remount while an issued native Back is in flight', async () => {
-      await open('more');
+      await open('members');
       await page.evaluate(() => {
         const listener = event => {
           if (event.navigationType !== 'traverse') return;
@@ -332,7 +333,7 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
       await identities(page);
     });
     await check('real soft navigation, Back and soft reentry', async () => {
-      await open('more');
+      await open('members');
       await page.evaluate(() => {
         const link = document.createElement('a'); link.href = '/about/'; link.textContent = '离开'; link.id = 'history-leave';
         document.querySelector('dialog').append(link);
@@ -354,12 +355,12 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
     // traversals. The Navigation API capability is hidden only from the module.
     await page.addInitScript(() => Object.defineProperty(window, 'navigation', { value: undefined }));
     await check('native Back without Navigation API', async () => {
-      await open('more');
+      await open('members');
       await traverse(page, -1);
       await closed();
     });
     assert.deepEqual(errors, []);
-    pass('面板历史17组原生返回/前进、替换、并发关闭重开、阅读/语言、hash、软导航/重入、卸载与无Navigation API通过');
+    pass('面板历史16组原生返回/前进、替换、并发关闭重开、阅读/语言、hash、软导航/重入、卸载与无Navigation API通过');
   } finally {
     await context.close();
   }

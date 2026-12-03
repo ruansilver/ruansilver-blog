@@ -6,7 +6,7 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { buildFileV4Product } from './transfer-file-v4-product.mjs';
 import { observeProduct } from './transfer-file-product-download-browser.mjs';
-import { exitTransferRoom } from './transfer-room-controls.mjs';
+import { exitHistoricalTransferRoom } from './transfer-room-controls.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const oldHint = '收到的文件传输数据异常，请双方退出房间后重新加入';
@@ -332,7 +332,8 @@ export async function verifyFileCatalogMixedBrowser({ base, signed, out }) {
         const cleanup = result.cleanup = [];
         try {
           const [current, old] = pages;
-          if (old && await old.locator('#transfer-app[data-screen=chat]').count()) await exitTransferRoom(old);
+          // Only this endpoint runs the fixed v4 product; the v5 module host stops below.
+          if (old && await old.locator('#transfer-app[data-screen=chat]').count()) await exitHistoricalTransferRoom(old);
           if (current) await current.evaluate(() => window.__v5?.stop());
           for (const page of pages) {
             await page.waitForFunction(() => (window.modules?.fileResources ?? window.__catalogResources)?.usedBytes === 0

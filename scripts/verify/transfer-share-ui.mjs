@@ -53,10 +53,6 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
     }, { share, copy });
   }
   async function shareButton() {
-    if (page.viewportSize().width <= 640) {
-      await page.getByRole('button', { name: '更多', exact: true }).click();
-      return page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '分享', exact: true });
-    }
     return page.getByRole('button', { name: '分享房间', exact: true });
   }
   async function start() {
@@ -101,12 +97,12 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
     for (const width of [320, 390, 640]) {
       await mount({ width });
       const button = await start();
-      await page.waitForFunction(() => !document.querySelector('dialog [data-action="share"]')?.disabled);
+      await page.waitForFunction(() => !document.querySelector('.transfer-chat-bar [data-action="share"]')?.disabled);
       const result = await calls();
       assert.deepEqual(result, { calls: [{ data: { title: 'Transfer 房间 000000', url: link }, trusted: true, active: true }], copies: [] });
-      assert.equal(await button.textContent(), '分享');
+      assert.equal(await button.getAttribute('aria-label'), '分享房间');
       assert.equal(await button.getAttribute('aria-busy'), null);
-      assert.equal(await page.getByRole('dialog', { name: '更多操作' }).isVisible(), true);
+      assert.equal(await page.getByRole('dialog').count(), 0);
       await noFeedback();
       report.share.cases.push({ width, mode: 'native-success', ...result });
     }
@@ -129,16 +125,16 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
 
     await mount({ share: 'cancel' });
     const cancelled = await start();
-    await page.waitForFunction(() => !document.querySelector('dialog [data-action="share"]')?.disabled);
+    await page.waitForFunction(() => !document.querySelector('.transfer-chat-bar [data-action="share"]')?.disabled);
     assert.equal((await calls()).copies.length, 0);
-    assert.equal(await cancelled.textContent(), '分享');
-    assert.equal(await page.getByRole('dialog', { name: '更多操作' }).isVisible(), true);
+    assert.equal(await cancelled.getAttribute('aria-label'), '分享房间');
+    assert.equal(await page.getByRole('dialog').count(), 0);
     await noFeedback();
     for (const share of ['reject', 'throw', 'missing']) {
       await mount({ share });
       await start();
-      const feedback = page.getByRole('dialog', { name: '更多操作' }).locator('[data-action-feedback]');
-      assert.equal(await feedback.count(), 1, 'mobile copy feedback belongs to the active dialog');
+      const feedback = page.locator('.transfer-chat-bar > [data-action-feedback]');
+      assert.equal(await feedback.count(), 1, 'mobile header copy feedback belongs to the current chat');
       await feedback.waitFor({ state: 'visible' });
       assert.equal(await feedback.textContent(), '房间链接已复制');
       assert.equal(await feedback.getAttribute('role'), 'status');
@@ -165,7 +161,7 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
       assert.deepEqual(result.copies.map(({ text }) => text), [link]);
       report.share.cases.push({ mode: share, ...result });
     }
-    pass('系统分享AbortError安静取消且零复制，拒绝/同步抛错/缺能力各回退一次复制，成功提示在当前面板可见且AX状态polite');
+    pass('系统分享AbortError安静取消且零复制，拒绝/同步抛错/缺能力各回退一次复制，成功提示在当前房间可见且AX状态polite');
 
     for (const [width, height, theme, copy] of [
       [320, 844, 'dark', 'reject'], [390, 844, 'light', 'missing'],
@@ -176,9 +172,9 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
       await page.getByLabel('输入消息', { exact: true }).fill('分享回退时保留输入草稿');
       await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'share-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('metadata') });
       const before = await page.locator('[data-message-stream]').evaluate(stream => { stream.scrollTop = 100; stream.dispatchEvent(new Event('scroll')); return stream.scrollTop; });
-      const trigger = width <= 640 ? page.getByRole('button', { name: '更多', exact: true }) : page.getByRole('button', { name: '分享房间', exact: true });
+      const trigger = page.getByRole('button', { name: '分享房间', exact: true });
       await start();
-      const dialog = width <= 640 ? page.getByRole('dialog', { name: '更多操作' }) : page.getByRole('dialog', { name: '分享房间', exact: true });
+      const dialog = page.getByRole('dialog', { name: '分享房间', exact: true });
       const input = dialog.getByLabel('分享链接', { exact: true });
       await input.waitFor({ state: 'visible' });
       assert.equal(await input.inputValue(), link);
@@ -229,24 +225,25 @@ export async function verifyTransferShare({ browser, baseUrl, fixture, chatFixtu
       const replace = mode.includes('replace');
       await mount({ width: desktop ? 1280 : 390, share: native ? 'pending' : 'missing', copy: native ? 'success' : 'pending' });
       const button = await start();
-      if (!desktop) await page.keyboard.press('Escape');
-      if (replace) await page.getByRole('button', { name: '成员，3/6', exact: true }).click();
+      await page.getByRole('button', { name: '成员，3/6', exact: true }).click();
+      if (!replace) await page.keyboard.press('Escape');
       await settle(mode.endsWith('success') ? 'resolve' : 'reject');
       await noFeedback();
       assert.equal((await calls()).copies.length, native ? 0 : 1);
       if (replace) assert.equal(await page.getByRole('dialog', { name: '成员', exact: true }).isVisible(), true);
       else assert.equal(await page.locator('dialog').count(), 0);
-      if (desktop) { assert.equal(await button.isEnabled(), true); assert.equal(await button.getAttribute('aria-busy'), null); }
+      assert.equal(await button.isEnabled(), true);
+      assert.equal(await button.getAttribute('aria-busy'), null);
       report.share.cases.push({ mode, ...(await calls()) });
     }
-    pass('系统分享和复制的旧面板关闭/切换后丢弃晚拒绝及成功，桌面旧分享结果不覆盖成员面板且解除存活按钮busy');
+    pass('系统分享和复制待决时打开/关闭成员面板后丢弃晚拒绝及成功，桌面旧分享结果不覆盖成员面板且解除存活按钮busy');
 
     for (const mode of ['exit', 'room-replace', 'unmount-native', 'unmount-copy']) {
       const copying = mode === 'unmount-copy';
       await mount({ share: copying ? 'missing' : 'pending', copy: copying ? 'pending' : 'success' });
       await start();
       if (mode === 'exit') {
-        await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '退出房间', exact: true }).click();
+        await page.locator('.transfer-chat-bar [data-action="exit"]').click();
       } else if (mode === 'room-replace') {
         await fixture(page, { ...structuredClone(chat), roomCode: '000009' });
       } else {

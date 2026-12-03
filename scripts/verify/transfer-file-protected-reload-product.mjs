@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { observeProtectedRoom } from './transfer-file-exit-confirmation-product.mjs';
+import { observeProtectedRoom } from './transfer-file-direct-exit-product.mjs';
 import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 
 // Install before joining so the old socket, both survivors and the resumed

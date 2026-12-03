@@ -229,8 +229,8 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
       }
       assert.equal(report.nativePaths.flatMap((item) => item.candidates).length, 30);
     });
-    await check('members dialog and mobile menu restore trigger focus and animation lock', async () => {
-      for (const name of ['成员，6/6', '更多']) {
+    await check('members and language panels restore trigger focus and animation lock', async () => {
+      for (const name of ['成员，6/6', '翻译显示语言']) {
         const trigger = watcher.getByRole('button', { name, exact: true }); await trigger.click();
         assert.equal(await watcher.locator('html').evaluate((el) => el.classList.contains('rs-lock')), true);
         await watcher.keyboard.press('Escape'); await watcher.locator('dialog').waitFor({ state: 'detached' });
@@ -447,9 +447,11 @@ export async function verifyRtcUiBrowser({ base, signed, out }) {
           await watcher.keyboard.press('Escape'); await details.waitFor({ state: 'hidden' });
           await watcher.getByRole('button', { name: /^成员，/ }).click(); await memberStatuses(); await layout(watcher, 'members');
           await screenshot(watcher, `native-members-${width}-${theme}`); await watcher.getByRole('button', { name: '关闭成员', exact: true }).click();
-          await watcher.getByRole('button', { name: '更多', exact: true }).click(); await layout(watcher, 'more');
-          await watcher.getByRole('button', { name: '关闭菜单', exact: true }).click();
-          assert.equal(await watcher.getByRole('button', { name: '更多', exact: true }).evaluate((el) => document.activeElement === el), true);
+          await watcher.getByRole('button', { name: '翻译显示语言', exact: true }).click(); await layout(watcher, 'language');
+          await watcher.getByRole('dialog', { name: '翻译显示语言', exact: true }).locator('[data-action="close-dialog"]').click();
+          assert.equal(await watcher.getByRole('button', { name: '翻译显示语言', exact: true }).evaluate((el) => document.activeElement === el), true);
+          assert.equal(await watcher.locator('.transfer-chat-bar [data-action="more"]').count(), 0);
+          await watcher.locator('.transfer-chat-bar [data-action="exit"]').click({ trial: true });
         }
       }
     });

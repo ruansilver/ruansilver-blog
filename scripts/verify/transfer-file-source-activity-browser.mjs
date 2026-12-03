@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { verifyConfirmedExit } from './transfer-exit-browser.mjs';
+import { verifyDirectExit } from './transfer-exit-browser.mjs';
 import { exitTransferRoom } from './transfer-room-controls.mjs';
 
 export const fileActivitySourceModes = ['retry', 'closed', 'button-generation', 'button-new-mount', 'button-new-mount-failed'];
@@ -299,8 +299,8 @@ export async function verifyFileSourceActivity({ source, receiver, mode, report,
     await capturePeer(receiver, attempt.transferId);
     const failedCleanup = mode === 'button-new-mount-failed';
     await receiver.screenshot({ path: path.join(out, mode + '.png'), animations: 'disabled' });
-    const navigation = await verifyConfirmedExit(receiver, { newRoom: true, sinkStartIndex,
-      ...(failedCleanup ? { beforeConfirm: page => page.evaluate(() => { window.fileActivityFixture.failNextAbort = true; }) } : {}) });
+    const navigation = await verifyDirectExit(receiver, { newRoom: true, sinkStartIndex,
+      ...(failedCleanup ? { beforeExit: page => page.evaluate(() => { window.fileActivityFixture.failNextAbort = true; }) } : {}) });
     if (failedCleanup) await receiver.waitForFunction(() => window.fileActivityFixture.failures.some(error => error.name === 'SecurityError'));
     else await receiver.waitForFunction(() => window.__activityResources.usedBytes === 0);
     const beforeLate = await read(receiver);

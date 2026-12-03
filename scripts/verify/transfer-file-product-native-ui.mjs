@@ -1,4 +1,4 @@
-import { readTransferRoomCode } from './transfer-room-controls.mjs';
+import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { stat } from 'node:fs/promises';
@@ -396,10 +396,9 @@ export async function verifyNativeFileUi({ source, good, target, report, root, r
   evidence.postCloseDiagnostics = await Promise.all(all.map((page) => page.evaluate(() => ({ memberId: window.__nativeProduct.memberId,
     diagnostics: window.__nativeProduct.diagnostics, unexpectedDiagnostics: window.__nativeProduct.unexpectedDiagnostics,
     unhandled: window.__nativeProduct.unhandled, liveStreams: window.__nativeProduct.liveStreamCount }))));
-  for (const page of all) {
-    await page.getByRole('button', { name: '更多', exact: true }).click();
-    await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '退出房间', exact: true }).click();
-  }
+  // This harness loads the current page. Its historical picker assertions do not
+  // permit a room-menu fallback or establish current v5 file coverage.
+  for (const page of all) await exitTransferRoom(page);
   await target.waitForFunction(() => window.__nativeProduct.diagnostics.some((d) => d.stage === 'rtc-dispose'));
   evidence.postExitDiagnostics = await Promise.all(all.map((page) => page.evaluate(() => ({ memberId: window.__nativeProduct.memberId,
     diagnostics: window.__nativeProduct.diagnostics, unexpectedDiagnostics: window.__nativeProduct.unexpectedDiagnostics,

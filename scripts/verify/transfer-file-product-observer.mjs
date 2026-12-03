@@ -28,15 +28,25 @@ export function observeFileProductReads() {
     File.prototype[method] = function(...args) { counters[counter]++; return Reflect.apply(original, this, args); };
   }
 }
-export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false, submissions = false, peers = false, retirements = false } = {}) {
+export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false, submissions = false, peers = false, retirements = false, preparations = false } = {}) {
   const page = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = page.match(/<script>([\s\S]*?)<\/script>/)[1]
     + '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;';
   const bundle = await build({ stdin: { contents: entry, resolveDir: path.resolve('src/pages'), loader: 'ts' },
     bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true,
     plugins: [{ name: 'observe-catalog-product', setup(build) {
-      build.onLoad({ filter: /(?:transfer-controller|file-protocol|file-download|file-session|rtc-session)\.ts$/ }, async args => {
+      build.onLoad({ filter: /(?:transfer-controller|file-protocol|file-download|file-session|file-receiver|rtc-session)\.ts$/ }, async args => {
         let contents = await readFile(args.path, 'utf8');
+        if (args.path.endsWith('file-receiver.ts')) {
+          if (preparations) {
+            const opening = 'attempt.opening = new Promise<FileSink>((yes, no) => { resolve = yes; reject = no; });';
+            const handed = 'attempt.handed = true;';
+            assert.equal(contents.split(opening).length, 2); assert.equal(contents.split(handed).length, 2);
+            contents = contents.replace(opening, opening + '\nconst observedPreparation = { intentId: attempt.intentId, source: { ...source.view.source }, state: "pending" }; (window.__catalogPreparations ??= []).push(observedPreparation); void attempt.opening.then(() => { observedPreparation.state = "fulfilled"; }, error => { observedPreparation.state = "rejected"; observedPreparation.errorName = error.name; });');
+            contents = contents.replace(handed, handed + '\n(window.__catalogHandoffs ??= []).push({ intentId: attempt.intentId, source: { ...view.source }, request: { ...view.request }, transferId: view.transferId });');
+          }
+          return { loader: 'ts', contents };
+        }
         if (args.path.endsWith('rtc-session.ts')) {
           if (retirements) {
             const anchor = 'let fileCleanupFailed = false;';

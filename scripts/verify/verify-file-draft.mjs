@@ -174,9 +174,9 @@ try {
     }
   });
   await check('exit-clears-real-draft-and-reentry-starts-empty', async () => {
-    assert.equal(await page.locator('.transfer-chat-bar [data-action="exit"]').count(), 0);
-    await page.locator('[data-action="more"]').click();
-    await page.getByRole('dialog', { name: '更多操作' }).locator('[data-action="exit"]').click();
+    assert.equal(await page.locator('.transfer-chat-bar [data-action="more"]').count(), 0);
+    await page.locator('.transfer-chat-bar [data-action="exit"]').click();
+    assert.equal(await page.locator('dialog').count(), 0);
     assert.equal(await page.evaluate(() => draft.size === 0 && draft.entries().length === 0 && root.dataset.screen === 'lobby'), true);
     await page.evaluate(() => reset());
     assert.equal(await page.locator('[data-pending-files] li').count(), 0);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
-import { verifyProtectedRoomExit } from './transfer-file-exit-confirmation-product.mjs';
+import { verifyProtectedRoomExit } from './transfer-file-direct-exit-product.mjs';
 import { hashFile } from './transfer-file-product-download-browser.mjs';
 import { holdProductWriteSettlement } from './transfer-file-multi-product-browser.mjs';
 import { observeCancellationWriter } from './transfer-file-queue-cancellation-product-browser.mjs';
@@ -41,7 +41,7 @@ export function observeRoomOwners(label) {
 
 // Retain the actual request bytes and original channel before their first send.
 function observeOldRoomExit(sourceMember) {
-  const proof = window.__oldRoomExit = { leaves: 0, confirmations: [] };
+  const proof = window.__oldRoomExit = { leaves: 0, clicks: [] };
   const wsSend = WebSocket.prototype.send;
   WebSocket.prototype.send = function(data) {
     const value = Reflect.apply(wsSend, this, [data]);
@@ -51,8 +51,8 @@ function observeOldRoomExit(sourceMember) {
     return value;
   };
   document.addEventListener('click', function confirm(event) {
-    if (!event.target.closest('[data-confirm-exit]')) return;
-    proof.confirmations.push({ trusted: event.isTrusted, active: navigator.userActivation.isActive });
+    if (!event.target.closest('.transfer-chat-bar [data-action="exit"]')) return;
+    proof.clicks.push({ trusted: event.isTrusted, active: navigator.userActivation.isActive });
     document.removeEventListener('click', confirm, true);
   }, true);
   const peer = window.__productPeers().find(candidate => candidate.memberId === sourceMember);
@@ -142,7 +142,7 @@ export async function verifyRoomReplacement({ pages, reads, result, check, roomC
     await verifyProtectedRoomExit({ page: receiver, reads, result, phase: 'active' });
     await receiver.locator('#transfer-app[data-screen=lobby]').waitFor();
     old.exit = await read(() => window.__oldRoomExit);
-    assert.deepEqual(old.exit.confirmations, [{ trusted: true, active: true }]); assert.equal(old.exit.leaves, 1);
+    assert.deepEqual(old.exit.clicks, [{ trusted: true, active: true }]); assert.equal(old.exit.leaves, 1);
     assert.equal(old.exit.request.requestId, old.active.request.requestId);
     old.retired = await until(async () => { const r = await snapshotRetired(); return r.channels.flat().every(s => s === 'closed') && r; }, 'old native channels closed');
     const transition = old.retired.disposals.receiver;
@@ -157,7 +157,7 @@ export async function verifyRoomReplacement({ pages, reads, result, check, roomC
     assert.equal(old.lobby.writer.closedError, 'AbortError'); assert.equal(old.lobby.writer.releaseCalls, 0);
     assert.ok(old.lobby.bytes > 0 && old.lobby.slots[old.slot].busy && old.lobby.slots[old.slot].src === 'about:blank');
     assert.equal(old.lobby.events.filter(e => e.type === 'remove' && e.token === old.token).length, 1);
-    check('trusted-confirmation-leaves-the-old-room-and-synchronously-revokes-waits-while-disposal-retains-the-native-write');
+    check('trusted-direct-exit-leaves-the-old-room-and-synchronously-revokes-waits-while-disposal-retains-the-native-write');
 
     await receiver.getByRole('button', { name: '创建房间', exact: true }).click();
     await receiver.locator('#transfer-app[data-screen=chat]').waitFor(); fresh.code = await readTransferRoomCode(receiver);

@@ -239,8 +239,14 @@ export async function verifyQueueActions({ pages, reads, downloadReads, result, 
     return;
   }
   if (result.exitPhase) {
-    const { verifyQueueRoomExit } = await import('./transfer-file-queue-exit-product-browser.mjs');
-    await verifyQueueRoomExit({ pages, reads, result, check, roomCode, state, items, action, submit, start, finish });
+    const context = { pages, reads, result, check, roomCode, state, items, action, submit, start, finish };
+    if (['preparing', 'waiting-request'].includes(result.exitPhase)) {
+      const { verifyEarlyRoomExit } = await import('./transfer-file-early-exit-product.mjs');
+      await verifyEarlyRoomExit(context);
+    } else {
+      const { verifyQueueRoomExit } = await import('./transfer-file-queue-exit-product-browser.mjs');
+      await verifyQueueRoomExit(context);
+    }
     return;
   }
   if (cleanupFault) {

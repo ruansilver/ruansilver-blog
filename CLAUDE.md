@@ -388,7 +388,7 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 
 ### Transfer 跨房间的文件队列
 
-`npm run verify:transfer-file-queue-room-product` 使用三个独立系统 Chrome 的默认上下文。接收页通过确认按钮退出旧房，在同一文档创建新房，另外两页通过房间码加入。验证保留原接收写入与处置 Promise，记录旧房等待撤销、原生通道关闭及每个房间的真实成员和目录。新房占用独立下载槽后按选择顺序排队。释放旧写入时，测试逐项核对新队列、页面预算、下载槽和提示，再通过可信点击继续新下载。
+`npm run verify:transfer-file-queue-room-product` 使用三个独立系统 Chrome 的默认上下文。接收页通过顶部按钮一次退出旧房，在同一文档创建新房，另外两页通过房间码加入。验证保留原接收写入与处置 Promise，记录旧房等待撤销、原生通道关闭及每个房间的真实成员和目录。新房占用独立下载槽后按选择顺序排队。释放旧写入时，测试逐项核对新队列、页面预算、下载槽和提示，再通过可信点击继续新下载。
 
 成功下载按浏览器记录、物理文件大小和 SHA-256 验收，取消按原 token 与 Chrome 终态验收。文字在各自房间按目标成员和原通道核对 ACK/read。每个 RTC 会话从头分配连接序号，跨房识别使用实际 owner、房间成员、RTC 代际和原生通道。测试在结束 Chrome 前核对两代 sender、receiver、RTC 处置和页面资源。
 
@@ -400,9 +400,9 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 
 ### Transfer 文件队列的房内退出
 
-`npm run verify:transfer-file-queue-exit-product` 依次启动五个三端房间。两个房间分别保有纯等待和取消接收后仍未结算的写入。另三个房间复用活动换房及两种清理失败场景。每场都在退出弹窗点击一次“取消”，核对三端成员、文件源、原意图、下载 token、槽和预算，再打开弹窗点击“确认退出”。留在房间的两端都要看到成员离开和原通道关闭。
+`npm run verify:transfer-file-queue-exit-product` 依次启动七个三端房间。前四场覆盖纯等待、取消接收后清理挂起、下载准备未移交和真实请求等待；另三场复用活动换房及两种清理失败。当前页面严格通过最右侧退出按钮的一次可信点击回大厅，断言零应用确认、零原生确认和唯一 leave，核对成员离开与原通道关闭。纯等待场还验证发送者已有成功目标且原生目录关闭 ACK 未返回时退出，成功目标的记录/token/磁盘保持，留房成员继续传文件和文字。
 
-单跑纯等待与清理挂起两场可用 `node scripts/verify/verify-transfer-rooms.mjs --file-queue-exit-product`。接收者从大厅重新加入原房间，取得新成员身份。旧 SW 消费回调和旧写入结算时，脚本会检查新队列、页面提示和物理文件摘要。清理失败场的报告保存退出后仍占用的下载槽、字节数和原处置异常。
+单跑前四场可用 `node scripts/verify/verify-transfer-rooms.mjs --file-queue-exit-product`。接收者从大厅重新加入原房间，取得新成员身份。旧 SW 消费回调和旧写入结算时，脚本会检查新队列、页面提示和物理文件摘要。清理失败场的报告保存退出后仍占用的下载槽、字节数和原处置异常。
 
 ### Transfer 接收者刷新与同房恢复
 
@@ -435,3 +435,14 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 正常轮次保持文档、sender/receiver/RTC及原生peer身份。第四轮后源页真实刷新并恢复同一成员，第六轮后三页在同一文档退出并加入新房；两次迁移后各继续正常周转，原 SW 消费回调与原已关闭通道的发送闭包分开重放。逐源、逐目标add/close及精确ACK、逐消息逐peer ACK/read、所有register/remove token、实际槽、源引用、owner记录、目录和活动预算逐轮对账。退房前各回控制基线，最终原owner的处置完成、预算和忙槽归零后才关闭Chrome。
 
 脚本只读观察使用CDP userGesture:false，文件选择沿可信按钮和filechooser物理路径，不设置下载行为或改变产品时限。下载池优先复用空闲槽，报告实际槽索引及复用次数，不把超过六次下载写成六个槽都被分配。八轮是测试样本，不是产品容量或时长承诺；故意清理失败沿独立queue-cleanup入口保留失败责任，不套用正常归零判据。
+
+
+### Transfer 顶部直接退出与当前验证入口
+
+房间最右侧独立退出按钮始终直接停止当前房间并回大厅；刷新、关闭及站内导航仍按活动状态保护。语言在320/359px保留独立入口，分享、成员和消息更多继续可用。退出前解除当前引用与操作代际，旧 sender/receiver/RTC 的异步处置各自观察；大厅不等于清理成功，pending 保留槽/预算，failed 保留失败屏障。
+
+`node scripts/verify/verify-transfer.mjs --header-only` 验证两主题320/359/360/640px等十尺寸、六成员与长头部、44px命中和最右分隔、语言跨宽度、hover/焦点tooltip、鼠标/Tab/Enter/Space/原生触屏模拟的一次退出。默认 `npm run verify:transfer` 同时回归分享、消息操作、历史及弹层；真实成员消费者用 `--browser` 和 `--rtc-ui`。
+
+共用 `exitTransferRoom` 只接受当前头部；固定 v2/v3/v4 产品页显式使用 `exitHistoricalTransferRoom`，没有按页面失败回退的兼容分支。旧 `--file-protection` picker函数在启动Chrome前拒绝当前v5输入（外层launcher可能已启动本地Pages/DO），`verify-transfer-exit-android.mjs` 的旧确认框流程则在设备/后端启动前拒绝；历史正文仅供回查。当前桌面退出、刷新、导航以queue产品入口验收；Android v5退出及本轮迁移的分享/已读脚本仍须在2.4 S011真机执行。
+
+当前 `--file-activity` 为35模式（原28加7类直接退出），其中 `--file-activity-lifecycle` 为14模式。旧章节的28项计数记录扩展前范围；sink I/O/Wake Lock受控，真实默认SW与物理文件仍由产品入口验证。

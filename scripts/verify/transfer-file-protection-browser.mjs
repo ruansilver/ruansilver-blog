@@ -4,9 +4,12 @@ import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
-// Real product bootstrap, signed local room and native RTC. Save I/O, visibility
-// and Wake Lock are controlled boundaries for leave/late-I/O regression only.
+// Historical native-picker protection scenario. Its retained body assumes
+// v2 offered/saved phases and native confirm on the in-room exit action.
+// Current v5 activity/queue and navigation suites cover these responsibilities.
 export async function verifyFileProtectionBrowser({ base, signed, out }) {
+  throw new Error('Historical file-protection picker harness is unsupported for the current v5 product: offered/saved phases, showSaveFilePicker and exit confirmation are obsolete. Use --file-activity, --file-queue-exit-product, --file-queue-reload-product and --file-queue-navigation-product for current activity, direct exit and browser navigation protection. This historical function did not start Chrome.');
+
   const report = { passed: false, checks: [], dialogs: [], capabilities: [],
     boundary: 'Desktop Chrome, actual built Astro page/room/RTC. Injected small save stream, visibility and Wake Lock. No mobile, native disk or background-survival claim.' };
   const browser = await chromium.launch({ channel: 'chrome', headless: true,

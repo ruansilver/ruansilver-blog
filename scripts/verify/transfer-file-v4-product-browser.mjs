@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 import { buildFileV4Product } from './transfer-file-v4-product.mjs';
 import { buildObservedFileProduct, observeFileProductReads } from './transfer-file-product-observer.mjs';
 import { observeProduct } from './transfer-file-product-download-browser.mjs';
-import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
+import { exitHistoricalTransferRoom, exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import { processIdentity } from './transfer-process-sampler-client.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -343,7 +343,10 @@ export async function verifyFileV4ProductBrowser({ base, signed, out }) {
       } finally {
         result.cleanup = [];
         try {
-          for (const page of pages) if (await page.locator('#transfer-app[data-screen=chat]').count()) await exitTransferRoom(page);
+          // scripts[0] is current source; scripts[1] is the hash-checked fixed v4 graph.
+          for (const [index, page] of pages.entries()) if (await page.locator('#transfer-app[data-screen=chat]').count()) {
+            await (index === 0 ? exitTransferRoom : exitHistoricalTransferRoom)(page);
+          }
           for (const page of pages) {
             await page.waitForFunction(() => window.__catalogResources?.usedBytes === 0 && window.__downloadProbe.beforeUnload.size === 0
               && window.__mixed.timers.size === 0 && window.__mixed.pcs.every(pc => pc.connectionState === 'closed')

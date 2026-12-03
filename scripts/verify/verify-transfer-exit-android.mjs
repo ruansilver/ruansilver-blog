@@ -2,8 +2,15 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startAndroidVerificationProcess as start } from './android-verification-process.mjs';
+
+// The original S093 body remains below as historical evidence. It exercises
+// offer/reject-file identities and confirmation restoration, before the v5
+// catalog/queue and direct-exit contracts; it cannot verify the current page.
+export async function verifyAndroidExit() {
+  throw new Error('Historical Android exit harness is unsupported for the current v5 product: it assumes offered/reject-file identities and an application exit confirmation. Current desktop coverage uses verify:transfer-file-queue-exit-product, verify:transfer-file-queue-reload-product and verify:transfer-file-queue-navigation-product. Restore physical Android v5 direct-exit/queue coverage in 2.4 S011 before running this device scenario. No device or backend was started.');
 
 const out = resolve(process.argv[2] || 'output/s093/exit-' + Date.now());
 await mkdir(out, { recursive: true });
@@ -376,3 +383,6 @@ try {
   console.log(JSON.stringify({ passed: report.passed, checks: report.checks.length, out, failure: report.failure }));
   process.exitCode = report.passed ? 0 : 1;
 }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await verifyAndroidExit();

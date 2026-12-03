@@ -26,7 +26,8 @@ const DIST = resolve('dist');
 const receiptsOnly = process.argv.includes('--receipts-only');
 const layoutOnly = process.argv.includes('--message-layout-only');
 const readingOnly = process.argv.includes('--reading-only');
-const OUTPUT = resolve('output/playwright', readingOnly ? 'transfer-reading' : layoutOnly ? 'transfer-message-layout' : receiptsOnly ? 'transfer-receipts' : 'transfer');
+const headerOnly = process.argv.includes('--header-only');
+const OUTPUT = resolve('output/playwright', headerOnly ? 'transfer-header' : readingOnly ? 'transfer-reading' : layoutOnly ? 'transfer-message-layout' : receiptsOnly ? 'transfer-receipts' : 'transfer');
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon' };
 const report = { startedAt: new Date().toISOString(), checks: [], screenshots: [], contrast: [], fixtures: 'chat and file progress are isolated UI inputs, not a real room or transfer' };
 let browser;
@@ -129,10 +130,11 @@ try {
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
   report.browser = browser.version();
-  if (readingOnly) await verifyTransferReading({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
-  if (!receiptsOnly && !readingOnly) await verifyTransferMessageLayout({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
-  if (!layoutOnly && !readingOnly) await verifyTransferReceipts({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
-  if (!receiptsOnly && !layoutOnly && !readingOnly) {
+  if (headerOnly) await verifyTransferHeader({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (readingOnly && !headerOnly) await verifyTransferReading({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (!receiptsOnly && !readingOnly && !headerOnly) await verifyTransferMessageLayout({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (!layoutOnly && !readingOnly && !headerOnly) await verifyTransferReceipts({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
+  if (!receiptsOnly && !layoutOnly && !readingOnly && !headerOnly) {
   await verifyTransferMessageTranslation({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass, textContrast });
   await verifyTransferCodeCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
   await verifyTransferMessageCopy({ browser, baseUrl, fixture, chatFixture, output: OUTPUT, report, pass });
@@ -394,16 +396,16 @@ try {
   await fixture(page, { ...chatFixture, connection: 'connecting', members: chatFixture.members.map(member => member.id === chatFixture.selfId ? member : { ...member, connection: 'connecting' }) });
   assert.equal(await page.locator('[data-connection-label]').textContent(), '连接中');
   await screenshot(page, 'transfer-390-reconnecting', 'isolated-reconnecting-fixture');
-  await page.getByRole('button', { name: '更多', exact: true }).click();
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new DOMException('denied', 'NotAllowedError'); } } });
   });
-  await page.getByRole('dialog', { name: '更多操作' }).getByRole('button', { name: '分享', exact: true }).click();
-  await page.getByRole('dialog', { name: '更多操作' }).getByLabel('分享链接').waitFor();
+  await page.getByRole('button', { name: '分享房间', exact: true }).click();
+  await page.getByRole('dialog', { name: '分享房间', exact: true }).getByLabel('分享链接').waitFor();
   assert.equal(await page.getByLabel('分享链接', { exact: true }).inputValue(), baseUrl + '/transfer/?room=000000');
-  assert.match(await page.getByRole('dialog', { name: '更多操作' }).getByRole('status').textContent(), /复制失败/);
+  assert.match(await page.getByRole('dialog', { name: '分享房间', exact: true }).getByRole('status').textContent(), /复制失败/);
   await page.evaluate(() => { delete navigator.clipboard; });
+  await page.keyboard.press('Escape');
   await exitTransferRoom(page);
   assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby');
   assert.equal(await page.locator('dialog').count(), 0);
@@ -779,7 +781,8 @@ try {
   await page.locator('[data-action=members]').click();
   await page.getByRole('dialog').waitFor({ state: 'visible' });
   await page.getByRole('dialog').locator('[data-action=close-dialog]').click();
-  assert.equal(await page.locator('[data-action=more]').isVisible(), true);
+  assert.equal(await page.locator('.transfer-chat-bar [data-action=more]').count(), 0);
+  assert.equal(await page.locator('.transfer-chat-bar [data-action=exit]').isVisible(), true);
   await page.getByRole('button', { name: '分享房间', exact: true }).click({ trial: true });
   await exitTransferRoom(page, { trial: true });
   report.shortLandscape = shortLandscape;
@@ -837,10 +840,10 @@ try {
     const geometry = await page.locator('.transfer-chat-bar').evaluate((header) => {
       const message = document.querySelector('[data-message-stream]');
       const code = header.querySelector('[data-action="copy-code"]').getBoundingClientRect();
-      const menu = header.querySelector('[data-action="more"]').getBoundingClientRect();
-      return { messageTop: message.getBoundingClientRect().top, headerBottom: header.getBoundingClientRect().bottom, codeTop: code.top, menuTop: menu.top };
+      const exit = header.querySelector('[data-action="exit"]').getBoundingClientRect();
+      return { messageTop: message.getBoundingClientRect().top, headerBottom: header.getBoundingClientRect().bottom, codeTop: code.top, exitTop: exit.top };
     });
-    assert.ok(geometry.messageTop >= geometry.headerBottom && Math.abs(geometry.codeTop - geometry.menuTop) < 2, JSON.stringify({ connection, geometry }));
+    assert.ok(geometry.messageTop >= geometry.headerBottom && Math.abs(geometry.codeTop - geometry.exitTop) < 2, JSON.stringify({ connection, geometry }));
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), true);
   }
   await screenshot(page, 'transfer-390-disconnected', 'isolated-disconnected-fixture');

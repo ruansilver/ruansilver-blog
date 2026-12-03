@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { observeProtectedRoom } from './transfer-file-exit-confirmation-product.mjs';
+import { observeProtectedRoom } from './transfer-file-direct-exit-product.mjs';
 import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 
 const transferLink = page => page.locator('.hero-tool[href="/transfer/"]');
@@ -80,8 +80,8 @@ export async function verifyProtectedNavigation({ pages, reads, result, roomCode
     const offset = result.membershipFrames.length;
     const currentEntry = () => read(() => ({ url: location.href, key: navigation.currentEntry.key }));
     const base = await currentEntry();
-    await page.getByRole('button', { name: '更多', exact: true }).click();
-    const panel = page.getByRole('dialog', { name: '更多操作', exact: true });
+    await page.locator('.transfer-chat-bar [data-action="members"]').click();
+    const panel = page.getByRole('dialog', { name: '成员', exact: true });
     await panel.waitFor();
     const panelEntry = await currentEntry();
     assert.equal(panelEntry.url, base.url); assert.notEqual(panelEntry.key, base.key);

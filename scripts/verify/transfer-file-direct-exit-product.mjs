@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { openExitConfirmation } from './transfer-exit-browser.mjs';
+import { exitTransferRoom } from './transfer-room-controls.mjs';
 import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 
-// Capture each room's actual owners before opening the panel. Sample only
-// file state and member identity; opening a modal also moves focus and history.
+// Capture each room's actual owners before leaving. Sample file state and
+// member identity separately from the trusted header action and native dialogs.
 export function observeProtectedRoom() {
   const original = window.__catalogOwner();
   window.__protectedRoomState = () => {
@@ -21,10 +21,10 @@ export function observeProtectedRoom() {
   };
 }
 
-// Observe the original signaling send and both trusted dialog buttons. The
+// Observe the original signaling send and trusted direct exit button. The
 // observations end at the lobby so later rooms can install their own probes.
 function observeExitEvents() {
-  const evidence = window.__protectedExitEvents = { leaves: 0, pagehide: 0, swaps: 0, choices: [] };
+  const evidence = window.__protectedExitEvents = { leaves: 0, pagehide: 0, swaps: 0, clicks: [] };
   const lifetime = new AbortController(), send = WebSocket.prototype.send;
   function observeSend(data) {
     const value = Reflect.apply(send, this, [data]);
@@ -35,8 +35,8 @@ function observeExitEvents() {
   addEventListener('pagehide', () => evidence.pagehide++, { signal: lifetime.signal });
   document.addEventListener('astro:before-swap', () => evidence.swaps++, { signal: lifetime.signal });
   document.addEventListener('click', event => {
-    const button = event.target.closest('dialog[aria-labelledby="transfer-exit-title"] button');
-    if (button) evidence.choices.push({ label: button.textContent, trusted: event.isTrusted, active: navigator.userActivation.isActive });
+    const button = event.target.closest('.transfer-chat-bar [data-action="exit"]');
+    if (button) evidence.clicks.push({ trusted: event.isTrusted, active: navigator.userActivation.isActive });
   }, { capture: true, signal: lifetime.signal });
   window.__endProtectedExitObservation = () => {
     lifetime.abort();
@@ -67,15 +67,7 @@ export async function verifyProtectedRoomExit({ page, reads, result, phase }) {
       assert.ok(original.records.some(r => r.cleanup === 'failed' && r.transferId));
       assert.ok(original.records.every(r => !['ready', 'queued'].includes(r.state)));
     }
-    const panel = await openExitConfirmation(page, { waitForAnimations: false });
-    await panel.getByRole('button', { name: '取消', exact: true }).click();
-    await panel.waitFor({ state: 'hidden' });
-    detail.stayed = await states();
-    assert.deepEqual(detail.stayed, detail.before, 'staying preserves owners, source/intent/request/transfer, native token and budget on every member');
-    detail.cancelEvents = await read(() => window.__protectedExitEvents);
-    assert.deepEqual(detail.cancelEvents, { leaves: 0, pagehide: 0, swaps: 0, choices: [{ label: '取消', trusted: true, active: true }] });
-    const again = await openExitConfirmation(page, { waitForAnimations: false });
-    await again.getByRole('button', { name: '确认退出', exact: true }).click();
+    detail.direct = await exitTransferRoom(page);
     await page.locator('#transfer-app[data-screen=lobby]').waitFor();
     const remaining = result.members.filter((_, i) => i !== 1).sort();
     for (const i of [0, 2]) {
@@ -92,9 +84,8 @@ export async function verifyProtectedRoomExit({ page, reads, result, phase }) {
     await until(() => read(() => window.__downloadProbe.channels.every(c => c.readyState === 'closed')), 'departed member closes its native channels');
     detail.left = await states();
     assert.deepEqual(detail.dialogs, []);
-    detail.confirmEvents = await read(() => window.__protectedExitEvents);
-    assert.deepEqual(detail.confirmEvents, { leaves: 1, pagehide: 0, swaps: 0,
-      choices: [...detail.cancelEvents.choices, { label: '确认退出', trusted: true, active: true }] });
+    detail.exitEvents = await read(() => window.__protectedExitEvents);
+    assert.deepEqual(detail.exitEvents, { leaves: 1, pagehide: 0, swaps: 0, clicks: [{ trusted: true, active: true }] });
     const lobby = detail.left[1];
     assert.equal(lobby.epoch, original.epoch); assert.deepEqual(lobby.attached, [false, false, false]);
     assert.equal(lobby.screen, 'lobby'); assert.equal(lobby.beforeUnload, 0); assert.equal(lobby.wakeDesired, false);

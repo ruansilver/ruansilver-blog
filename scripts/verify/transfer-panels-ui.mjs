@@ -14,9 +14,9 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const panels = report.panels = { layer: 'production controller, isolated chat input, native CDP touch events',
-    platformBoundary: 'Linux Chrome touch emulation. Android/iOS system back and keyboard remain S019. History is S042, explicit exit confirmation is S043.',
+    platformBoundary: 'Linux Chrome touch emulation. Android/iOS system back and keyboard remain S019. Panel history retains its native Back/Forward coverage; direct room exit is S010.',
     layouts: [], gestures: [], screenshots: [] };
-  const kinds = ['members', 'language', 'more', 'attach', 'share'];
+  const kinds = ['members', 'language', 'attach', 'share'];
 
   async function settle() {
     await page.getByRole('dialog').evaluate(async element => {
@@ -25,7 +25,7 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
   }
   async function open(kind) {
     const viewport = page.viewportSize();
-    if (kind === 'language' && (viewport.width < 360 || viewport.width > 640)) {
+    if (kind === 'language' && viewport.width > 640) {
       // Open through the real mobile trigger, then exercise the responsive layer.
       await page.setViewportSize({ width: 390, height: viewport.height });
       await page.getByRole('button', { name: '翻译显示语言', exact: true }).click();
@@ -147,7 +147,7 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
         }
       }
     }
-    pass('五类共用面板70组亮暗尺寸，手机20px/36×4/200ms/40%背板与桌面弹层、双向Tab/可见焦点/内部padding/草稿通过');
+    pass('四类共用面板56组亮暗尺寸，手机20px/36×4/200ms/40%背板与桌面弹层、双向Tab/可见焦点/内部padding/草稿通过');
 
     await page.setViewportSize({ width: 390, height: 844 });
     await fixture(page, structuredClone(chatFixture));
@@ -169,7 +169,7 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
       await swipe(0, 81);
       await closed();
     }
-    pass('五类面板实际背板/内部拖出、关闭按钮、可信触屏下滑共用清理与焦点还原');
+    pass('四类面板实际背板/内部拖出、关闭按钮、可信触屏下滑共用清理与焦点还原');
 
     for (const [dx, dy, cancel] of [[0, 79, false], [0, 80, false], [80, 90, false], [0, -50, false], [0, 100, true]]) {
       await open('members');
@@ -232,7 +232,7 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
     await swipe(0, 81);
     await closed();
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await open('more');
+    await open('members');
     assert.equal(await page.getByRole('dialog').evaluate(element => getComputedStyle(element).animationName), 'none');
     assert.equal(await page.getByRole('dialog').evaluate(element => getComputedStyle(element).transitionDuration), '0s');
     await page.keyboard.press('Escape');
@@ -243,9 +243,10 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
     await page.waitForFunction(() => !document.querySelector('.transfer-dialog'));
     await closed();
     await page.setViewportSize({ width: 320, height: 844 });
-    await open('more');
+    await open('members');
     await page.getByRole('dialog').evaluate(element => { window.__replacedPanel = element; });
-    await page.getByRole('dialog').getByRole('button', { name: '翻译显示语言', exact: true }).click();
+    // Explicit replacement boundary; this programmatic action does not claim a trusted click through a modal.
+    await page.evaluate(() => document.querySelector('.transfer-chat-bar [data-action="language"]').click());
     await settle();
     const replacement = await page.evaluate(() => {
       const current = document.querySelector('.transfer-dialog'), active = document.activeElement;
@@ -259,7 +260,7 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
     assert.deepEqual(replacement, { samePanel: true, open: true, locked: true, focusStable: true });
     await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 390, height: 844 });
-    await open('more');
+    await open('members');
     await startSwipe(0, 40);
     assert.equal(await page.getByRole('dialog').getAttribute('data-dragging'), '');
     const cleanup = await page.evaluate(async () => {
@@ -287,7 +288,7 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
     assert.deepEqual(remounted, { samePanel: true, open: true, locked: true, focusStable: true });
     await page.keyboard.press('Escape');
     const enteringCleanup = await page.evaluate(() => {
-      document.querySelector('.transfer-chat-bar [data-action="more"]').click();
+      document.querySelector('.transfer-chat-bar [data-action="members"]').click();
       const old = document.querySelector('.transfer-dialog');
       const entering = old.getAnimations().some(animation => animation.playState === 'running');
       window.__fixtureCleanup();

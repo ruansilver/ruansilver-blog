@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { holdProductWriteSettlement } from './transfer-file-multi-product-browser.mjs';
+import { holdProductCatalogAck, holdProductWriteSettlement } from './transfer-file-multi-product-browser.mjs';
 import { observeCancellationWriter } from './transfer-file-queue-cancellation-product-browser.mjs';
 import { observeOriginalConsumption } from './transfer-file-queue-generation-product-browser.mjs';
 import { observeRoomOwners, readCurrentRoom, assertReleasedOwners } from './transfer-file-queue-room-product-browser.mjs';
-import { verifyProtectedRoomExit } from './transfer-file-exit-confirmation-product.mjs';
-import { assertProductTextRecipients } from './transfer-file-product-receipts.mjs';
+import { verifyProtectedRoomExit } from './transfer-file-direct-exit-product.mjs';
+import { exitTransferRoom } from './transfer-room-controls.mjs';
+import { assertProductTextReceipt, assertProductTextRecipients } from './transfer-file-product-receipts.mjs';
 import { hashFile } from './transfer-file-product-download-browser.mjs';
 import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 
@@ -107,7 +108,7 @@ export async function verifyQueueRoomExit({ pages, reads, result, check, roomCod
       assert.equal(lobby.slots[old.slot].src, 'about:blank'); assert.equal(lobby.slots[old.slot].busy, true);
       assert.equal(await read(() => window.__oldExitWrite.writer.releaseCalls), 0);
     }
-    mark('staying-preserves-three-members-and-confirming-revokes-exact-old-choices-once');
+    mark('one-trusted-exit-revokes-exact-old-choices-once-and-preserves-survivors');
 
     // Both other users stay in their original room. Rejoining it from the
     // lobby creates a new member with a new receiver in the same document.
@@ -178,6 +179,82 @@ export async function verifyQueueRoomExit({ pages, reads, result, check, roomCod
     }
     assert.equal(result.loadedScripts.length, 3);
     mark('new-selection-and-trusted-continuation-deliver-verified-files-and-old-waits-never-read');
+    if (waiting) {
+      // Advertise one file from a survivor while all three members are still
+      // present, then leave the sender with real outstanding close ACK debt.
+      // A prior healthy native delivery is kept separate from that debt.
+      const onward = await submit(2, 1, 'sender-exit-survivor', fresh.members);
+      result.textReceipts.push(await assertProductTextRecipients({ pages, reads, from: 2, recipients: [0, 1], text: onward.text }));
+      const senderExit = result.senderDirectExit = {};
+      senderExit.ownerBefore = await reads[0](observeRoomOwners, 'departingSender');
+      assert.ok(senderExit.ownerBefore.senderSize > 0);
+      senderExit.healthyBefore = await reads[2](id => {
+        const owner = window.__catalogOwner();
+        const message = owner.view.messages.find(m => m.file?.sourceId === id);
+        return { member: owner.view.selfId, room: owner.view.roomCode, file: message.file,
+          time: message.time, downloads: window.__downloadProbe.downloads.filter(d => d.type === 'register') };
+      }, original.sourceId);
+      await reads[2](holdProductCatalogAck, fresh.members[0]);
+      await action(0, queued.sourceId, '关闭文件');
+      await until(() => reads[2](() => window.__multiAck?.hits === 1), 'actual close ACK held on original native channel');
+      senderExit.closing = await reads[0](id => window.__catalogOwner().fileSender.get(id), queued.sourceId);
+      assert.equal(senderExit.closing.closing, true); assert.equal(senderExit.closing.hasSource, false);
+      assert.equal(senderExit.closing.targets.find(t => t.memberId === fresh.members[2]).closure, 'sent');
+      assert.equal(senderExit.closing.targets.find(t => t.memberId === fresh.members[1]).closure, 'acknowledged');
+      senderExit.ack = await reads[2](() => window.__multiAck);
+      assert.equal(senderExit.ack.frame.type, 'file-source-ack');
+      await reads[0](() => {
+        const send = WebSocket.prototype.send;
+        const proof = window.__senderExitSignal = { leaves: 0 };
+        WebSocket.prototype.send = function(data) {
+          const value = Reflect.apply(send, this, [data]);
+          if (typeof data === 'string' && JSON.parse(data).type === 'leave') { proof.leaves++; WebSocket.prototype.send = send; }
+          return value;
+        };
+      });
+      await pages[0].bringToFront(); senderExit.direct = await exitTransferRoom(pages[0]);
+      senderExit.signal = await reads[0](() => window.__senderExitSignal); assert.equal(senderExit.signal.leaves, 1);
+      senderExit.ownerAfter = await until(() => reads[0](() => {
+        const old = window.__roomOwnerSamples.departingSender();
+        return ['sender', 'receiver', 'rtc'].every(k => old.disposals[k]?.state === 'complete') && old;
+      }), 'sender native disposals complete with unacknowledged directory closure');
+      assertReleasedOwners([senderExit.ownerAfter]);
+      for (const i of [1, 2]) await until(() => reads[i](departed => {
+        const owner = window.__catalogOwner();
+        return owner.view.members.length === 2 && !owner.view.members.some(m => m.id === departed)
+          && window.__productPeers().length === 1 && window.__catalogResources.usedBytes === 32768;
+      }, fresh.members[0]), 'survivors remove sender while retaining their mutual native connection');
+      senderExit.healthyAfter = await reads[2](id => {
+        const owner = window.__catalogOwner();
+        const message = owner.view.messages.find(m => m.file?.sourceId === id);
+        return { member: owner.view.selfId, room: owner.view.roomCode, file: message.file,
+          time: message.time, downloads: window.__downloadProbe.downloads.filter(d => d.type === 'register') };
+      }, original.sourceId);
+      const beforeHealthy = senderExit.healthyBefore, afterHealthy = senderExit.healthyAfter;
+      for (const key of ['member', 'room', 'time', 'downloads']) assert.deepEqual(afterHealthy[key], beforeHealthy[key]);
+      for (const key of ['sourceId', 'sourceSequence', 'sourceGeneration', 'transferId', 'intentId', 'requestId', 'phase', 'progress', 'transferredBytes'])
+        assert.deepEqual(afterHealthy.file[key], beforeHealthy.file[key]);
+      assert.equal(afterHealthy.file.phase, 'delivered');
+      assert.deepEqual(await items(2), [healthy.item]); assert.deepEqual(await hashFile(healthy.item.filePath), healthy.expected);
+      senderExit.ackReplay = await reads[2](() => {
+        const gate = window.__multiAck;
+        try { window.__releaseMultiAck(); return { sent: true }; }
+        catch (error) { return { name: error.name, channelState: window.__downloadProbe.channels[gate.peer.fileChannelId].readyState }; }
+        finally { delete window.__releaseMultiAck; }
+      });
+      assert.deepEqual(senderExit.ackReplay, { name: 'InvalidStateError', channelState: 'closed' });
+      assert.deepEqual(await reads[0](() => window.__roomOwnerSamples.departingSender()), senderExit.ownerAfter);
+      const survivorFile = onward.inputs[0];
+      const afterSenderExit = await finish(1, survivorFile, await start(1, survivorFile, '接收文件'));
+      senderExit.survivorDelivery = afterSenderExit;
+      const survivorText = '发送者直接退出后，留房成员继续传文件与文字';
+      await pages[1].bringToFront(); await pages[1].getByLabel('输入消息', { exact: true }).fill(survivorText);
+      await pages[1].getByRole('button', { name: '发送', exact: true }).click();
+      senderExit.survivorReceipt = await assertProductTextReceipt({ pages: [pages[1], pages[2]], reads: [reads[1], reads[2]], from: 0, text: survivorText });
+      for (const i of [1, 2]) assert.equal(await reads[i](() => window.__catalogResources.usedBytes), 32768);
+      mark('sender-one-trusted-exit-releases-pending-close-ACK-and-all-File-owners-preserving-healthy-SHA-and-survivor-transfer');
+    }
+
   } finally {
     await read(() => { window.__oldExitWrite?.release(); window.__releaseMultiWrite?.(); });
   }

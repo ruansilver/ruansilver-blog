@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { verifyExitCancellation, verifyConfirmedExit, openExitConfirmation } from './transfer-exit-browser.mjs';
+import { verifyRoomPanelPreservation, verifyDirectExit } from './transfer-exit-browser.mjs';
 import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import { verifyReceiveStartNotices } from './transfer-receive-notices-browser.mjs';
 
@@ -83,7 +83,7 @@ async function released(source, receiver) {
     window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
 }
 async function leave(source, receiver, failed = false) {
-  if (failed) await verifyConfirmedExit(receiver);
+  if (failed) await verifyDirectExit(receiver);
   else await exitTransferRoom(receiver);
   await receiver.waitForSelector('#transfer-app[data-screen=lobby]');
   await exitTransferRoom(source);
@@ -188,7 +188,6 @@ async function verifyRequestReplacement({ source, receiver, row, original, ident
     await capture(receiver, row, out, mode + '-pending.png', evidence);
     // The common exit verifier releases preparation itself. Keep this one
     // unresolved across the real room transition, then inspect the old owner.
-    await openExitConfirmation(receiver);
     await exitTransferRoom(receiver);
     await receiver.waitForSelector('#transfer-app[data-screen=lobby]');
     await receiver.waitForFunction(() => window.__activityResources.usedBytes === 0);
@@ -562,7 +561,7 @@ async function verifyRequestAsync({ source, receiver, row, identity, original, m
     assert.equal(evidence.admission, 'InvalidStateError');
     const sealed = await read(receiver); sameCurrent(failure, sealed);
     await capture(receiver, row, out, mode + '-native-failed.png', evidence);
-    await verifyConfirmedExit(receiver);
+    await verifyDirectExit(receiver);
     await receiver.waitForSelector('#transfer-app[data-screen=lobby]');
     evidence.failedDisposal = await receiver.evaluate(async () => {
       const f = window.fileActivityFixture;
@@ -653,7 +652,7 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
     assert.equal(prepared.rows[0].file.requestGeneration, request.requestGeneration);
     assert.equal(prepared.rows[0].file.intentId, intent.intentId);
     assert.equal(await blocked(receiver), true);
-    evidence.exitCancellation = await verifyExitCancellation(receiver);
+    evidence.panelPreservation = await verifyRoomPanelPreservation(receiver);
   }
 
   if (requestActivityReplacementModes.includes(mode)) {
@@ -751,10 +750,26 @@ export async function verifyRequestActivity({ source, receiver, mode, report, bl
       });
     } else {
       const cancel = row.getByRole('button', { name: '取消接收', exact: true });
-      await cancel.evaluate(button => button.addEventListener('click', event => {
-        window.fileActivityFixture.cancelGesture = { trusted: event.isTrusted, detail: event.detail, pointerType: event.pointerType };
-      }, { once: true }));
+      await cancel.evaluate(button => {
+        const f = window.fileActivityFixture;
+        f.cancelTarget = button;
+        f.cancelInputEvents = [];
+        const kinds = ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'click'];
+        for (const kind of kinds) document.addEventListener(kind, event => {
+          const rect = button.getBoundingClientRect();
+          f.cancelInputEvents.push({ kind, action: event.target.closest?.('[data-action]')?.dataset.action,
+            target: event.target.tagName, trusted: event.isTrusted, connected: button.isConnected,
+            rect: rect.toJSON(), x: event.clientX, y: event.clientY });
+        }, { once: true, capture: true });
+        button.addEventListener('click', event => {
+          f.cancelGesture = { trusted: event.isTrusted, detail: event.detail, pointerType: event.pointerType };
+        }, { once: true });
+      });
       if (mode === 'request-close') await cancel.press('Enter'); else await cancel.tap();
+      // touchEnd acknowledges input dispatch before Chrome necessarily emits
+      // its compatibility click. Observe that actual click before its fields.
+      await receiver.waitForFunction(() => !!window.fileActivityFixture.cancelGesture);
+      evidence.cancelInputEvents = await receiver.evaluate(() => window.fileActivityFixture.cancelInputEvents);
       const gesture = evidence.cancelGesture = await receiver.evaluate(() => window.fileActivityFixture.cancelGesture);
       assert.equal(gesture.trusted, true);
       if (mode === 'request-close') assert.equal(gesture.detail, 0); else assert.equal(gesture.pointerType, 'touch');

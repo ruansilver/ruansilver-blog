@@ -6,7 +6,7 @@ import { holdProductWriteSettlement } from './transfer-file-multi-product-browse
 import { hashFile } from './transfer-file-product-download-browser.mjs';
 import { waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextRecipients } from './transfer-file-product-receipts.mjs';
-import { verifyProtectedRoomExit } from './transfer-file-exit-confirmation-product.mjs';
+import { verifyProtectedRoomExit } from './transfer-file-direct-exit-product.mjs';
 import { exitTransferRoom } from './transfer-room-controls.mjs';
 
 const blockedHint = '传输资源清理失败，请退出房间后重试';
@@ -251,7 +251,7 @@ export async function verifyQueueCleanup(context, ui) {
   mark('healthy-target-file-and-token-preserved-native-terminal-and-six-exact-text-receipts');
   result.beforeProtectedExit = await evidence();
   await verifyProtectedRoomExit({ page: pages[1], reads, result, phase: 'cleanup-failed' });
-  mark('failed-cleanup-remains-protected-after-staying-and-confirmation-removes-member');
+  mark('failed-cleanup-retains-responsibility-while-one-trusted-exit-removes-member');
 }
 
 export async function exitFailedReceiver(page, read, result) {

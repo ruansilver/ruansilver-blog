@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixture, output, report, pass, textContrast }) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: true });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   context.setDefaultTimeout(20_000);
   const errors = [], requests = [], heldResponses = new Set();
   let holdEnglish = false;
@@ -27,7 +27,7 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
   });
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
-  report.header = { layer: 'production controller and view with controlled room and translation inputs', layouts: [], states: [], paths: [], language: [], screenshots: [], contrast: [], keyboard: [] };
+  report.header = { layer: 'production controller and view with controlled room and translation inputs', layouts: [], states: [], paths: [], language: [], screenshots: [], contrast: [], keyboard: [], exitAppearance: [], directExit: [] };
 
   async function settle() {
     await page.evaluate(async () => {
@@ -44,12 +44,7 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
   async function languageGroup() {
     const group = page.getByRole('group', { name: '翻译显示语言', exact: true }).filter({ visible: true });
     if (await group.count()) return group;
-    if (page.viewportSize().width < 360) {
-      await page.getByRole('button', { name: '更多', exact: true }).click();
-      await page.getByRole('dialog').getByRole('button', { name: '翻译显示语言', exact: true }).click();
-    } else {
-      await page.getByRole('button', { name: '翻译显示语言', exact: true }).click();
-    }
+    await page.getByRole('button', { name: '翻译显示语言', exact: true }).click();
     await group.waitFor({ state: 'visible' });
     return group;
   }
@@ -85,7 +80,11 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
           const bounds = element => { const { x, y, width, height, right, bottom } = element.getBoundingClientRect(); return { x, y, width, height, right, bottom }; };
           const visible = element => element.checkVisibility({ visibilityProperty: true });
           const controls = [...header.querySelectorAll('button')].filter(visible);
-          return { header: bounds(header), controls: controls.map(button => ({ label: button.getAttribute('aria-label') || button.textContent.trim(), ...bounds(button) })),
+          return { header: bounds(header), controls: controls.map(button => {
+              const rect = bounds(button), hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+              return { label: button.getAttribute('aria-label') || button.textContent.trim(), action: button.dataset.action ?? null,
+                reachable: button === hit || button.contains(hit), ...rect };
+            }),
             mobileLanguage: Boolean(header.querySelector('[data-action="language"]')?.checkVisibility({ visibilityProperty: true })),
             desktopLanguage: Boolean(header.querySelector('.transfer-language-segments')?.checkVisibility({ visibilityProperty: true })),
             documentOverflow: document.documentElement.scrollWidth > innerWidth,
@@ -97,19 +96,31 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
         assert.equal(layout.headerOverflow, false, JSON.stringify({ width, theme, layout }));
         assert.equal(layout.memberCount, '6/6');
         assert.equal(layout.avatarCount, 3);
-        assert.equal(layout.mobileLanguage, width >= 360 && width <= 640);
+        assert.equal(layout.mobileLanguage, width <= 640);
         assert.equal(layout.desktopLanguage, width > 640);
         for (const control of layout.controls) {
           assert.ok(control.width >= 44 && control.height >= 44, JSON.stringify({ width, control }));
+          assert.equal(control.reachable, true, JSON.stringify({ width, control }));
           assert.ok(control.x >= layout.header.x && control.right <= layout.header.right + 1, JSON.stringify({ width, control, header: layout.header }));
           assert.ok(control.y >= layout.header.y && control.bottom <= layout.header.bottom + 1);
         }
+        const overlaps = layout.controls.flatMap((left, index) => layout.controls.slice(index + 1)
+          .filter(right => Math.min(left.right, right.right) - Math.max(left.x, right.x) > 1
+            && Math.min(left.bottom, right.bottom) - Math.max(left.y, right.y) > 1)
+          .map(right => [left.label, right.label]));
+        assert.deepEqual(overlaps, [], JSON.stringify({ width, theme, overlaps }));
+        const exitBounds = layout.controls.find(control => control.action === 'exit');
+        const membersBounds = layout.controls.find(control => control.action === 'members');
+        assert.equal(layout.controls.at(-1).action, 'exit');
+        assert.ok(exitBounds.x - membersBounds.right >= 8, JSON.stringify({ width, exitBounds, membersBounds }));
         const centers = layout.controls.map(control => control.y + control.height / 2);
         assert.ok(Math.max(...centers) - Math.min(...centers) <= 1, JSON.stringify({ width, layout }));
         assert.equal(await page.locator('[data-room-code-value]').textContent(), '000000');
         assert.equal(await page.locator('[data-action="copy-code"]').getAttribute('aria-label'), '复制房间号 000000');
         assert.equal(await page.locator('.transfer-chat-bar [data-action="share"] svg').count(), 1);
-        assert.equal(await page.locator('.transfer-chat-bar [data-action="exit"]').count(), 0);
+        assert.equal(await page.locator('.transfer-chat-bar [data-action="exit"]').count(), 1);
+        assert.equal(await page.locator('.transfer-chat-bar [data-action="exit"] svg').count(), 1);
+        assert.equal(await page.locator('.transfer-chat-bar [data-action="more"]').count(), 0);
         assert.equal(await page.locator('[data-connection-label]').textContent(), '部分混合路径');
         const description = await page.getByRole('button', { name: '成员，6/6', exact: true }).getAttribute('aria-describedby');
         assert.equal(description, 'transfer-connection-detail');
@@ -131,7 +142,31 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
         report.header.contrast.push({ width, height, theme, minimum: Math.min(...samples.map(({ ratio }) => ratio)), textNodes: samples.length,
           iconSamples: samples.filter(({ minimum }) => minimum === 3) });
         report.header.layouts.push({ width, height, theme, ...layout });
-        await screenshot(`header-${width}x${height}-${theme}`, 'single-row-header-paths');
+        await page.mouse.move(0, 0);
+        await page.getByLabel('输入消息', { exact: true }).focus();
+        const exit = page.locator('.transfer-chat-bar [data-action="exit"]');
+        const normal = await exit.evaluate(button => ({ color: getComputedStyle(button).color,
+          shareColor: getComputedStyle(document.querySelector('.transfer-chat-bar [data-action="share"]')).color,
+          separator: getComputedStyle(button, '::before').borderLeftWidth }));
+        assert.equal(normal.color, normal.shareColor);
+        assert.ok(parseFloat(normal.separator) >= 1);
+        await exit.hover();
+        const tooltip = exit.getByRole('tooltip');
+        await tooltip.waitFor({ state: 'visible' });
+        const appearance = await exit.evaluate(button => {
+          const label = button.querySelector('[role="tooltip"]'), rect = label.getBoundingClientRect(), style = getComputedStyle(button);
+          return { color: style.color, tooltipText: label.textContent, tooltipVisible: getComputedStyle(label).visibility === 'visible',
+            tooltipOpacity: getComputedStyle(label).opacity, tooltipBounds: rect.toJSON(),
+            tooltipFits: rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight };
+        });
+        const rgb = appearance.color.match(/[\d.]+/g).map(Number);
+        assert.notEqual(appearance.color, normal.color);
+        assert.ok(rgb[0] > rgb[1] * 1.5 && rgb[0] > rgb[2] * 1.5 && rgb[0] < 220, JSON.stringify(appearance));
+        assert.equal(appearance.tooltipText, '退出房间');
+        assert.ok(appearance.tooltipVisible && appearance.tooltipFits && Number(appearance.tooltipOpacity) > 0);
+        report.header.exitAppearance.push({ width, height, theme, normal, ...appearance });
+        await screenshot(`header-${width}x${height}-${theme}`, 'single-row-header-direct-exit-hover');
+        await page.mouse.move(0, 0);
         if (width === 390 || width === 1920) {
           await page.getByRole('button', { name: '成员，6/6', exact: true }).click();
           assert.deepEqual(await page.locator('[data-member-status]').allTextContents(), ['本机', '直连', '中继', '路径未知', '连接中', '离线']);
@@ -345,21 +380,69 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
     await selectLanguage('original');
     assert.equal(await page.locator('[data-translation-original], [data-translation-status]').count(), 0);
     report.header.translationRequests = requests;
-    pass('桌面/手机语言面板/<360更多的语言状态同步，原文清除译文，跨入口切换代际丢弃旧EN晚结果');
+    pass('桌面与320/390手机独立语言入口状态同步，原文清除译文，跨入口切换代际丢弃旧EN晚结果');
 
-    await page.getByRole('button', { name: '更多', exact: true }).focus();
+    const exit = page.locator('.transfer-chat-bar [data-action="exit"]');
+    await page.locator('.transfer-chat-bar [data-action="members"]').focus();
     await page.keyboard.press('Tab');
-    await page.keyboard.press('Shift+Tab');
-    assert.notEqual(await page.getByRole('button', { name: '更多', exact: true }).evaluate(button => getComputedStyle(button).outlineStyle), 'none');
-    await page.getByRole('button', { name: '更多', exact: true }).click();
-    const exit = page.getByRole('dialog').getByRole('button', { name: '退出房间', exact: true });
-    assert.equal(await exit.evaluate(button => button.classList.contains('transfer-danger')), true);
-    await page.keyboard.press('Escape');
+    assert.equal(await exit.evaluate(button => document.activeElement === button), true);
+    assert.notEqual(await exit.evaluate(button => getComputedStyle(button).outlineStyle), 'none');
+    assert.equal(await exit.getByRole('tooltip').isVisible(), true);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const animations = await page.locator('.transfer-chat-bar').evaluate(header => header.getAnimations({ subtree: true }).filter(animation => animation.playState === 'running').length);
     assert.equal(animations, 0);
+    pass('顶部退出与分享常态同色，暗红hover与键盘tooltip、成员分隔及reduced-motion成立');
+
+    const touchContext = await browser.newContext({ viewport: { width: 320, height: 844 }, hasTouch: true });
+    await touchContext.route('**/api/transfer/translation', route => route.fulfill({ json: { revision: 0, available: false } }));
+    const touchPage = await touchContext.newPage();
+    touchPage.on('pageerror', error => errors.push(error.message));
+    await touchPage.goto(baseUrl + '/transfer/', { waitUntil: 'domcontentloaded' });
+    try {
+      for (const [width, activation] of [[320, 'click'], [359, 'Enter'], [640, 'Space'], [1280, 'click'], [320, 'tap'], [359, 'tap']]) {
+        const target = activation === 'tap' ? touchPage : page;
+        await target.setViewportSize({ width, height: 844 });
+        await fixture(target, structuredClone(chatFixture));
+        await target.getByLabel('输入消息', { exact: true }).fill('退出时清除文字草稿');
+        await target.getByLabel('选择文件', { exact: true }).setInputFiles({ name: 'direct-exit-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('draft') });
+        await target.evaluate(() => {
+          window.__exitProbeObserver?.abort();
+          window.__exitProbeObserver = new AbortController();
+          window.__directExitClicks = [];
+          document.addEventListener('click', event => {
+            if (event.target instanceof Element && event.target.closest('.transfer-chat-bar [data-action="exit"]')) {
+              window.__directExitClicks.push({ trusted: event.isTrusted, detail: event.detail, pointerType: event.pointerType });
+            }
+          }, { capture: true, signal: window.__exitProbeObserver.signal });
+        });
+        const dialogs = [];
+        const rejectDialog = async dialog => { dialogs.push(dialog.type()); await dialog.dismiss(); };
+        target.on('dialog', rejectDialog);
+        try {
+          const control = target.locator('.transfer-chat-bar [data-action="exit"]');
+          if (activation === 'click') await control.click();
+          else if (activation === 'tap') await control.tap();
+          else {
+            await target.locator('.transfer-chat-bar [data-action="members"]').focus();
+            await target.keyboard.press('Tab');
+            assert.equal(await control.evaluate(button => document.activeElement === button), true);
+            await target.keyboard.press(activation);
+          }
+          await target.waitForSelector('#transfer-app[data-screen="lobby"]');
+          const clicks = await target.evaluate(() => window.__directExitClicks);
+          assert.equal(clicks.length, 1);
+          assert.equal(clicks[0].trusted, true);
+          assert.deepEqual(dialogs, []);
+          assert.equal(await target.locator('dialog').count(), 0);
+          assert.equal(await target.locator('[data-pending-files] li').count(), 0);
+          assert.equal(await target.locator('html').evaluate(root => root.classList.contains('rs-lock')), false);
+          report.header.directExit.push({ width, activation, clicks, nativeDialogs: dialogs, appDialogs: 0,
+            boundary: 'isolated chat with real draft/controller; native leave and disposal are checked by product scenarios' });
+        } finally { target.off('dialog', rejectDialog); }
+      }
+    } finally { await touchContext.close(); }
     assert.deepEqual(errors, []);
-    pass('头部键盘focus-visible、更多菜单危险色退出和reduced-motion成立且零页面异常');
+    pass('320/359/640/桌面鼠标、Tab后Enter/Space与原生模拟触屏均单次可信点击直接退出，无应用或浏览器确认且清除草稿');
   } finally {
     for (const held of heldResponses) held.release();
     await context.close();

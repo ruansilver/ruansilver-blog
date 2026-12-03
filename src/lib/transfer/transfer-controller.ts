@@ -58,9 +58,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   let dialog: HTMLDialogElement | null = null;
   let dialogLifetime: AbortController | null = null;
   let dialogTrigger: HTMLElement | null = null;
-  let dialogDismiss: (() => void) | null = null;
   let shareGeneration = 0;
-  const panelHistory = createPanelHistory(signal, (panelTraversal) => closeDialog(false, panelTraversal));
+  const panelHistory = createPanelHistory(signal, () => closeDialog(false));
   let dragDepth = 0;
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let viewportFrame: number | null = null;
@@ -346,34 +345,30 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     feedbackTimer = setTimeout(clearFeedback, 2800);
   }
 
-  function closeDialog(releaseHistory = true, restoreContext = false): void {
+  function closeDialog(releaseHistory = true): void {
     shareGeneration++;
     if (releaseHistory) panelHistory.close();
     if (!dialog) return;
-    const restore = restoreContext ? dialogDismiss : null;
-    dialogDismiss = null;
     dialogLifetime?.abort();
     dialogLifetime = null;
     dialog.close();
     dialog.remove();
     dialog = null;
     document.documentElement.classList.remove('rs-lock');
-    const focusTarget = dialogTrigger?.isConnected && dialogTrigger.checkVisibility()
-      ? dialogTrigger : root.querySelector<HTMLElement>('.transfer-chat-bar [data-action="more"]');
+    const languageTarget = dialogTrigger?.dataset.action === 'language'
+      ? root.querySelector<HTMLElement>('.transfer-chat-bar [data-language][aria-pressed="true"]') : null;
+    const focusTarget = [dialogTrigger, languageTarget, root.querySelector<HTMLElement>('.transfer-chat-bar [data-action="members"]')]
+      .find((target) => target?.isConnected && target.checkVisibility());
     dialogTrigger = null;
-    if (!signal.aborted) {
-      if (restore) restore();
-      else focusTarget?.focus({ preventScroll: true });
-    }
+    if (!signal.aborted) focusTarget?.focus({ preventScroll: true });
   }
-  function openDialog(next: HTMLDialogElement, trigger: HTMLElement, dismiss?: () => void): void {
+  function openDialog(next: HTMLDialogElement, trigger: HTMLElement): void {
     const returnFocus = dialog?.contains(trigger) ? dialogTrigger ?? trigger : trigger;
     closeDialog(false);
     receiptDetails.close();
     dialog = next;
     dialogLifetime = new AbortController();
     dialogTrigger = returnFocus;
-    dialogDismiss = dismiss ?? null;
     const dialogSignal = dialogLifetime.signal;
     delete next.dataset.dragging;
     next.style.removeProperty('--transfer-dialog-drag');
@@ -402,7 +397,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }, { signal: dialogSignal });
     next.addEventListener('pointercancel', () => { backdropPointer = null; backdropClick = false; }, { signal: dialogSignal });
     next.addEventListener('click', (event) => {
-      if (backdropClick && event.target === next && outsidePanel(event)) closeDialog(true, true);
+      if (backdropClick && event.target === next && outsidePanel(event)) closeDialog();
       backdropClick = false;
     }, { signal: dialogSignal });
     let drag: { pointerId: number; x: number; y: number } | null = null;
@@ -427,15 +422,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
       resetDrag();
       // Match the site's image viewer dismissal distance and direction bias.
-      if (mobileLayout.matches && dy > 80 && dy > Math.abs(dx) * 1.4) closeDialog(true, true);
+      if (mobileLayout.matches && dy > 80 && dy > Math.abs(dx) * 1.4) closeDialog();
     }, { signal: dialogSignal });
     grip.addEventListener('pointercancel', resetDrag, { signal: dialogSignal });
     grip.addEventListener('lostpointercapture', resetDrag, { signal: dialogSignal });
     mobileLayout.addEventListener('change', resetDrag, { signal: dialogSignal });
     next.addEventListener('close', () => {
-      if (dialog === next && !next.open) closeDialog(true, true);
+      if (dialog === next && !next.open) closeDialog();
     }, { signal: dialogSignal });
-    next.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(true, true); }, { signal: dialogSignal });
+    next.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(); }, { signal: dialogSignal });
     dialog.addEventListener('keydown', (event) => {
       if (event.key !== 'Tab') return;
       const controls = Array.from(next.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], [tabindex]'))
@@ -507,30 +502,10 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       renderMessages(root, view);
     }
   }
-  function requestExit(trigger: HTMLElement): void {
-    if (view.screen !== 'chat' || dialog?.classList.contains('transfer-exit-dialog')) return;
-    if (!protectingLeave) { stopRoom(); changeView({ screen: 'lobby' }); return; }
-    const generation = operationGeneration;
-    const previous = dialog;
-    const previousTrigger = dialogTrigger ?? trigger;
-    const previousScrollTop = previous?.scrollTop ?? 0;
-    const confirmation = document.createElement('dialog');
-    confirmation.className = 'transfer-dialog transfer-exit-dialog';
-    confirmation.setAttribute('aria-labelledby', 'transfer-exit-title');
-    confirmation.setAttribute('aria-describedby', 'transfer-exit-description');
-    confirmation.innerHTML = '<header><h2 id="transfer-exit-title">退出房间？</h2></header><p id="transfer-exit-description">仍有文件传输或资源清理未完成。退出将取消传输，并继续清理占用的资源。</p><div class="transfer-exit-actions"><button class="transfer-text-button" type="button" data-action="close-dialog" autofocus>取消</button><button class="transfer-text-button transfer-danger" type="button" data-confirm-exit>确认退出</button></div>';
-    openDialog(confirmation, trigger, () => {
-      if (operationGeneration !== generation || view.screen !== 'chat' || !previous) return;
-      openDialog(previous, previousTrigger);
-      previous.scrollTop = previousScrollTop;
-      syncLanguageControls();
-      trigger.focus({ preventScroll: true });
-    });
-    confirmation.querySelector('[data-confirm-exit]')!.addEventListener('click', () => {
-      if (signal.aborted || operationGeneration !== generation || dialog !== confirmation || view.screen !== 'chat') return;
-      stopRoom();
-      changeView({ screen: 'lobby' });
-    }, { signal: dialogLifetime!.signal });
+  function requestExit(): void {
+    if (view.screen !== 'chat') return;
+    stopRoom();
+    changeView({ screen: 'lobby' });
   }
   function syncLanguageControls(): void {
     for (const button of root.querySelectorAll<HTMLButtonElement>('button[data-language]')) {
@@ -1510,7 +1485,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       changeView({ screen: 'lobby', ...(code !== undefined ? { roomCode: code } : {}),
         ...(!input && view.screen === 'connecting' && sharedRoomCode ? { sharedRoomCode } : {}) });
     }
-    if (action === 'exit') requestExit(target);
+    if (action === 'exit') requestExit();
     if (action === 'attach' && view.screen === 'chat') {
       const menu = document.createElement('dialog');
       menu.className = 'transfer-dialog transfer-menu transfer-attachment-dialog';
@@ -1525,7 +1500,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     }
     if (action === 'send') submitMessage();
     if (action === 'toggle-notices') notices.toggle();
-    if (action === 'close-dialog') closeDialog(true, true);
+    if (action === 'close-dialog') closeDialog();
     if (action === 'members' && view.screen === 'chat') openDialog(createMemberDialog(view), target);
     if (action === 'copy-code' && view.screen === 'chat') void copyRoomCode(view.roomCode, target);
     if (action === 'share' && view.screen === 'chat') void shareRoom(target);
@@ -1566,14 +1541,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       menu.className = 'transfer-dialog transfer-menu transfer-language-dialog';
       menu.setAttribute('aria-labelledby', 'transfer-language-title');
       menu.innerHTML = `<header><h2 id="transfer-language-title">翻译显示语言</h2><button type="button" class="transfer-icon-button" aria-label="关闭语言面板" data-action="close-dialog">×</button></header>${renderLanguageSegments()}`;
-      openDialog(menu, target);
-      syncLanguageControls();
-    }
-    if (action === 'more' && view.screen === 'chat') {
-      const menu = document.createElement('dialog');
-      menu.className = 'transfer-dialog transfer-menu';
-      menu.setAttribute('aria-label', '更多操作');
-      menu.innerHTML = '<header><h2>更多</h2><button type="button" class="transfer-icon-button" aria-label="关闭菜单" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="share">分享</button><p class="transfer-notice" data-action-feedback role="status" aria-live="polite" hidden></p><button class="transfer-text-button transfer-menu-language" type="button" data-action="language" aria-label="翻译显示语言" aria-haspopup="dialog">翻译 <span data-language-label></span></button><button class="transfer-text-button transfer-danger" type="button" data-action="exit">退出房间</button>';
       openDialog(menu, target);
       syncLanguageControls();
     }

@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
-import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
+import { exitHistoricalTransferRoom, exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import { processIdentity } from './transfer-process-sampler-client.mjs';
 
 const exec = promisify(execFile);
@@ -262,7 +262,9 @@ export async function verifyFileProductMixedBrowser({ base, signed, out, report,
         assert.deepEqual(result.requests, []); assert.deepEqual(result.browserDownloads, []); assert.deepEqual(result.pageErrors, []);
         if (result.bothHellosReceived) roles.add(role);
         check(`mixed-v${version}-v5-${role}-${result.closeRace ? 'close-race' : 'both-hellos'}-exact-text-and-zero-content`);
-        for (const page of pages) await exitTransferRoom(page);
+        // The first endpoint loads current dist; only the second loads the pinned v2/v3 bundle.
+        await exitTransferRoom(pages[0]);
+        await exitHistoricalTransferRoom(pages[1]);
         for (const page of pages) await page.waitForFunction(() => window.__mixedProduct.pcs.every(pc => pc.connectionState === 'closed')
           && window.__mixedProduct.channels.every(({ channel }) => channel.readyState === 'closed') && window.__downloadProbe.beforeUnload.size === 0);
         result.disposed = await Promise.all(pages.map(snapshot));
