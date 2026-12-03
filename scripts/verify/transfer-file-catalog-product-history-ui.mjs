@@ -36,7 +36,14 @@ async function holdHistoryWrites(page) {
 
 export async function verifyFileCatalogProductHistoryUi({ base, owned, downloadPages, items, report, check, out, snapshot }) {
   const pages = [], ids = [];
-  const stamp = label => { (report.timings ??= []).push({ label, atMs: Date.now() }); console.log('HISTORY ' + label); };
+  const hostClock = () => ({ wallAtMs: Date.now(), monotonicMs: performance.now(), timeOriginMs: performance.timeOrigin });
+  report.historyTiming = { boundary: 'Passive 200ms host/page clocks, document timeline, visibility/focus, animation/scroll state and original native write observations. No frame request, time substitution or changed product deadline. Each monotonic timeline belongs to its own document/process; sampling has observation overhead.',
+    hostSamples: [], hostSampleOverflow: 0, pages: [] };
+  const hostClockInterval = setInterval(() => {
+    if (report.historyTiming.hostSamples.length < 10000) report.historyTiming.hostSamples.push({ ...hostClock(), stage: report.stage });
+    else report.historyTiming.hostSampleOverflow++;
+  }, 200);
+  const stamp = label => { (report.timings ??= []).push({ label, atMs: Date.now(), clock: hostClock() }); console.log('HISTORY ' + label); };
   const bytes = Buffer.alloc(1024 * 1024 + 41, 79);
   const expected = { sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
   const { text, send, finishDownload } = fileCatalogUiChecks({ pages, ids, downloadPages, items, report, snapshot, expected });
@@ -197,10 +204,47 @@ export async function verifyFileCatalogProductHistoryUi({ base, owned, downloadP
       await observeNativeProductDownloads(page, report, { index });
       await page.addInitScript(() => {
         window.__historyEvents = []; window.__historyLastScroll = 0; window.__historyLastWheel = 0;
+        const timing = window.__historyTiming = { samples: [], events: [], writes: [], overflow: 0 };
+        timing.clock = () => ({ wallAtMs: Date.now(), monotonicMs: performance.now(), timeOriginMs: performance.timeOrigin,
+          documentTimelineMs: document.timeline?.currentTime ?? null, visibility: document.visibilityState, focused: document.hasFocus() });
+        timing.record = (list, value) => {
+          if (timing[list].length < 10000) timing[list].push({ ...value, clock: timing.clock() });
+          else timing.overflow++;
+        };
+        timing.sample = () => {
+          const stream = document.querySelector('[data-message-stream]');
+          timing.record('samples', { scroll: stream && { top: stream.scrollTop, height: stream.scrollHeight, viewport: stream.clientHeight },
+            animations: document.getAnimations().filter(animation => animation.playState !== 'finished').map(animation => ({
+              state: animation.playState, pending: animation.pending, currentTime: animation.currentTime,
+              startTime: animation.startTime, playbackRate: animation.playbackRate,
+              target: animation.effect?.target?.className ?? null })),
+            historyWrites: window.__historyWrites && { writes: window.__historyWrites.writes, nativeBytes: window.__historyWrites.nativeBytes,
+              stops: window.__historyWrites.stops.map(({ count, heldAtMs, released, heldMs }) => ({ count, heldAtMs, released, heldMs })) },
+            followingWrite: window.__progressWrite && { held: window.__progressWrite.held, released: window.__progressWrite.released,
+              heldAtMs: window.__progressWrite.heldAtMs, heldMs: window.__progressWrite.heldMs },
+          });
+        };
+        timing.sample(); timing.interval = setInterval(timing.sample, 200);
+        for (const type of ['visibilitychange', 'focus', 'blur', 'pagehide', 'pageshow']) window.addEventListener(type,
+          event => timing.record('events', { type, trusted: event.isTrusted }), { capture: true, passive: true });
+        const nativeWrite = WritableStreamDefaultWriter.prototype.write;
+        let writeCount = 0;
+        WritableStreamDefaultWriter.prototype.write = function(chunk) {
+          const writeId = ++writeCount, sizeBytes = chunk instanceof Uint8Array ? chunk.byteLength : null;
+          timing.record('writes', { type: 'started', writeId, sizeBytes });
+          try {
+            const result = Reflect.apply(nativeWrite, this, [chunk]);
+            result.then(() => timing.record('writes', { type: 'fulfilled', writeId, sizeBytes }),
+              error => timing.record('writes', { type: 'rejected', writeId, sizeBytes, error: error?.name }));
+            return result;
+          } catch (error) {
+            timing.record('writes', { type: 'threw', writeId, sizeBytes, error: error?.name }); throw error;
+          }
+        };
         for (const type of ['wheel', 'scroll', 'pointermove', 'click', 'keydown']) document.addEventListener(type, e => {
           if (type === 'scroll') window.__historyLastScroll = performance.now();
           if (type === 'wheel') window.__historyLastWheel = performance.now();
-          window.__historyEvents.push({ type, trusted: e.isTrusted, atMs: performance.now(), deltaY: e.deltaY,
+          window.__historyEvents.push({ type, trusted: e.isTrusted, atMs: performance.now(), clock: timing.clock(), deltaY: e.deltaY,
             key: e.key, action: e.target instanceof Element ? e.target.closest('[data-action]')?.dataset.action : undefined });
         }, { capture: true, passive: true });
       });
@@ -353,6 +397,15 @@ export async function verifyFileCatalogProductHistoryUi({ base, owned, downloadP
     for (const [index, page] of pages.entries()) await page.screenshot({ path: path.join(out, `failure-peer-${index}.png`), fullPage: true }).catch(() => {});
     throw error;
   } finally {
+    clearInterval(hostClockInterval);
+    report.historyTiming.hostSamples.push({ ...hostClock(), stage: report.stage });
+    report.historyTiming.pages = await Promise.all(pages.map(async (page, index) => ({ index,
+      ...await page.evaluate(() => {
+        const timing = window.__historyTiming;
+        if (!timing) return { unavailable: true };
+        clearInterval(timing.interval); timing.sample();
+        return { samples: timing.samples, events: timing.events, writes: timing.writes, overflow: timing.overflow };
+      }).catch(error => ({ unavailable: true, error: error.name })) })));
     report.inputEvents = await Promise.all(pages.map(page => page.evaluate(() => window.__historyEvents).catch(() => [])));
     report.textFrames = await Promise.all(pages.map(page => page.evaluate(() => window.__historyTextFrames).catch(() => [])));
     for (const page of pages) await page.evaluate(() => {

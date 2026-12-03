@@ -18,7 +18,7 @@ async function bounded(promise, ms, label) {
 export function startAndroidVerificationProcess(args, { readyPrefix, replyPrefix, env, onRun } = {}) {
   const child = spawn(process.execPath, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
   const ready = deferred(), exit = deferred();
-  let pending, log = '', exited = false;
+  let pending, log = '', exited = false, finished;
   child.stdin.on('error', () => {});
   child.stderr.setEncoding('utf8').on('data', data => { log += data; });
   createInterface({ input: child.stdout }).on('line', line => {
@@ -31,6 +31,7 @@ export function startAndroidVerificationProcess(args, { readyPrefix, replyPrefix
         ? line.slice(line.startsWith(readyPrefix) ? readyPrefix.length : replyPrefix.length) : line);
     } catch { return; }
     if (readyPrefix !== undefined ? line.startsWith(readyPrefix) : data.ready) ready.resolve(data);
+    if (data.finished === true) finished = data;
     if (pending && typeof data.ok === 'boolean' && (data.op === pending.op || !data.op)) {
       const item = pending; pending = null;
       if (data.ok) item.resolve(data.result);
@@ -40,7 +41,7 @@ export function startAndroidVerificationProcess(args, { readyPrefix, replyPrefix
   child.once('close', (code, signal) => {
     exited = true;
     pending?.reject(Error('Process exited: ' + (signal ?? code)));
-    exit.resolve({ code, signal });
+    exit.resolve({ code, signal, ...(finished ? { finished } : {}) });
   });
   child.once('error', error => { ready.reject(error); pending?.reject(error); });
   return {

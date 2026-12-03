@@ -443,6 +443,19 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 
 `node scripts/verify/verify-transfer.mjs --header-only` 验证两主题320/359/360/640px等十尺寸、六成员与长头部、44px命中和最右分隔、语言跨宽度、hover/焦点tooltip、鼠标/Tab/Enter/Space/原生触屏模拟的一次退出。默认 `npm run verify:transfer` 同时回归分享、消息操作、历史及弹层；真实成员消费者用 `--browser` 和 `--rtc-ui`。
 
-共用 `exitTransferRoom` 只接受当前头部；固定 v2/v3/v4 产品页显式使用 `exitHistoricalTransferRoom`，没有按页面失败回退的兼容分支。旧 `--file-protection` picker函数在启动Chrome前拒绝当前v5输入（外层launcher可能已启动本地Pages/DO），`verify-transfer-exit-android.mjs` 的旧确认框流程则在设备/后端启动前拒绝；历史正文仅供回查。当前桌面退出、刷新、导航以queue产品入口验收；Android v5退出及本轮迁移的分享/已读脚本仍须在2.4 S011真机执行。
+共用 `exitTransferRoom` 只接受当前头部；固定 v2/v3/v4 产品页显式使用 `exitHistoricalTransferRoom`，没有按页面失败回退的兼容分支。旧 `--file-protection` picker函数在启动Chrome前拒绝当前v5输入（外层launcher可能已启动本地Pages/DO）；当前桌面退出、刷新、导航以queue产品入口验收。
+
+`node scripts/verify/verify-transfer-exit-android.mjs --preflight` 只读取指定ADB设备的连接、系统和Chrome版本；默认运行在无设备时先失败，不启动后端或桌面替代。连接后默认使用ADB实际tap和按键，验证v5闲置、文字草稿、未选目录、ready/queued、实际write、取消后清理挂起、未移交准备、request等待和清理失败九种顶部直接退出。每场记录单次可信点击、唯一leave、零应用/原生确认，以及原sender/receiver/RTC处置Promise、同步撤销等待和pending/failed预算；`--mode=<场景>`可单跑。
+
+`--desktop-check` 仅验证同一场景代码和观察层，使用独立系统Chrome及鼠标，报告明确为桌面对照。`verify-android-exit-observation.mjs` 单独验证Android实例send绑定后的leave计数及子进程最终失败传播。驱动的标签、ADB映射和方向/输入法恢复错误会使验证失败；进程退出0本身不算收尾成功。九场不证明系统下载落盘、发送侧或双错误退出、退出重入后的迟到回调、短屏/IME及已读触屏负例；这些连同分享/已读入口仍须按2.4 S011在真机完成。
 
 当前 `--file-activity` 为35模式（原28加7类直接退出），其中 `--file-activity-lifecycle` 为14模式。旧章节的28项计数记录扩展前范围；sink I/O/Wake Lock受控，真实默认SW与物理文件仍由产品入口验证。
+
+
+### Transfer 跨机候选与真实中继验证
+
+`TRANSFER_CROSS_DEVICE_CONFIG=<本轮本地配置路径> node scripts/verify/verify-transfer-rooms.mjs --cross-device-product` 复用本地 Pages/DO 后端，并通过已授权 SSH 转发访问两台 Ubuntu 的系统 Chrome。配置含现有 SSH control socket、设备 host/port/username、已附加的 loopback browser WebSocket，以及明确的 `natural`/`relay` 模式；不包含密码或 Access Cookie。连接恢复与本轮脚本见独立资料仓 `2.4/evidence/S011/remote/`，原生 Chrome 确认仍由用户完成。常用 profile 只新开本任务页，页面级注入观测和本地测试 JWT；不改整个 context 的 headers/cookies 或下载设置。
+
+自然路径与测试强制 relay 分账，实际中继凭据沿既有 `.local/cloudflare-turn.json`，只在内存使用并在收尾申请撤销。原生 getStats 核两端 selected candidate pair、protocol/relayProtocol及收发字节增长。34项目录、双向PDF/零字节/小文件/多块、重复下载、逐条文字ACK/read、真实刷新与退出重入分别记录。默认SW的源/意图/request/transfer/token沿现有产品断言，远端文件通过SSH独立大小/SHA核对；真实网络的应用交付观察最多180秒，只改变验证等待，不更改产品时限。
+
+此入口验证本地最终候选及供应商真实数据路径；测试TURN端点不代表生产预算准入，线上Access与部署身份需另取证。物理输入/下载由报告明确列出，结束后逐文件复核再清理；常用Chrome连接只断开调试transport，不关闭浏览器。所有清理失败传播到外层失败。该入口不替代Android硬件验收，也不授予push、部署或云端配置变更。

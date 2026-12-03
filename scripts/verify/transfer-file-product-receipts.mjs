@@ -61,14 +61,15 @@ function readProductFileRecord(read, source) {
 // Finish a selection already made by the caller (e.g. a real write still held).
 // Pair callers retain the original strict zero-activity/32768 default contract.
 export async function finishProductFile({ pages, reads, downloadReads, from, to, sourceId, input, fileIdentity,
-  directory, previousDeliveries, previous, prior, priorTokens, baselineBytes, expectedIntent, expectDrained = true, selectionGesture }) {
+  directory, previousDeliveries, previous, prior, priorTokens, baselineBytes, expectedIntent, expectDrained = true, selectionGesture,
+  readDownloadedFile = hashFile, deliveryTimeoutMs = 30000 }) {
   const until = waitForProductObservation;
   assert.equal(previous.source.sourceId, sourceId);
   const record = () => readProductFileRecord(reads[to], previous.source);
   const items = () => downloadReads[to](() => Array.from(document.querySelector('downloads-manager')?.items_ ?? [])
     .map(item => ({ id: item.id, url: item.url, fileName: item.fileName, state: item.state, filePath: item.filePath })));
   const received = await until(async () => { const r = await record(); return r?.state === 'delivered' && r.cleanup === 'complete'
-    && (expectedIntent ? r.intentId === expectedIntent : r.intentId !== previous.intentId) && r; }, 'application delivery');
+    && (expectedIntent ? r.intentId === expectedIntent : r.intentId !== previous.intentId) && r; }, 'application delivery', deliveryTimeoutMs);
   const senderTarget = await until(() => reads[from](({ sourceId, transferId }) => window.__catalogOwner().fileSender.get(sourceId)?.targets
     .find(t => t.transferId === transferId && t.content === 'delivered' && t.cleanup === 'complete'), { sourceId, transferId: received.transferId }), 'sender delivery');
   const s = await snapshotFileProduct({ evaluate: reads[to] });
@@ -90,7 +91,7 @@ export async function finishProductFile({ pages, reads, downloadReads, from, to,
   assert.ok(registered); assert.equal(registered.sizeBytes, input.sizeBytes);
   const item = await until(async () => (await items()).find(item => !prior.includes(item.id) && item.state === 2 && item.url.endsWith(registered.token)), 'native physical completion');
   assert.equal(path.dirname(item.filePath), directory);
-  const actual = await hashFile(item.filePath), expected = { sizeBytes: input.sizeBytes, sha256: input.sha256 };
+  const actual = await readDownloadedFile(item.filePath), expected = { sizeBytes: input.sizeBytes, sha256: input.sha256 };
   assert.deepEqual(actual, expected);
   if (actual.sizeBytes) assert.equal(s.transfers[received.transferId].receivedBytes, actual.sizeBytes);
   const inputReads = await reads[from](() => window.__batchFiles.reads);

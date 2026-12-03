@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -7,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
+import { traceAndroidRoom } from './transfer-android-observer.mjs';
 
 const exec = promisify(execFile);
 const serial = process.env.ANDROID_SERIAL || '3a8ed65';
@@ -17,6 +19,10 @@ const ready = JSON.parse(await readFile(readyPath, 'utf8'));
 const fixture = JSON.parse(await readFile(resolve(ready.fixturePath), 'utf8'));
 assert.ok(fixture.headers && fixture.headers['Cf-Access-Jwt-Assertion']);
 assert.ok(Number(fixture.expiresAtMs) > Date.now());
+const observedProduct = ready.fileProduct && await readFile(ready.fileProduct.scriptPath, 'utf8');
+if (observedProduct) assert.equal(createHash('sha256').update(observedProduct).digest('hex'), ready.fileProduct.scriptSha256);
+let exitDialogObservation;
+
 const report = { startedAt: new Date().toISOString(), serial, out, roomCode: ready.roomCode, androidUrl: ready.androidUrl, base: ready.base, boundary: 'Real local Pages/DO/RTC room with one Android Chrome target and one desktop peer; fixture token is never written.', controls: { evaluateUserGesture: false, nativeIme: 'ADB physical key/touch events; no fill, insertText, type_keys or synthetic composition' }, before: {}, cleanup: {}, observations: [], commands: [], events: [], sockets: [], rtc: [] };
 let socket, forward, reversePort, target, keepAwake, sequence = 0;
 const pending = new Map();
@@ -26,33 +32,6 @@ const until = async (fn, timeout = 30000) => { const end = Date.now() + timeout;
 function send(method, params = {}) { return new Promise((resolve, reject) => { const id = ++sequence; const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP timeout ' + method)); }, 25000); pending.set(id, { resolve, reject, timer }); socket.send(JSON.stringify({ id, method, params })); }); }
 async function evaluate(expression) { const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: false }); assert.equal(result.exceptionDetails, undefined, JSON.stringify(result.exceptionDetails)); return result.result.value; }
 const rect = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom, right: r.right }; };
-function traceSource() {
-  window.__s089 = { events: [], sockets: [], rtc: [] };
-  const record = (event) => {
-    const target = event.target;
-    if (!(target instanceof Element) || !target.closest('#transfer-app')) return;
-    const entry = { type: event.type, atMs: performance.now(), trusted: event.isTrusted, id: target.id, action: target.dataset.action, key: event.key, keyCode: event.keyCode, isComposing: event.isComposing, inputType: event.inputType };
-    const digest = (name, value) => {
-      if (typeof value !== 'string') return;
-      const bytes = new TextEncoder().encode(value);
-      entry[name + 'Bytes'] = bytes.byteLength;
-      void crypto.subtle.digest('SHA-256', bytes).then((hash) => {
-        entry[name + 'Sha256'] = [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-      });
-    };
-    if ('value' in target) digest('value', target.value);
-    digest('data', event.data);
-    window.__s089.events.push(entry);
-  };
-  for (const type of ['pointerdown','click','focusin','beforeinput','input','change','compositionstart','compositionupdate','compositionend','keydown','keyup','cancel','close']) document.addEventListener(type, record, true);
-  window.__s089.navigation = [];
-  for (const type of ['astro:before-preparation', 'astro:before-swap', 'astro:page-load']) document.addEventListener(type, () => window.__s089.navigation.push({ type, atMs: performance.now() }));
-  window.addEventListener('popstate', (event) => window.__s089.navigation.push({ type: event.type, trusted: event.isTrusted, panel: event.state?.__rsTransferPanel?.panel, atMs: performance.now() }), true);
-  const OriginalWebSocket = window.WebSocket;
-  window.WebSocket = class TracedWebSocket extends OriginalWebSocket { constructor(url, protocols) { super(url, protocols); const item = { url: String(url), atMs: performance.now(), state: 'created' }; window.__s089.sockets.push(item); this.addEventListener('open', () => { item.state = 'open'; }); this.addEventListener('close', () => { item.state = 'closed'; }); this.addEventListener('error', () => { item.state = 'error'; }); this.addEventListener('message', (event) => { let data; try { data = JSON.parse(event.data); } catch { data = {}; } window.__s089.sockets.push({ direction: 'in', url: String(url), atMs: performance.now(), type: data && data.type, ok: data && data.ok, error: data && data.error }); }); const originalSend = this.send.bind(this); this.send = (data) => { let parsed; try { parsed = JSON.parse(data); } catch { parsed = {}; } window.__s089.sockets.push({ direction: 'out', url: String(url), atMs: performance.now(), type: parsed && parsed.type, ok: parsed && parsed.ok, error: parsed && parsed.error }); return originalSend(data); }; } };
-  const OriginalRtc = window.RTCPeerConnection;
-  if (OriginalRtc) window.RTCPeerConnection = class TracedPeerConnection extends OriginalRtc { constructor(...args) { super(...args); const item = { atMs: performance.now(), state: 'new', ice: this.iceConnectionState }; window.__s089.rtc.push(item); for (const name of ['connectionstatechange','iceconnectionstatechange','signalingstatechange']) this.addEventListener(name, () => { item.state = this.connectionState; item.ice = this.iceConnectionState; item.signaling = this.signalingState; }); this.addEventListener('datachannel', (event) => window.__s089.rtc.push({ atMs: performance.now(), event: 'datachannel', label: event.channel && event.channel.label })); } };
-}
 async function measure() {
   const rect = (element) => { if (!element) return null; const r = element.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom, right: r.right }; };
   const input = document.querySelector('textarea[aria-label="输入消息"]'); const stream = document.querySelector('[data-message-stream]'); const sendButton = document.querySelector('[data-action="send"]'); const chat = document.querySelector('.transfer-chat'); const composer = document.querySelector('.transfer-composer'); const nav = document.querySelector('.nav');
@@ -95,19 +74,32 @@ async function clipboardRead() {
   return result.result.value;
 }
 let translationFixture;
+async function configureFetch() {
+  const patterns = [];
+  if (observedProduct) patterns.push({ urlPattern: ready.base + '/_astro/transfer.astro_astro_type_script_index_0_lang.*.js' });
+  if (translationFixture) patterns.push(...['/api/transfer/translation', '/api/transfer/translate'].map(path => ({ urlPattern: ready.base + path })));
+  return send(patterns.length ? 'Fetch.enable' : 'Fetch.disable', patterns.length ? { patterns } : {});
+}
+
 async function selectionTranslationFixture({ original, translated }) {
   if (original === undefined && translated === undefined) {
-    if (translationFixture) await send('Fetch.disable');
     const matches = translationFixture?.matches ?? [];
     translationFixture = undefined;
+    await configureFetch();
     return matches;
   }
   assert.ok(!translationFixture && typeof original === 'string' && typeof translated === 'string');
   translationFixture = { original, translated, matches: [] };
-  await send('Fetch.enable', { patterns: ['/api/transfer/translation', '/api/transfer/translate'].map(path => ({ urlPattern: ready.base + path })) });
+  await configureFetch();
   return true;
 }
 async function routeSelectionTranslation({ requestId, request }) {
+  if (observedProduct && new URL(request.url).origin === ready.base
+    && /^\/_astro\/transfer\.astro_astro_type_script_index_0_lang\.[^/]+\.js$/.test(new URL(request.url).pathname)) {
+    return send('Fetch.fulfillRequest', { requestId, responseCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'text/javascript' }], body: Buffer.from(observedProduct).toString('base64') });
+  }
+
   const fixture = translationFixture;
   const path = new URL(request.url).pathname;
   const body = request.postData && JSON.parse(request.postData);
@@ -248,10 +240,10 @@ try {
   const baseUrl = new URL(ready.base); reversePort = Number(baseUrl.port); assert.ok(reversePort > 0); await adb('shell', 'input', 'keyevent', '224'); await adb('shell', 'wm', 'dismiss-keyguard'); report.before.keyguardAfterDismiss = (await adb('shell', 'dumpsys', 'window')).split('\n').find(line => line.includes('isKeyguardShowing='))?.trim() ?? null; if (report.before.keyguardAfterDismiss?.includes('isKeyguardShowing=true')) { await adb('shell', 'input', 'swipe', '540', '1900', '540', '400', '500'); report.before.keyguardUnlockSwipe = 'credential-free upward screen gesture'; await adb('shell', 'wm', 'dismiss-keyguard'); } keepAwake = setInterval(() => adb('shell', 'input', 'keyevent', '224').catch(() => {}), 15000); await adb('reverse', 'tcp:' + reversePort, 'tcp:' + reversePort); report.ports = { reversePort, forward: null }; forward = Number(await adb('forward', 'tcp:0', 'localabstract:chrome_devtools_remote')); report.ports.forward = forward; const debug = 'http://127.0.0.1:' + forward;
   const beforeTargets = (await fetch(debug + '/json/list').then(response => response.json()).catch(() => [])).map((item) => ({ id: item.id, url: item.url, type: item.type })); report.before.targets = beforeTargets; await adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', ready.androidUrl, '-p', 'com.android.chrome');
   const ownedUrl = ready.androidUrl; target = await until(async () => { const list = await fetch(debug + '/json/list').then((r) => r.json()); const matches = list.filter((item) => item.url === ownedUrl && !beforeTargets.some((old) => old.id === item.id)); assert.ok(matches.length <= 1); return matches[0]; }, 30000); report.target = { id: target.id, url: target.url, type: target.type };
-  socket = new WebSocket(target.webSocketDebuggerUrl); socket.on('message', (raw) => { const message = JSON.parse(raw); if (message.method === 'Fetch.requestPaused') routeSelectionTranslation(message.params).catch(error => console.error(error)); if (message.id) { const item = pending.get(message.id); if (!item) return; pending.delete(message.id); clearTimeout(item.timer); message.error ? item.reject(new Error(message.error.message)) : item.resolve(message.result); } }); await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
-  await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable'); await send('Network.setExtraHTTPHeaders', { headers: fixture.headers }); await send('Page.addScriptToEvaluateOnNewDocument', { source: meshObserverScript + '\n(' + traceSource.toString() + ')()' }); await send('Page.reload'); await until(() => evaluate("document.querySelector('#transfer-app')?.dataset.controllerReady === 'true'")); await send('Page.bringToFront');
+  socket = new WebSocket(target.webSocketDebuggerUrl); socket.on('message', (raw) => { const message = JSON.parse(raw); if (message.method === 'Page.javascriptDialogOpening' && exitDialogObservation) { exitDialogObservation.push({ type: message.params.type, url: message.params.url }); void send('Page.handleJavaScriptDialog', { accept: false }).catch(error => console.error(error)); } if (message.method === 'Fetch.requestPaused') routeSelectionTranslation(message.params).catch(error => console.error(error)); if (message.id) { const item = pending.get(message.id); if (!item) return; pending.delete(message.id); clearTimeout(item.timer); message.error ? item.reject(new Error(message.error.message)) : item.resolve(message.result); } }); await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+  await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable'); await send('Network.setExtraHTTPHeaders', { headers: fixture.headers }); await send('Page.addScriptToEvaluateOnNewDocument', { source: meshObserverScript + '\n(' + traceAndroidRoom.toString() + ')();\n' + (ready.fileProduct?.initScript ?? '') }); if (observedProduct) await configureFetch(); await send('Page.reload'); await until(() => evaluate("document.querySelector('#transfer-app')?.dataset.controllerReady === 'true'")); await send('Page.bringToFront');
   report.initial = await snapshot('01-room'); await save(); console.log(JSON.stringify({ ready: true, out, roomCode: ready.roomCode, androidUrl: ready.androidUrl, initial: report.initial.data }));
-  const input = createInterface({ input: process.stdin, terminal: false }); for await (const line of input) { let command; try { command = JSON.parse(line); const recorded = { at: new Date().toISOString(), op: command.op }; for (const key of ['selector', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'durationMs', 'name', 'value', 'imeVisible', 'shift']) if (command[key] !== undefined) recorded[key] = command[key]; if (typeof command.expression === 'string') recorded.expressionBytes = Buffer.byteLength(command.expression); if (typeof command.review === 'string') recorded.review = command.review; report.commands.push(recorded); let result; if (command.op === 'eval') result = await evaluate(command.expression); else if (command.op === 'touch') result = await touch(command.selector); else if (command.op === 'touchGesture') result = await touchGesture(command); else if (command.op === 'clipboardRead') result = await clipboardRead(); else if (command.op === 'selectionTranslationFixture') result = await selectionTranslationFixture(command); else if (command.op === 'nativeTap') result = await nativeTap(command.x, command.y); else if (command.op === 'nativeScreenTap') result = await nativeScreenTap(command.x, command.y); else if (command.op === 'nativeSwipe') result = await nativeSwipe(command.x1, command.y1, command.x2, command.y2, command.durationMs); else if (command.op === 'nativeLongPressCss') result = await nativeLongPressCss(command.x, command.y, command.durationMs); else if (command.op === 'nativeSwipeCss') result = await nativeSwipeCss(command.x1, command.y1, command.x2, command.y2, command.durationMs); else if (command.op === 'nativeTapCss') result = await nativeTapCss(command.x, command.y); else if (command.op === 'snapshot') result = await snapshot(command.name); else if (command.op === 'cancelReload') result = await cancelProtectedReload(); else if (command.op === 'reload') { await send('Page.reload'); await until(() => evaluate("document.querySelector('#transfer-app')?.dataset.controllerReady === 'true'")); result = true; } else if (command.op === 'back') { const ime = await adb('shell', 'dumpsys', 'input_method'); assert.match(ime, /mInputShown=true/, 'refuse Back unless native IME is visible'); assert.match(ime, /mIsInputViewShown=true/, 'refuse Back unless native IME view is visible'); result = await adb('shell', 'input', 'keyevent', '4'); } else if (command.op === 'panelBack') result = await nativePanelBack(command.imeVisible); else if (command.op === 'panelTab') result = await nativePanelTab(command.shift); else if (command.op === 'rotate') result = await rotate(command.value); else if (command.op === 'finish') { report.review = command.review; report.passed = command.passed; input.close(); break; } else throw new Error('Unknown operation ' + command.op); report.commands.at(-1).result = command.op === 'snapshot' ? { observation: result.name } : result; await save(); console.log(JSON.stringify({ ok: true, op: command.op, result })); } catch (error) { const recorded = report.commands.at(-1); if (recorded && recorded.op === command?.op) recorded.error = String(error); else report.commands.push({ at: new Date().toISOString(), op: command?.op ?? 'parse', error: 'Invalid command' }); await save(); console.log(JSON.stringify({ ok: false, error: String(error) })); } }
+  const input = createInterface({ input: process.stdin, terminal: false }); for await (const line of input) { let command; try { command = JSON.parse(line); const recorded = { at: new Date().toISOString(), op: command.op }; for (const key of ['selector', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'durationMs', 'name', 'value', 'imeVisible', 'shift']) if (command[key] !== undefined) recorded[key] = command[key]; if (typeof command.expression === 'string') recorded.expressionBytes = Buffer.byteLength(command.expression); if (typeof command.review === 'string') recorded.review = command.review; report.commands.push(recorded); let result; if (command.op === 'exitDialogObservation') { if (command.active) exitDialogObservation = []; result = exitDialogObservation ?? []; } else if (command.op === 'eval') result = await evaluate(command.expression); else if (command.op === 'touch') result = await touch(command.selector); else if (command.op === 'touchGesture') result = await touchGesture(command); else if (command.op === 'clipboardRead') result = await clipboardRead(); else if (command.op === 'selectionTranslationFixture') result = await selectionTranslationFixture(command); else if (command.op === 'nativeTap') result = await nativeTap(command.x, command.y); else if (command.op === 'nativeScreenTap') result = await nativeScreenTap(command.x, command.y); else if (command.op === 'nativeSwipe') result = await nativeSwipe(command.x1, command.y1, command.x2, command.y2, command.durationMs); else if (command.op === 'nativeLongPressCss') result = await nativeLongPressCss(command.x, command.y, command.durationMs); else if (command.op === 'nativeSwipeCss') result = await nativeSwipeCss(command.x1, command.y1, command.x2, command.y2, command.durationMs); else if (command.op === 'nativeTapCss') result = await nativeTapCss(command.x, command.y); else if (command.op === 'snapshot') result = await snapshot(command.name); else if (command.op === 'cancelReload') result = await cancelProtectedReload(); else if (command.op === 'reload') { await send('Page.reload'); await until(() => evaluate("document.querySelector('#transfer-app')?.dataset.controllerReady === 'true'")); result = true; } else if (command.op === 'back') { const ime = await adb('shell', 'dumpsys', 'input_method'); assert.match(ime, /mInputShown=true/, 'refuse Back unless native IME is visible'); assert.match(ime, /mIsInputViewShown=true/, 'refuse Back unless native IME view is visible'); result = await adb('shell', 'input', 'keyevent', '4'); } else if (command.op === 'panelBack') result = await nativePanelBack(command.imeVisible); else if (command.op === 'panelTab') result = await nativePanelTab(command.shift); else if (command.op === 'rotate') result = await rotate(command.value); else if (command.op === 'finish') { report.review = command.review; report.passed = command.passed; input.close(); break; } else throw new Error('Unknown operation ' + command.op); report.commands.at(-1).result = command.op === 'snapshot' ? { observation: result.name } : result; await save(); console.log(JSON.stringify({ ok: true, op: command.op, result })); } catch (error) { const recorded = report.commands.at(-1); if (recorded && recorded.op === command?.op) recorded.error = String(error); else report.commands.push({ at: new Date().toISOString(), op: command?.op ?? 'parse', error: 'Invalid command' }); await save(); console.log(JSON.stringify({ ok: false, error: String(error) })); } }
 } catch (error) { report.passed = false; report.failure = { message: error.message, stack: error.stack }; console.error(error); process.exitCode = 1; }
 finally {
   clearInterval(keepAwake);
@@ -272,14 +264,25 @@ finally {
       if (report.before.userRotation !== undefined) await adb('shell', 'settings', 'put', 'system', 'user_rotation', report.before.userRotation);
     } catch (error) { report.cleanup.rotationError = String(error); }
   }
-  report.cleanup.forward = await adb('forward', '--list').catch(() => '');
-  report.cleanup.reverse = await adb('reverse', '--list').catch(() => '');
+  report.cleanup.forward = await adb('forward', '--list').catch(error => { report.cleanup.forwardReadError = String(error); return null; });
+  report.cleanup.reverse = await adb('reverse', '--list').catch(error => { report.cleanup.reverseReadError = String(error); return null; });
   report.cleanup.mappingsMatch = report.before.forward === report.cleanup.forward && report.before.reverse === report.cleanup.reverse;
-  report.cleanup.rotation = (await adb('shell', 'dumpsys', 'input')).split('\n')
-    .filter((line) => /SurfaceOrientation:|SurfaceWidth:|SurfaceHeight:/.test(line));
+  try {
+    report.cleanup.rotation = (await adb('shell', 'dumpsys', 'input')).split('\n')
+      .filter((line) => /SurfaceOrientation:|SurfaceWidth:|SurfaceHeight:/.test(line));
+    report.cleanup.accelerometerRotation = await adb('shell', 'settings', 'get', 'system', 'accelerometer_rotation');
+    report.cleanup.userRotation = await adb('shell', 'settings', 'get', 'system', 'user_rotation');
+    report.cleanup.ime = await adb('shell', 'settings', 'get', 'secure', 'default_input_method');
+    report.cleanup.settingsMatch = report.cleanup.accelerometerRotation === report.before.accelerometerRotation
+      && report.cleanup.userRotation === report.before.userRotation && report.cleanup.ime === report.before.ime;
+  } catch (error) { report.cleanup.settingsReadError = String(error); }
   if (report.before.power?.some((line) => /mWakefulness=Asleep|Display Power: state=OFF/.test(line))) {
     await adb('shell', 'input', 'keyevent', '223').catch((error) => { report.cleanup.sleepError = String(error); });
   }
+  if (report.cleanup.mappingsMatch !== true || report.cleanup.settingsMatch !== true
+    || (target && report.cleanup.ownedTargetsClosed !== true)
+    || Object.keys(report.cleanup).some(key => /Errors?$/.test(key))) report.passed = false;
+  if (report.passed !== true) process.exitCode = 1;
   report.finishedAt = new Date().toISOString();
   await save();
   console.log(JSON.stringify({ finished: true, passed: report.passed, out, cleanup: report.cleanup }));

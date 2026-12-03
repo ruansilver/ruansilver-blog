@@ -38,6 +38,9 @@ import { meshObserverScript } from './transfer-rtc-mesh-observer.mjs';
 
 let stage = 'setup';
 async function runLauncher() {
+const withCrossDeviceProduct = process.argv.includes('--cross-device-product');
+if (withCrossDeviceProduct && process.argv.slice(2).length !== 1)
+  throw new Error('Cross-device candidate verification must run alone');
 const withFileTurnoverProduct = process.argv.includes('--file-turnover-product');
 if (withFileTurnoverProduct && process.argv.slice(2).length !== 1)
   throw new Error('Continuous file turnover must run alone');
@@ -192,119 +195,7 @@ const sockets = new Set();
 const report = { results, cloud: { status: 'not-verified', reason: 'Local suite does not exercise Cloudflare Access or a cloud deployment.' } };
 if (withFileV4Product) report.selectedScope = 'complete-current-product-versus-pinned-v4';
 const androidRoomState = { browser: null, context: null, page: null, input: null, credentialPath: null };
-const releaseAndroidFileProbe = (page) => page.evaluate(() => window.__androidFileProbe?.release() ?? false);
-
-function installAndroidFileProbe({ name, sizeBytes, hold, remoteMemberId }) {
-  const pair = window.__mesh.pairs.find((entry) => entry.remoteMemberId === remoteMemberId);
-  const channel = pair?.fileChannel;
-  const input = document.querySelector('[data-file-input="file"]');
-  if (channel?.readyState !== 'open' || !input) throw new Error('File channel or input not ready');
-
-  const wire = { offerFrames: 0, acceptFrames: 0, binaryFrames: 0, binaryBytes: 0, payloadBytes: 0,
-    rejectFrames: 0, cancelFrames: 0, deliveredFrames: 0 };
-  const gate = { armed: false, holding: false, released: false, reads: 0, nativeReadBytes: 0,
-    heldOffset: null, heldBytes: null };
-  let offerFrame = null, offerIdHex, file, originalSlice, ownSlice, slice;
-  const releaseGate = Promise.withResolvers(), firstPayload = Promise.withResolvers();
-  const send = channel.send;
-  const parseControl = (data) => {
-    if (typeof data !== 'string') return null;
-    try { return JSON.parse(data); } catch { return null; }
-  };
-  const onFileChange = () => {
-    file = input.files?.[0];
-    if (!hold || file?.name !== name || file.size !== sizeBytes) return;
-    originalSlice = file.slice;
-    ownSlice = Object.getOwnPropertyDescriptor(file, 'slice');
-    // Patch only the File selected by this input. The session prefetches the
-    // second slice; keep its real native result pending after the first payload.
-    slice = function (start, ...args) {
-      const blob = Reflect.apply(originalSlice, this, [start, ...args]);
-      if (this !== file || gate.released) return blob;
-      const arrayBuffer = blob.arrayBuffer;
-      blob.arrayBuffer = async function () {
-        const read = ++gate.reads;
-        const buffer = await Reflect.apply(arrayBuffer, this, []);
-        gate.nativeReadBytes += buffer.byteLength;
-        if (read === 2 && !gate.released) {
-          await Promise.race([firstPayload.promise, releaseGate.promise]);
-          if (!gate.released) {
-            gate.holding = true;
-            gate.heldOffset = start;
-            gate.heldBytes = buffer.byteLength;
-            await releaseGate.promise;
-          }
-        }
-        return buffer;
-      };
-      return blob;
-    };
-    Object.defineProperty(file, 'slice', { configurable: true, writable: true, value: slice });
-    gate.armed = true;
-  };
-  function recordControl(frame) {
-    if (!offerFrame || frame?.transferId !== offerFrame.transferId) return;
-    if (frame.type === 'file-accept') wire.acceptFrames++;
-    if (frame.type === 'file-reject') wire.rejectFrames++;
-    if (frame.type === 'file-cancel') wire.cancelFrames++;
-    if (frame.type === 'file-delivered') wire.deliveredFrames++;
-  }
-  const onReceive = ({ data, isTrusted }) => { if (isTrusted) recordControl(parseControl(data)); };
-  function observeSend(data) {
-    Reflect.apply(send, this, [data]);
-    const frame = parseControl(data);
-    if (frame?.type === 'file-offer' && frame.name === name && frame.sizeBytes === sizeBytes) {
-      const { version, transferId, sourceId, sourceGeneration } = frame;
-      if (!offerFrame) {
-        offerFrame = { type: 'file-offer', version, transferId, sourceId, sourceGeneration, sizeBytes,
-          direction: 'sent', channelLabel: channel.label, channelProtocol: channel.protocol,
-          remoteMemberId, outcome: 'native-send', atMs: Date.now() };
-        offerIdHex = transferId.replaceAll('-', '');
-      }
-      wire.offerFrames++;
-    } else if (offerFrame && data instanceof ArrayBuffer && data.byteLength > 28
-      && new DataView(data).getUint32(0) === 0x52534631) {
-      const id = Array.from(new Uint8Array(data, 4, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
-      if (id !== offerIdHex) return;
-      wire.binaryFrames++;
-      wire.binaryBytes += data.byteLength;
-      wire.payloadBytes += data.byteLength - 28;
-      firstPayload.resolve();
-    } else recordControl(frame);
-  }
-  channel.send = observeSend;
-  channel.addEventListener('message', onReceive);
-  if (hold) input.addEventListener('change', onFileChange, { capture: true, once: true });
-  window.__androidFileProbe = {
-    get offerFrame() { return offerFrame; },
-    gate,
-    status() {
-      const id = 'file-source:' + offerFrame?.sourceId;
-      const row = document.querySelector('[data-message-id="' + id + '"]');
-      const receiver = row?.querySelector('[data-receiver-id="' + remoteMemberId + '"]');
-      return { row: row ? { messageId: id, phase: row.dataset.filePhase,
-        transferId: receiver?.dataset.transferId ?? null, progress: receiver?.querySelector('progress')?.value ?? null,
-        hint: row.querySelector('[data-file-hint]')?.textContent ?? null } : null, wire, gate };
-    },
-    unhold() {
-      gate.holding = false;
-      gate.released = true;
-      releaseGate.resolve();
-      if (slice && file?.slice === slice) {
-        if (ownSlice) Object.defineProperty(file, 'slice', ownSlice);
-        else delete file.slice;
-      }
-      input.removeEventListener('change', onFileChange, true);
-    },
-    release() {
-      this.unhold();
-      if (channel.send === observeSend) channel.send = send;
-      channel.removeEventListener('message', onReceive);
-      delete window.__androidFileProbe;
-      return true;
-    },
-  };
-}
+const releaseAndroidFileProbe = page => page.evaluate(() => window.__releaseAndroidOffer?.() ?? false);
 const event = (target, name, timeout = 10000) => once(target, name, { signal: AbortSignal.timeout(timeout) }).catch(() => { throw new Error(`Timed out awaiting ${name}; readyState=${target.readyState}; releaseStage=${report.releaseStage}`); });
 const check = async (name, work) => {
   stage = name;
@@ -575,6 +466,14 @@ export class TransferRoom extends ProductionTransferRoom {
     report.liveTranslationProvider = { baseUrl: settings.baseUrl, model: settings.model, revision: settings.revision,
       boundary: 'Explicit private configuration sent through the real admin API with isolated GitHub permission responses. Translation calls use the actual provider.' };
   }
+  if (withCrossDeviceProduct) {
+    stage = 'cross-device-product';
+    const { verifyCrossDeviceProduct } = await import('./transfer-cross-device-product.mjs');
+    report.crossDeviceProduct = await verifyCrossDeviceProduct({ base, signed, out });
+    report.passed = report.crossDeviceProduct.passed;
+    if (!report.passed) process.exitCode = 1;
+    return;
+  }
   if (withAndroidRoom) {
     stage = 'android-room-desktop-peer';
     if (process.argv.slice(2).some((argument) => argument.startsWith('--') && argument !== '--android-room')) throw new Error('Android room mode cannot be combined with suite scenarios');
@@ -586,6 +485,11 @@ export class TransferRoom extends ProductionTransferRoom {
     await mkdir(credentialDirectory, { recursive: true, mode: 0o700 });
     androidRoomState.credentialPath = path.join(credentialDirectory, 'headers.json');
     await writeFile(androidRoomState.credentialPath, JSON.stringify({ headers: { 'Cf-Access-Jwt-Assertion': androidToken }, expiresAtMs: Date.now() + 3600000 }) + '\n', { mode: 0o600 });
+    let fileProduct;
+    if (process.env.TRANSFER_ANDROID_FILE_OBSERVER === '1') {
+      const { prepareAndroidFileProduct } = await import('./transfer-android-file-product.mjs');
+      fileProduct = await prepareAndroidFileProduct(credentialDirectory);
+    }
     const room = await createRoom(base, desktopToken);
     assert.equal(room.status, 201, JSON.stringify(room.body));
     const roomCode = room.body.roomCode;
@@ -598,6 +502,10 @@ export class TransferRoom extends ProductionTransferRoom {
       else await route.abort();
     });
     await context.addInitScript({ content: meshObserverScript });
+    if (fileProduct) {
+      const { installAndroidFileProduct } = await import('./transfer-android-file-product.mjs');
+      await installAndroidFileProduct(context, fileProduct);
+    }
     const page = await context.newPage();
     androidRoomState.page = page;
     const pageErrors = [];
@@ -617,9 +525,9 @@ export class TransferRoom extends ProductionTransferRoom {
     // Android joins. Emit readiness after its real WS join, then let the
     // device establish the native RTC/text channels.
     await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.screen === 'chat' && ['joined', 'connected'].includes(document.querySelector('#transfer-app')?.dataset.connection ?? '') && window.__mesh?.selfId);
-    let sentFiles = 0, currentFile = null;
+    let sentFiles = 0;
     androidRoomState.input = createInterface({ input: process.stdin, terminal: false });
-    console.log('TRANSFER_ANDROID_ROOM ' + JSON.stringify({ base, pagesPort, roomCode, androidUrl: base + '/transfer/?room=' + roomCode, fixturePath: androidRoomState.credentialPath, subject: androidSubject, expiresAtMs: Date.now() + 3600000, desktop: 'Joined real local Pages/DO room through headless Chrome with native RTCPeerConnection and text channel.' }));
+    console.log('TRANSFER_ANDROID_ROOM ' + JSON.stringify({ base, pagesPort, roomCode, androidUrl: base + '/transfer/?room=' + roomCode, fixturePath: androidRoomState.credentialPath, fileProduct, subject: androidSubject, expiresAtMs: Date.now() + 3600000, desktop: 'Joined real local Pages/DO room through headless Chrome with native RTCPeerConnection and text channel.' }));
     for await (const raw of androidRoomState.input) {
       let command;
       try {
@@ -643,49 +551,21 @@ export class TransferRoom extends ProductionTransferRoom {
           await page.waitForFunction((hash) => window.__mesh.frames.some((frame) => frame.channelKind === 'text' && frame.type === 'text' && frame.direction === 'sent' && frame.textSha256 === hash), expectedHash);
           await page.locator('[data-message-id].is-own:has(.transfer-message-text)').last().waitFor();
           result = { source: 'desktop-peer', textSha256: expectedHash, textBytes: Buffer.byteLength(text), sentFrame: true, ownMessageRendered: true, rtc: await page.evaluate(() => window.__mesh.pairs.filter(({ pc }) => pc.connectionState === 'connected').map(({ remoteMemberId, pc, textChannel }) => ({ remoteMemberId, connection: pc.connectionState, textChannel: textChannel?.readyState }))) };
-        } else if (command.op === 'send-file') {
-          assert.ok(command.hold === undefined || typeof command.hold === 'boolean');
-          assert.ok(sentFiles < 4, 'Android file fixture limit reached');
-          if (currentFile) {
-            const { row, gate } = await page.evaluate(() => window.__androidFileProbe.status());
-            assert.ok(['delivered', 'rejected', 'cancelled', 'failed'].includes(row?.phase)
-              && !gate.holding && !row.hint?.includes('正在清理传输资源'), 'Previous Android file has not settled');
-            await releaseAndroidFileProbe(page);
-            currentFile = null;
-          }
-          const peerIds = await page.evaluate(() => window.__mesh.pairs.filter(({ pc, fileChannel }) =>
-            pc.connectionState === 'connected' && fileChannel?.readyState === 'open').map(({ remoteMemberId }) => remoteMemberId));
-          assert.equal(peerIds.length, 1, 'Expected one connected Android file peer');
-          const [remoteMemberId] = peerIds;
-          assert.ok(remoteMemberId);
-          const hold = command.hold === true;
-          const name = 's093-' + process.pid + '-' + Date.now() + '-' + (++sentFiles) + '.bin';
-          const sizeBytes = hold ? 2 * 1024 * 1024 + 1 : 32769;
-          const buffer = Buffer.alloc(sizeBytes, sentFiles + 40);
-          await page.evaluate(installAndroidFileProbe, { name, sizeBytes, hold, remoteMemberId });
-          try {
-            await page.getByLabel('选择文件', { exact: true }).setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
-            if (hold) assert.equal(await page.evaluate(() => window.__androidFileProbe.gate.armed), true, 'Selected source File did not bind');
-            await page.getByRole('button', { name: '发送', exact: true }).click();
-            await page.waitForFunction(() => window.__androidFileProbe.offerFrame);
-            const offerFrame = await page.evaluate(() => window.__androidFileProbe.offerFrame);
-            const { transferId, sourceId, sourceGeneration } = offerFrame;
-            assert.equal(offerFrame.version, 4);
-            assert.ok(transferId && sourceId && sourceGeneration);
-            await page.locator('[data-message-id="file-source:' + sourceId + '"][data-file-phase="offered"]').waitFor();
-            currentFile = result = { name, sizeBytes, sha256: createHash('sha256').update(buffer).digest('hex'),
-              transferId, sourceId, sourceGeneration, remoteMemberId, offerFrame, hold };
-          } catch (error) {
-            await releaseAndroidFileProbe(page).catch(() => {});
-            throw error;
-          }
+        } else if (command.op === 'send-file' || command.op === 'send-files') {
+          assert.ok(fileProduct, 'Current file verification requires TRANSFER_ANDROID_FILE_OBSERVER=1');
+          const { sendAndroidProductFiles } = await import('./transfer-android-file-product.mjs');
+          result = await sendAndroidProductFiles(page, { ...command, count: command.op === 'send-file' ? 1 : command.count }, ++sentFiles);
         } else if (command.op === 'file-status') {
-          assert.ok(currentFile, 'No Android file offer');
-          result = { ...currentFile, ...await page.evaluate(() => window.__androidFileProbe.status()) };
+          assert.ok(fileProduct, 'Current file observation was not enabled');
+          result = await page.evaluate(() => ({ sources: Array.from(window.__catalogOwner().fileSources.keys(), id => window.__catalogOwner().fileSender.get(id)),
+            frames: window.__downloadProbe.frames, binaryBytes: window.__downloadProbe.binaryBytes,
+            counters: window.__catalogCounters, offer: window.__androidOffer }));
+        } else if (command.op === 'hold-offer') {
+          assert.ok(fileProduct && typeof command.sourceId === 'string');
+          const { holdAndroidProductOffer } = await import('./transfer-android-file-product.mjs');
+          result = await holdAndroidProductOffer(page, command.sourceId);
         } else if (command.op === 'release-file') {
-          assert.ok(currentFile?.hold, 'No Android file read gate');
-          await page.evaluate(() => window.__androidFileProbe.unhold());
-          result = { released: true };
+          result = await releaseAndroidFileProbe(page);
         } else if (command.op === 'finish') {
           report.androidRoom = { boundary: 'Real local Pages/DO with two subjects and native RTC/text channel; Android device observations are recorded by the caller driver.', peerErrors: pageErrors, desktopSelfId: await page.evaluate(() => window.__mesh.selfId), androidSubject, credentialFile: path.basename(androidRoomState.credentialPath) };
           await releaseAndroidFileProbe(page);
