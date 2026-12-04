@@ -473,4 +473,6 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 
 `verify-transfer-ui-android.mjs <输出目录> --mode=ime|panels|protection|share --theme=dark|light`用ADB验证当前面板、原生Back、输入法和活动保护；刷新发起/浏览器确认取消由CDP控制并分账。中文IME坐标文件仅用于已审设备布局，显式switchLanguage会核实际候选并恢复原英文模式。导航前检查Chrome原生下载横幅自然退去，DOM命中不能证明没有原生遮挡；原生分享没有选择器、或系统键盘占满页面时准确保留未通过范围，不改产品时限。
 
+分享验证同时识别系统Chooser与Chrome原生分享sheet。后者要求当前Chrome Activity内的可见bottom_sheet、share_sheet_layout及预览视图，并绑定原生share调用的pending状态、用户激活与当前房间URL；只看到Chrome窗口不算通过。报告保存原生视图证据和PNG，实体Back须令原调用以AbortError结束并保留房间。本地loopback验收不外推为生产HTTPS验收。
+
 短横屏把“回到最新”与消息流安排在同一行的独立两列，保留完整44px回执命中与输入区。`verify-transfer-short-landscape.mjs <输出目录>`在780×276、640×320和两主题检查历史回执、最新按钮、草稿/提示及真实命中；它是桌面coarse夹具，真机仍须上述入口。观测版Android驱动只在加载测试脚本时ignoreCache刷新并核__catalogOwner已就绪，记录实际观测响应SHA，不改变生产缓存策略。

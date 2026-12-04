@@ -16,6 +16,35 @@ import { observeRoomOwners, assertReleasedOwners } from './transfer-file-queue-r
 const exec = promisify(execFile);
 const modes = ['ime', 'panels', 'protection', 'share'];
 
+export function findNativeAndroidShareSurface(focus, activity) {
+  if (/ChooserActivity|ResolverActivity|Share(?:Sheet|Chooser|Activity)/i.test(focus)) {
+    return { kind: 'android-chooser', focus };
+  }
+  if (!/com\.android\.chrome\/.*ChromeTabbedActivity/.test(focus)) return null;
+  const chrome = activity.split(/(?=^\s*ACTIVITY )/m).find(block =>
+    /^\s*ACTIVITY com\.android\.chrome\/.*ChromeTabbedActivity\b/m.test(block)
+    && /mResumed=true mStopped=false/.test(block));
+  if (!chrome) return null;
+  // Chrome can host Web Share in its own native bottom sheet, without an
+  // Android chooser Activity. The foreground Activity alone is not evidence.
+  const ids = ['bottom_sheet', 'share_sheet_layout', 'title_preview', 'subtitle_preview'];
+  const ancestors = [], views = new Map();
+  for (const line of chrome.split('\n')) {
+    const match = line.match(/^(\s+).*\{\S+ ([VIG])\S*\s/);
+    if (!match) continue;
+    const indent = match[1].length;
+    while (ancestors.at(-1)?.indent >= indent) ancestors.pop();
+    const id = line.match(/ app:id\/(\w+)(?:\s|})/)?.[1];
+    const visible = match[2] === 'V' && ancestors.every(parent => parent.visible);
+    if (id === 'bottom_sheet') views.clear();
+    const inShareSheet = id === 'bottom_sheet' || ancestors.some(parent => parent.id === 'bottom_sheet');
+    if (visible && inShareSheet && ids.includes(id)) views.set(id, line.trim());
+    ancestors.push({ indent, id, visible });
+    if (ids.every(id => views.has(id))) return { kind: 'chrome-share-sheet', focus, views: ids.map(id => views.get(id)) };
+  }
+  return null;
+}
+
 function observeUi() {
   window.__androidUi?.lifetime.abort();
   const root = document.querySelector('#transfer-app'), input = root.querySelector('textarea');
@@ -557,14 +586,21 @@ export async function verifyAndroidUi(args = process.argv.slice(2)) {
       });
       await tap('.transfer-chat-bar [data-action=share]');
       let nativeSurface;
+      report.nativeShareSamples = [];
       try {
         nativeSurface = await until(async () => {
-          const windows = await adb('shell', 'dumpsys', 'window');
+          const [windows, activity] = await Promise.all([
+            adb('shell', 'dumpsys', 'window'), adb('shell', 'dumpsys', 'activity', 'top'),
+          ]);
           const focus = windows.split('\n').find(line => /mCurrentFocus=/.test(line)) ?? '';
-          return /ChooserActivity|ResolverActivity|Share(?:Sheet|Chooser|Activity)/i.test(focus) ? focus : false;
+          const call = await read(() => window.__androidUiNativeShare);
+          const surface = call.state === 'pending' && call.active && call.payload?.url === nativeBefore.url
+            ? findNativeAndroidShareSurface(focus, activity) : null;
+          report.nativeShareSamples.push({ at: new Date().toISOString(), focus, surface, call });
+          return surface;
         }, 'native share surface', 6000);
       } catch {
-        report.limitations.push('Native share chooser was not observed for the local HTTP room. The original Promise/payload and foreground are retained; this is not an HTTPS native-share pass.');
+        report.limitations.push('No recognized Android chooser or Chrome share sheet was observed. The original Promise/payload, native samples and screenshot are retained for review.');
       }
       report.share = { nativeSurface: nativeSurface || null, observation: await read(() => window.__androidUiNativeShare),
         snapshot: await nativeScreenshot('share-native-observation') };
@@ -573,7 +609,7 @@ export async function verifyAndroidUi(args = process.argv.slice(2)) {
         await wait(() => window.__androidUiNativeShare.state !== 'pending', null, 'native share Back settles the original call');
         report.share.after = await read(() => window.__androidUiNativeShare);
         assert.equal(report.share.after.error, 'AbortError'); retainRoom(nativeBefore, await state());
-        check('Native Android share chooser cancels through physical Back and retains the room', report.share);
+        check('Native Android or Chrome share surface cancels through physical Back and retains the room', report.share);
       } else if (report.share.observation.state === 'pending') {
         assert.equal(await read(() => location.href), nativeBefore.url);
         report.share.backWithoutObservedChooser = { before: await read(() => ({ focused: document.hasFocus(), share: window.__androidUiNativeShare })) };
