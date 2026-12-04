@@ -14,7 +14,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png', '.ico': 'image/x-icon' };
 const report = { startedAt: new Date().toISOString(), node: process.version,
   boundary: 'Isolated current controller/view fixture with built site CSS; system Chrome mobile/coarse emulation, trusted browser taps and wheel history setup. No Android hardware, IME or RTC assertion.',
-  cases: [], assets: {}, cleanup: {} };
+  cases: [], compactCases: [], assets: {}, cleanup: {} };
 await mkdir(out, { recursive: true });
 report.sourceCssSha256 = hash(await readFile('src/styles/transfer.css'));
 const bundle = await build({ stdin: { contents: `export * from './src/lib/transfer/transfer-controller.ts';
@@ -171,13 +171,135 @@ try {
     } catch (error) { item.failure = { message: error.message, stack: error.stack }; console.error(theme, viewport, error.message); }
     finally { await page.evaluate(() => window.__shortCleanup?.()).catch(() => {}); await context.close(); item.contextClosed = true; }
   }
-  report.passed = report.cases.every(item => item.passed);
+  // These are controlled VisualViewport values around the real Android sample,
+  // not an emulated keyboard. Keeping the layout viewport larger reproduces
+  // Android's separate visual height/offset instead of changing CSS media queries.
+  for (const visual of [{ height: 49.333332, top: 40.444443 }, { height: 120, top: 20 }]) for (const theme of ['dark', 'light']) {
+    const item = { visual, theme, passed: false };
+    report.compactCases.push(item);
+    const context = await browser.newContext({ viewport: { width: 1040, height: 396 }, hasTouch: true, isMobile: true });
+    const page = await context.newPage(), errors = [];
+    page.setDefaultTimeout(10000);
+    page.on('pageerror', error => errors.push(error.message));
+    await context.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+    await context.route('**/api/transfer/translation', route => route.fulfill({ json: { revision: 0, available: false } }));
+    const geometry = () => {
+      const root = document.querySelector('#transfer-app'), v = visualViewport;
+      const rectangle = e => e.getBoundingClientRect().toJSON();
+      const controls = ['textarea', '[data-action=send]'].map(selector => {
+        const e = root.querySelector(selector), r = e.getBoundingClientRect(), ancestors = [];
+        let visibleTop = Math.max(r.top, v.offsetTop), visibleBottom = Math.min(r.bottom, v.offsetTop + v.height);
+        for (let p = e.parentElement; p; p = p.parentElement) {
+          const s = getComputedStyle(p), box = p.getBoundingClientRect();
+          ancestors.push({ tag: p.tagName, class: p.className, rect: rectangle(p), overflowY: s.overflowY,
+            clientHeight: p.clientHeight, scrollTop: p.scrollTop, maxHeight: s.maxHeight });
+          if (s.overflowY !== 'visible') {
+            visibleTop = Math.max(visibleTop, box.top + parseFloat(s.borderTopWidth));
+            visibleBottom = Math.min(visibleBottom, box.bottom - parseFloat(s.borderBottomWidth));
+          }
+        }
+        return { selector, rect: rectangle(e), visibleHeight: Math.max(0, visibleBottom - visibleTop), ancestors,
+          hits: [r.top + 1, r.top + r.height / 2, r.bottom - 1].map(y => ({ y, hit: e.contains(document.elementFromPoint(r.x + r.width / 2, y)) })) };
+      });
+      const stream = root.querySelector('[data-message-stream]');
+      return { compact: root.hasAttribute('data-composer-compact'), visual: { height: v.height, top: v.offsetTop, scale: v.scale },
+        controls, draft: root.querySelector('textarea')?.value, inputSame: window.__compactInput === root.querySelector('textarea'),
+        streamTop: stream?.scrollTop, streamSame: window.__compactStream === stream,
+        latest: root.querySelector('[data-action=latest]')?.textContent,
+        navVisibility: getComputedStyle(document.querySelector('.nav')).visibility,
+        headerVisible: root.querySelector('.transfer-chat-bar')?.checkVisibility(), contextVisible: root.querySelector('.transfer-compose-context')?.checkVisibility() };
+    };
+    const visualViewport = async value => {
+      await page.evaluate(value => { Object.assign(window.__shortViewport, value); window.visualViewport.dispatchEvent(new Event('resize')); }, value);
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    };
+    const assertInput = result => {
+      for (const c of result.controls) {
+        assert.ok(c.rect.height >= 44 && c.rect.width >= 44 && c.visibleHeight >= 43.99 && c.hits.every(p => p.hit),
+          'Full 44px control must survive ancestor clipping: ' + JSON.stringify(c));
+      }
+      assert.equal(result.draft, '中文草稿\n保持原节点'); assert.ok(result.inputSame && result.streamSame);
+    };
+    try {
+      await page.goto(base + '/transfer/', { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.controllerReady === 'true');
+      await page.evaluate(async ({ moduleUrl, fixture, theme }) => {
+        document.dispatchEvent(new Event('astro:before-swap'));
+        document.documentElement.dataset.theme = theme;
+        const module = window.__shortModule = await import(moduleUrl), root = document.querySelector('#transfer-app');
+        window.__shortViewport = { height: 276, top: 0, scale: 1 };
+        for (const [property, field] of [['height', 'height'], ['offsetTop', 'top'], ['scale', 'scale']])
+          Object.defineProperty(window.visualViewport, property, { configurable: true, get: () => window.__shortViewport[field] });
+        window.__compactFixture = fixture;
+        window.__shortCleanup = module.mountTransferPage(root, fixture);
+        document.dispatchEvent(new Event('astro:page-load'));
+        window.__compactInput = root.querySelector('textarea'); window.__compactStream = root.querySelector('[data-message-stream]');
+        window.__compactClicks = [];
+        root.addEventListener('click', event => {
+          if (event.target.closest('[data-action=send]')) window.__compactClicks.push({ trusted: event.isTrusted });
+        }, true);
+        await document.fonts.ready;
+      }, { moduleUrl, fixture, theme });
+      await page.getByLabel('输入消息', { exact: true }).fill('中文草稿\n保持原节点');
+      await page.evaluate(() => {
+        const root = document.querySelector('#transfer-app'), stream = window.__compactStream;
+        stream.scrollTop = 100;
+        window.__shortModule.markMessageScrollGesture(root); window.__shortModule.recordMessageScroll(root);
+      });
+      await visualViewport({ height: 276, top: 0 });
+      item.normal = await page.evaluate(geometry); assertInput(item.normal); assert.equal(item.normal.compact, false);
+      await visualViewport({ height: visual.height, top: visual.top });
+      item.focused = await page.evaluate(geometry);
+      item.screenshot = theme + '-visual-' + visual.height + '-offset-' + visual.top + '.png';
+      await page.screenshot({ path: join(out, item.screenshot) });
+      assertInput(item.focused); assert.equal(item.focused.compact, true);
+      await page.locator('[data-action=send]').tap();
+      await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-action=send]')).transform === 'none');
+      item.afterSend = await page.evaluate(geometry); assertInput(item.afterSend);
+      // Fixture has no RTC owner: the native click must still reach the actual
+      // button once; its honest cannot-send result must retain the draft.
+      assert.deepEqual(await page.evaluate(() => window.__compactClicks), [{ trusted: true }]);
+      await page.evaluate(() => {
+        window.__compactFixture.messages.push({ id: 'compact-incoming', senderId: 'peer-1', senderName: '接收成员 1',
+          text: '输入时新收到的消息', displayedAtMs: 1790000099999 });
+        window.__shortModule.renderMessages(document.querySelector('#transfer-app'), window.__compactFixture);
+      });
+      await visualViewport({ height: 276, top: 0 });
+      item.restored = await page.evaluate(geometry); assertInput(item.restored);
+      assert.equal(item.restored.compact, false); assert.equal(item.restored.navVisibility, 'visible');
+      assert.ok(item.restored.headerVisible && item.restored.contextVisible);
+      assert.ok(Math.abs(item.restored.streamTop - item.normal.streamTop) <= 1, 'Historical reading position is restored');
+      assert.equal(item.restored.latest, '↓ 新消息', 'Incoming messages during compact mode retain the unread marker');
+      await page.getByLabel('输入消息', { exact: true }).focus();
+      await visualViewport({ height: visual.height, top: visual.top });
+      await page.evaluate(() => document.querySelector('textarea').blur());
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      item.blurred = await page.evaluate(geometry); assert.equal(item.blurred.compact, false);
+      await visualViewport({ height: 276, top: 0 });
+      await page.getByLabel('输入消息', { exact: true }).focus();
+      await visualViewport({ height: visual.height, top: visual.top, scale: 2 });
+      item.zoomed = await page.evaluate(geometry); assert.equal(item.zoomed.compact, false);
+      await visualViewport({ height: 16, top: 0, scale: 1 });
+      item.tooSmall = await page.evaluate(geometry);
+      assert.ok(item.tooSmall.controls.some(c => c.visibleHeight < 44), '16px is retained as an impossible full-control boundary');
+      await visualViewport({ height: visual.height, top: visual.top });
+      await page.evaluate(() => window.__shortCleanup());
+      await visualViewport({ height: 276, top: 0 });
+      item.cleanup = await page.evaluate(() => ({ compact: document.querySelector('#transfer-app').hasAttribute('data-composer-compact'),
+        screen: document.querySelector('#transfer-app').dataset.screen, nav: getComputedStyle(document.querySelector('.nav')).visibility,
+        viewportHeight: document.querySelector('#transfer-app').style.getPropertyValue('--transfer-viewport-height') }));
+      assert.deepEqual(item.cleanup, { compact: false, screen: 'lobby', nav: 'visible', viewportHeight: '' });
+      assert.deepEqual(errors, []); item.passed = true;
+    } catch (error) { item.failure = { message: error.message, stack: error.stack }; console.error('compact', theme, visual, error.message); }
+    finally { await page.evaluate(() => window.__shortCleanup?.()).catch(() => {}); await context.close(); item.contextClosed = true; }
+  }
+  report.passed = report.cases.every(item => item.passed) && report.compactCases.every(item => item.passed);
 } catch (error) { report.passed = false; report.failure = { message: error.message, stack: error.stack }; }
 finally {
   if (browser) { await browser.close(); report.cleanup.browserClosed = true; }
   await new Promise(done => server.close(done)); report.cleanup.serverClosed = true;
   report.finishedAt = new Date().toISOString();
   await writeFile(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
-  console.log(JSON.stringify({ passed: report.passed, cases: report.cases.map(({ theme, viewport, passed, failure }) => ({ theme, viewport, passed, failure: failure?.message })), out }));
+  console.log(JSON.stringify({ passed: report.passed, cases: report.cases.map(({ theme, viewport, passed, failure }) => ({ theme, viewport, passed, failure: failure?.message })), compact: report.compactCases.map(({ theme, visual, passed, failure }) => ({ theme, visual, passed, failure: failure?.message })), out }));
   if (!report.passed) process.exitCode = 1;
 }

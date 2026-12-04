@@ -303,6 +303,15 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     const navigationOverlap = navigationBounds
       ? Math.max(0, Math.min(navigationBounds.bottom, top + height) - Math.max(navigationBounds.top, top))
       : 0;
+    // The ordinary room needs a 56px header, 64px history and a 44px input,
+    // plus its borders and spacing. A short IME viewport cannot keep all three.
+    // Keep the actual input row usable until focus leaves it or space returns.
+    const compact = coarsePointer.matches && !zoomed && height >= 44 && height - navigationOverlap < 200
+      && view.screen === 'chat' && !!root.querySelector('.transfer-compose-field')?.contains(document.activeElement);
+    if (compact && !root.hasAttribute('data-composer-compact'))
+      root.style.setProperty('--transfer-compact-timeline-height', `${scroll?.viewport ?? 64}px`);
+    root.toggleAttribute('data-composer-compact', compact);
+    if (!compact) root.style.removeProperty('--transfer-compact-timeline-height');
     root.style.setProperty('--transfer-viewport-height', `${height}px`);
     root.style.setProperty('--transfer-viewport-top', `${top}px`);
     root.style.setProperty('--transfer-nav-overlap', `${navigationOverlap}px`);
@@ -318,6 +327,9 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   window.addEventListener('resize', scheduleViewportFit, { signal });
   viewport?.addEventListener('resize', scheduleViewportFit, { signal });
   viewport?.addEventListener('scroll', scheduleViewportFit, { signal });
+  root.addEventListener('focusin', scheduleViewportFit, { signal });
+  root.addEventListener('focusout', scheduleViewportFit, { signal });
+  coarsePointer.addEventListener('change', scheduleViewportFit, { signal });
   coarsePointer.addEventListener('change', scheduleComposerFit, { signal });
   coarsePointer.addEventListener('change', syncRoomKeyboard, { signal });
   shortEntryViewport.addEventListener('change', syncRoomKeyboard, { signal });
@@ -551,6 +563,7 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
       root.querySelector<HTMLElement>('.transfer-chat')!.dataset.roomEnter = '';
     }
     observeComposer();
+    fitVisibleViewport();
     // Repeated Enter after submitting must not activate the new Cancel button.
     const focusTarget = root.querySelector<HTMLElement>(next.screen === 'connecting'
       ? '#transfer-room-notice' : '#transfer-room-code, .transfer-primary');
@@ -1639,6 +1652,8 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.style.removeProperty('--transfer-viewport-height');
     root.style.removeProperty('--transfer-viewport-top');
     root.style.removeProperty('--transfer-nav-overlap');
+    root.removeAttribute('data-composer-compact');
+    root.style.removeProperty('--transfer-compact-timeline-height');
     closeDialog();
     fileDraft.clear();
     view = { screen: 'lobby' };

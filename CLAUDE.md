@@ -476,3 +476,8 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 分享验证同时识别系统Chooser与Chrome原生分享sheet。后者要求当前Chrome Activity内的可见bottom_sheet、share_sheet_layout及预览视图，并绑定原生share调用的pending状态、用户激活与当前房间URL；只看到Chrome窗口不算通过。报告保存原生视图证据和PNG，实体Back须令原调用以AbortError结束并保留房间。本地loopback验收不外推为生产HTTPS验收。
 
 短横屏把“回到最新”与消息流安排在同一行的独立两列，保留完整44px回执命中与输入区。`verify-transfer-short-landscape.mjs <输出目录>`在780×276、640×320和两主题检查历史回执、最新按钮、草稿/提示及真实命中；它是桌面coarse夹具，真机仍须上述入口。观测版Android驱动只在加载测试脚本时ignoreCache刷新并核__catalogOwner已就绪，记录实际观测响应SHA，不改变生产缓存策略。
+
+
+极小可视区输入：触屏输入行保持焦点且可见高度至少44px、常规房间布局空间不足时，控制器启用临时输入优先布局，输入与发送保持44px。消息节点和原阅读状态继续保留；原生Back收键盘扩大视口或焦点离开输入行后恢复头部、消息区和提示。极小视口期间顶部退出暂隐，恢复后仍一次直接退出；小于44px的系统可视空间不能完整容纳控件，不将原搜狗16px条件标为已修。
+
+`verify-transfer-short-landscape.mjs`除原四场短横屏外，增加两主题49.333px/120px可视区与offset对照，核三点真实DOM命中、祖先裁剪交集、一次可信Send、草稿/原节点、期间到达新消息的未读提示与历史位置，以及blur/缩放/卸载恢复。它仍是受控桌面coarse/VisualViewport夹具，不能替代Android；2.4 S011实体已在临时density360的停靠IME49.333px下完成真实中文、换行、键盘开启时一次发送及精确目标ACK，测试后恢复默认480与原停靠英文模式。原480停靠16px的环境限制单独保留。

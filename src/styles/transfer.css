@@ -443,6 +443,16 @@ body:has(#transfer-app[data-controller-ready="true"] :is(.transfer-message-text,
 }
 
 body:has(#transfer-app[data-controller-ready="true"]) .nav :focus-visible{outline-color:var(--transfer-host-accent)}
+
+/* A tiny soft-keyboard viewport gives the focused input row the available
+   height. Native Back restores the normal room when the viewport expands. */
+body:has(#transfer-app[data-composer-compact]) .nav{visibility:hidden}
+.transfer-page[data-screen="chat"][data-composer-compact]{padding-block:0}
+.transfer-page[data-composer-compact] .transfer-chat{grid-template-rows:minmax(0,1fr);border-block:0;border-radius:0}
+.transfer-page[data-composer-compact] :is(.transfer-chat-bar,.transfer-compose-context){display:none}
+.transfer-page[data-composer-compact] .transfer-timeline{position:absolute;inset:0 0 auto;height:var(--transfer-compact-timeline-height);visibility:hidden;pointer-events:none}
+.transfer-page[data-composer-compact] .transfer-composer{grid-row:1;justify-content:center;max-height:var(--transfer-viewport-height);padding-block:0;border-top:0}
+.transfer-page[data-composer-compact] .transfer-compose-field{padding-block:0;border-block:0}
 body:has(#transfer-app[data-controller-ready="true"]) .nav .icon-btn:hover{color:var(--transfer-host-accent);border-color:var(--transfer-host-accent)}
 body:has(#transfer-app[data-controller-ready="true"]) .navlinks a[aria-current="page"]{color:var(--transfer-host-accent)}
 
