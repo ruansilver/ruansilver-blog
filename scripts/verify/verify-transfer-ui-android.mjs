@@ -21,9 +21,11 @@ export function findNativeAndroidShareSurface(focus, activity) {
     return { kind: 'android-chooser', focus };
   }
   if (!/com\.android\.chrome\/.*ChromeTabbedActivity/.test(focus)) return null;
-  const chrome = activity.split(/(?=^\s*ACTIVITY )/m).find(block =>
-    /^\s*ACTIVITY com\.android\.chrome\/.*ChromeTabbedActivity\b/m.test(block)
-    && /mResumed=true mStopped=false/.test(block));
+  const chrome = activity.split(/(?=^\s*ACTIVITY )/m).find(block => {
+    const mainState = block.match(/^\s*mResumed=(true|false) mStopped=(true|false)\b/m);
+    return /^\s*ACTIVITY com\.android\.chrome\/.*ChromeTabbedActivity\b/m.test(block)
+      && mainState?.[1] === 'true' && mainState[2] === 'false';
+  });
   if (!chrome) return null;
   // Chrome can host Web Share in its own native bottom sheet, without an
   // Android chooser Activity. The foreground Activity alone is not evidence.
