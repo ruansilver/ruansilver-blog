@@ -42,8 +42,20 @@ const point = () => call(() => {
 });
 const swipe = async () => { const { x, y } = await point(); return command('nativeSwipeCss', { x1: x, y1: y - 50, x2: x, y2: y + 80, durationMs: 500 }); };
 const nativeTap = async selector => {
-  const { x, y } = await call(selector => {
-    const element = document.querySelector(selector), rect = element.getBoundingClientRect();
+  const { x, y } = await call(async selector => {
+    const element = document.querySelector(selector);
+    let previous, stableAt = performance.now();
+    const deadline = performance.now() + 10000;
+    while (performance.now() < deadline) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const rect = element.getBoundingClientRect();
+      const current = [rect.x, rect.y, rect.width, rect.height, visualViewport.height, visualViewport.offsetTop];
+      if (!previous || current.some((value, index) => Math.abs(value - previous[index]) > 0.25)) stableAt = performance.now();
+      previous = current;
+      if (performance.now() - stableAt >= 150) break;
+    }
+    if (performance.now() >= deadline) throw Error('Native target did not settle: ' + selector);
+    const rect = element.getBoundingClientRect();
     const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
     if (!element.contains(document.elementFromPoint(x, y))) throw Error('Native tap target is outside the viewport or covered: ' + selector);
     return { x, y };
@@ -128,7 +140,7 @@ try {
   await call(() => {
     window.__receiptEvents = [];
     for (const type of ['focusin', 'focusout', 'click', 'pointerdown']) document.addEventListener(type, event => window.__receiptEvents.push({
-      type, trusted: event.isTrusted, pointerType: event.pointerType, target: event.target.getAttribute?.('class') ?? null,
+      type, trusted: event.isTrusted, pointerType: event.pointerType, x: event.clientX, y: event.clientY, target: event.target.getAttribute?.('class') ?? null,
       receiptTrigger: Boolean(event.target.closest?.('[data-receipt-trigger]')),
       related: event.relatedTarget?.getAttribute?.('class') ?? null, expanded: document.querySelector('.is-own [data-receipt-trigger]')?.getAttribute('aria-expanded'),
     }), true);
@@ -169,7 +181,7 @@ try {
   check('native panel/outside taps dismiss details but cannot read a later incoming message through compatibility mouse events');
   await swipe(); await receivedRead(afterPanel);
   stage = 'receipt-rotation';
-  await call(() => document.querySelector('.is-own [data-receipt-trigger]').scrollIntoView({ block: 'center' }));
+  await call(() => document.querySelector('.is-own [data-receipt-trigger]').scrollIntoView({ block: 'center', behavior: 'instant' }));
   await nativeTap(receipt);
   await wait('document.querySelector(".is-own [data-receipt-details]").matches(":popover-open")');
   report.rotation = await command('rotate', { value: 1 });
@@ -178,7 +190,7 @@ try {
   // Resizing may move the source out of the stream, which must dismiss it.
   // Bring that source into view and reopen with a physical landscape tap.
   if (report.rotationDismissed) {
-    await call(() => document.querySelector('.is-own [data-receipt-trigger]').scrollIntoView({ block: 'center' }));
+    await call(() => document.querySelector('.is-own [data-receipt-trigger]').scrollIntoView({ block: 'center', behavior: 'instant' }));
     await nativeTap(receipt);
     await wait('document.querySelector(".is-own [data-receipt-details]").matches(":popover-open")');
   }

@@ -4,6 +4,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buildObservedFileProduct, observeFileProductReads } from './transfer-file-product-observer.mjs';
 import { observeProduct } from './transfer-file-product-download-browser.mjs';
+import { holdProductWriteSettlement } from './transfer-file-multi-product-browser.mjs';
+import { observeRoomOwners } from './transfer-file-queue-room-product-browser.mjs';
 
 // Optional observations for current Android file verification. Actual owners,
 // default SW, native RTC and production deadlines remain unchanged.
@@ -64,4 +66,32 @@ export async function holdAndroidProductOffer(page, sourceId) {
     };
     return true;
   }, sourceId);
+}
+
+export async function readAndroidPeerReceiveState(page) {
+  return page.evaluate(() => ({ records: window.__catalogOwner().fileReceiver.records(),
+    bytes: window.__catalogResources.usedBytes, slots: window.__catalogSlots?.() ?? [],
+    owner: window.__roomOwnerSamples?.['android-extra-peer']?.(), frames: window.__downloadProbe.frames,
+    counters: window.__catalogCounters }));
+}
+
+export async function receiveAndroidProductFile(page, { sourceId, holdWrite }) {
+  assert.equal(typeof sourceId, 'string');
+  assert.equal(holdWrite, true, 'This observation requires an explicit write settlement gate');
+  await page.waitForFunction(id => window.__catalogOwner().fileReceiver.records().some(record => record.source.sourceId === id), sourceId);
+  await page.evaluate(observeRoomOwners, 'android-extra-peer');
+  await page.evaluate(holdProductWriteSettlement);
+  const messageId = await page.evaluate(id => {
+    const matches = window.__catalogOwner().view.messages.filter(message => message.file?.direction === 'receive'
+      && message.file.sourceId === id);
+    if (matches.length !== 1) throw Error('Expected one exact Android source');
+    return matches[0].id;
+  }, sourceId);
+  await page.locator('[data-message-id=' + JSON.stringify(messageId) + ']').getByRole('button', { name: '接收文件', exact: true }).click();
+  await page.waitForFunction(() => typeof window.__releaseMultiWrite === 'function');
+  const state = await readAndroidPeerReceiveState(page);
+  const record = state.records.find(record => record.source.sourceId === sourceId);
+  assert.equal(record?.state, 'transferring');
+  assert.ok(record.request && record.transferId && record.intentId);
+  return { ...state, record };
 }

@@ -195,7 +195,10 @@ const sockets = new Set();
 const report = { results, cloud: { status: 'not-verified', reason: 'Local suite does not exercise Cloudflare Access or a cloud deployment.' } };
 if (withFileV4Product) report.selectedScope = 'complete-current-product-versus-pinned-v4';
 const androidRoomState = { browser: null, context: null, page: null, input: null, credentialPath: null };
-const releaseAndroidFileProbe = page => page.evaluate(() => window.__releaseAndroidOffer?.() ?? false);
+const releaseAndroidFileProbe = page => page.evaluate(() => {
+  window.__releaseMultiWrite?.();
+  return window.__releaseAndroidOffer?.() ?? false;
+});
 const event = (target, name, timeout = 10000) => once(target, name, { signal: AbortSignal.timeout(timeout) }).catch(() => { throw new Error(`Timed out awaiting ${name}; readyState=${target.readyState}; releaseStage=${report.releaseStage}`); });
 const check = async (name, work) => {
   stage = name;
@@ -525,6 +528,12 @@ export class TransferRoom extends ProductionTransferRoom {
     // Android joins. Emit readiness after its real WS join, then let the
     // device establish the native RTC/text channels.
     await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.screen === 'chat' && ['joined', 'connected'].includes(document.querySelector('#transfer-app')?.dataset.connection ?? '') && window.__mesh?.selfId);
+    let textPeers;
+    if (process.env.TRANSFER_ANDROID_TEXT_PEERS === '2') {
+      const { createAndroidTextPeers } = await import('./transfer-android-text-peers.mjs');
+      textPeers = await createAndroidTextPeers({ browser: androidRoomState.browser, firstPage: page, firstErrors: pageErrors, base, roomCode,
+        token: await signed({ sub: 's011-android-extra-' + process.pid, exp: Math.floor(Date.now() / 1000) + 3600 }) });
+    }
     let sentFiles = 0;
     androidRoomState.input = createInterface({ input: process.stdin, terminal: false });
     console.log('TRANSFER_ANDROID_ROOM ' + JSON.stringify({ base, pagesPort, roomCode, androidUrl: base + '/transfer/?room=' + roomCode, fixturePath: androidRoomState.credentialPath, fileProduct, subject: androidSubject, expiresAtMs: Date.now() + 3600000, desktop: 'Joined real local Pages/DO room through headless Chrome with native RTCPeerConnection and text channel.' }));
@@ -533,7 +542,10 @@ export class TransferRoom extends ProductionTransferRoom {
       try {
         command = JSON.parse(raw);
         let result;
-        if (command.op === 'status') {
+        if (command.peer !== undefined) {
+          assert.ok(textPeers, 'Multiple desktop text peers were not enabled');
+          result = await textPeers.command(command);
+        } else if (command.op === 'status') {
           result = await page.evaluate(() => ({ screen: document.querySelector('#transfer-app')?.dataset.screen, connection: document.querySelector('#transfer-app')?.dataset.connection, selfId: window.__mesh.selfId, members: window.__mesh.members.map(({ memberId, displayName }) => ({ memberId, displayName })), peers: window.__mesh.pairs.map(({ remoteMemberId, pc, textChannel }) => ({ remoteMemberId, connection: pc.connectionState, signaling: pc.signalingState, textChannel: textChannel?.readyState })), sockets: window.__mesh.sockets.map(({ readyState }) => readyState), errors: window.__mesh.errors, textReadFrames: window.__mesh.frames.filter(frame => frame.type === 'text-read') }));
           result.pageErrors = pageErrors;
         } else if (command.op === 'read-text') {
@@ -560,6 +572,14 @@ export class TransferRoom extends ProductionTransferRoom {
           result = await page.evaluate(() => ({ sources: Array.from(window.__catalogOwner().fileSources.keys(), id => window.__catalogOwner().fileSender.get(id)),
             frames: window.__downloadProbe.frames, binaryBytes: window.__downloadProbe.binaryBytes,
             counters: window.__catalogCounters, offer: window.__androidOffer }));
+        } else if (command.op === 'file-receive') {
+          assert.ok(fileProduct, 'Current file observation was not enabled');
+          const { receiveAndroidProductFile } = await import('./transfer-android-file-product.mjs');
+          result = await receiveAndroidProductFile(page, command);
+        } else if (command.op === 'file-receive-status') {
+          assert.ok(fileProduct, 'Current file observation was not enabled');
+          const { readAndroidPeerReceiveState } = await import('./transfer-android-file-product.mjs');
+          result = await readAndroidPeerReceiveState(page);
         } else if (command.op === 'hold-offer') {
           assert.ok(fileProduct && typeof command.sourceId === 'string');
           const { holdAndroidProductOffer } = await import('./transfer-android-file-product.mjs');
@@ -568,6 +588,10 @@ export class TransferRoom extends ProductionTransferRoom {
           result = await releaseAndroidFileProbe(page);
         } else if (command.op === 'finish') {
           report.androidRoom = { boundary: 'Real local Pages/DO with two subjects and native RTC/text channel; Android device observations are recorded by the caller driver.', peerErrors: pageErrors, desktopSelfId: await page.evaluate(() => window.__mesh.selfId), androidSubject, credentialFile: path.basename(androidRoomState.credentialPath) };
+          if (textPeers) {
+            report.androidRoom.boundary = 'Physical Android caller with two independent desktop contexts in one local system Chrome; real local Pages/DO/RTC, not three physical devices.';
+            report.androidRoom.textPeers = await textPeers.finish();
+          }
           await releaseAndroidFileProbe(page);
           await androidRoomState.browser.close();
           androidRoomState.browser = null;
@@ -578,6 +602,9 @@ export class TransferRoom extends ProductionTransferRoom {
         console.log('TRANSFER_ANDROID_PEER ' + JSON.stringify({ ok: true, op: command.op, result }));
       } catch (error) {
         console.log('TRANSFER_ANDROID_PEER ' + JSON.stringify({ ok: false, op: command?.op ?? 'parse', name: error.name }));
+        // finish() is observed through the process exit, not request(). A
+        // cleanup rejection must reach the outer failure/finally path.
+        if (command?.op === 'finish') throw error;
       }
     }
     assert.equal(pageErrors.length, 0, JSON.stringify(pageErrors));

@@ -463,3 +463,14 @@ Chrome会从下载列表省略未确定目标路径就取消的项，因此该�
 配置增加 `"scenario":"isolation","modes":["natural"]` 时，同一入口验证两台物理 Ubuntu 上的三个成员：本机发送者、远端健康接收者和第二个独立本机 Chrome 的慢端/失败端。四份同名独立 File 一次提交；一个真实目录 ACK 暂存期间远端仍完成下载，原写入结算等待期间另一文件进入本地队列，就绪后新点击才继续。一次原生 writer 调用失败后，只重试失败目标，核 close/ACK/add/ACK、新身份和健康端不重发。五份物理摘要、四条广播的八份逐目标 ACK/read、三个原 owner 处置和同文档重入分别验收。
 
 这些慢/失败条件来自明确的 API 边界控制，不代表自然网络故障；后端仍是本地 Pages/DO，自然直连不能替代生产三人或 TURN 压力验证。截图沿用户实际缩放，使用 `visualViewport` 小数尺寸核物理 PNG，保持截图前后视口一致；100%和90%桌面对照不外推为 Android 输入法或缩放验收。物理文件仍由调用方按报告的准确路径、大小与 SHA 二次核对后清理。
+
+
+### Transfer Android 最终候选与短横屏
+
+`node scripts/verify/verify-transfer-exit-android-extra.mjs <输出目录>`补文件草稿、Android发送中、写入与清理双错误、退出重入后旧写入/consumed结果隔离。默认CDP路径选入只是自动化对照；`TRANSFER_ANDROID_NATIVE_PICKER=1`等待实际系统选择器回传两份本轮文件，180秒只属验证等待。目录可见、File元数据或file-delivered均不证明物理读取/保存；重入场接收前核精确文件名前缀无预存，交付后关联source/intent/request/transfer/token与设备大小/SHA，清理前再次核对。系统选择未回传时保留失败，不能自动改成合成File。
+
+`verify-transfer-text-read-multi-android.mjs <输出目录>`启用本机两个独立桌面context与实体Android三个成员，逐消息及冻结目标身份核ACK、静止/tap负例、滑动时间截点和部分/全部已读。离场后的原关闭channel发送尝试只证明原生关闭屏障，不证明迟到帧进入新产品处理器。原单端`verify-transfer-text-read-android.mjs`另验原生回执点击与横屏弹层；触点前等待真实几何稳定，滚入使用instant防止读取旧坐标。
+
+`verify-transfer-ui-android.mjs <输出目录> --mode=ime|panels|protection|share --theme=dark|light`用ADB验证当前面板、原生Back、输入法和活动保护；刷新发起/浏览器确认取消由CDP控制并分账。中文IME坐标文件仅用于已审设备布局，显式switchLanguage会核实际候选并恢复原英文模式。导航前检查Chrome原生下载横幅自然退去，DOM命中不能证明没有原生遮挡；原生分享没有选择器、或系统键盘占满页面时准确保留未通过范围，不改产品时限。
+
+短横屏把“回到最新”与消息流安排在同一行的独立两列，保留完整44px回执命中与输入区。`verify-transfer-short-landscape.mjs <输出目录>`在780×276、640×320和两主题检查历史回执、最新按钮、草稿/提示及真实命中；它是桌面coarse夹具，真机仍须上述入口。观测版Android驱动只在加载测试脚本时ignoreCache刷新并核__catalogOwner已就绪，记录实际观测响应SHA，不改变生产缓存策略。
