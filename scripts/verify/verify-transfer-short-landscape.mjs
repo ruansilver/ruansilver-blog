@@ -174,10 +174,13 @@ try {
   // These are controlled VisualViewport values around the real Android sample,
   // not an emulated keyboard. Keeping the layout viewport larger reproduces
   // Android's separate visual height/offset instead of changing CSS media queries.
-  for (const visual of [{ height: 49.333332, top: 40.444443 }, { height: 120, top: 20 }]) for (const theme of ['dark', 'light']) {
-    const item = { visual, theme, passed: false };
+  for (const layout of [
+    { viewport: { width: 1040, height: 396 }, normalHeight: 276 },
+    { viewport: { width: 390, height: 844 }, normalHeight: 844 },
+  ]) for (const visual of [{ height: 49.333332, top: 40.444443 }, { height: 120, top: 20 }]) for (const theme of ['dark', 'light']) {
+    const item = { layout, visual, theme, passed: false };
     report.compactCases.push(item);
-    const context = await browser.newContext({ viewport: { width: 1040, height: 396 }, hasTouch: true, isMobile: true });
+    const context = await browser.newContext({ viewport: layout.viewport, hasTouch: true, isMobile: true });
     const page = await context.newPage(), errors = [];
     page.setDefaultTimeout(10000);
     page.on('pageerror', error => errors.push(error.message));
@@ -204,7 +207,9 @@ try {
       const stream = root.querySelector('[data-message-stream]');
       return { compact: root.hasAttribute('data-composer-compact'), visual: { height: v.height, top: v.offsetTop, scale: v.scale },
         controls, draft: root.querySelector('textarea')?.value, inputSame: window.__compactInput === root.querySelector('textarea'),
-        streamTop: stream?.scrollTop, streamSame: window.__compactStream === stream,
+        streamTop: stream?.scrollTop, streamHeight: stream?.clientHeight, streamSame: window.__compactStream === stream,
+        scrollState: window.__shortModule.captureMessageScroll(root),
+        timelineHeight: root.querySelector('.transfer-timeline').clientHeight,
         latest: root.querySelector('[data-action=latest]')?.textContent,
         navVisibility: getComputedStyle(document.querySelector('.nav')).visibility,
         headerVisible: root.querySelector('.transfer-chat-bar')?.checkVisibility(), contextVisible: root.querySelector('.transfer-compose-context')?.checkVisibility() };
@@ -223,11 +228,11 @@ try {
     try {
       await page.goto(base + '/transfer/', { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(() => document.querySelector('#transfer-app')?.dataset.controllerReady === 'true');
-      await page.evaluate(async ({ moduleUrl, fixture, theme }) => {
+      await page.evaluate(async ({ moduleUrl, fixture, theme, normalHeight }) => {
         document.dispatchEvent(new Event('astro:before-swap'));
         document.documentElement.dataset.theme = theme;
         const module = window.__shortModule = await import(moduleUrl), root = document.querySelector('#transfer-app');
-        window.__shortViewport = { height: 276, top: 0, scale: 1 };
+        window.__shortViewport = { height: normalHeight, top: 0, scale: 1 };
         for (const [property, field] of [['height', 'height'], ['offsetTop', 'top'], ['scale', 'scale']])
           Object.defineProperty(window.visualViewport, property, { configurable: true, get: () => window.__shortViewport[field] });
         window.__compactFixture = fixture;
@@ -239,18 +244,21 @@ try {
           if (event.target.closest('[data-action=send]')) window.__compactClicks.push({ trusted: event.isTrusted });
         }, true);
         await document.fonts.ready;
-      }, { moduleUrl, fixture, theme });
+      }, { moduleUrl, fixture, theme, normalHeight: layout.normalHeight });
       await page.getByLabel('输入消息', { exact: true }).fill('中文草稿\n保持原节点');
-      await page.evaluate(() => {
+      await page.evaluate(portrait => {
         const root = document.querySelector('#transfer-app'), stream = window.__compactStream;
-        stream.scrollTop = 100;
+        // Portrait puts latest on its own row. Exercise reading just outside
+        // the follow threshold, where a hidden viewport resize could lose it.
+        stream.scrollTop = portrait ? stream.scrollHeight - stream.clientHeight - 100 : 100;
         window.__shortModule.markMessageScrollGesture(root); window.__shortModule.recordMessageScroll(root);
-      });
-      await visualViewport({ height: 276, top: 0 });
+      }, layout.viewport.height > layout.viewport.width);
+      await visualViewport({ height: layout.normalHeight, top: 0 });
       item.normal = await page.evaluate(geometry); assertInput(item.normal); assert.equal(item.normal.compact, false);
+      assert.equal(item.normal.scrollState.following, false);
       await visualViewport({ height: visual.height, top: visual.top });
       item.focused = await page.evaluate(geometry);
-      item.screenshot = theme + '-visual-' + visual.height + '-offset-' + visual.top + '.png';
+      item.screenshot = theme + '-' + layout.viewport.width + 'x' + layout.viewport.height + '-visual-' + visual.height + '-offset-' + visual.top + '.png';
       await page.screenshot({ path: join(out, item.screenshot) });
       assertInput(item.focused); assert.equal(item.focused.compact, true);
       await page.locator('[data-action=send]').tap();
@@ -264,18 +272,20 @@ try {
           text: '输入时新收到的消息', displayedAtMs: 1790000099999 });
         window.__shortModule.renderMessages(document.querySelector('#transfer-app'), window.__compactFixture);
       });
-      await visualViewport({ height: 276, top: 0 });
+      await visualViewport({ height: layout.normalHeight, top: 0 });
       item.restored = await page.evaluate(geometry); assertInput(item.restored);
       assert.equal(item.restored.compact, false); assert.equal(item.restored.navVisibility, 'visible');
       assert.ok(item.restored.headerVisible && item.restored.contextVisible);
       assert.ok(Math.abs(item.restored.streamTop - item.normal.streamTop) <= 1, 'Historical reading position is restored');
+      assert.equal(item.restored.scrollState.following, false);
+      assert.equal(item.restored.scrollState.unread, true);
       assert.equal(item.restored.latest, '↓ 新消息', 'Incoming messages during compact mode retain the unread marker');
       await page.getByLabel('输入消息', { exact: true }).focus();
       await visualViewport({ height: visual.height, top: visual.top });
       await page.evaluate(() => document.querySelector('textarea').blur());
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
       item.blurred = await page.evaluate(geometry); assert.equal(item.blurred.compact, false);
-      await visualViewport({ height: 276, top: 0 });
+      await visualViewport({ height: layout.normalHeight, top: 0 });
       await page.getByLabel('输入消息', { exact: true }).focus();
       await visualViewport({ height: visual.height, top: visual.top, scale: 2 });
       item.zoomed = await page.evaluate(geometry); assert.equal(item.zoomed.compact, false);
@@ -284,7 +294,7 @@ try {
       assert.ok(item.tooSmall.controls.some(c => c.visibleHeight < 44), '16px is retained as an impossible full-control boundary');
       await visualViewport({ height: visual.height, top: visual.top });
       await page.evaluate(() => window.__shortCleanup());
-      await visualViewport({ height: 276, top: 0 });
+      await visualViewport({ height: layout.normalHeight, top: 0 });
       item.cleanup = await page.evaluate(() => ({ compact: document.querySelector('#transfer-app').hasAttribute('data-composer-compact'),
         screen: document.querySelector('#transfer-app').dataset.screen, nav: getComputedStyle(document.querySelector('.nav')).visibility,
         viewportHeight: document.querySelector('#transfer-app').style.getPropertyValue('--transfer-viewport-height') }));
@@ -300,6 +310,6 @@ finally {
   await new Promise(done => server.close(done)); report.cleanup.serverClosed = true;
   report.finishedAt = new Date().toISOString();
   await writeFile(join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
-  console.log(JSON.stringify({ passed: report.passed, cases: report.cases.map(({ theme, viewport, passed, failure }) => ({ theme, viewport, passed, failure: failure?.message })), compact: report.compactCases.map(({ theme, visual, passed, failure }) => ({ theme, visual, passed, failure: failure?.message })), out }));
+  console.log(JSON.stringify({ passed: report.passed, cases: report.cases.map(({ theme, viewport, passed, failure }) => ({ theme, viewport, passed, failure: failure?.message })), compact: report.compactCases.map(({ theme, layout, visual, passed, failure }) => ({ theme, layout, visual, passed, failure: failure?.message })), out }));
   if (!report.passed) process.exitCode = 1;
 }
