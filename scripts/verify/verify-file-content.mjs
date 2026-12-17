@@ -133,7 +133,7 @@ try {
     f.channel.receive(request); assert.equal(f.requested.length, 0); // Already consumed sequence.
     const second = { ...request, requestSequence: 2 }; f.channel.receive(second); f.channel.receive(second);
     assert.equal(f.requested.length, 1);
-    f.channel.bufferedAmount = 32768;
+    f.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
     assert.equal(f.catalog.close(source), true);
     assert.throws(() => f.content.offer(new File([], source.name), second), { name: 'DataError' });
     f.channel.receive({ ...request, requestSequence: 3 }); assert.equal(f.requested.length, 1);
@@ -166,7 +166,7 @@ try {
     }
   });
   await check('unsent-cancel-and-deadline-own-only-one-timer-with-no-transfer', async () => {
-    const f = fixture(), source = f.remoteSource(); f.channel.bufferedAmount = 32768;
+    const f = fixture(), source = f.remoteSource(); f.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
     const request = f.content.request(source); assert.equal(timers.size, 1);
     await f.content.cancel(request); assert.equal(timers.size, 0);
     f.channel.bufferedAmount = 0; f.channel.wake();
@@ -238,7 +238,7 @@ try {
   });
   await check('request-timeout-control-overflow-stops-without-uncaught-callback', async () => {
     const f = fixture(), source = f.localSource(), request = f.remoteRequest(source);
-    f.channel.receive(request); f.channel.bufferedAmount = 32768;
+    f.channel.receive(request); f.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
     for (let sequence = 2; sequence <= 13; sequence++) f.channel.receive({ ...request,
       requestId: crypto.randomUUID(), requestSequence: sequence });
     assert.equal(f.session.ready, true); assert.equal(timers.size, 1);

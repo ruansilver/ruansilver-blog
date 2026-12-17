@@ -68,17 +68,18 @@ export async function verifyCatalogPressure({ pages, report, check, waitBatch })
       requestSent: s.requestChanges.some(e => e.request.requestId === content.requestId),
       catalogSent: s.jobs.get('b').confirmed, secondPending: catalog.publish({ sourceId: crypto.randomUUID(), name: 'blocked.bin', sizeBytes: 0, mediaType: '' }) };
   }, reverse);
-  assert.equal(report.nativeLoad.load.before, 0); assert.equal(report.nativeLoad.load.after, 32768);
-  assert.equal(report.nativeLoad.atReturn, 32768); assert.equal(report.nativeLoad.wasSent, false);
+  const fullControlQueueBytes = 512 * 1024 + 16 * 1024;
+  assert.equal(report.nativeLoad.load.before, 0); assert.equal(report.nativeLoad.load.after, fullControlQueueBytes);
+  assert.equal(report.nativeLoad.atReturn, fullControlQueueBytes); assert.equal(report.nativeLoad.wasSent, false);
   assert.equal(report.nativeLoad.revoked, true); assert.equal(report.nativeLoad.requestSent, false);
   assert.equal(report.nativeLoad.catalogSent, 0); assert.equal(report.nativeLoad.secondPending, null);
   await waitBatch(0, 'b', 33);
   report.reverseDelivery = await delivered(a, report.nativeLoad.request);
   await a.waitForFunction(({ atMs, generation }) => window.catalogFixture.lowEvents.some(e => e.trusted
-    && e.atMs >= atMs && e.bytes === 0 && e.label === 'transfer-file-v1' && e.remoteGeneration === generation),
+    && e.atMs >= atMs && e.bytes <= 32768 && e.label === 'transfer-file-v1' && e.remoteGeneration === generation),
   { atMs: report.nativeLoad.load.atMs, generation: reverse.sourceGeneration });
   assert.equal(await b.evaluate(source => window.catalogFixture.received.some(e => e.source.sourceId === source.sourceId), report.nativeLoad.cancelled), false);
-  check('native-32768-byte-queue-defers-catalog-and-content-intent-revokes-unsent-and-recovers-on-trusted-low', report.nativeLoad.load);
+  check('native-high-water-queue-defers-catalog-and-content-intent-revokes-unsent-and-recovers-on-trusted-low', report.nativeLoad.load);
 
   const fastRequest = await c.evaluate(source => window.catalogFixture.rtc.files.content('a').request(source), fast);
   await a.evaluate(() => window.catalogFixture.batch('c', 40));
@@ -116,7 +117,7 @@ export async function verifyCatalogPressure({ pages, report, check, waitBatch })
     assert.equal(sample.errors.length, 0); assert.equal(sample.iframes, 0);
     assert.equal(sample.requests, 0); assert.equal(sample.receiving, 0); assert.equal(sample.timers.length, 0);
     assert.equal(sample.reservedBytes, 65536); assert.ok(sample.stats.maxPending <= 1);
-    assert.ok(sample.stats.maxFrameBytes <= 16384); assert.ok(sample.stats.maxBufferedBytes <= 32768);
+    assert.ok(sample.stats.maxFrameBytes <= 16384); assert.ok(sample.stats.maxBufferedBytes <= fullControlQueueBytes);
     assert.ok(sample.frames.every(e => e.frame.version === 5));
     assert.ok(sample.frames.filter(e => e.direction === 'receive').every(e => e.trusted));
     assert.ok(Object.keys(sample.fileReads).every(name => name.startsWith('payload-')));
@@ -132,7 +133,7 @@ export async function verifyCatalogPressure({ pages, report, check, waitBatch })
     const close = catalog.close(source), revoked = catalog.cancelPending();
     return { load, close, revoked, busy: catalog.busy };
   }, payload);
-  assert.equal(report.closeRevocation.load.after, 32768); assert.equal(report.closeRevocation.close, true);
+  assert.equal(report.closeRevocation.load.after, fullControlQueueBytes); assert.equal(report.closeRevocation.close, true);
   assert.equal(report.closeRevocation.revoked, true); assert.equal(report.closeRevocation.busy, false);
   await a.waitForFunction(() => window.catalogFixture.channelFor('b').bufferedAmount === 0);
   assert.ok(await b.evaluate(source => window.catalogFixture.rtc.files.catalog('a').remoteSources.some(e => e.sourceId === source.sourceId), payload));

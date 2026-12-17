@@ -113,7 +113,7 @@ export async function verifyFileReceiverBrowser({ pages, report, check }) {
     assert.equal(sample.receiverActive, 0); assert.equal(sample.content.sinkCreates, 1); assert.equal(sample.content.sinkAborts, 1);
     assert.equal(sample.errors.length, 0); assert.equal(sample.timers.length, 0); assert.equal(sample.requests, 0); assert.equal(sample.receiving, 0);
     assert.ok(sample.frames.filter(e => e.direction === 'receive').every(e => e.trusted));
-    assert.ok(sample.stats.maxPending <= 1 && sample.stats.maxBufferedBytes <= 32768);
+    assert.ok(sample.stats.maxPending <= 1 && sample.stats.maxBufferedBytes <= 512 * 1024 + 16 * 1024);
   }
   check('native-unselected-sources-stay-idle-single-preparation-admission-and-session-cleanup-return-to-control-budget');
   const again = await select(b, 'a', forward.at(-1)); report.again = await delivered(b, again);

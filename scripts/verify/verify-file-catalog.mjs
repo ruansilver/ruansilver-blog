@@ -81,7 +81,7 @@ try {
     assert.equal(f.catalog.localSources.length, 1);
   });
   await check('queued-revocation-reuses-operation-sequence-but-never-source-sequence', () => {
-    const f = fixture(); f.channel.bufferedAmount = 32768;
+    const f = fixture(); f.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
     const old = f.catalog.publish(metadata());
     assert.equal(f.channel.sent.length, 1); assert.equal(f.catalog.busy, true);
     assert.equal(f.catalog.cancelPending(), true); assert.equal(f.catalog.localSources.length, 0);
@@ -94,7 +94,7 @@ try {
   });
   await check('remote-register-before-ACK-idempotence-and-coalesced-high-water', () => {
     const f = fixture({ received(_e, owner) { assert.equal(owner.channel.sent.some(frame => frame.type === 'file-source-ack'), false); } });
-    const add = f.add(metadata()); f.channel.bufferedAmount = 32768;
+    const add = f.add(metadata()); f.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
     f.channel.receive(add); f.channel.receive(add);
     const source = f.catalog.remoteSources[0];
     assert.equal(f.received.length, 1); assert.equal(Object.isFrozen(source), true);
@@ -134,7 +134,7 @@ try {
   await check('malicious-future-unsent-or-wrong-generation-ACK-closes-only-files', () => {
     for (const kind of ['future', 'unsent', 'generation']) {
       const f = fixture();
-      if (kind === 'unsent') f.channel.bufferedAmount = 32768;
+      if (kind === 'unsent') f.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
       f.catalog.publish(metadata());
       f.channel.receive({ version: 5, type: 'file-source-ack', sourceGeneration: kind === 'generation' ? crypto.randomUUID() : f.generation,
         catalogSequence: kind === 'future' ? 2 : 1 });
@@ -179,7 +179,7 @@ try {
     f.channel.fault = null; f.channel.wake(); f.ack(1);
     assert.deepEqual(f.changes.map(e => e.state), ['sent', 'acknowledged']);
     await Promise.all(fixtures.map(item => item.session.dispose())); assert.equal(timers.size, 0);
-    const timed = fixture(); timed.channel.bufferedAmount = 32768; timed.catalog.publish(metadata());
+    const timed = fixture(); timed.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024; timed.catalog.publish(metadata());
     assert.equal(timers.size, 1); [...timers][0].callback();
     assert.equal(timed.session.ready, false); assert.equal(timed.catalog.busy, false); assert.equal(timers.size, 0);
     assert.equal(timed.catalog.localSources.length, 0); assert.equal(timed.stopped, 1);
@@ -189,7 +189,7 @@ try {
     for (const kind of ['send', 'disconnect', 'dispose']) {
       const f = fixture();
       if (kind === 'send') { f.channel.fault = 'NetworkError'; assert.throws(() => f.catalog.publish(metadata())); }
-      else { f.channel.bufferedAmount = 32768; f.catalog.publish(metadata());
+      else { f.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024; f.catalog.publish(metadata());
         if (kind === 'disconnect') f.session.disconnect(); else await f.session.dispose(); }
       await f.session.dispose(); await f.session.dispose();
       assert.equal(f.catalog.localSources.length, 0); assert.equal(f.catalog.busy, false); assert.equal(f.stopped, 1);

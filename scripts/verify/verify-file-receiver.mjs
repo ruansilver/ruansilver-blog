@@ -664,7 +664,7 @@ try {
       await until(() => f.receiver.activeCount === 0);
       assert.equal(f.receiver.get('b', source).state, 'rejected'); assert.equal(f.receiver.get('b', source).reason, reason); assert.equal(s.aborts, 1);
     }
-    b.channel.bufferedAmount = 32768;
+    b.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
     const pending = f.receiver.select('b', source, f.prepare); assert.equal(pending.state, 'requesting'); assert.ok(pending.request);
     assert.equal(timers.size, 1); const [timer] = timers; assert.equal(timer.ms, 15000); timer.callback();
     await until(() => f.receiver.activeCount === 0);

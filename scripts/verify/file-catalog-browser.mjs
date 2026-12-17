@@ -80,8 +80,9 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFr
         && e.frame.sourceGeneration === channel.remoteGeneration)?.frame;
       if (!ack || channel.bufferedAmount !== 0) throw new Error('Native load requires an idle acknowledged channel');
       const wire = JSON.stringify(ack), padded = wire + ' '.repeat(2048 - new TextEncoder().encode(wire).byteLength);
-      const sample = { before: channel.bufferedAmount, atMs: performance.now(), frameType: ack.type, frames: 16 };
-      for (let i = 0; i < 16; i++) send(padded);
+      const frames = (window.catalogModule.FILE_BUFFER_BYTES_MAX + 16 * 1024) / 2048;
+      const sample = { before: channel.bufferedAmount, atMs: performance.now(), frameType: ack.type, frames };
+      for (let i = 0; i < frames; i++) send(padded);
       sample.after = channel.bufferedAmount; s.loads.push(sample); return sample;
     };
     channel.addEventListener('message', event => {
@@ -207,6 +208,7 @@ export async function verifyFileCatalogBrowser(out, { pressure = false, ownerRep
     export { createFileSender } from './src/lib/transfer/file-sender';
     export { createFileReceiver } from './src/lib/transfer/file-receiver';
     export { fileResources } from './src/lib/transfer/file-resources';
+    export { FILE_BUFFER_BYTES_MAX } from './src/lib/transfer/file-session';
     export { createFileIntegrity, FILE_CHUNK_HEADER_BYTES } from './src/lib/transfer/file-protocol';`, resolveDir: process.cwd(), loader: 'ts' },
     bundle: true, write: false, format: 'esm', platform: 'browser' });
   const report = { scope: 'Three isolated system Chrome contexts; production RTC/session/catalog and native reliable channels. Test bridge relays SDP/ICE without Room/DO. ACK OperationError is explicit API-boundary injection. No product UI or payload claim.', checks: [], errors: [] };

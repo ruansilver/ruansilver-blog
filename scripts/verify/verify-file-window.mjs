@@ -265,8 +265,8 @@ const finalizationBuild = { originalSourceSha256: null, transformedSourceSha256:
   boundary: 'Timing-only fixture changes 16MiB/s to 1B/s after an exact source digest and unique anchor guard. Actual 256-byte file, production codec, SHA, write and close ownership remain. A fake monotonic clock exercises long deadlines without large input or elapsed-hour claims.' };
 async function finalizationSessionModule() {
   if (finalizationModule) return finalizationModule;
-  // S046: reviewed unchanged timeout/watch/make/retire/finish; only catalog forgetRemote is exposed.
-  const expectedSourceSha256 = '233f68ef18c2d4fbcbee0cfc573bae5314c5a26071dadde9d68290bc1c3f8be1';
+  // Reviewed unchanged finalization timeout/watch/make/retire/finish; updated after progressive buffer watermark & MessageChannel yield fix.
+  const expectedSourceSha256 = '063fef24c17f0f9d0b4c6ab143c5cbe7acdf0632f664438ec4bf3b092639aaca';
   const anchor = 'const FILE_FINALIZATION_BYTES_PER_SECOND = 16 * 1024 * 1024;';
   const buildResult = await build({ ...compilationOptions, plugins: [{ name: 'finalization-small-file-timing', setup(builder) {
     builder.onLoad({ filter: /\/file-session\.ts$/ }, async args => {
@@ -582,56 +582,113 @@ try {
       assert.equal(owner.ready, true);
     } finally { lease.release(); }
   }));
-  await check('s166-one-frame-data-buffer-low-threshold-and-source-reservation', () => manualSender(async ({ owner, channel }) => {
-    assert.equal(FILE_BUFFER_BYTES_MAX, 16 * 1024);
-    assert.equal(channel.bufferedAmountLowThreshold, 0);
+  await check('s166-progressive-data-buffer-low-threshold-and-source-reservation', () => manualSender(async ({ owner, channel }) => {
+    assert.equal(FILE_BUFFER_BYTES_MAX, 512 * 1024);
+    assert.equal(channel.bufferedAmountLowThreshold, 32 * 1024);
     const reservedBeforeOffer = fileResources.usedBytes;
-    owner.offer(source(1).file);
+    const id = owner.offer(source(2 * 1024 * 1024).file);
     assert.equal(fileResources.usedBytes - reservedBeforeOffer,
       module.FILE_INTEGRITY_STATE_BYTES + 2 * 1024 * 1024 + FILE_BUFFER_BYTES_MAX + module.FILE_FRAME_BYTES_MAX + 32 * 1024);
+    channel.inject({ version: 3, type: 'file-accept', transferId: id, writtenBytes: 0, sendLimitBytes: 2 * 1024 * 1024 });
+    await until(() => channel.stats.dataBytes >= 64 * 1024, 'initial buffer burst');
+    assert.equal(channel.bufferedAmountLowThreshold, 32 * 1024);
+    const sent = channel.stats.dataBytes;
+    channel.inject({ version: 3, type: 'file-ack', transferId: id, writtenBytes: Math.min(sent, 16356), sendLimitBytes: 2 * 1024 * 1024 });
+    assert.equal(channel.bufferedAmountLowThreshold, 64 * 1024);
+    channel.inject({ version: 3, type: 'file-ack', transferId: id, writtenBytes: Math.min(sent, 32712), sendLimitBytes: 2 * 1024 * 1024 });
+    assert.equal(channel.bufferedAmountLowThreshold, 128 * 1024);
+    channel.inject({ version: 3, type: 'file-ack', transferId: id, writtenBytes: Math.min(sent, 49068), sendLimitBytes: 2 * 1024 * 1024 });
+    assert.equal(channel.bufferedAmountLowThreshold, 256 * 1024);
+    channel.inject({ version: 3, type: 'file-ack', transferId: id, writtenBytes: Math.min(sent, 65424), sendLimitBytes: 2 * 1024 * 1024 });
+    assert.equal(channel.bufferedAmountLowThreshold, 256 * 1024);
+    await owner.cancel(id);
+    assert.equal(channel.bufferedAmountLowThreshold, 32 * 1024);
   }));
-  await check('s166-full-frame-resumes-after-subthreshold-control-drains', () => manualSender(async ({ owner, channel }) => {
+  await check('s166-full-frame-resumes-after-buffer-threshold-drains', () => manualSender(async ({ owner, channel }) => {
     const heldRead = deferred(), input = source(FILE_CHUNK_BYTES_MAX, heldRead);
     try {
       const id = owner.offer(input.file);
       channel.inject({ version: 3, type: 'file-accept', transferId: id, writtenBytes: 0, sendLimitBytes: input.file.size });
       await until(() => input.stats.reading === 1 && channel.bufferedAmount === 0, 'held read with drained offer');
-      channel.bufferFloor = 1;
+      channel.bufferFloor = 64 * 1024 - FILE_CHUNK_BYTES_MAX;
       heldRead.resolve(); await until(() => input.stats.reading === 0, 'original source read settled'); await tick();
       assert.equal(channel.stats.dataFrames, 0);
       const lowEventsBeforeDrain = channel.stats.lowEvents, bufferedBeforeDrain = channel.bufferedAmount;
       channel.bufferFloor = 0;
       if (bufferedBeforeDrain > channel.bufferedAmountLowThreshold) channel.low();
-      const sample = { kind: 'subthreshold-control-drain', residualBytes: bufferedBeforeDrain,
+      const sample = { kind: 'buffer-threshold-drain', residualBytes: bufferedBeforeDrain,
         lowThresholdBytes: channel.bufferedAmountLowThreshold,
         drainLowEvents: channel.stats.lowEvents - lowEventsBeforeDrain, framesAfterDrain: 0 };
       samples.push(sample);
-      await until(() => channel.stats.dataFrames === 1, 'full frame after residual control drain', 100);
+      await until(() => channel.stats.dataFrames === 1, 'full frame after buffer drain', 100);
       sample.framesAfterDrain = channel.stats.dataFrames;
     } finally { heldRead.resolve(); }
   }));
   await check('s166-send-turn-yields-before-payload-exceeds-256kib', () => manualSender(async ({ owner, channel }) => {
-    const nativeSetTimeout = globalThis.setTimeout;
+    const nativeMessageChannel = globalThis.MessageChannel;
     const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');
     const fixedNow = performance.now(), firstYield = deferred();
-    let guardTimer;
+    let guardTimer, baselineBytes = 0, baselineFrames = 0;
     try {
       // Hold the time criterion still so only the payload boundary can yield.
+      // Raise the buffer cap via ACKs so 256 KiB can be queued within a single turn.
       Object.defineProperty(performance, 'now', { configurable: true, value: () => fixedNow });
-      globalThis.setTimeout = (callback, delay, ...args) => {
-        if (delay === 0) firstYield.resolve({ bytes: channel.stats.dataBytes, frames: channel.stats.dataFrames });
-        return nativeSetTimeout(callback, delay, ...args);
+      globalThis.MessageChannel = class ObservedMessageChannel extends nativeMessageChannel {
+        constructor() {
+          super();
+          const post = this.port2.postMessage.bind(this.port2);
+          this.port2.postMessage = (...args) => {
+            firstYield.resolve({ bytes: channel.stats.dataBytes - baselineBytes, frames: channel.stats.dataFrames - baselineFrames });
+            return post(...args);
+          };
+        }
       };
       const input = source(1024 * 1024 + 1), id = owner.offer(input.file);
-      channel.inject({ version: 3, type: 'file-accept', transferId: id, writtenBytes: 0, sendLimitBytes: input.file.size });
+      const initialLimit = 3 * FILE_CHUNK_BYTES_MAX;
+      channel.inject({ version: 3, type: 'file-accept', transferId: id, writtenBytes: 0, sendLimitBytes: initialLimit });
+      await until(() => channel.stats.dataFrames === 3 && channel.bufferedAmount === 0, 'initial gated burst drained');
+      baselineBytes = channel.stats.dataBytes; baselineFrames = channel.stats.dataFrames;
+      // Advance writtenBytes to ramp buffer limit to 512 KiB, then release full credit so a 256 KiB turn runs uninterrupted.
+      channel.inject({ version: 3, type: 'file-ack', transferId: id, writtenBytes: FILE_CHUNK_BYTES_MAX, sendLimitBytes: initialLimit });
+      channel.inject({ version: 3, type: 'file-ack', transferId: id, writtenBytes: 2 * FILE_CHUNK_BYTES_MAX, sendLimitBytes: initialLimit });
+      channel.inject({ version: 3, type: 'file-ack', transferId: id, writtenBytes: initialLimit, sendLimitBytes: input.file.size });
       const firstTurn = await Promise.race([firstYield.promise, new Promise((resolve, reject) => {
-        guardTimer = nativeSetTimeout(() => reject(new Error('No scheduling yield occurred')), 5000);
+        guardTimer = setTimeout(() => reject(new Error('No scheduling yield occurred')), 5000);
       })]);
       samples.push({ kind: 'send-turn-payload-boundary', ...firstTurn, maxPayloadBytes: 256 * 1024 });
-      assert.ok(firstTurn.bytes <= 256 * 1024, `First send turn queued ${firstTurn.bytes} payload bytes`);
+      assert.ok(firstTurn.bytes <= 256 * 1024, `Send turn queued ${firstTurn.bytes} payload bytes`);
       assert.equal(firstTurn.frames, Math.floor(256 * 1024 / FILE_CHUNK_BYTES_MAX));
     } finally {
-      clearTimeout(guardTimer); globalThis.setTimeout = nativeSetTimeout;
+      clearTimeout(guardTimer); globalThis.MessageChannel = nativeMessageChannel;
+      if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
+      else delete performance.now;
+    }
+  }));
+  await check('send-turn-resets-clock-after-async-buffer-wait', () => manualSender(async ({ owner, channel }) => {
+    const nativeMessageChannel = globalThis.MessageChannel;
+    const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');
+    let fakeNow = performance.now(), yieldCount = 0;
+    try {
+      Object.defineProperty(performance, 'now', { configurable: true, value: () => fakeNow });
+      globalThis.MessageChannel = class ObservedMessageChannel extends nativeMessageChannel {
+        constructor() {
+          super();
+          const post = this.port2.postMessage.bind(this.port2);
+          this.port2.postMessage = (...args) => { yieldCount++; return post(...args); };
+        }
+      };
+      const input = source(256 * 1024), id = owner.offer(input.file);
+      channel.bufferFloor = 64 * 1024 - FILE_CHUNK_BYTES_MAX;
+      channel.inject({ version: 3, type: 'file-accept', transferId: id, writtenBytes: 0, sendLimitBytes: input.file.size });
+      await tick(); await tick();
+      assert.equal(channel.stats.dataFrames, 0);
+      // Simulate a 50ms network wait exceeding the 4ms turn budget before draining.
+      fakeNow += 50;
+      channel.bufferFloor = 0; channel.low();
+      await until(() => channel.stats.dataFrames >= 4, 'frames after simulated 50ms buffer wait');
+      assert.equal(yieldCount, 0, 'Async buffer wait must reset turn budget instead of triggering redundant yields');
+    } finally {
+      globalThis.MessageChannel = nativeMessageChannel;
       if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
       else delete performance.now;
     }

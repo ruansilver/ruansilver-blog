@@ -82,7 +82,7 @@ export async function verifyFileSenderBrowser({ pages, report, check }) {
   report.afterSelection = await Promise.all(pages.map(snapshot));
   assert.deepEqual(Object.keys(report.afterSelection[0].fileReads).sort(), ['sender-33-32.bin', 'sender-40-39.bin']);
   for (const sample of report.afterSelection) {
-    assert.ok(sample.stats.maxPending <= 1); assert.ok(sample.stats.maxBufferedBytes <= 32768);
+    assert.ok(sample.stats.maxPending <= 1); assert.ok(sample.stats.maxBufferedBytes <= 512 * 1024 + 16 * 1024);
     assert.ok(sample.frames.filter(e => e.direction === 'receive').every(e => e.trusted));
     assert.ok(sample.frames.every(e => e.frame.version === 5));
     assert.equal(sample.errors.length, 0); assert.equal(sample.timers.length, 0); assert.equal(sample.requests, 0); assert.equal(sample.receiving, 0);

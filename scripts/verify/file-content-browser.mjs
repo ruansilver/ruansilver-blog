@@ -164,7 +164,7 @@ export async function verifyFileContentBrowser(out) {
       assert.equal(sample.errors.length, 0); assert.equal(sample.iframes, 0);
       assert.ok(sample.frames.every(e => e.frame.version === 5));
       assert.ok(sample.frames.filter(e => e.direction === 'receive').every(e => e.trusted));
-      assert.ok(sample.stats.maxBufferedBytes <= 32768);
+      assert.ok(sample.stats.maxBufferedBytes <= 512 * 1024 + 16 * 1024);
     }
     assert.equal(report.errors.length, 0); check('native-all-content-controls-v5-and-trusted-within-send-budget');
   } catch (error) { report.error = { message: error.message, stack: error.stack }; throw error; }

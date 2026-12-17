@@ -75,7 +75,7 @@ try {
   });
   await check('cancel-unselected-queued-pending-sent-and-notified-preserves-other-targets', async () => {
     const f = fixture(), b = f.add('b'), c = f.add('c'), batch = entries(4);
-    b.channel.bufferedAmount = 32768;
+    b.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
     f.sender.submit(batch, ['b', 'c']); c.drain();
     const cBefore = batch.map(e => f.sender.get(e.sourceId).targets[1]);
     const view = i => f.sender.get(batch[i].sourceId).targets[0];
@@ -108,7 +108,7 @@ try {
   await check('cancelled-notifications-retry-before-and-after-close-ACK-without-closing-missing-source', async () => {
     for (const stage of ['queued', 'pending', 'sent', 'notified', 'closed']) {
       const f = fixture(), b = f.add('b'), batch = entries(stage === 'queued' ? 2 : 1), id = batch.at(-1).sourceId;
-      if (stage === 'pending') b.channel.bufferedAmount = 32768;
+      if (stage === 'pending') b.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
       f.sender.submit(batch, ['b']);
       if (['notified', 'closed'].includes(stage)) b.drain();
       const previous = f.sender.get(id).targets[0].source;
@@ -136,10 +136,10 @@ try {
       const f = fixture(), b = f.add('b'), batch = entries(1), id = batch[0].sourceId;
       f.sender.submit(batch, ['b']); b.drain(); b.request(id); await f.sender.cancel(id, 'b');
       if (stage === 'close-queued') f.sender.submit(entries(1), ['b']);
-      if (stage === 'close-pending') b.channel.bufferedAmount = 32768;
+      if (stage === 'close-pending') b.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
       assert.equal(f.sender.retry(id, 'b'), true);
       if (stage.startsWith('add-')) {
-        if (stage === 'add-pending') b.channel.bufferedAmount = 32768;
+        if (stage === 'add-pending') b.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
         b.ack();
         assert.equal(f.sender.get(id).targets[0].notification, stage === 'add-pending' ? 'pending' : 'sent');
       } else assert.equal(f.sender.get(id).targets[0].closure, stage.slice(6));
@@ -184,7 +184,7 @@ try {
         reenter = false;
         f.action = action === 'close' ? f.sender.close(id) : action === 'dispose' ? f.sender.dispose() : f.sender.retry(id, 'b');
       } } });
-      const b = f.add('b'); b.channel.bufferedAmount = 32768; f.sender.submit(batch, ['b']); reenter = true;
+      const b = f.add('b'); b.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024; f.sender.submit(batch, ['b']); reenter = true;
       await f.sender.cancel(id, 'b'); await f.action;
       b.channel.bufferedAmount = 0; b.channel.wake();
       if (action === 'retry') {
@@ -203,7 +203,7 @@ try {
       reenter = false; f.closed = f.sender.close(id);
       assert.deepEqual(f.sender.submit(batch, ['b']).admitted, [id]);
     } } });
-    const b = f.add('b'); b.channel.bufferedAmount = 32768; f.sender.submit(batch, ['b']); reenter = true;
+    const b = f.add('b'); b.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024; f.sender.submit(batch, ['b']); reenter = true;
     await f.sender.cancel(id, 'b'); await f.closed;
     b.channel.bufferedAmount = 0; b.channel.wake(); b.drain();
     assert.equal(f.sender.get(id).hasSource, true); assert.equal(f.sender.get(id).targets[0].notification, 'notified');
@@ -415,7 +415,7 @@ try {
   });
   await check('queued-unsent-sent-awaiting-ACK-and-notified-close-are-distinct', async () => {
     const f = fixture(), b = f.add('b'), batch = entries(4);
-    b.channel.bufferedAmount = 32768;
+    b.channel.bufferedAmount = m.FILE_BUFFER_BYTES_MAX + 16 * 1024;
     f.sender.submit(batch, ['b']);
     assert.equal(f.sender.get(batch[0].sourceId).targets[0].notification, 'pending');
     await f.sender.close(batch[3].sourceId); assert.equal(f.sender.get(batch[3].sourceId), undefined);

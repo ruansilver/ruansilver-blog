@@ -89,7 +89,7 @@ export async function verifyFileSessionLifecycle() {
       owner.offer(new File(['x'], 'fixture.bin'));
       assert.equal(dc.sent.map((wire) => JSON.parse(wire)).find((frame) => frame.type === 'file-offer').chunkBytes, Math.min(size || Infinity, 16384) - 28); await owner.dispose();
     }
-    assert.equal(FILE_BUFFER_BYTES_MAX, 16 * 1024);
+    assert.equal(FILE_BUFFER_BYTES_MAX, 512 * 1024);
   });
   await check('outbound-message-limit-does-not-restrict-peer-inbound-chunk-offer', async () => {
     const dc = new Channel(), owner = createFileSession('peer', dc, () => 4096, { transfer() {}, cleanupError() {} });

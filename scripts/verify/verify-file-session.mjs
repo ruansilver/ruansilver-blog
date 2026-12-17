@@ -186,7 +186,7 @@ async function delivered(source, id, sizeBytes) {
   assert.equal((await stat(sinks.get(id).file)).size, sizeBytes);
   const budget = await Promise.all(pages.map((p) => p.evaluate(() => window.fixture.stats)));
   for (const m of budget) {
-    assert.ok(m.maxReadBytes <= 1024 * 1024 && m.maxFrameBytes <= 16384 && m.maxBufferedAfterSend <= 16 * 1024 + 16 * 1024);
+    assert.ok(m.maxReadBytes <= 1024 * 1024 && m.maxFrameBytes <= 16384 && m.maxBufferedAfterSend <= 512 * 1024 + 16 * 1024);
     assert.ok(m.maxWriting <= 1 && m.maxWriteBytes <= 256 * 1024); assert.equal(m.invalidCredit, 0); assert.equal(m.receivedChunks, m.trustedChunks);
   }
   samples.push({ transferId: id, source, sizeBytes, sha256: digest, budget, method: 'host-independent-streaming-node-crypto-over-injected-sink-test-file' });
