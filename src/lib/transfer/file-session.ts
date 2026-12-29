@@ -125,6 +125,9 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     return Math.floor(limit);
   };
   function publish(t: Transfer, errorName?: string, errorStage?: FileErrorStage, channelReason?: FileChannelFailureReason): void {
+    // This snapshot includes all confirmed bytes. A queued progress callback
+    // would publish them again, possibly after the transfer changed phase.
+    clearTimer(t, 'progressTimer');
     if (!disposed) callbacks.transfer({ memberId, transferId: t.offer.transferId, direction: t.direction,
       state: t.state, name: t.offer.name, sizeBytes: t.offer.sizeBytes, mediaType: t.offer.mediaType, writtenBytes: t.writtenBytes,
       ...(t.offer.version === 4 ? { sourceId: t.offer.sourceId, sourceSlot: t.offer.sourceSlot,

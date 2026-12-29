@@ -159,3 +159,33 @@ assert.throws(() => time({ ...measured, receivedFirstAtMs: undefined }));
 assert.throws(() => time({ ...measured, receivedBytes: bytes - 1 }));
 assert.equal(time({ ...measured, receivedFirstAtMs: 200000, receivedLastAtMs: 200000 }).payloadMBps, null);
 console.log('PASS 20 GB arithmetic and preflight, clock order, missing/zero resolution and exact byte count');
+
+const guest = { TRANSFER_MEASURE_GUEST: '/tmp/isolated-test.sock', TRANSFER_MEASURE_NETWORK: 'natural' };
+const lan = { ...guest, TRANSFER_MEASURE_BYTES: '1000000000' };
+assert.equal(measurementOptions(true, guest).sizeBytes, 16_777_216);
+assert.equal(measurementOptions(false, lan).sizeBytes, 1_000_000_000);
+for (const env of [guest, { ...lan, TRANSFER_MEASURE_NETWORK: 'relay' }, { ...lan, TRANSFER_MEASURE_NETWORK: undefined },
+  { ...lan, TRANSFER_MEASURE_GUEST: undefined }, { ...lan, TRANSFER_MEASURE_BACKGROUND: '1' },
+  { TRANSFER_MEASURE_BACKGROUND: 'maybe' }, { TRANSFER_MEASURE_CONTROL: 'maybe' }]) {
+  assert.throws(() => measurementOptions(false, env));
+}
+const reports = new Map([
+  ['t', { type: 'transport', selectedCandidatePairId: 'pair', selectedCandidatePairChanges: 2 }],
+  ['pair', { id: 'pair', localCandidateId: 'l', remoteCandidateId: 'r', state: 'succeeded', nominated: true,
+    bytesSent: 500, bytesReceived: 300, currentRoundTripTime: 0.012 }],
+  ['l', { address: '10.0.0.1', candidateType: 'host', protocol: 'udp' }],
+  ['r', { address: '10.0.0.2', candidateType: 'host' }],
+]);
+window.RTCPeerConnection.prototype.getStats = async () => reports;
+const addresses = [['10.0.0.1'], ['10.0.0.2', '10.0.0.3']];
+const pair = async expected => (await window.__downloadPaths(expected))[0];
+assert.equal((await pair(addresses)).matchesLan, true);
+assert.equal((await pair(addresses)).rttMs, 12);
+assert.equal((await pair(addresses)).path, 'direct');
+assert.equal((await pair([...addresses].reverse())).matchesLan, false);
+assert.doesNotMatch(JSON.stringify(await pair(addresses)), /10\.0\.0/);
+reports.get('r').candidateType = 'relay';
+assert.equal((await pair(addresses)).path, 'relay');
+reports.delete('pair');
+assert.equal((await pair(addresses)).path, 'unknown');
+console.log('PASS explicit LAN host, size, scheduling, selected pair and address redaction');

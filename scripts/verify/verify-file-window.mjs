@@ -265,8 +265,8 @@ const finalizationBuild = { originalSourceSha256: null, transformedSourceSha256:
   boundary: 'Timing-only fixture changes 16MiB/s to 1B/s after an exact source digest and unique anchor guard. Actual 256-byte file, production codec, SHA, write and close ownership remain. A fake monotonic clock exercises long deadlines without large input or elapsed-hour claims.' };
 async function finalizationSessionModule() {
   if (finalizationModule) return finalizationModule;
-  // Reviewed unchanged finalization timeout/watch/make/retire/finish; updated after progressive buffer watermark & MessageChannel yield fix.
-  const expectedSourceSha256 = '063fef24c17f0f9d0b4c6ab143c5cbe7acdf0632f664438ec4bf3b092639aaca';
+  // Reviewed progress timer cancellation in publish. Finalization deadlines, watch and finish are unchanged.
+  const expectedSourceSha256 = '77c066b8a31a885ac2240f55fbcbbd42633f3c5013528737694896f0d4ebaac1';
   const anchor = 'const FILE_FINALIZATION_BYTES_PER_SECOND = 16 * 1024 * 1024;';
   const buildResult = await build({ ...compilationOptions, plugins: [{ name: 'finalization-small-file-timing', setup(builder) {
     builder.onLoad({ filter: /\/file-session\.ts$/ }, async args => {
@@ -285,7 +285,7 @@ async function finalizationSessionModule() {
   return finalizationModule;
 }
 
-async function withFinalizationClock(work) {
+async function withSessionClock(work, trackProgress = false) {
   const originalSetTimeout = globalThis.setTimeout, originalClearTimeout = globalThis.clearTimeout;
   const originalPerformance = globalThis.performance;
   const timers = new Map(), callbacks = [];
@@ -307,7 +307,7 @@ async function withFinalizationClock(work) {
   };
   globalThis.performance = { now: () => nowMs };
   globalThis.setTimeout = (callback, delayMs, ...args) => {
-    if (delayMs < 1000) return originalSetTimeout(callback, delayMs, ...args);
+    if (delayMs < 1000 && !(trackProgress && delayMs === 100)) return originalSetTimeout(callback, delayMs, ...args);
     assert.ok(delayMs <= 120000, `Finalization timer exceeded platform-safe slice ${delayMs}`);
     const timer = { id: ++timerId, callback, args, delayMs, deadlineAtMs: nowMs + delayMs };
     callbacks.push(timer); timers.set(timer.id, timer); return timer;
@@ -320,9 +320,9 @@ async function withFinalizationClock(work) {
   finally {
     globalThis.setTimeout = originalSetTimeout; globalThis.clearTimeout = originalClearTimeout;
     globalThis.performance = originalPerformance;
-    samples.push({ kind: 'finalization-clock-cleanup', name: stage, scheduledCallbacks: callbacks.length,
-      pendingTimers: timers.size, finalReservedBytes: finalizationModule.fileResources.usedBytes });
-    assert.equal(timers.size, 0, 'Finalization fixture retained a timer');
+    samples.push({ kind: trackProgress ? 'progress-clock-cleanup' : 'finalization-clock-cleanup', name: stage, scheduledCallbacks: callbacks.length,
+      pendingTimers: timers.size, finalReservedBytes: (trackProgress ? fileResources : finalizationModule.fileResources).usedBytes });
+    assert.equal(timers.size, 0, 'Session fixture retained a timer');
   }
 }
 
@@ -402,7 +402,7 @@ try {
     const timed = await finalizationSessionModule();
     assert.equal(timed.fileFinalizationTimeoutMs(256, 'receive'), 256000);
     assert.equal(timed.fileFinalizationTimeoutMs(256, 'send'), 376000);
-    await withFinalizationClock(clock => fixturePair(async pair => {
+    await withSessionClock(clock => fixturePair(async pair => {
       const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
       await until(() => transfer.output.stats.closes === 1, 'held finalization close');
       assert.equal(pair.a.events.at(-1).state, 'waiting-delivered'); assert.equal(pair.b.events.at(-1).state, 'delivering');
@@ -417,7 +417,7 @@ try {
   });
   await check('finalization-cancel-during-delivery-keeps-close-barrier-and-no-delivered-state', async () => {
     const timed = await finalizationSessionModule();
-    await withFinalizationClock(clock => fixturePair(async pair => {
+    await withSessionClock(clock => fixturePair(async pair => {
       const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
       await until(() => transfer.output.stats.closes === 1, 'held close before expiration');
       const finalAck = pair.b.channel.controls.filter(frame => frame.type === 'file-ack').at(-1);
@@ -435,7 +435,7 @@ try {
   });
   await check('finalization-timeout-at-fixed-deadline-does-not-revive-delivered-state', async () => {
     const timed = await finalizationSessionModule();
-    await withFinalizationClock(clock => fixturePair(async pair => {
+    await withSessionClock(clock => fixturePair(async pair => {
       const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
       await until(() => transfer.output.stats.closes === 1, 'held close at finalization timeout');
       const finalAck = pair.b.channel.controls.filter(frame => frame.type === 'file-ack').at(-1);
@@ -455,7 +455,7 @@ try {
   });
   await check('finalization-sender-delivery-margin-expires-independently-of-lost-receiver-cancel', async () => {
     const timed = await finalizationSessionModule();
-    await withFinalizationClock(clock => fixturePair(async pair => {
+    await withSessionClock(clock => fixturePair(async pair => {
       const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
       await until(() => transfer.output.stats.closes === 1, 'held close before lost cancellation');
       const finalAck = pair.b.channel.controls.filter(frame => frame.type === 'file-ack').at(-1);
@@ -474,7 +474,7 @@ try {
   });
   await check('finalization-disconnect-awaits-held-close-and-keeps-old-callbacks-retired', async () => {
     const timed = await finalizationSessionModule();
-    await withFinalizationClock(clock => fixturePair(async pair => {
+    await withSessionClock(clock => fixturePair(async pair => {
       const held = pair.gate(), transfer = await begin(pair, 256, { closeGate: held });
       await until(() => transfer.output.stats.closes === 1, 'held close before disconnect');
       clock.advanceTo(121000); pair.a.owner.disconnect(); await tick();
@@ -582,6 +582,42 @@ try {
       assert.equal(owner.ready, true);
     } finally { lease.release(); }
   }));
+  await check('progress-immediate-ACK-supersedes-pending-update', () => withSessionClock(clock => manualSender(async ({ owner, channel, events }) => {
+    const chunk = FILE_CHUNK_BYTES_MAX, size = 5 * chunk;
+    const transferId = owner.offer(source(size).file);
+    channel.inject({ version: 3, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: size });
+    await until(() => channel.stats.dataBytes === size, 'five sent frames before progress checks');
+    const written = () => events.filter(e => e.state === 'transferring').map(e => e.writtenBytes);
+    const ack = count => channel.inject({ version: 3, type: 'file-ack', transferId, writtenBytes: count * chunk, sendLimitBytes: size });
+    clock.advanceTo(10); ack(1); // Would publish at 110 ms without a newer observation.
+    assert.deepEqual(written(), [0]);
+    clock.advanceTo(100); ack(2);
+    assert.deepEqual(written(), [0, 2 * chunk]);
+    clock.advanceTo(110);
+    assert.deepEqual(written(), [0, 2 * chunk], 'old timer repeated an already published ACK');
+    clock.advanceTo(120); ack(3);
+    clock.advanceTo(219);
+    assert.deepEqual(written(), [0, 2 * chunk]);
+    clock.advanceTo(220);
+    assert.deepEqual(written(), [0, 2 * chunk, 3 * chunk], 'idle tail must still publish');
+    clock.advanceTo(230); ack(4);
+    await owner.cancel(transferId);
+    clock.advanceTo(400);
+    assert.deepEqual(written(), [0, 2 * chunk, 3 * chunk]);
+    assert.equal(events.at(-1).state, 'cancelled');
+  }), true));
+  await check('progress-final-ACK-does-not-repeat-waiting-delivered', () => withSessionClock(clock => manualSender(async ({ owner, channel, events }) => {
+    const transferId = owner.offer(source(3).file);
+    channel.inject({ version: 3, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: 3 });
+    await until(() => channel.stats.dataBytes === 3, 'sent last bytes');
+    clock.advanceTo(10);
+    channel.inject({ version: 3, type: 'file-ack', transferId, writtenBytes: 3, sendLimitBytes: 3 });
+    await until(() => channel.controls.some(frame => frame.type === 'file-end'), 'final ACK closes payload');
+    clock.advanceTo(110);
+    assert.deepEqual(events.filter(e => e.state === 'waiting-delivered').map(e => e.writtenBytes), [3]);
+    channel.inject({ ...channel.controls.find(frame => frame.type === 'file-end'), type: 'file-delivered' });
+    assert.equal(events.at(-1).state, 'delivered');
+  }), true));
   await check('s166-progressive-data-buffer-low-threshold-and-source-reservation', () => manualSender(async ({ owner, channel }) => {
     assert.equal(FILE_BUFFER_BYTES_MAX, 512 * 1024);
     assert.equal(channel.bufferedAmountLowThreshold, 32 * 1024);

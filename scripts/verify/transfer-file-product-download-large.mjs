@@ -1,22 +1,23 @@
+import { hostname } from 'node:os';
+import { connectDownloadGuest, selectGuestFile } from './transfer-download-guest.mjs';
 import { startTestDisplay } from './x11-test-display.mjs';
 import { exitTransferRoom, readTransferRoomCode } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdir, mkdtemp, open, readdir, stat, statfs, writeFile } from 'node:fs/promises';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
-import { createReadOnlyProductEvaluator } from './transfer-file-product-inputs.mjs';
+import { captureProductViewport, createReadOnlyProductEvaluator } from './transfer-file-product-inputs.mjs';
 import { buildObservedFileProduct, observeNativeProductDownloads } from './transfer-file-product-observer.mjs';
 import { measurementOptions, observeDownloadStages, receiverTiming } from './transfer-file-download-timing.mjs';
 import { build } from 'esbuild';
 import { processIdentity, startTransferProcessSampler } from './transfer-process-sampler-client.mjs';
-import { bounded, hashFile, writeFixture, fileOracle, launchProductDownloadChrome } from './transfer-file-product-download-browser.mjs';
+import { bounded, hashFile, sampleDownloadDisks, writeFixture, fileOracle, launchProductDownloadChrome } from './transfer-file-product-download-browser.mjs';
 
-const exec = promisify(execFile);
 export async function verifyFileProductDownloadLarge({ base, signed, out: run, smoke = false }) {
-  const { sizeBytes, mode, direction, requiredBytes } = measurementOptions(smoke);
+  const { sizeBytes, mode, direction, requiredBytes, guestSocket, background, control } = measurementOptions(smoke);
+  const [guestAddress, , driverAddress] = (process.env.SSH_CONNECTION ?? '').split(' ');
+  if (guestSocket) assert.ok(guestAddress && driverAddress && guestAddress !== driverAddress);
   const events = () => {
     const entries = [];
     entries.push = function(event) {
@@ -36,37 +37,57 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     scope: 'Actual local signed Pages/DO, two external isolated Chrome default contexts, native RTC and product SW default download. No sink/download interception. Background throttling disabled; not Android, production or default background policy.',
     resources: { samplePeriodMs: 2000, samples: 0, complete: 0, incomplete: 0, maxIntervalMs: 0,
       peakPageHeapBytes: [null, null], peakProfileAllocatedBytes: [0, 0], peakTmpAllocatedBytes: [0, 0], peakDownloadAllocatedBytes: [0, 0] } };
+  report.driverHost = hostname();
+  report.background = background;
+  if (guestSocket) report.scope = 'Two physical Chrome hosts, local signed Pages/DO via SSH, natural ICE only. Guest disk and process samples taken on guest host.';
+  if (background) report.scope = 'Two isolated Chrome windows, ordinary background scheduling, both tabs hidden after concurrent text ACK.';
+  let guestHost, guestAddresses;
+  const addresses = endpoint => guestHost && (endpoint.role === 'guest'
+    ? [guestAddresses, [driverAddress]] : [[driverAddress], guestAddresses]);
   const endpoints = []; let displayOwner, displayExit, sampler, ledger, lastSampleAtMs = null;
   const stage = name => { report.stage = name; console.log('LARGE_DOWNLOAD_STAGE ' + name); };
   const check = name => { report.checks.push({ name, passed: true }); console.log('PASS ' + name); };
   const persist = () => writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   const snapshot = (endpoint, verbose = false) => endpoint.read(verbose => {
     const value = window.__downloadMeasurement();
+    value.visibility = document.visibilityState;
     if (!verbose) delete value.summary.recent;
     return value;
   }, verbose);
-  async function fingerprint(file) {
+  const sourceHost = () => direction === 'reverse' ? guestHost : undefined;
+  const targetHost = () => direction === 'forward' ? guestHost : undefined;
+  async function fixture(name, bytes, seed) {
+    if (sourceHost()) return path.join(guestHost.data, name);
+    const file = path.join(data, name);
+    await writeFixture(file, bytes, seed);
+    return file;
+  }
+  async function digest(file, host = sourceHost()) {
+    return host ? (await host.inspect(path.basename(file), true)).hash : hashFile(file);
+  }
+  async function fingerprint(file, host = sourceHost()) {
+    if (host) return (await host.inspect(path.basename(file), false)).fingerprint;
     const value = await stat(file);
     return { file, sizeBytes: value.size, allocatedBytes: value.blocks * 512, inode: value.ino, device: value.dev, mtimeMs: value.mtimeMs };
-  }
-  async function disk(directory) {
-    const { stdout } = await exec('du', ['-s', '-B1', directory]);
-    return Number(stdout.split(/\s+/)[0]);
   }
   async function sample(boundary) {
     assert.ok(!report.eventOverflow, 'Event observation capacity');
     const startedAtMs = Date.now();
     const realms = await Promise.all(endpoints.map(async endpoint => ({
-      ...await snapshot(endpoint), paths: await endpoint.read(() => window.__downloadPaths()),
+      ...await snapshot(endpoint), paths: await endpoint.read(lan => window.__downloadPaths(lan), addresses(endpoint)),
     })));
-    const processes = await sampler.request('sample', { progress: { phase: report.stage, boundary, atMs: startedAtMs,
+    const progress = { phase: report.stage, boundary, atMs: startedAtMs,
       realms: realms.map(realm => ({ atMs: realm.atMs, beforeUnload: realm.beforeUnload, memory: realm.memory,
         connection: realm.connection, leases: realm.leases, transfers: realm.transfers.map(transfer => ({ id: transfer.id,
           sentBytes: transfer.sentBytes, receivedBytes: transfer.receivedBytes, writtenBytes: transfer.writtenBytes,
-          sendLimitBytes: transfer.sendLimitBytes, maxOutstandingBytes: transfer.maxOutstandingBytes, maxPendingBytes: transfer.maxPendingBytes })) })) } });
+          sendLimitBytes: transfer.sendLimitBytes, maxOutstandingBytes: transfer.maxOutstandingBytes, maxPendingBytes: transfer.maxPendingBytes })) })) };
+    const [processes, guestSample] = await Promise.all([sampler.request('sample', { progress }), guestHost?.sample(progress)]);
+    if (guestSample) assert.equal(guestSample.sample, processes.sample);
     const disks = [];
-    for (const endpoint of endpoints) disks.push({ profile: await disk(endpoint.profile), tmp: await disk(endpoint.tmpDirectory), downloads: await disk(endpoint.downloads) });
-    await ledger.write(JSON.stringify({ phase: report.stage, startedAtMs, finishedAtMs: Date.now(), boundary, realms, disks,
+    for (const endpoint of endpoints) {
+      disks.push(guestSample && endpoint.role === 'guest' ? guestSample.disks : await sampleDownloadDisks(endpoint));
+    }
+    await ledger.write(JSON.stringify({ phase: report.stage, startedAtMs, finishedAtMs: Date.now(), boundary, realms, disks, guestSample,
       processSample: processes.sample, processComplete: processes.complete, errors: processes.errors, totals: processes.total }) + '\n');
     const resources = report.resources;
     resources.samples++; resources[processes.complete ? 'complete' : 'incomplete']++;
@@ -106,7 +127,8 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     const prior = await items(receiver);
     const count = before[0].catalog.length;
     await sender.page.bringToFront();
-    await sender.page.getByLabel('选择文件', { exact: true }).setInputFiles(file);
+    if (sourceHost()) await selectGuestFile(sender, path.basename(file));
+    else await sender.page.getByLabel('选择文件', { exact: true }).setInputFiles(file);
     await sender.page.getByRole('button', { name: '发送', exact: true }).click();
     const catalogs = await until(async () => {
       const pair = await snapshots();
@@ -155,6 +177,7 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     const main = !['small', 'followup'].includes(name);
     if (main) await prepareText('during');
     const initial = await sample('before-accept');
+    if (main && guestHost) assert.ok(initial.every(r => r.paths[0]?.matchesLan && r.paths[0].path === 'direct'));
     const firstSample = report.resources.samples;
     stage(name + ':transfer');
     const startedAtMs = Date.now();
@@ -162,10 +185,17 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     if (main) {
       await until(() => receiver.read(n => window.__downloadMeasurement().transfers[n]?.receivedBytes > 0, count), 30000, 10);
       await sendText('during');
+      if (background) for (const endpoint of endpoints) await endpoint.downloadsPage.bringToFront();
     }
     let realms;
     while (true) {
       realms = await sample('transferring');
+      if (main) {
+        if (guestHost) assert.ok(realms.every(r => r.paths[0]?.matchesLan && r.paths[0].path === 'direct'), 'LAN path changed');
+        assert.ok(realms.every(r => r.visibility === (background ? 'hidden' : 'visible')));
+        if (background && realms.every(r => r.transfers[count].writtenBytes > 0 && r.transfers[count].writtenBytes < sizeBytes))
+          report.hiddenDuringPayload = true;
+      }
       const phases = realms.map((r, i) => r.rows.find(row => row.id === ids[i])?.phase);
       assert.ok(phases.every(phase => phase && !['failed', 'cancelled', 'rejected', 'unavailable'].includes(phase)), 'Product phases ' + phases);
       if (phases.every(phase => phase === 'delivered')) break;
@@ -177,6 +207,10 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
       }
       // Resource sampling is coarse. Event times are taken inside the browser.
       await sleep(2000);
+    }
+    if (main && background) {
+      assert.equal(report.hiddenDuringPayload, true);
+      for (const endpoint of endpoints) await endpoint.page.bringToFront();
     }
     stage(name + ':browser-complete');
     const fresh = item => !prior.some(old => old.id === item.id);
@@ -190,13 +224,15 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     assert.equal(receiver.requestCount, requestsBefore + 1);
     assert.equal(complete.receivedBytes, expected.sizeBytes);
     stage(name + ':target-sha256');
-    const hashStart = performance.now(), targetBefore = await fingerprint(download.filePath);
-    const targetHash = await hashFile(download.filePath);
+    const target = targetHost() ?? null;
+    const hashStart = performance.now(), targetBefore = await fingerprint(download.filePath, target);
+    const remoteCheck = await target?.inspect(path.basename(download.filePath), true);
+    const targetHash = remoteCheck?.hash ?? await hashFile(download.filePath);
     assert.deepEqual(targetHash, expected);
-    assert.deepEqual(await fingerprint(download.filePath), targetBefore);
-    const diskCheckMs = performance.now() - hashStart;
+    assert.deepEqual(await fingerprint(download.filePath, target), targetBefore);
+    const diskCheckMs = remoteCheck?.diskCheckMs ?? performance.now() - hashStart;
     assert.deepEqual(await fingerprint(file), sourceBefore);
-    const sourceAfter = await hashFile(file);
+    const sourceAfter = await digest(file);
     assert.deepEqual(sourceAfter, expected);
     assert.deepEqual(await fingerprint(file), sourceBefore);
     const final = await until(async () => {
@@ -312,9 +348,14 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     report.diskPreflight = { availableBytes: space.bavail * space.bsize, requiredBytes };
     assert.ok(report.diskPreflight.availableBytes > report.diskPreflight.requiredBytes);
     stage('source-generation');
-    const source = path.join(data, 'source.bin'); await writeFixture(source, sizeBytes, 83);
+    if (guestSocket) {
+      guestHost = await connectDownloadGuest(guestSocket, base, sizeBytes, direction === 'reverse');
+      assert.ok(guestHost.lanAddresses.includes(guestAddress));
+      guestAddresses = [...new Set([guestAddress, ...guestHost.lanAddresses])];
+    }
+    const source = await fixture('source.bin', sizeBytes, 83);
     const sourceBefore = await fingerprint(source); assert.ok(sourceBefore.allocatedBytes >= sizeBytes, 'Non-sparse source required');
-    stage('source-sha256'); const expected = await hashFile(source);
+    stage('source-sha256'); const expected = await digest(source);
     assert.deepEqual(expected, { sizeBytes, sha256: fileOracle(sizeBytes, 83) });
     report.source = { before: sourceBefore, ...expected, oracle: 'bounded deterministic 256KiB generation, seed83', seed: 83 };
     await persist();
@@ -325,7 +366,7 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     const script = mode === 'dist' ? null : await buildObservedFileProduct(report, false, {
       slots: true, measure: (file, source) => observeDownloadStages(file, source, anchors),
     });
-    if (script) assert.equal(anchors.length, 17);
+    if (script) assert.equal(anchors.length, 18);
     report.anchors = anchors.sort();
     report.entry = script ? 'observed product, same script in minimal/full' : 'unchanged dist';
     report.workerSha256 = (await hashFile('dist/transfer/download/worker.js')).sha256;
@@ -334,12 +375,20 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     report.isolation = await displaySession.ready;
     stage('browser-start');
     for (const role of ['creator', 'guest']) {
-      const profile = await mkdtemp('/tmp/rs-p-' + process.pid + '-' + role + '-');
-      // Chrome's ProcessSingleton uses a Unix socket below TMPDIR (108-byte
-      // pathname limit), so keep this owned path short even in a deep checkout.
-      const tmpDirectory = await mkdtemp('/tmp/rs-dl-' + process.pid + '-' + role + '-'), downloads = path.join(data, role + '-downloads');
-      const owned = await launchProductDownloadChrome({ profile, downloads, tmpDirectory, display: report.isolation.display });
-      const endpoint = { ...owned, role, profile, tmpDirectory, downloads, requestCount: 0 }; endpoints.push(endpoint);
+      let owned = role === 'guest' && guestHost;
+      if (!owned) {
+        const profile = await mkdtemp('/tmp/rs-p-' + process.pid + '-' + role + '-');
+        // Chrome ProcessSingleton needs a short Unix socket path under TMPDIR.
+        const tmpDirectory = await mkdtemp('/tmp/rs-dl-' + process.pid + '-' + role + '-');
+        const downloads = path.join(data, role + '-downloads');
+        owned = { profile, tmpDirectory, downloads, host: hostname(),
+          ...await launchProductDownloadChrome({ profile, downloads, tmpDirectory, display: report.isolation.display, background, lan: !!guestSocket }) };
+      }
+      const { profile, tmpDirectory, downloads } = owned;
+      const endpoint = { ...owned, role, requestCount: 0 }; endpoints.push(endpoint);
+      // Only these disposable profiles have fake devices. Grant the loopback
+      // origin access to enumerate non-default interfaces. No capture request.
+      if (guestHost) await endpoint.context.grantPermissions(['microphone'], { origin: base });
       if (script) await endpoint.context.route('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js',
         route => route.fulfill({ contentType: 'text/javascript', body: script }));
       endpoint.context.on('request', request => {
@@ -354,7 +403,8 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
       const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
       assert.ok(claims.exp * 1000 - Date.now() > browserBudgetMs);
       report.endpoints.push({ role, profile, downloads, tmpDirectory, chromePid: owned.chromePid,
-        identity: await processIdentity(owned.chromePid, 'browser'), debuggingPort: owned.debuggingPort, browserVersion: owned.browser.version(),
+        host: owned.host, node: owned.node ?? process.version, availableBytes: owned.availableBytes ?? report.diskPreflight.availableBytes,
+        identity: owned.identity ?? await processIdentity(owned.chromePid, 'browser'), debuggingPort: owned.debuggingPort, browserVersion: owned.browser.version(),
         authorization: { issuedAtMs, expiryAtMs: claims.exp * 1000, browserBudgetMs, lifetimeSeconds, productLeaseMs: 3600000 } });
       endpoint.page = await endpoint.context.newPage(); endpoint.page.setDefaultTimeout(30000);
       endpoint.page.on('pageerror', error => { if (report.pageErrors.length === 16) report.eventOverflow = true; else report.pageErrors.push(error.name); });
@@ -387,7 +437,7 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     const [sender, receiver] = endpoints;
     report.roles = { sender: sender.role, receiver: receiver.role };
     sampler = await startTransferProcessSampler(path.join(out, 'process-samples'), [await processIdentity(process.pid, 'Node-driver'),
-      ...await Promise.all(endpoints.map(endpoint => processIdentity(endpoint.chromePid, 'browser')))]);
+      ...await Promise.all(endpoints.filter(e => e.host === hostname()).map(endpoint => processIdentity(endpoint.chromePid, 'browser')))]);
     ledger = await open(path.join(out, 'resource-samples.jsonl'), 'wx');
     const ready = report.ready = await sample('ready');
     for (const [i, value] of ready.entries()) {
@@ -401,8 +451,8 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
       assert.equal(value.beforeUnload, 0); assert.equal(value.pickerCalls, 0);
     }
     assert.notEqual(sender.memberId, receiver.memberId);
-    const small = path.join(data, 'small.bin'); await writeFixture(small, 3, 7);
-    await transfer(small, await hashFile(small), 'small');
+    const small = await fixture('small.bin', 3, 7);
+    await transfer(small, await digest(small), 'small');
     const worker = receiver.context.serviceWorkers().find(w => new URL(w.url()).pathname === '/transfer/download/worker.js');
     assert.ok(worker);
     report.worker = await worker.evaluate(async () => {
@@ -412,13 +462,20 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     });
     assert.equal(report.worker.state, 'activated');
     assert.equal(report.worker.scriptResponseSha256, report.workerSha256);
+    if (guestHost) {
+      // ICE can still be switching after the three-byte transfer. Keep every
+      // preflight sample, and never include the route search in payload time.
+      stage('verify-lan');
+      await until(async () => (await sample('verify-lan')).every(realm =>
+        realm.paths[0]?.matchesLan && realm.paths[0].path === 'direct' && realm.paths[0].state === 'succeeded'), 15000, 1000);
+    }
     await transfer(source, expected, smoke ? 'smoke' : 'large');
     assert.deepEqual(await fingerprint(source), sourceBefore);
     stage('source-post-sha256'); report.source.afterHash = report.transfers[1].sourceAfter;
     report.source.after = await fingerprint(source); assert.deepEqual(report.source.after, sourceBefore);
     await prepareText('after'); await sendText('after');
-    const followup = path.join(data, 'followup.bin'); await writeFixture(followup, 262145, 29);
-    await transfer(followup, await hashFile(followup), 'followup');
+    const followup = await fixture('followup.bin', 262145, 29);
+    await transfer(followup, await digest(followup), 'followup');
     await sample('completed-and-reused');
     assert.equal(native.downloadEvents.length, 3); assert.equal(native.downloadCompletions.length, 3);
     assert.equal(sender.requestCount, 0); assert.deepEqual(await items(sender), []);
@@ -430,7 +487,8 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
     }
     assert.deepEqual(report.pageErrors, []);
     stage('leave');
-    await sender.page.bringToFront(); await sender.page.screenshot({ path: path.join(out, 'delivered.png'), timeout: 15000 });
+    await sender.page.bringToFront();
+    report.capture = await captureProductViewport({ page: sender.page, evaluate: sender.read, path: path.join(out, 'delivered.png') });
     report.leave = [];
     for (const endpoint of endpoints) {
       await endpoint.page.bringToFront(); report.leave.push(await exitTransferRoom(endpoint.page));
@@ -448,7 +506,20 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
       assert.doesNotMatch(value.composeNotice || '', /清理失败/); assert.ok(value.rows.every(row => !row.cleanupFailure));
     }
     assert.deepEqual(report.pageErrors, []);
-    check('bounded-resources-clean-activity-and-closed-rtc'); report.passed = true;
+    check('bounded-resources-clean-activity-and-closed-rtc');
+    if (control) {
+      stage('separate-ordered-channel');
+      const { measureOrderedChannel } = await import('./transfer-download-control.mjs');
+      const lan = guestHost && endpoints.map(addresses);
+      report.controls = [];
+      for (const high of guestHost ? [512] : [512, 2048]) {
+        const result = await measureOrderedChannel(endpoints, guestHost ? 128_000_000 : 1_000_000_000, high * 1024, lan);
+        report.controls.push(result);
+        console.log('ORDERED_CHANNEL_MBPS', result.MBps);
+        await persist();
+      }
+    }
+    report.passed = true;
   } catch (error) {
     report.passed = false; report.failure = { stage: report.stage, name: error.name, message: error.message, stack: error.stack };
     if (error.ownedChrome) report.failure.ownedChrome = error.ownedChrome;
@@ -461,12 +532,18 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
         try { report.sampler = await sampler.stop(); if (!report.sampler.transportComplete || report.resources.complete === 0) report.cleanupErrors.push('sampler-transport-or-coverage'); }
         catch (error) { report.cleanupErrors.push('sampler:' + error.message); }
       }
+      if (guestHost && !endpoints.some(e => e.role === 'guest')) {
+        try { report.cleanup.push({ role: 'guest', ...await guestHost.close() }); }
+        catch (error) { report.cleanupErrors.push('guest:' + error.message); }
+      }
       if (ledger) await ledger.close().catch(error => report.cleanupErrors.push('ledger:' + error.message));
       for (const endpoint of endpoints) {
         report.requestCounts[endpoint.role] = endpoint.requestCount;
         try {
           const { chromeLog, ...cleanup } = await endpoint.close();
           report.cleanup.push({ role: endpoint.role, ...cleanup });
+          if (endpoint.host !== hostname() && (!cleanup.sampler?.transportComplete || cleanup.sampler.receipt.samples !== report.resources.samples
+            || cleanup.displayExit.code !== 0)) report.cleanupErrors.push('guest-sampler-or-display');
           if (cleanup.chromeExit.code !== 0 || !cleanup.profileRemoved) report.cleanupErrors.push('browser-exit-' + endpoint.role);
         }
         catch (error) { report.cleanupErrors.push(error.message); }
@@ -477,7 +554,7 @@ export async function verifyFileProductDownloadLarge({ base, signed, out: run, s
       if (report.cleanupErrors.length || (report.displayExit && report.displayExit.code !== 0)) report.passed = false;
       // Keep owned source/download/tmp data for independent review and recoverable
       // trash. The caller records fingerprints and moves only this exact root.
-      report.retainedData = { root: data, entries: await readdir(data), tmpRoots: endpoints.map(endpoint => endpoint.tmpDirectory),
+      report.retainedData = { root: data, entries: await readdir(data), tmpRoots: endpoints.filter(e => e.host === hostname()).map(e => e.tmpDirectory), guestData: guestHost?.data,
         disposition: 'retained-for-hash-evidence-and-recoverable-trash' };
       report.finishedAt = new Date().toISOString(); await persist();
     }

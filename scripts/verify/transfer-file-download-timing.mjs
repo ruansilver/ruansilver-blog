@@ -9,7 +9,17 @@ export function measurementOptions(smoke, env = process.env) {
   assert.ok(['dist', 'minimal', 'full'].includes(mode));
   assert.ok(!smoke || !env.TRANSFER_MEASURE_BYTES, 'Smoke always uses 16 MiB');
   assert.ok(Number.isSafeInteger(sizeBytes) && sizeBytes >= 16 * 1024 ** 2 && sizeBytes <= 20_000_000_000);
-  return { mode, direction, sizeBytes, requiredBytes: 2 * sizeBytes + 5 * 1024 ** 3 };
+  const guestSocket = env.TRANSFER_MEASURE_GUEST;
+  const background = env.TRANSFER_MEASURE_BACKGROUND === '1';
+  const control = env.TRANSFER_MEASURE_CONTROL === '1';
+  for (const value of [env.TRANSFER_MEASURE_BACKGROUND, env.TRANSFER_MEASURE_CONTROL])
+    assert.ok(value === undefined || ['0', '1'].includes(value));
+  if (guestSocket) {
+    assert.equal(env.TRANSFER_MEASURE_NETWORK, 'natural');
+    assert.ok(smoke || sizeBytes === 1_000_000_000, 'Explicit LAN size required');
+    assert.ok(!background, 'Background control uses two local browsers');
+  } else assert.equal(env.TRANSFER_MEASURE_NETWORK, undefined, 'A LAN run requires its guest');
+  return { mode, direction, sizeBytes, guestSocket, background, control, requiredBytes: 2 * sizeBytes + 5 * 1024 ** 3 };
 }
 
 // The minimal and full builds are byte-identical. Only full installs the
@@ -27,8 +37,11 @@ export function observeDownloadStages(file, source, anchors) {
       ' window.__downloadCost?.(t.offer.transferId, "' + key + '", performance.now() - ' + start + ', ' + bytes + ');' + extra);
   }
   if (name === 'file-session.ts') {
+    // adapt() resets waitAtMs at every sampling boundary. Keep the initial
+    // timestamp for the whole wait without changing the product counters.
+    insert('wait-start', 't.waitReason = reason; t.waitAtMs = performance.now();', '', ' const observedWaitStart = t.waitAtMs;');
     insert('wait', "if (t.waitReason === 'credit') t.creditWaitMs += elapsed;", '',
-      ' window.__downloadCost?.(t.offer.transferId, yieldTask ? "yield" : t.sentBytes === t.offer.sizeBytes ? "finalAck" : t.waitReason ?? "readWait", elapsed);');
+      ' window.__downloadCost?.(t.offer.transferId, yieldTask ? "yield" : t.sentBytes === t.offer.sizeBytes ? "finalAck" : t.waitReason ?? "readWait", performance.now() - observedWaitStart);');
     insert('read-start', "const operation = track(t, 'read',", 'const observedRead = window.__downloadCost && performance.now(); ');
     insert('read-end', 't.nextRead = new Uint8Array(buffer);', '',
       ' window.__downloadCost?.(t.offer.transferId, "read", performance.now() - observedRead, length);');

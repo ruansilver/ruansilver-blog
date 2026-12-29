@@ -40,6 +40,23 @@ async function until(predicate, timeoutMs = 30000) {
   while (Date.now() < end) { const result = await predicate(); if (result) return result; await sleep(50); }
   throw new Error('Timeout waiting for ' + report.stage);
 }
+// A live Chrome can evict cache entries between du's readdir and stat.
+// Retry only transient disappearance, never trust a partial size or turn a
+// missing directory, denied read or repeated failure into zero bytes.
+export async function sampleDownloadDisks({ profile, tmpDirectory, downloads }) {
+  for (let retries = 0; ; retries++) {
+    try {
+      const { stdout } = await exec('du', ['-s', '-B1', '--', profile, tmpDirectory, downloads],
+        { env: { ...process.env, LC_ALL: 'C' } });
+      const sizes = stdout.trimEnd().split('\n').map(line => Number(line.split('\t')[0]));
+      assert.ok(sizes.length === 3 && sizes.every(n => Number.isSafeInteger(n) && n >= 0));
+      return { profile: sizes[0], tmp: sizes[1], downloads: sizes[2], retries };
+    } catch (error) {
+      if (retries >= 2 || error.code !== 1 || !error.stderr?.trim().split('\n').every(line =>
+        line.endsWith(': No such file or directory') && [profile, tmpDirectory].some(dir => line.includes(dir + '/')))) throw error;
+    }
+  }
+}
 export async function hashFile(file) {
   const hash = createHash('sha256'); let sizeBytes = 0;
   for await (const chunk of createReadStream(file)) { hash.update(chunk); sizeBytes += chunk.length; }
@@ -57,18 +74,26 @@ async function inspectPhysicalDownloads(downloads) {
 export async function writeFixture(file, sizeBytes, seed = 3) {
   const handle = await open(file, 'wx');
   try {
+    // The seed pattern repeats every 256 bytes. Reuse one full block even
+    // for the 20 GB fixture, and still physically write every byte.
+    const block = Buffer.alloc(Math.min(256 * 1024, sizeBytes));
+    for (let i = 0; i < block.length; i++) block[i] = (i * 71 + seed) % 256;
     for (let offset = 0; offset < sizeBytes;) {
-      const bytes = Buffer.alloc(Math.min(256 * 1024, sizeBytes - offset));
-      for (let index = 0; index < bytes.length; index++) bytes[index] = ((offset + index) * 71 + seed) % 256;
-      await handle.write(bytes); offset += bytes.length;
+      const length = Math.min(block.length, sizeBytes - offset);
+      const { bytesWritten } = await handle.write(block, 0, length, offset);
+      assert.equal(bytesWritten, length);
+      offset += bytesWritten;
     }
+    // Stabilize delayed allocation before recording a non-sparse source fingerprint.
+    await handle.sync();
   } finally { await handle.close(); }
 }
 export function fileOracle(sizeBytes, seed = 3) {
   const hash = createHash('sha256');
   for (let offset = 0; offset < sizeBytes;) {
     const bytes = Buffer.alloc(Math.min(256 * 1024, sizeBytes - offset));
-    for (let index = 0; index < bytes.length; index++) bytes[index] = ((offset + index) * 71 + seed) % 256;
+    const start = offset % 256;
+    for (let index = 0; index < bytes.length; index++) bytes[index] = ((start + index) * 71 + seed) % 256;
     hash.update(bytes); offset += bytes.length;
   }
   return hash.digest('hex');
@@ -138,7 +163,7 @@ export function observeProduct() {
   };
 }
 
-export async function launchProductDownloadChrome({ profile, downloads, display, prompt = false, tmpDirectory }) {
+export async function launchProductDownloadChrome({ profile, downloads, display, prompt = false, tmpDirectory, background = false, lan = false }) {
   await mkdir(downloads, { recursive: true });
   if (tmpDirectory) await mkdir(tmpDirectory, { recursive: true });
   await mkdir(path.join(profile, 'Default'), { recursive: true });
@@ -148,8 +173,9 @@ export async function launchProductDownloadChrome({ profile, downloads, display,
   }));
   const chrome = spawn('/usr/bin/google-chrome', ['--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run',
     '--no-default-browser-check', '--no-proxy-server', '--proxy-bypass-list=<-loopback>', '--password-store=basic',
-    '--disable-background-networking', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows', '--window-size=1280,900', 'about:blank'],
+    ...(lan ? ['--use-fake-device-for-media-stream'] : []),
+    '--disable-background-networking', ...(background ? [] : ['--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows']), '--window-size=1280,900', 'about:blank'],
   { env: { ...process.env, ...(tmpDirectory ? { TMPDIR: tmpDirectory } : {}), DISPLAY: display, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/ruansilver-download-no-bus', GTK_USE_PORTAL: '0' },
     stdio: ['ignore', 'ignore', 'pipe'] });
   const chromeExit = once(chrome, 'close').then(([code, signal]) => ({ code, signal }));

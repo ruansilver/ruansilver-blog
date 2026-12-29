@@ -60,7 +60,7 @@ export function observeFileDownloadMeasurement({ expectedVersion = 5, mode = 'di
     constructor(...args) { super(...args); this.addEventListener('datachannel', event => watch(this, event.channel)); }
     createDataChannel(...args) { const channel = super.createDataChannel(...args); watch(this, channel); return channel; }
   };
-  window.__downloadPaths = async () => Promise.all(channels.map(async ({ pc }, channelId) => {
+  window.__downloadPaths = async lan => Promise.all(channels.map(async ({ pc }, channelId) => {
     const record = { channelId, atMs: now(), path: 'unknown' };
     if (pc.connectionState === 'closed') return record;
     try {
@@ -70,7 +70,12 @@ export function observeFileDownloadMeasurement({ expectedVersion = 5, mode = 'di
       if (!pair) return record;
       const local = reports.get(pair.localCandidateId), remote = reports.get(pair.remoteCandidateId);
       const types = [local?.candidateType, remote?.candidateType];
-      return { ...record, pairId: pair.id, types, protocol: local?.protocol, relayProtocol: local?.relayProtocol,
+      const addressClass = address => !address ? 'unknown' : address.endsWith('.local') ? 'mdns'
+        : /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address) ? 'private-v4' : 'other';
+      return { ...record, pairId: pair.id, matchesLan: lan && lan[0].includes(local?.address) && lan[1].includes(remote?.address),
+        endpointIndices: lan && [lan[0].indexOf(local?.address), lan[1].indexOf(remote?.address)],
+        state: pair.state, nominated: pair.nominated,
+        addressClasses: [addressClass(local?.address), addressClass(remote?.address)], types, protocol: local?.protocol, relayProtocol: local?.relayProtocol,
         path: types.includes('relay') ? 'relay' : types.every(t => ['host', 'srflx', 'prflx'].includes(t)) ? 'direct' : 'unknown',
         sentBytes: pair.bytesSent, receivedBytes: pair.bytesReceived, rttMs: Number.isFinite(pair.currentRoundTripTime) ? pair.currentRoundTripTime * 1000 : null,
         changes: transport.selectedCandidatePairChanges ?? null };
