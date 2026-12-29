@@ -1,83 +1,171 @@
 import { createTransferMeasurementSummary, transferMeasurementFrame } from './transfer-measurement-summary.mjs';
+import { createFileWireObserver } from './transfer-file-wire-observer.mjs';
+import { createTextAckLedger } from './transfer-ack-ledger.mjs';
 
-// Passive product telemetry. Every collection has a hard capacity; payloads,
-// selected Files and pending read promises never enter a snapshot or history.
-export function observeFileDownloadMeasurement() {
+// Single-target benchmark. Only native success advances offsets. All times
+// except the signaling lease are local to this document's monotonic clock.
+export function observeFileDownloadMeasurement({ expectedVersion = 5, mode = 'dist' } = {}) {
   const summary = createTransferMeasurementSummary();
-  const controls = ['file-offer', 'file-accept', 'file-ack', 'file-window', 'file-end', 'file-delivered', 'file-reject', 'file-cancel'];
-  const channels = [], transfers = [], failures = [], beforeUnload = new Set();
-  const state = { overflow: 0, invalid: 0, pickerCalls: 0, clicks: 0, trustedClicks: 0, activeClicks: 0,
-    firstClickAtMs: null, lastClickAtMs: null, nonV3: 0, hello: { sent: 0, received: 0 },
-    sourceReads: { count: 0, bytes: 0, maxBytes: 0 }, leases: { joined: 0, resumed: 0, firstExpiryAtMs: null, lastExpiryAtMs: null } };
-  const safe = value => Number.isSafeInteger(value) && value >= 0;
-  const track = (id, channelId) => {
-    let transfer = transfers.find(item => item.id === id && item.channelId === channelId);
-    if (!transfer) {
-      if (transfers.length === 8) { state.overflow++; return null; }
-      transfer = { id, channelId, sizeBytes: null, sentBytes: 0, receivedBytes: 0, sentFrames: 0, receivedFrames: 0,
-        writtenBytes: 0, sendLimitBytes: 0, maxOutstandingBytes: 0, maxCreditBytes: 0, maxPendingBytes: 0,
-        sentFirstAtMs: null, sentLastAtMs: null, receivedFirstAtMs: null, receivedLastAtMs: null,
-        controls: Object.fromEntries(['sent', 'received'].map(direction => [direction,
-          Object.fromEntries(controls.map(type => [type, { count: 0, first: null, last: null }]))])) };
-      transfers.push(transfer);
-    }
-    return transfer;
-  };
-  const record = (channel, channelId, data, direction) => {
-    const atMs = Date.now();
-    summary.recordFrame(direction, channel, data, { outcome: direction === 'sent' ? 'native-send' : 'received', atMs,
-      bufferedAmountBytes: channel.bufferedAmount });
-    const metadata = transferMeasurementFrame(channel, data);
-    if (typeof data === 'string') {
-      if (data.length > 2048) { state.invalid++; return; }
-      let frame;
-      try { frame = JSON.parse(data); } catch { state.invalid++; return; }
-      // The final product speaks the v4 file protocol while historical
-      // fixtures still exercise v3. Count only frames outside both supported
-      // protocol versions as invalid-version observations.
-      if (frame.version !== 3 && frame.version !== 4) state.nonV3++;
-      if (frame.type === 'file-hello') { state.hello[direction]++; return; }
-      if (!metadata.transferId || !controls.includes(frame.type)) { state.invalid++; return; }
-      const transfer = track(metadata.transferId, channelId); if (!transfer) return;
-      const value = { atMs, version: frame.version };
-      for (const key of ['sizeBytes', 'chunkBytes', 'writtenBytes', 'sendLimitBytes', 'windowBytes']) {
-        if (safe(frame[key])) value[key] = frame[key];
+  const channels = [], text = [], failures = [], beforeUnload = new Set();
+  const state = { expectedVersion, unexpectedVersion: 0, replays: 0, overflow: 0, invalid: 0,
+    faults: Object.fromEntries(['channel', 'shape', 'identity', 'generation', 'target', 'metadata', 'order',
+      'legacy', 'version', 'duplicate', 'oversized', 'credit', 'offset', 'digest', 'writer', 'text'].map(k => [k, 0])),
+    pickerCalls: 0, clicks: 0, trustedClicks: 0, activeClicks: 0, declines: 0, streams: 0,
+    firstClickAtMs: null, lastClickAtMs: null, hello: { sent: 0, received: 0 },
+    transfers: [], requests: [], catalog: [], saves: [], ui: [], uiEvicted: 0, peakBudgetBytes: null,
+    sourceReads: { count: 0, bytes: 0, maxBytes: 0, wholeReads: 0 },
+    leases: { joined: 0, resumed: 0, firstExpiryAtMs: null, lastExpiryAtMs: null } };
+  const fault = reason => { state.invalid++; state.faults[reason]++; };
+  const now = () => performance.now();
+  const watch = (pc, channel) => {
+    const file = channel.label === 'transfer-file-v1';
+    if (!file && channel.label !== 'transfer-text-v1') return;
+    const channelId = file ? channels.length : text.length;
+    if (channelId >= 4) { state.overflow++; return; }
+    const wire = file && createFileWireObserver(state, channel, channelId, expectedVersion);
+    const identity = { realmId: 'page', memberId: 'local', peerId: 'text-' + channelId };
+    const ledger = !file && createTextAckLedger(identity, channel);
+    const messages = [];
+    if (file) channels.push({ pc, channel, wire });
+    else text.push({ channel, ledger, messages });
+    const record = (data, direction, nativeSendAtMs) => {
+      const atMs = now();
+      if (mode !== 'minimal') summary.recordFrame(direction, channel, data, {
+        outcome: direction === 'sent' ? 'native-send' : 'received', atMs, bufferedAmountBytes: channel.bufferedAmount });
+      if (file) { wire.record(data, direction, atMs); return; }
+      const meta = transferMeasurementFrame(channel, data);
+      if (!meta.sequence) return fault('text');
+      if (meta.type === 'text') {
+        if (messages.length >= 32) { state.overflow++; return; }
+        if (direction === 'sent' && !ledger.recordSend(identity, channel, data, { outcome: 'native-send', nativeSendAtMs })) fault('text');
+        messages.push({ direction, sequence: meta.sequence, atMs: nativeSendAtMs ?? atMs });
+      } else if (meta.type === 'text-ack') {
+        const row = messages.find(m => m.sequence === meta.sequence && m.direction !== direction);
+        if (!row || row.ackAtMs != null || (direction === 'received' && !ledger.recordAck(identity, channel, data))) return fault('text');
+        row.ackAtMs = atMs; row.delayMs = atMs - row.atMs;
       }
-      if (typeof frame.sha256 === 'string' && /^[0-9a-f]{64}$/.test(frame.sha256)) value.sha256 = frame.sha256;
-      const slot = transfer.controls[direction][frame.type];
-      slot.count++; slot.first ??= value; slot.last = value;
-      if (frame.type === 'file-offer') transfer.sizeBytes = frame.sizeBytes;
-      if (frame.type === 'file-accept' || frame.type === 'file-ack') {
-        if (!safe(frame.writtenBytes) || !safe(frame.sendLimitBytes)) { state.invalid++; return; }
-        transfer.writtenBytes = frame.writtenBytes; transfer.sendLimitBytes = frame.sendLimitBytes;
-        transfer.maxCreditBytes = Math.max(transfer.maxCreditBytes, frame.sendLimitBytes - frame.writtenBytes);
-      }
-    } else {
-      if (metadata.type !== 'file-chunk' || metadata.header !== 'read') { state.invalid++; return; }
-      const transfer = track(metadata.transferId, channelId); if (!transfer) return;
-      if (metadata.offsetBytes !== transfer[direction + 'Bytes']) state.invalid++;
-      transfer[direction + 'Bytes'] += metadata.bytes - 28; transfer[direction + 'Frames']++;
-      transfer[direction + 'FirstAtMs'] ??= atMs; transfer[direction + 'LastAtMs'] = atMs;
-    }
-    const transfer = transfers.find(item => item.id === metadata.transferId && item.channelId === channelId);
-    if (transfer) {
-      transfer.maxOutstandingBytes = Math.max(transfer.maxOutstandingBytes, transfer.sentBytes - transfer.writtenBytes);
-      transfer.maxPendingBytes = Math.max(transfer.maxPendingBytes, transfer.receivedBytes - transfer.writtenBytes);
-    }
-  };
-  const watch = channel => {
-    if (channel.label !== 'transfer-file-v1') return;
-    if (channels.length === 4) { state.overflow++; return; }
-    const channelId = channels.length; channels.push(channel);
+    };
     const send = channel.send;
-    channel.send = function(data) { const result = Reflect.apply(send, this, [data]); record(this, channelId, data, 'sent'); return result; };
-    channel.addEventListener('message', event => record(channel, channelId, event.data, 'received'));
+    channel.send = function(data) {
+      const start = now();
+      const result = Reflect.apply(send, this, [data]);
+      record(data, 'sent', start);
+      return result;
+    };
+    channel.addEventListener('message', event => record(event.data, 'received'));
+    channel.addEventListener('close', () => ledger && ledger.release());
   };
   const PC = window.RTCPeerConnection;
   window.RTCPeerConnection = class extends PC {
-    constructor(...args) { super(...args); this.addEventListener('datachannel', event => watch(event.channel)); }
-    createDataChannel(...args) { const channel = super.createDataChannel(...args); watch(channel); return channel; }
+    constructor(...args) { super(...args); this.addEventListener('datachannel', event => watch(this, event.channel)); }
+    createDataChannel(...args) { const channel = super.createDataChannel(...args); watch(this, channel); return channel; }
   };
+  window.__downloadPaths = async () => Promise.all(channels.map(async ({ pc }, channelId) => {
+    const record = { channelId, atMs: now(), path: 'unknown' };
+    if (pc.connectionState === 'closed') return record;
+    try {
+      const reports = await pc.getStats();
+      const transport = [...reports.values()].find(r => r.type === 'transport' && r.selectedCandidatePairId);
+      const pair = reports.get(transport?.selectedCandidatePairId);
+      if (!pair) return record;
+      const local = reports.get(pair.localCandidateId), remote = reports.get(pair.remoteCandidateId);
+      const types = [local?.candidateType, remote?.candidateType];
+      return { ...record, pairId: pair.id, types, protocol: local?.protocol, relayProtocol: local?.relayProtocol,
+        path: types.includes('relay') ? 'relay' : types.every(t => ['host', 'srflx', 'prflx'].includes(t)) ? 'direct' : 'unknown',
+        sentBytes: pair.bytesSent, receivedBytes: pair.bytesReceived, rttMs: Number.isFinite(pair.currentRoundTripTime) ? pair.currentRoundTripTime * 1000 : null,
+        changes: transport.selectedCandidatePairChanges ?? null };
+    } catch (error) { return { ...record, error: error.name }; }
+  }));
+  window.__catalogCounters = { integrity: 0, sinks: 0 };
+  window.__downloadConsumed = () => {
+    if (!activeSave || activeSave.consumedAtMs != null) return fault('writer');
+    activeSave.consumedAtMs = now();
+  };
+  window.__downloadIntent = intentId => {
+    if (!activeSave || activeSave.intentId) return fault('target');
+    activeSave.intentId = intentId; activeSave.intentAtMs = now();
+  };
+  window.__downloadBoundary = (id, key, bytes) => {
+    const t = state.transfers.find(t => t.id === id);
+    if (!t || bytes !== activeSave?.writtenBytes) return fault('writer');
+    t[key] = now();
+  };
+  if (mode === 'full') {
+    // Integral of queued bytes over time, excluding the writer's in-flight batch.
+    window.__downloadQueue = (transferId, queuedBytes) => {
+      const t = state.transfers.find(t => t.id === transferId);
+      if (!t) return fault('target');
+      const atMs = now();
+      const q = t.queue ??= { bytes: 0, peakBytes: 0, enqueuedBytes: 0, byteMs: 0, atMs };
+      q.byteMs += (atMs - q.atMs) * q.bytes;
+      q.enqueuedBytes += Math.max(0, queuedBytes - q.bytes);
+      q.peakBytes = Math.max(q.peakBytes, queuedBytes); q.bytes = queuedBytes; q.atMs = atMs;
+    };
+    const stages = ['read', 'readWait', 'credit', 'buffer', 'yield', 'finalAck', 'encode', 'sourceHash', 'sourceFinish',
+      'sinkWrite', 'receiveHash', 'verify', 'sinkClose'];
+    window.__downloadCost = (transferId, key, durationMs, bytes = 0) => {
+      const t = state.transfers.find(t => t.id === transferId);
+      if (!t || !stages.includes(key) || !Number.isFinite(durationMs) || durationMs < 0) return fault('target');
+      const costs = t.costs ??= {};
+      const metric = costs[key] ??= { count: 0, sumMs: 0, maxMs: 0, bytes: 0 };
+      metric.count++; metric.sumMs += durationMs; metric.maxMs = Math.max(metric.maxMs, durationMs); metric.bytes += bytes;
+    };
+    window.__downloadBudget = bytes => { state.peakBudgetBytes = Math.max(state.peakBudgetBytes ?? 0, bytes); };
+    window.__downloadUi = file => {
+      if (file.phase !== 'transferring') return;
+      if (state.ui.length === 64) { state.ui.shift(); state.uiEvicted++; }
+      state.ui.push({ atMs: now(), sourceId: file.sourceId, writtenBytes: file.writtenBytes,
+        speedBytesPerSecond: file.speedBytesPerSecond ?? null, path: file.path ?? 'unknown' });
+    };
+  }
+  // Match the first writer acquired synchronously by this trusted selection
+  // with its SW registration. Observe native promises without replacing them.
+  let activeSave, token;
+  if (window.WritableStream && window.ServiceWorker) {
+    const acquire = WritableStream.prototype.getWriter;
+    WritableStream.prototype.getWriter = function(...args) {
+      const writer = Reflect.apply(acquire, this, args);
+      state.streams++;
+      const save = activeSave;
+      if (!save || save.writerAtMs != null) return writer;
+      save.writerAtMs = now();
+      for (const method of ['write', 'close', 'releaseLock']) {
+        const original = writer[method];
+        writer[method] = function(...args) {
+          const start = now(), bytes = method === 'write' ? args[0].byteLength : 0;
+          const result = Reflect.apply(original, this, args);
+          if (method === 'releaseLock') save.releaseAtMs = now();
+          else {
+            if (method === 'close') save.closingAtMs = start;
+            else save.firstWriteAtMs ??= start;
+            result.then(() => {
+              const atMs = now();
+              if (method === 'close') save.closedAtMs = atMs;
+              else {
+                save.writes++; save.writtenBytes += bytes; save.lastWriteAtMs = atMs;
+                save.writeMs += atMs - start; save.maxWriteBytes = Math.max(save.maxWriteBytes, bytes);
+              }
+            }, () => fault('writer'));
+          }
+          return result;
+        };
+      }
+      return writer;
+    };
+    const post = ServiceWorker.prototype.postMessage;
+    ServiceWorker.prototype.postMessage = function(message, ...args) {
+      const result = Reflect.apply(post, this, [message, ...args]);
+      if (message?.type === 'register') {
+        if (!activeSave || activeSave.registerAtMs != null) fault('writer');
+        else { token = message.token; activeSave.registerAtMs = now(); activeSave.sizeBytes = message.sizeBytes; }
+      } else if (message?.type === 'remove') {
+        if (!activeSave || token !== message.token || activeSave.removeAtMs != null) fault('writer');
+        else activeSave.removeAtMs = now();
+      }
+      return result;
+    };
+    window.__matchesDownload = url => token && new URL(url).pathname === '/transfer/download/' + token;
+  }
   const WS = window.WebSocket;
   window.WebSocket = class extends WS {
     constructor(...args) {
@@ -87,6 +175,7 @@ export function observeFileDownloadMeasurement() {
         try {
           const frame = JSON.parse(event.data);
           if (['join-accepted', 'resume-accepted'].includes(frame.type)) {
+            if (typeof frame.memberId === 'string' && frame.memberId.length <= 80) state.memberId = frame.memberId;
             state.leases[frame.type === 'join-accepted' ? 'joined' : 'resumed']++;
             state.leases.firstExpiryAtMs ??= frame.authorizationExpiresAtMs;
             state.leases.lastExpiryAtMs = frame.authorizationExpiresAtMs;
@@ -125,21 +214,51 @@ export function observeFileDownloadMeasurement() {
     if (type === 'beforeunload' && this === window) beforeUnload.delete(listener);
     return Reflect.apply(remove, this, [type, listener, options]);
   };
+  for (const method of ['arrayBuffer', 'stream', 'text', 'bytes']) {
+    const original = File.prototype[method];
+    if (original) File.prototype[method] = function(...args) {
+      state.sourceReads.wholeReads++; return Reflect.apply(original, this, args);
+    };
+  }
   document.addEventListener('click', event => {
+    if (event.target.closest?.('[data-action=decline-file]')) {
+      if (event.isTrusted && navigator.userActivation.isActive) state.declines++;
+      return;
+    }
     if (!event.target.closest?.('[data-action=accept-file]')) return;
     state.clicks++; state.trustedClicks += Number(event.isTrusted); state.activeClicks += Number(navigator.userActivation.isActive);
-    state.firstClickAtMs ??= Date.now(); state.lastClickAtMs = Date.now();
+    state.lastClickAtMs = now(); state.firstClickAtMs ??= state.lastClickAtMs;
+    if (state.saves.length >= 8) { state.overflow++; activeSave = null; return; }
+    activeSave = { clickAtMs: state.lastClickAtMs, rowId: event.target.closest('[data-message-id]').dataset.messageId,
+      writes: 0, writtenBytes: 0, writeMs: 0, maxWriteBytes: 0 };
+    state.saves.push(activeSave);
   }, true);
-  window.__downloadMeasurement = () => ({ ...state, sourceReads: { ...state.sourceReads }, leases: { ...state.leases },
-    atMs: Date.now(), transfers, failures, beforeUnload: beforeUnload.size,
-    channels: channels.map(channel => ({ state: channel.readyState, bufferedAmount: channel.bufferedAmount })),
-    summary: summary.snapshot(), iframeCount: document.querySelectorAll('[data-transfer-download]').length,
-    memory: performance.memory ? { usedJSHeapSize: performance.memory.usedJSHeapSize, totalJSHeapSize: performance.memory.totalJSHeapSize } : null,
-    connection: document.querySelector('#transfer-app')?.dataset.connection,
-    composeNotice: document.querySelector('[data-compose-notice]')?.textContent,
-    rows: [...document.querySelectorAll('[data-file-phase]')].slice(0, 8).map(row => ({ id: row.dataset.messageId,
-      phase: row.dataset.filePhase, transferId: row.dataset.transferId,
-      cleanupFailure: row.textContent.includes('清理失败'),
-      status: row.querySelector('[data-file-status]')?.textContent, statusHidden: row.querySelector('[data-file-status]')?.hidden })),
-    capacity: { transfers: 8, channels: 4, failures: 16, beforeUnload: 16, retainedPayloadBytes: 0 } });
+  window.__downloadMeasurement = () => {
+    const owner = window.__catalogOwner?.();
+    const rows = [...document.querySelectorAll('[data-file-phase]')];
+    if (rows.length > 8) state.overflow++;
+    return { ...state, atMs: now(), failures, beforeUnload: beforeUnload.size,
+      channels: channels.map(({ channel, wire }) => ({ state: channel.readyState, bufferedAmount: channel.bufferedAmount, sides: wire.sides })),
+      text: text.map(({ channel, messages, ledger }) => ({ state: channel.readyState, messages, ledger: ledger.snapshot() })),
+      summary: summary.snapshot(), iframeCount: document.querySelectorAll('[data-transfer-download]').length,
+      memory: performance.memory ? { usedJSHeapSize: performance.memory.usedJSHeapSize, totalJSHeapSize: performance.memory.totalJSHeapSize } : null,
+      budgetBytes: window.__catalogResources?.usedBytes ?? null, counters: window.__catalogCounters,
+      busySlots: owner ? (window.__catalogSlots?.() ?? []).filter(slot => slot.busy).length : null,
+      activity: owner ? owner.requestActivity.size + owner.fileActivity.size : null,
+      connection: document.querySelector('#transfer-app')?.dataset.connection,
+      composeNotice: document.querySelector('[data-compose-notice]')?.textContent,
+      rows: rows.slice(0, 8).map(row => {
+        const id = row.dataset.messageId;
+        const file = owner?.view.messages?.find(m => m.id === id)?.file;
+        return { id, phase: row.dataset.filePhase, memberId: row.dataset.memberId,
+          targetId: row.querySelector('[data-receiver-id]')?.dataset.receiverId,
+          transferId: row.dataset.transferId ?? row.querySelector('[data-receiver-id]')?.dataset.transferId,
+          intentId: file?.intentId, requestId: file?.requestId, requestSequence: file?.requestSequence, requestGeneration: file?.requestGeneration,
+          sourceId: file?.sourceId, sourceGeneration: file?.sourceGeneration, sourceSequence: file?.sourceSequence,
+          cleanupFailure: row.textContent.includes('清理失败'),
+          status: row.querySelector('[data-file-status]')?.textContent, statusHidden: row.querySelector('[data-file-status]')?.hidden };
+      }),
+      capacity: { transfers: 8, channels: 4, failures: 16, beforeUnload: 16, catalog: 32, requests: 16,
+        saves: 8, textMessagesPerChannel: 32, ui: 64, retainedPayloadBytes: 0 } };
+  };
 }

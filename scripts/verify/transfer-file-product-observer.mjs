@@ -28,15 +28,18 @@ export function observeFileProductReads() {
     File.prototype[method] = function(...args) { counters[counter]++; return Reflect.apply(original, this, args); };
   }
 }
-export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false, submissions = false, peers = false, retirements = false, preparations = false } = {}) {
+export async function buildObservedFileProduct(report, before, { slots = false, errors = false, activity = false, submissions = false, peers = false, retirements = false, preparations = false, measure } = {}) {
   const page = await readFile('src/pages/transfer.astro', 'utf8');
   const entry = page.match(/<script>([\s\S]*?)<\/script>/)[1]
     + '\nimport { fileResources } from "../lib/transfer/file-resources"; window.__catalogResources = fileResources;';
   const bundle = await build({ stdin: { contents: entry, resolveDir: path.resolve('src/pages'), loader: 'ts' },
     bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true,
     plugins: [{ name: 'observe-catalog-product', setup(build) {
+      if (measure) build.onLoad({ filter: /(?:file-resources|transfer-view)\.ts$/ }, async args =>
+        ({ contents: measure(args.path, await readFile(args.path, 'utf8')), loader: 'ts' }));
       build.onLoad({ filter: /(?:transfer-controller|file-protocol|file-download|file-session|file-receiver|rtc-session)\.ts$/ }, async args => {
         let contents = await readFile(args.path, 'utf8');
+        if (measure) contents = measure(args.path, contents);
         if (args.path.endsWith('file-receiver.ts')) {
           if (preparations) {
             const opening = 'attempt.opening = new Promise<FileSink>((yes, no) => { resolve = yes; reject = no; });';
@@ -86,7 +89,7 @@ export async function buildObservedFileProduct(report, before, { slots = false, 
           contents = contents.replace(anchor, anchor + '\nwindow.__catalogCounters.integrity++;');
         } else {
           const pattern = /(export async function openFileDownload\([^]*?\)\s*:\s*Promise<FileDownload>\s*\{)/;
-          assert.ok(pattern.test(contents), 'Exact download factory observation anchor');
+          assert.equal(contents.split(pattern).length, 3, 'Unique download factory observation anchor');
           contents = contents.replace(pattern, '$1\nwindow.__catalogCounters.sinks++;');
           if (slots) contents = contents.replace(pattern, '$1\nwindow.__catalogSlots = () => frames.map(slot => ({ busy: slot.busy, src: slot.frame.getAttribute("src"), connected: slot.frame.isConnected }));');
         }

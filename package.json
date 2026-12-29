@@ -88,6 +88,7 @@
     "verify:transfer-file-window": "node scripts/verify/verify-file-window.mjs",
     "verify:transfer-file-product": "node scripts/verify/verify-transfer-rooms.mjs --file-product-download",
     "verify:transfer-file-product-download-desktop": "node scripts/verify/verify-transfer-rooms.mjs --file-product-download-desktop",
+    "verify:transfer-file-measurement": "node --experimental-strip-types scripts/verify/verify-transfer-measurement-summary.mjs && node --experimental-strip-types scripts/verify/verify-file-download-measurement.mjs && node --experimental-strip-types scripts/verify/verify-file-download-v5.mjs && node scripts/verify/verify-transfer-ack-ledger.mjs",
     "verify:transfer-file-product-download-large": "node scripts/verify/verify-transfer-rooms.mjs --file-product-download-large",
     "verify:transfer-file-product-download-large-smoke": "node scripts/verify/verify-transfer-rooms.mjs --file-product-download-large-smoke",
     "verify:transfer-file-product-download": "node scripts/verify/verify-transfer-rooms.mjs --file-product-download",

@@ -1,9 +1,10 @@
 // Isolated verification telemetry only. This classifier is not a wire validator.
 // In particular, never use the production decoder here: it returns a payload view.
-const FRAME_TYPES = ['text', 'text-ack', 'file-offer', 'file-accept', 'file-ack', 'file-end', 'file-saved',
-  'file-reject', 'file-cancel', 'file-hello', 'file-window', 'file-delivered', 'file-chunk', 'file-binary', 'unknown'];
+const TEXT_CONTROLS = ['text', 'text-ack', 'text-read'];
 const FILE_CONTROLS = ['file-offer', 'file-accept', 'file-ack', 'file-end', 'file-saved',
-  'file-reject', 'file-cancel', 'file-hello', 'file-window', 'file-delivered'];
+  'file-reject', 'file-cancel', 'file-hello', 'file-window', 'file-delivered',
+  'file-source-add', 'file-source-close', 'file-source-ack', 'file-source-request', 'file-source-reject', 'file-source-cancel'];
+const FRAME_TYPES = [...TEXT_CONTROLS, ...FILE_CONTROLS, 'file-chunk', 'file-binary', 'unknown'];
 const OPERATIONS = ['read', 'write', 'close', 'getFile'];
 const OUTCOMES = ['native-send', 'native-error', 'received'];
 const LATENCY_UPPER_MS = [0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 5000, Infinity];
@@ -12,7 +13,7 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 const safeBytes = (value) => Number.isSafeInteger(value) && value >= 0;
 
 // Count UTF-8 without allocating an encoded copy, including lone-surrogate replacement.
-function utf8Bytes(text) {
+export function utf8Bytes(text) {
   let bytes = 0;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
@@ -39,7 +40,7 @@ export function transferMeasurementFrame(channel, data) {
     if (bytes > (kind === 'file' ? 2048 : 53248)) { result.header = 'oversized'; return result; }
     let frame;
     try { frame = JSON.parse(data); } catch { result.header = 'malformed'; return result; }
-    const allowed = kind === 'file' ? FILE_CONTROLS : FRAME_TYPES.slice(0, 2);
+    const allowed = kind === 'file' ? FILE_CONTROLS : TEXT_CONTROLS;
     if (!allowed.includes(frame?.type)) return result;
     result.type = frame.type;
     if (kind === 'text') result.sequence = Number.isSafeInteger(frame.sequence) && frame.sequence > 0 ? frame.sequence : null;

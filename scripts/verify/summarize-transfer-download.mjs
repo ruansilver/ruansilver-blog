@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { createReadStream } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
+import path from 'node:path';
+import { ownedSampleQuality } from './transfer-product-measurement-browser.mjs';
+
+// Summarize on the measurement host. Bound live data to one sampler sweep,
+// two baselines and a fixed number of counters, including for the 20 GB run.
+async function* lines(file) {
+  const input = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  for await (const line of input) yield JSON.parse(line);
+}
+const largest = (prior, value) => Number.isFinite(value) ? Math.max(prior ?? value, value) : prior;
+const smallest = (prior, value) => Number.isFinite(value) ? Math.min(prior ?? value, value) : prior;
+function browserWindow() {
+  return { samples: 0, missing: { memory: 0, cpu: 0, io: 0 }, setChanged: false, peakPssBytes: null, peakRssBytes: null,
+    cpuTicks: null, readBytes: null, writeBytes: null, peakHeapBytes: null, path: null, pairChanges: 0, unknownSamples: 0,
+    rttMinMs: null, rttMaxMs: null, pathStart: null, pathEnd: null };
+}
+function addProcesses(stats, rows) {
+  stats.samples++;
+  for (const key of Object.keys(stats.missing)) stats.missing[key] += rows.filter(row => !row[key]).length;
+  if (rows.length && rows.every(r => r.memory)) {
+    const sum = field => rows.reduce((n, row) => n + field(row), 0);
+    stats.peakPssBytes = largest(stats.peakPssBytes, sum(r => r.memory.pssBytes));
+    stats.peakRssBytes = largest(stats.peakRssBytes, sum(r => r.memory.rssBytes));
+  }
+  // Chrome may start another utility process after a download. Only identities
+  // present in every sweep have a comparable baseline for cumulative counters.
+  const current = new Map(rows.map(r => [r.pid + ':' + r.startTicks, r]));
+  stats.baseline ??= new Map(current);
+  stats.initialCount ??= current.size;
+  for (const key of stats.baseline.keys()) if (!current.has(key)) stats.baseline.delete(key);
+  if (!current.size || stats.initialCount !== stats.baseline.size || current.size !== stats.initialCount) stats.setChanged = true;
+  function delta(field, read) {
+    if (!stats.baseline.size || stats.samples < 2 || stats.missing[field]) return null;
+    let value = 0;
+    for (const [key, initial] of stats.baseline) {
+      const diff = read(current.get(key)[field]) - read(initial[field]);
+      if (!Number.isSafeInteger(diff) || diff < 0) return null;
+      value += diff;
+    }
+    return value;
+  }
+  stats.stable = { count: stats.baseline.size, lastCount: current.size,
+    cpuTicks: delta('cpu', v => v.utimeTicks + v.stimeTicks),
+    readBytes: delta('io', v => v.read_bytes), writeBytes: delta('io', v => v.write_bytes) };
+  if (!stats.setChanged) {
+    for (const k of ['cpuTicks', 'readBytes', 'writeBytes']) stats[k] = stats.stable[k];
+  } else stats.cpuTicks = stats.readBytes = stats.writeBytes = null;
+}
+async function browserResources(dir, report, main) {
+  const owners = ['sender', 'receiver'].map(role => report.endpoints.find(e => e.role === report.roles[role]).identity);
+  const stats = owners.map(browserWindow);
+  const range = n => n >= main.firstSample && n <= main.lastSample;
+  let sample, start, end, unassigned = 0;
+  const rows = new Map();
+  function finish() {
+    if (!rows.size) return;
+    const groups = [[], []];
+    for (const row of rows.values()) {
+      if (!['browser', 'GPU', 'renderer', 'utility', 'other-browser'].includes(row.role)) continue;
+      let parent = row, index = -1;
+      for (let i = 0; parent && i < rows.size; i++) {
+        index = owners.findIndex(o => parent.pid === o.pid && parent.startTicks === o.startTicks);
+        if (index !== -1) break;
+        parent = rows.get(parent.ppid);
+      }
+      if (index === -1) unassigned++;
+      else groups[index].push(row);
+    }
+    groups.forEach((group, i) => addProcesses(stats[i], group)); rows.clear();
+  }
+  for await (const row of lines(path.join(dir, 'process-samples/processes.jsonl'))) {
+    if (!range(row.sample)) continue;
+    if (row.sample !== sample) finish();
+    start ??= row.monotonicSeconds; end = row.monotonicSeconds;
+    sample = row.sample; rows.set(row.pid, row);
+    assert.ok(rows.size <= 1024);
+  }
+  finish();
+  const quality = { raw: 0, owned: 0, total: 0, gaps: {}, mainRaw: 0, mainOwned: 0 };
+  for await (const entry of lines(path.join(dir, 'resource-samples.jsonl'))) {
+    const q = ownedSampleQuality({ total: entry.totals, complete: entry.processComplete, errors: entry.errors });
+    quality.total++; quality.raw += Number(q.rawComplete); quality.owned += Number(q.ownedMetricsComplete);
+    for (const [reason, count] of Object.entries(q.errors)) {
+      if (count) quality.gaps[reason] = (quality.gaps[reason] ?? 0) + count;
+    }
+    if (!range(entry.processSample)) continue;
+    quality.mainRaw += Number(q.rawComplete); quality.mainOwned += Number(q.ownedMetricsComplete);
+    entry.realms.forEach((realm, i) => {
+      const s = stats[i], pair = realm.paths[0];
+      s.peakHeapBytes = largest(s.peakHeapBytes, realm.memory?.usedJSHeapSize);
+      if (!pair || pair.path === 'unknown') s.unknownSamples++;
+      else {
+        s.path ??= pair.path;
+        if (s.path !== pair.path) s.path = 'mixed';
+        if (s.pathEnd && pair.pairId !== s.pathEnd.pairId) s.pairChanges++;
+        const { pairId, protocol, types, changes, sentBytes, receivedBytes, atMs } = pair;
+        s.pathEnd = { pairId, protocol, types, changes, sentBytes, receivedBytes, atMs };
+        s.pathStart ??= s.pathEnd;
+        s.rttMinMs = smallest(s.rttMinMs, pair.rttMs); s.rttMaxMs = largest(s.rttMaxMs, pair.rttMs);
+      }
+    });
+  }
+  assert.equal(quality.total, report.resources.samples);
+  for (const s of stats) {
+    assert.equal(s.samples, main.lastSample - main.firstSample + 1);
+    delete s.baseline;
+    if (unassigned) s.cpuTicks = s.readBytes = s.writeBytes = null;
+    s.scope = s.setChanged || unassigned ? 'partial: stable identities only' : 'same observed identities throughout';
+  }
+  return { quality, unassigned, sampleSpanSeconds: end - start, sender: stats[0], receiver: stats[1] };
+}
+
+async function summarize(dir) {
+  const file = name => readFile(path.join(dir, name), 'utf8').then(JSON.parse);
+  const result = await file('run-result.json');
+  assert.equal(result.passed, true, 'Room launcher');
+  const parent = await file('report.json');
+  const report = JSON.parse(await readFile(path.join(parent.fileProductDownloadLarge.out, 'report.json'), 'utf8'));
+  assert.deepEqual(report, parent.fileProductDownloadLarge);
+  assert.ok(parent.passed && report.passed && report.sampler.transportComplete && !report.cleanupErrors.length);
+  assert.equal(report.transfers.length, 3);
+  const main = report.transfers[1];
+  assert.equal(main.expected.sizeBytes, report.sizeBytes);
+  const resources = await browserResources(report.out, report, main);
+  const peers = main.endpoints.map((peer, i) => {
+    const t = peer.transfers[1], text = peer.text[0];
+    const key = i ? 'received' : 'sent';
+    const samples = peer.ui.filter(row => row.sourceId === t.sourceId);
+    const controls = Object.fromEntries(['sent', 'received'].map(d => [d, Object.fromEntries(Object.entries(t.controls[d])
+      .filter(([, v]) => v.count).map(([name, v]) => [name, v.count]))]));
+    return { role: i ? 'receiver' : 'sender', hello: peer.hello, invalid: peer.invalid, overflow: peer.overflow,
+      channelId: t.channelId, frames: t[key + 'Frames'], bytes: t[key + 'Bytes'], writtenBytes: t.writtenBytes, controls,
+      firstAtMs: t[key + 'FirstAtMs'], lastAtMs: t[key + 'LastAtMs'], costs: t.costs, queue: t.queue,
+      maxOutstandingBytes: t.maxOutstandingBytes, maxPendingBytes: t.maxPendingBytes, maxCreditBytes: t.maxCreditBytes,
+      maxBufferBytes: report.mode === 'minimal' ? null : peer.summary.maxBufferedAmountBytes,
+      maxAckIntervalMs: t.maxAckIntervalMs, peakBudgetBytes: peer.peakBudgetBytes, uiSamples: samples.length,
+      uiEvicted: peer.uiEvicted, uiLastSpeed: samples.findLast(row => row.speedBytesPerSecond != null) ?? null,
+      duringAckMs: text.messages.find(m => m.direction === 'sent').delayMs, lost: text.ledger.pending,
+      afterAckMs: report.final[i].text[0].messages.find(m => m.direction === 'sent' && m.sequence === 2).delayMs };
+  });
+  return { pid: result.launcherPid, mode: report.mode, direction: report.direction, startedAt: report.startedAt,
+    sampleRange: [main.firstSample, main.lastSample], roles: report.roles, requestCounts: report.requestCounts,
+    scriptSha256: report.endpoints[0].resources.scriptSha256, observerSha256: report.observerSha256, worker: report.worker,
+    writer: main.endpoints[1].saves[1],
+    catalogs: main.endpoints.map(peer => peer.catalog[1]),
+    files: report.transfers.map(t => ({ name: t.name, ...t.expected, beforeAllocated: t.sourceBefore.allocatedBytes,
+      afterSha256: t.sourceAfter.sha256, targetBytes: t.target.sizeBytes, targetSha256: t.target.sha256,
+      browser: t.browser, diskCheckMs: t.diskCheckMs })), identity: { ...main.endpoints[1].requests[1],
+      intentId: main.endpoints[1].saves[1].intentId ?? null }, timing: main.timing, peers, resources,
+    ready: report.ready.map(r => ({ hello: r.hello, unexpectedVersion: r.unexpectedVersion, invalid: r.invalid, reads: r.sourceReads.count })),
+    declined: report.declined.map(r => ({ phase: r.rows[0].phase, requests: r.requests.length, transfers: r.transfers.length, streams: r.streams,
+      rejects: report.mode === 'minimal' ? null : r.summary.frameCounts.sent['file-reject'], reads: r.sourceReads.count, saves: r.saves.length })),
+    exit: report.afterLeave.map(r => ({ protection: r.beforeUnload, budgetBytes: r.budgetBytes, busySlots: r.busySlots,
+      channels: r.channels.map(c => c.state), textConfirmed: r.text[0].ledger.counts.acknowledged })) };
+}
+
+assert.ok(process.argv.length > 2, 'Pass one or more completed room output directories');
+for (const dir of process.argv.slice(2)) console.log(JSON.stringify(await summarize(dir)));

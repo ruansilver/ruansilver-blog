@@ -13,7 +13,7 @@ globalThis.window = Object.assign(new EventTarget(), {
   WebSocket: class extends EventTarget {},
 });
 globalThis.document = Object.assign(new EventTarget(), { querySelector: () => null, querySelectorAll: () => [] });
-observeFileDownloadMeasurement();
+observeFileDownloadMeasurement({ expectedVersion: 3 });
 const channel = new window.RTCPeerConnection().createDataChannel();
 channel.send(encodeFileControl({ type: 'file-hello', version: 3 }));
 const transferId = '12345678-1234-4234-8234-123456789abc';
@@ -30,7 +30,7 @@ control({ type: 'file-end', sizeBytes: 1000000, sha256: 'a'.repeat(64) });
 channel.dispatchEvent(new MessageEvent('message', { data: encodeFileControl({ version: 3, transferId,
   type: 'file-delivered', sizeBytes: 1000000, sha256: 'a'.repeat(64) }) }));
 const value = window.__downloadMeasurement();
-assert.equal(value.invalid, 0); assert.equal(value.overflow, 0); assert.equal(value.nonV3, 0);
+assert.equal(value.invalid, 0); assert.equal(value.overflow, 0); assert.equal(value.unexpectedVersion, 0);
 assert.equal(value.transfers[0].sentBytes, 1000000); assert.equal(value.transfers[0].writtenBytes, 1000000);
 assert.equal(value.transfers[0].maxOutstandingBytes, 1000000); assert.equal(value.summary.recent.length, 256);
 assert.equal(value.transfers[0].controls.sent['file-window'].count, 1);
