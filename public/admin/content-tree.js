@@ -186,7 +186,7 @@ function syncSveltiaLayout() {
   const isUnifiedContent = Boolean(adminRouteFromHash());
   document.body.classList.toggle('rs-posts-mode', isPostsMode);
   document.body.classList.toggle('rs-unified-content', isUnifiedContent);
-  if (!isPostsMode) setMobileTreeOpen(false);
+  if (!isPostsMode || entryIdFromHash() || window.location.hash === '#/collections/posts/new') setMobileTreeOpen(false);
   syncAdminNavigation();
   scheduleGlobalToolbarWake();
   syncCurrentSelection({ scroll: true });
@@ -412,7 +412,7 @@ function rowElement(entry, depth) {
   const link = document.createElement('a');
   link.className = 'tree-entry';
   link.href = editUrl(entry.id);
-  link.addEventListener('click', () => selectNode(entry.id));
+  // 等路由确认后再由 syncCurrentSelection 选中，取消离开时仍指向当前草稿。
   const icon = document.createElement('span');
   icon.className = `tree-icon${hasChildren ? ' is-folder' : ''}`;
   icon.textContent = hasChildren ? '▰' : '·';
@@ -678,6 +678,7 @@ elements.mobileClose?.addEventListener('click', () => setMobileTreeOpen(false));
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && elements.panel?.classList.contains('is-open')) setMobileTreeOpen(false);
 });
+window.addEventListener('rs-collection-changing', () => showToast('栏目正在切换，请在目标列表出现后再点新建。'));
 window.addEventListener('hashchange', syncSveltiaLayout);
 window.addEventListener('popstate', syncSveltiaLayout);
 elements.search?.addEventListener('input', syncVisibility);
