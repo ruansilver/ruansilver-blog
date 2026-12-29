@@ -1,13 +1,7 @@
-import { buildTree, parsePostSource, planMove, updateFrontmatter } from './content-tree-model.js';
+import { buildTree, planMove } from './content-tree-model.js';
 import { readCmsUser as storedUser, readGitHubToken as tokenOf } from './github-auth.js';
+import { readGitHub, readLocal, prepareChanges, commitGitHub, saveLocal, matchesSnapshot } from './content-tree-storage.js';
 
-const CONFIG = {
-  repo: 'ruansilver/ruansilver',
-  branch: 'main',
-  contentRoot: 'src/content/posts',
-};
-const REST_BASE = 'https://api.github.com';
-const GRAPHQL_URL = 'https://api.github.com/graphql';
 const REQUEST_TIMEOUT_MS = 15000;
 
 const elements = {
@@ -41,7 +35,11 @@ const elements = {
 const state = {
   entries: [],
   tree: null,
-  mode: null,
+  session: null,
+  head: null,
+  task: null,
+  unconfirmed: null,
+  collapsedIds: new Set(),
   localRoot: null,
   openIds: new Set(),
   selectedId: null,
@@ -54,7 +52,7 @@ const state = {
 function setStateMessage(message, tone = '') {
   if (!elements.state) return;
   elements.state.className = `tree-state${tone ? ` is-${tone}` : ''}`;
-  elements.state.innerHTML = `<span class="state-dot"></span><span>${message}</span>`;
+  elements.state.lastElementChild.textContent = message;
 }
 
 function showToast(message, tone = 'ok') {
@@ -165,6 +163,7 @@ function syncCurrentSelection({ scroll = false } = {}) {
   while (parentId && !visited.has(parentId)) {
     visited.add(parentId);
     state.openIds.add(parentId);
+    state.collapsedIds.delete(parentId);
     parentId = state.tree.byId.get(parentId)?.parentId || null;
   }
   document.querySelectorAll('[data-tree-row]').forEach((row) => {
@@ -195,110 +194,7 @@ function syncSveltiaLayout() {
 function clearEmpty() {
   if (!elements.empty) return;
   elements.empty.hidden = true;
-}
-
-function githubHeaders(token) {
-  return {
-    Authorization: `Bearer ${token}`,
-    Accept: 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
-}
-
-async function githubRequest(url, options = {}) {
-  const token = tokenOf();
-  if (!token) {
-    const error = new Error('后台登录状态不存在，请先回到 Sveltia 登录。');
-    error.code = 'AUTH';
-    throw error;
-  }
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-      headers: { ...githubHeaders(token), ...(options.headers || {}) },
-    });
-    if (!response.ok) {
-      const error = new Error(`GitHub 请求失败（${response.status}）`);
-      error.code = response.status === 401 || response.status === 403 ? 'AUTH' : 'REMOTE';
-      throw error;
-    }
-    return response.json();
-  } catch (error) {
-    if (error?.name === 'AbortError') {
-      const timeoutError = new Error('GitHub 内容读取超时，请点击“同步”重试。');
-      timeoutError.code = 'TIMEOUT';
-      throw timeoutError;
-    }
-    throw error;
-  } finally {
-    window.clearTimeout(timeout);
-  }
-}
-
-function decodeBase64(value) {
-  const binary = atob(String(value).replace(/\s/g, ''));
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
-}
-
-function encodeBase64(value) {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary);
-}
-
-async function listGitHubFiles(path) {
-  const url = `${REST_BASE}/repos/${CONFIG.repo}/contents/${path}?ref=${encodeURIComponent(CONFIG.branch)}`;
-  const items = await githubRequest(url);
-  const files = [];
-  for (const item of items) {
-    if (item.type === 'dir') files.push(...await listGitHubFiles(item.path));
-    else if (item.type === 'file' && /\.(?:md|mdoc)$/i.test(item.name)) files.push(item);
-  }
-  return files;
-}
-
-async function loadGitHub() {
-  const files = await listGitHubFiles(CONFIG.contentRoot);
-  const sources = await Promise.all(files.map(async (file) => {
-    const url = `${REST_BASE}/repos/${CONFIG.repo}/contents/${file.path}?ref=${encodeURIComponent(CONFIG.branch)}`;
-    const value = await githubRequest(url);
-    return parsePostSource(decodeBase64(value.content), file.path);
-  }));
-  state.mode = 'github';
-  state.localRoot = null;
-  return sources;
-}
-
-async function directoryAt(root, parts) {
-  let current = root;
-  for (const part of parts) current = await current.getDirectoryHandle(part);
-  return current;
-}
-
-async function loadLocalRoot(root) {
-  const posts = await directoryAt(root, ['src', 'content', 'posts']);
-  const sources = [];
-  async function walk(directory, prefix) {
-    for await (const [name, handle] of directory.entries()) {
-      const path = `${prefix}/${name}`;
-      if (handle.kind === 'directory') await walk(handle, path);
-      else if (/\.(?:md|mdoc)$/i.test(name)) {
-        const file = await handle.getFile();
-        sources.push(parsePostSource(await file.text(), path));
-      }
-    }
-  }
-  await walk(posts, CONFIG.contentRoot);
-  state.mode = 'local';
-  state.localRoot = root;
-  return sources;
+  elements.connect.hidden = false;
 }
 
 function editUrl(id) {
@@ -336,6 +232,7 @@ function ancestorsOf(row, rowById) {
 }
 
 function syncVisibility() {
+  if (!state.tree) return;
   const rows = [...document.querySelectorAll('[data-tree-row]')];
   const rowById = new Map(rows.map((row) => [row.dataset.id || '', row]));
   const term = elements.search.value.trim().toLocaleLowerCase();
@@ -365,6 +262,8 @@ function syncVisibility() {
     row.hidden = !visibleByFilter || !visibleByTree;
   }
   const count = rows.filter(matches).length;
+  if (state.task) return;
+  if (state.tree.errors.length) return setStateMessage('请先修正文章层级或重复标识', 'error');
   setStateMessage(term || state.activeFilter !== 'all' ? `显示 ${count} 个节点 · 筛选结果` : `${state.entries.length} 个节点 · 拖动调整层级`, 'ready');
 }
 
@@ -381,22 +280,28 @@ function rowElement(entry, depth) {
   row.dataset.draft = entry.draft ? 'true' : 'false';
   row.dataset.path = entry.path;
   row.dataset.search = `${entry.title} ${entry.id} ${entry.category || ''} ${(entry.tags || []).join(' ')}`.toLocaleLowerCase();
-  row.dataset.open = depth === 0 ? 'true' : 'false';
+  row.dataset.open = String(state.openIds.has(entry.id));
   row.style.setProperty('--depth', depth);
 
   const toggle = document.createElement('button');
   toggle.className = 'tree-toggle';
   toggle.type = 'button';
+  toggle.dataset.treeToggle = '';
   toggle.disabled = !hasChildren;
   toggle.textContent = hasChildren ? '⌄' : '';
   toggle.setAttribute('aria-label', hasChildren ? `展开或收起 ${entry.title}` : '没有子文档');
-  toggle.setAttribute('aria-expanded', hasChildren ? String(depth === 0) : 'false');
+  toggle.setAttribute('aria-expanded', hasChildren ? row.dataset.open : 'false');
   toggle.addEventListener('click', () => {
     if (!hasChildren) return;
     const open = row.dataset.open !== 'true';
     row.dataset.open = String(open);
-    if (open) state.openIds.add(entry.id);
-    else state.openIds.delete(entry.id);
+    if (open) {
+      state.openIds.add(entry.id);
+      state.collapsedIds.delete(entry.id);
+    } else {
+      state.openIds.delete(entry.id);
+      state.collapsedIds.add(entry.id);
+    }
     toggle.setAttribute('aria-expanded', String(open));
     syncVisibility();
   });
@@ -445,6 +350,7 @@ function rowElement(entry, depth) {
     selectNode(entry.id);
   });
   row.addEventListener('dragstart', (event) => {
+    if (state.task || state.pendingMove || checkSession()) return event.preventDefault();
     state.draggedId = entry.id;
     row.classList.add('is-dragging');
     event.dataTransfer.effectAllowed = 'move';
@@ -486,9 +392,12 @@ function renderTree() {
   elements.list.replaceChildren();
   if (!state.tree.roots.length) {
     setEmpty('没有可展示的博客节点。', false);
+    setStateMessage('0 个节点', 'ready');
     return;
   }
-  const roots = state.tree.roots;
+  for (const entry of state.tree.roots) {
+    if (!state.collapsedIds.has(entry.id)) state.openIds.add(entry.id);
+  }
   const appendBranch = (parentId, depth) => {
     for (const entry of state.tree.children.get(parentId) || []) {
       elements.list.append(rowElement(entry, depth));
@@ -496,182 +405,210 @@ function renderTree() {
     }
   };
   appendBranch(null, 0);
-  state.openIds = new Set([...state.openIds].filter((id) => state.tree.byId.has(id)));
-  state.tree.roots.forEach((entry) => state.openIds.add(entry.id));
-  document.querySelectorAll('[data-tree-row]').forEach((row) => {
-    if (state.openIds.has(row.dataset.id)) {
-      row.dataset.open = 'true';
-      row.querySelector('[data-tree-toggle]')?.setAttribute('aria-expanded', 'true');
-    }
-  });
   if (state.tree.errors.length) showToast(`层级有 ${state.tree.errors.length} 项需要检查，请先修正父级关系。`, 'error');
   syncCurrentSelection({ scroll: true });
 }
 
+function readSession() {
+  const user = storedUser();
+  const mode = user?.backendName;
+  return { mode, id: user?.id, login: user?.login, token: mode === 'github' ? tokenOf() : null };
+}
+
+function sameSession(a, b) {
+  return a?.mode === b.mode && a?.id === b.id && a?.login === b.login && a?.token === b.token;
+}
+
+function begin(kind) {
+  state.task?.controller.abort();
+  const controller = new AbortController();
+  const task = {
+    kind, controller, signal: controller.signal, token: state.session.token, done: [],
+    check() {
+      controller.signal.throwIfAborted();
+      if (!current(task)) throw new Error('登录状态已变化');
+    },
+  };
+  state.task = task;
+  elements.refresh.disabled = kind === 'save';
+  elements.confirmButton.disabled = kind === 'save';
+  elements.toast.hidden = true;
+  state.draggedId = null;
+  state.pendingMove = null;
+  if (elements.confirm.open) elements.confirm.close('cancel');
+  return task;
+}
+
+function current(task) {
+  return state.task === task && sameSession(state.session, readSession());
+}
+
+// Bound the whole operation, including JSON decoding, directory iteration and non-abortable I/O.
+async function timed(task, work) {
+  const timeout = window.setTimeout(() => task.controller.abort(new Error('操作超时')), REQUEST_TIMEOUT_MS);
+  const stopped = new Promise((_, reject) => {
+    task.signal.addEventListener('abort', () => reject(task.signal.reason), { once: true });
+  });
+  try {
+    return await Promise.race([work(), stopped]);
+  } finally {
+    window.clearTimeout(timeout);
+    task.controller.abort();
+  }
+}
+
+function finish(task) {
+  if (state.task !== task) return;
+  state.task = null;
+  elements.refresh.disabled = false;
+  elements.confirmButton.disabled = false;
+  checkSession();
+}
+
+function clearTree(message, connect = false) {
+  state.entries = [];
+  state.tree = null;
+  state.head = null;
+  setEmpty(message, connect);
+}
+
 function openMoveConfirm(move) {
-  state.pendingMove = move;
-  elements.confirmText.textContent = `${move.summary}。受影响的同级顺序也会一起更新。`;
-  if (elements.confirm.showModal) elements.confirm.showModal();
-  else if (window.confirm(`${move.summary}？`)) {
-    state.pendingMove = null;
-    void persistMove(move);
-  }
+  if (!state.tree || state.task || state.pendingMove || checkSession()) return;
+  const text = move.summary + '。将更新 ' + move.updates.length + ' 篇文章（含同级排序）。' +
+    (state.localRoot ? '本地逐篇写入，中断时可能只保存一部分。' : '');
+  elements.confirmText.textContent = text;
+  if (elements.confirm.showModal) {
+    state.pendingMove = move;
+    elements.confirm.returnValue = '';
+    elements.confirm.showModal();
+  } else if (window.confirm(text)) void persistMove(move);
 }
 
-async function writeLocalFile(path, contents) {
-  const parts = path.split('/');
-  const fileName = parts.pop();
-  const directory = await directoryAt(state.localRoot, parts);
-  const handle = await directory.getFileHandle(fileName);
-  const writable = await handle.createWritable();
-  await writable.write(contents);
-  await writable.close();
-}
-
-async function commitGitHub(updates) {
-  const token = tokenOf();
-  if (!token) {
-    const error = new Error('后台登录状态已失效，请回到 Sveltia 重新登录。');
-    error.code = 'AUTH';
-    throw error;
-  }
-  const ref = await githubRequest(`${REST_BASE}/repos/${CONFIG.repo}/git/ref/heads/${CONFIG.branch}`);
-  const headOid = ref?.object?.sha;
-  if (!headOid) throw new Error('无法确定 GitHub 当前版本。');
-  const additions = updates.map((update) => {
-    const entry = state.entries.find((item) => item.id === update.id);
-    if (!entry) throw new Error(`找不到节点：${update.id}`);
-    const next = updateFrontmatter(entry.source, update.parentId, update.order);
-    return { path: update.path, contents: encodeBase64(next) };
-  });
-  const response = await fetch(GRAPHQL_URL, {
-    method: 'POST',
-    headers: { ...githubHeaders(token), 'content-type': 'application/json' },
-    body: JSON.stringify({
-      query: `mutation MoveContentTree($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { ref { target { ... on Commit { oid url } } } } }`,
-      variables: {
-        input: {
-          branch: { repositoryNameWithOwner: CONFIG.repo, branchName: CONFIG.branch },
-          expectedHeadOid: headOid,
-          message: { headline: '调整博客内容树层级' },
-          fileChanges: { additions },
-        },
-      },
-    }),
-  });
-  const result = await response.json();
-  if (!response.ok || result?.errors?.length) throw new Error(result?.errors?.[0]?.message || `GitHub 提交失败（${response.status}）`);
-  const target = result?.data?.createCommitOnBranch?.ref?.target;
-  if (!target?.oid) throw new Error('GitHub 没有返回提交结果。');
-  return target;
-}
-
-function applyOptimisticUpdates(updates) {
-  const byId = new Map(state.entries.map((entry) => [entry.id, entry]));
-  for (const update of updates) {
-    const entry = byId.get(update.id);
-    if (!entry) continue;
-    entry.parentId = update.parentId;
-    entry.order = update.order;
-    entry.source = updateFrontmatter(entry.source, update.parentId, update.order);
-  }
-  state.entries = [...byId.values()];
-  renderTree();
+function localProgress(task, changes) {
+  const remaining = changes.map(change => change.id).filter(id => !task.done.includes(id) && id !== task.closing);
+  return '已写入：' + (task.done.join('、') || '无') + '。' +
+    (task.closing ? '结果不明：' + task.closing + '。' : '') + '未写入：' + (remaining.join('、') || '无') + '。';
 }
 
 async function persistMove(move) {
-  elements.confirmButton.disabled = true;
-  setStateMessage('正在保存内容树…');
+  if (state.task || !state.tree || checkSession()) return;
+  const task = begin('save');
+  const local = state.localRoot;
+  let changes;
+  setStateMessage('正在核对版本并保存…');
   try {
-    if (state.mode === 'local') {
-      for (const update of move.updates) {
-        const entry = state.entries.find((item) => item.id === update.id);
-        if (!entry) throw new Error(`找不到节点：${update.id}`);
-        await writeLocalFile(update.path, updateFrontmatter(entry.source, update.parentId, update.order));
-      }
-      applyOptimisticUpdates(move.updates);
-      showToast(`已保存：${move.summary}`);
-    } else if (state.mode === 'github') {
-      const target = await commitGitHub(move.updates);
-      applyOptimisticUpdates(move.updates);
-      showToast(`已提交：${move.summary}。前台会在 Cloudflare 部署后更新。${target.url ? ` 提交 ${target.oid.slice(0, 7)}` : ''}`);
-    } else {
-      throw new Error('尚未连接内容仓库。');
-    }
-  } catch (error) {
-    if (error?.code === 'AUTH') showToast(`${error.message} 可点击右上角返回内容库。`, 'error');
-    else showToast(error instanceof Error ? error.message : '内容树保存失败。', 'error');
-    setStateMessage('保存失败 · 原内容未在界面中应用', 'error');
-  } finally {
-    elements.confirmButton.disabled = false;
-    state.pendingMove = null;
-  }
-}
-
-async function connectLocal() {
-  if (!window.showDirectoryPicker) {
-    setEmpty('当前浏览器不支持本地仓库选择，请使用 Chrome 或 Edge。', false);
-    setStateMessage('无法连接本地仓库', 'error');
-    return;
-  }
-  try {
-    const root = await window.showDirectoryPicker({ mode: 'readwrite' });
-    setStateMessage('正在读取本地博客文件…');
-    state.entries = await loadLocalRoot(root);
-    state.openIds.clear();
+    changes = prepareChanges(move);
+    const head = await timed(task, () => local
+      ? saveLocal(task, local, state.entries, changes)
+      : commitGitHub(task, state.head, changes));
+    if (!current(task)) return;
+    state.head = head;
+    const changed = new Map(changes.map(entry => [entry.path, entry]));
+    state.entries = state.entries.map(entry => changed.get(entry.path) || entry);
+    finish(task);
     renderTree();
-    showToast('本地仓库已连接；移动会直接写入工作区。');
+    showToast((local ? '已保存：' : '已提交 ' + head.slice(0, 7) + '：') + move.summary);
   } catch (error) {
-    if (error?.name !== 'AbortError') showToast('本地仓库连接失败，请确认选择的是项目根目录。', 'error');
+    if (!current(task)) return;
+    let status = error.message.includes('冲突') ? '版本冲突' : '保存失败';
+    let detail = error.message;
+    if (task.sent) {
+      status = '提交结果不明';
+      detail = '回执缺失，请勿重复提交';
+      const expected = new Map(state.entries.map(entry => [entry.path, entry.source]));
+      for (const entry of changes) expected.set(entry.path, entry.source);
+      state.unconfirmed = { head: state.head, expected };
+    } else if (local && changes) {
+      if (task.closing) status = '本地写入结果不明';
+      else if (task.done.length) status = '本地写入中断';
+      detail = localProgress(task, changes) + detail;
+    }
+    clearTree(detail + '。请同步重读全部文章，核对后再移动。', !!local);
+    setStateMessage(status + ' · 请同步', 'error');
+    showToast(status + '。' + detail, 'error');
+  } finally {
+    finish(task);
   }
 }
 
-async function load() {
-  elements.refresh.disabled = true;
-  const user = storedUser();
+function verifyReceipt(entries, head) {
+  const last = state.unconfirmed;
+  if (!last) return;
+  state.unconfirmed = null;
+  if (matchesSnapshot(entries, last.expected)) {
+    showToast('已同步核实，移动已生效。');
+  } else if (head === last.head) {
+    showToast('已同步，当前版本未见本次移动。请核对后重新确认。');
+  } else {
+    showToast('仓库版本已变化，未能确认上次移动。请核对最新内容。', 'error');
+  }
+}
+
+async function load({ pick = false } = {}) {
+  const session = readSession();
+  if (!sameSession(state.session, session)) {
+    state.localRoot = null;
+    state.unconfirmed = null;
+    state.openIds.clear();
+    state.collapsedIds.clear();
+  } else if (state.task?.kind === 'save') return;
+  state.session = session;
+  const task = begin('read');
+  const local = session.mode === 'local';
   try {
-    if (user?.backendName === 'local') {
-      state.mode = 'local';
-      setEmpty('本地仓库需要在此页面重新授权访问，请点击下方按钮选择项目根目录。', true);
+    if (local && !state.localRoot && !pick) {
+      clearTree('请点击下方按钮选择项目根目录。', true);
       setStateMessage('等待连接本地仓库');
       return;
     }
-    if (!tokenOf()) {
-      state.mode = null;
-      setEmpty('请先在 Sveltia 内容库完成 GitHub 登录，再打开内容树。', false);
+    if (!local && !session.token) {
+      clearTree('请先在 Sveltia 内容库完成 GitHub 登录。');
       setStateMessage('未连接 GitHub 内容仓库', 'error');
       return;
     }
-    setStateMessage('正在读取 GitHub 内容仓库…');
-    state.entries = await loadGitHub();
-    state.openIds.clear();
+    clearTree('正在读取全部文章…');
+    setStateMessage(local ? '正在读取本地文章…' : '正在读取 GitHub 内容仓库…');
+    if (pick && local) {
+      if (!window.showDirectoryPicker) throw new Error('请使用支持本地目录的浏览器');
+      const directory = await window.showDirectoryPicker({ mode: 'readwrite' });
+      if (!current(task)) return;
+      state.localRoot = directory;
+    }
+    const { entries, head } = await timed(task, () => local ? readLocal(task, state.localRoot) : readGitHub(task));
+    if (!current(task)) return;
+    state.entries = entries;
+    state.head = head;
+    finish(task);
     renderTree();
+    verifyReceipt(entries, head);
+    if (pick) showToast('本地仓库已连接，移动会直接写入工作区。');
   } catch (error) {
-    state.mode = null;
-    const isAuthError = error?.code === 'AUTH';
-    const isTimeout = error?.code === 'TIMEOUT';
-    setEmpty(
-      isAuthError
-        ? 'GitHub 登录已失效，请回到 Sveltia 重新登录。'
-        : isTimeout
-          ? '内容读取超时，请点击“同步”重试。'
-          : '内容仓库读取失败，请检查登录状态和仓库权限。',
-      false,
-    );
-    setStateMessage(isAuthError ? '登录状态已失效' : isTimeout ? '读取超时' : '读取失败', 'error');
+    if (!current(task)) return;
+    const timeout = error.message === '操作超时';
+    const message = error.name === 'AbortError' ? '已取消选择。' : error.message;
+    clearTree(message + ' 请点击“同步”重新读取。', local);
+    setStateMessage((timeout ? '读取超时' : '读取失败') + (state.unconfirmed ? ' · 上次提交待核实' : ''), 'error');
   } finally {
-    elements.refresh.disabled = false;
+    finish(task);
   }
 }
 
+function checkSession() {
+  if (state.session && !sameSession(state.session, readSession())) {
+    void load();
+    return true;
+  }
+  return false;
+}
+
 function scheduleContentTreeLoad() {
-  const start = () => { void load(); };
+  const start = () => { if (!state.session) void load(); };
   if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(start, { timeout: 1200 });
   else window.setTimeout(start, 250);
 }
 
-elements.connect?.addEventListener('click', connectLocal);
-elements.refresh?.addEventListener('click', load);
+elements.connect?.addEventListener('click', () => load({ pick: true }));
+elements.refresh?.addEventListener('click', () => load());
 elements.navLinks.forEach((link) => link.addEventListener('click', navigateAdmin));
 elements.mobileOpen?.addEventListener('click', () => setMobileTreeOpen(true));
 elements.mobileClose?.addEventListener('click', () => setMobileTreeOpen(false));
@@ -696,7 +633,9 @@ document.addEventListener('keydown', (event) => {
   event.preventDefault();
   elements.search?.focus();
 });
+elements.confirm?.addEventListener('cancel', () => { state.pendingMove = null; });
 elements.confirm?.addEventListener('close', () => {
+  if (elements.confirm.open) return;
   const move = state.pendingMove;
   state.pendingMove = null;
   if (elements.confirm.returnValue === 'confirm' && move) void persistMove(move);
@@ -706,5 +645,26 @@ syncSveltiaLayout();
 scheduleContentTreeLoad();
 
 window.addEventListener('storage', (event) => {
-  if (event.key === 'sveltia-cms.user') load();
+  if (event.key === 'sveltia-cms.user' || event.key === null) void load();
 });
+// Same-tab Sveltia login/logout has no storage event.
+let sessionTimer;
+function watchSession() {
+  window.clearInterval(sessionTimer);
+  if (document.hidden) return;
+  checkSession();
+  sessionTimer = window.setInterval(checkSession, 1000);
+}
+document.addEventListener('visibilitychange', watchSession);
+window.addEventListener('pagehide', () => {
+  window.clearInterval(sessionTimer);
+  window.clearTimeout(state.toolbarWakeTimer);
+  window.clearTimeout(state.toastTimer);
+  state.task?.controller.abort();
+  state.task = null;
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) void load();
+  watchSession();
+});
+watchSession();

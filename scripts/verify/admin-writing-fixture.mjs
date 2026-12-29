@@ -32,7 +32,13 @@ export async function createRepository() {
     files.set(path, await readFile(path));
   }
   const repo = { files, head: oid('initial'), writes: [], attempts: 0, requests: [], errors: [], loaded: {}, blocked: [] };
-  const info = ([path, bytes]) => ({ path, type: 'blob', sha: oid(bytes), size: Buffer.byteLength(bytes) });
+  // Keep previously advertised objects available to in-flight CMS reads after a branch change.
+  const objects = new Map();
+  const info = ([path, bytes]) => {
+    const sha = oid(bytes);
+    objects.set(sha, bytes);
+    return { path, type: 'blob', sha, size: Buffer.byteLength(bytes) };
+  };
 
   function graphql({ query, variables }) {
     if (/^\s*mutation/.test(query)) {
@@ -45,6 +51,7 @@ export async function createRepository() {
         assert.match(path, /^(src\/content\/(notes|posts)\/[\w-]+\.mdoc|public\/img\/[\w./-]+)$/);
         assert.ok(!path.includes('..') && !path.includes(SAMPLE));
         const bytes = Buffer.from(contents, 'base64');
+        objects.set(oid(bytes), bytes);
         files.set(path, path.endsWith('.mdoc') ? bytes.toString() : bytes);
       }
       repo.writes.push(additions.map(item => item.path));
@@ -54,10 +61,9 @@ export async function createRepository() {
       return { data: { createCommitOnBranch: { commit } } };
     }
     const repository = { ref: { target: { oid: repo.head, history: { nodes: [{ oid: repo.head, message: 'fixture' }] } } } };
-    const tree = [...files].map(info);
     for (const [, index, sha] of query.matchAll(/content_(\d+): object\(oid: "([^"]+)"\)/g)) {
-      const { path } = tree.find(item => item.sha === sha);
-      repository['content_' + index] = { text: files.get(path).toString() };
+      assert.ok(objects.has(sha), 'CMS requested an unknown object');
+      repository['content_' + index] = { text: objects.get(sha).toString() };
     }
     for (const [, index] of query.matchAll(/commit_(\d+):/g)) {
       const author = { name: USER.name, email: USER.email, user: { databaseId: USER.id, login: USER.login } };
@@ -66,7 +72,7 @@ export async function createRepository() {
     return { data: { repository } };
   }
 
-  repo.respond = async (url, method, body) => {
+  repo.respond = async (url, method, body, snapshot = files) => {
     if (url.origin === API && url.pathname === '/graphql' && method === 'POST') return { json: graphql(body) };
     assert.equal(method, 'GET');
     if (url.origin === 'https://unpkg.com') return { json: { version: '0.182.0' } };
@@ -77,16 +83,17 @@ export async function createRepository() {
     if (path === '/user') return { json: { id: USER.id, login: USER.login, name: USER.name, email: USER.email, type: 'User' } };
     if (path === REPO || path === REPO + '/collaborators/fixture') return { json: { full_name: REPO.slice(7), default_branch: 'main', permissions: { pull: true, push: true } } };
     if (path === REPO + '/branches/main') return { json: { commit: { id: repo.head, sha: repo.head, message: 'fixture' } } };
+    if (path === REPO + '/git/ref/heads/main') return { json: { ref: 'refs/heads/main', object: { sha: repo.head } } };
     if (path.startsWith(REPO + '/git/trees/')) return { json: { tree: [...files].map(info), truncated: false } };
     if (path.startsWith(REPO + '/git/blobs/')) {
-      const file = [...files].map(info).find(item => item.sha === path.split('/').at(-1));
-      return { json: { content: Buffer.from(files.get(file.path)).toString('base64'), encoding: 'base64' } };
+      const bytes = objects.get(path.split('/').at(-1));
+      return { json: { content: Buffer.from(bytes).toString('base64'), encoding: 'base64' } };
     }
     if (path.startsWith(REPO + '/contents/')) {
       const name = path.slice((REPO + '/contents/').length);
-      const item = file => ({ ...info([file, files.get(file)]), name: file.split('/').at(-1), type: 'file' });
-      if (files.has(name)) return { json: { ...item(name), content: Buffer.from(files.get(name)).toString('base64'), encoding: 'base64' } };
-      const children = [...files.keys()].filter(file => file.startsWith(name + '/') && !file.slice(name.length + 1).includes('/'));
+      const item = file => ({ ...info([file, snapshot.get(file)]), name: file.split('/').at(-1), type: 'file' });
+      if (snapshot.has(name)) return { json: { ...item(name), content: Buffer.from(snapshot.get(name)).toString('base64'), encoding: 'base64' } };
+      const children = [...snapshot.keys()].filter(file => file.startsWith(name + '/') && !file.slice(name.length + 1).includes('/'));
       return children.length ? { json: children.map(item) } : { status: 404 };
     }
     throw Error('Unmapped fixture route ' + path);
@@ -141,6 +148,7 @@ export async function openWorkspace(browser, repo, { zone = 'Asia/Singapore', mi
       if (gate?.waitMs) await delay(gate.waitMs);
       const response = gate?.status ? { status: gate.status } : await repo.respond(url, req.method(), body);
       repo.requests.push({ path, mode, status: response.status || 200, ms: Math.round(performance.now() - started) });
+      if (response.abort) return await route.abort();
       await route.fulfill(response);
     } catch (error) {
       repo.blocked.push([url.origin, url.pathname, error.message]);

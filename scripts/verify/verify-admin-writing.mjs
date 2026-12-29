@@ -565,6 +565,10 @@ async function navigation() {
     await assertEditor(page, 'posts/new');
     await nav(page, 'posts').click();
     await toolbar(page, 'posts').waitFor();
+    // The heading can appear before Chrome releases the outgoing view. Exercise
+    // the list shortcut once ready. race() separately targets the transition.
+    await page.waitForFunction(() => !document.activeViewTransition);
+    await newEntry(page).waitFor();
     await page.keyboard.press('Control+e');
     await assertEditor(page, 'posts/new');
     await nav(page, 'notes').press('Enter');

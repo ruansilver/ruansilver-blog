@@ -49,7 +49,7 @@ const intoOwnChild = planMove([parsedRoot, parsedChild, parsedLeaf], 'root', 'ch
 assert.match(intoOwnChild.error, /自己或自己的子文档/);
 
 const movedSource = updateFrontmatter(source, 'root', 4);
-assert.match(movedSource, /^---[\s\S]*parent: root/m);
+assert.match(movedSource, /^---[\s\S]*parent: "root"/m);
 assert.match(movedSource, /^---[\s\S]*order: 4/m);
 assert.match(movedSource, /正文保留。/);
 

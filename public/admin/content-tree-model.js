@@ -1,10 +1,4 @@
-export function unquote(value) {
-  const text = String(value ?? '').trim();
-  if ((text.startsWith("'") && text.endsWith("'")) || (text.startsWith('"') && text.endsWith('"'))) {
-    return text.slice(1, -1);
-  }
-  return text;
-}
+import { load, dump } from './js-yaml.js';
 
 export function postIdFromPath(path) {
   return path
@@ -12,35 +6,33 @@ export function postIdFromPath(path) {
     .replace(/\.(?:md|mdoc)$/i, '');
 }
 
-export function parsePostSource(source, path) {
-  const lines = String(source).split(/\r?\n/);
-  const end = lines.findIndex((line, index) => index > 0 && line.trim() === '---');
-  const fields = {};
-  const tags = [];
-  let activeList = null;
-  if (lines[0]?.trim() === '---' && end >= 0) {
-    for (const line of lines.slice(1, end)) {
-      const match = line.match(/^([A-Za-z][\w-]*):\s*(.*)$/);
-      if (match) {
-        fields[match[1]] = unquote(match[2]);
-        activeList = match[1] === 'tags' ? 'tags' : null;
-        continue;
-      }
-      const tag = line.match(/^\s+-\s+(.+)$/);
-      if (activeList === 'tags' && tag) tags.push(unquote(tag[1]));
-    }
+// Match the YAML boundary consumed by Markdoc. Never trim an indented block delimiter.
+function readHeader(source) {
+  const match = /^(\uFEFF?---[ \t]*)(\r?\n)([\s\S]*?)(\n(?:---|\+\+\+))/.exec(source);
+  if (!match || match[4] !== '\n---') throw new Error('无法识别文章头部');
+  const start = match[1].length;
+  const raw = source.slice(start, match[0].length - 3);
+  const fields = load(raw);
+  if (!fields || Object.getPrototypeOf(fields) !== Object.prototype ||
+      (fields.parent != null && typeof fields.parent !== 'string') ||
+      (fields.order != null && (!['string', 'number'].includes(typeof fields.order) || !Number.isFinite(Number(fields.order))))) {
+    throw new Error('文章头部或层级字段格式错误');
   }
-  const order = Number(fields.order);
+  return { fields, raw, start, newline: match[2] };
+}
+
+export function parsePostSource(source, path) {
+  const { fields } = readHeader(source);
   return {
     id: postIdFromPath(path),
     path,
     title: fields.title || postIdFromPath(path),
     category: fields.category || '',
-    tags,
-    parentId: fields.parent && fields.parent !== 'null' && fields.parent !== '~' ? fields.parent : null,
-    order: Number.isFinite(order) ? order : 0,
-    date: fields.date ? Date.parse(fields.date) || 0 : 0,
-    draft: fields.draft === 'true',
+    tags: Array.isArray(fields.tags) ? fields.tags : [],
+    parentId: fields.parent || null,
+    order: Number(fields.order || 0),
+    date: fields.date ? new Date(fields.date).valueOf() || 0 : 0,
+    draft: fields.draft === true,
     source,
   };
 }
@@ -52,7 +44,7 @@ function compare(a, b) {
 export function buildTree(entries) {
   const byId = new Map(entries.map((entry) => [entry.id, { ...entry }]));
   const parentOf = new Map();
-  const errors = [];
+  const errors = byId.size === entries.length ? [] : ['文章标识重复'];
 
   for (const entry of byId.values()) {
     let parentId = entry.parentId || null;
@@ -114,6 +106,8 @@ export function buildTree(entries) {
 
 export function planMove(entries, sourceId, targetId, position) {
   const tree = buildTree(entries);
+  if (tree.errors.length) return { error: '请先修正内容树的层级或重复标识' };
+  if (!['inside', 'before', 'after'].includes(position)) return { error: '移动位置无效' };
   const source = tree.byId.get(sourceId);
   const target = tree.byId.get(targetId);
   if (!source || !target || source === target) return { error: '移动目标无效' };
@@ -138,6 +132,10 @@ export function planMove(entries, sourceId, targetId, position) {
     destination.splice(position === 'before' ? targetIndex : targetIndex + 1, 0, source);
   }
 
+  if (oldParentId === newParentId && destination.every((entry, i) => entry === tree.children.get(oldParentId)[i])) {
+    return { error: '位置没有变化' };
+  }
+
   const updates = [];
   for (const [parentId, group] of parentGroups) {
     group.forEach((entry, order) => {
@@ -148,24 +146,39 @@ export function planMove(entries, sourceId, targetId, position) {
   }
   if (!updates.length) return { error: '位置没有变化' };
 
-  const targetLabel = position === 'inside'
-    ? `放入「${target.title}」下`
-    : `移动到「${newParentId ? tree.byId.get(newParentId)?.title || newParentId : '顶层'}」${position === 'before' ? '之前' : '之后'}`;
-  return { updates, summary: `将「${source.title}」${targetLabel}`, tree };
+  const label = position === 'inside' ? '放入「' + target.title + '」下'
+    : '移动到「' + target.title + '」' + (position === 'before' ? '之前' : '之后');
+  const summary = '将「' + source.title + '」' + label;
+  return { updates, summary, tree };
 }
 
+// Only patch unambiguous top-level scalars. Leave comments, block contents and body bytes alone.
 export function updateFrontmatter(source, parentId, order) {
-  const newline = String(source).includes('\r\n') ? '\r\n' : '\n';
-  const lines = String(source).split(/\r?\n/);
-  if (lines[0]?.trim() !== '---') throw new Error('内容文件缺少 frontmatter');
-  const end = lines.findIndex((line, index) => index > 0 && line.trim() === '---');
-  if (end < 0) throw new Error('内容文件缺少 frontmatter 结束标记');
-
-  for (const [key, value] of [['parent', parentId || 'null'], ['order', String(order)]]) {
-    const field = new RegExp(`^\\s*${key}\\s*:`);
-    const index = lines.findIndex((line, lineIndex) => lineIndex > 0 && lineIndex < end && field.test(line));
-    if (index >= 0) lines[index] = `${key}: ${value}`;
-    else lines.splice(end, 0, `${key}: ${value}`);
+  const { fields, start, raw, newline } = readHeader(source);
+  if ((parentId !== null && (typeof parentId !== 'string' || !parentId)) || !Number.isSafeInteger(order)) {
+    throw new Error('无效的父节点或排序');
   }
-  return lines.join(newline);
+  let header = raw;
+  for (const [key, value] of [['parent', JSON.stringify(parentId)], ['order', String(order)]]) {
+    if (!Object.hasOwn(fields, key)) {
+      header += key + ': ' + value + newline;
+      continue;
+    }
+    const pattern = new RegExp("^(" + key + "|\"" + key + "\"|'" + key + "')([ \\t]*:)([^\\r\\n]*)", 'gm');
+    const hits = [...header.matchAll(pattern)];
+    if (hits.length !== 1) throw new Error('无法安全定位顶层 ' + key);
+    const [line, name, colon, tail] = hits[0];
+    const scalar = tail.match(/^[ \t]*("(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^"'|>&*!#\s][^#]*?)?([ \t]*(?:#.*)?)$/);
+    if (!scalar) throw new Error('请先将 ' + key + ' 改为单行值');
+    const suffix = scalar[2].startsWith('#') ? ' ' + scalar[2] : scalar[2];
+    const offset = hits[0].index;
+    header = header.slice(0, offset) + name + colon + ' ' + value + suffix + header.slice(offset + line.length);
+  }
+  const output = source.slice(0, start) + header + source.slice(start + raw.length);
+  const next = readHeader(output).fields;
+  const unrelated = ({ parent, order, ...rest }) => dump(rest, { sortKeys: true });
+  if (next.parent !== parentId || next.order !== order || unrelated(fields) !== unrelated(next)) {
+    throw new Error('移动会影响其他文章字段，已停止保存');
+  }
+  return output;
 }

@@ -63,6 +63,7 @@ async function api(request) {
     return reply(data);
   }
   if (path === '/repos/ruansilver/ruansilver/branches/main') return reply({ commit: { id: 's017-fixture-head', message: 'fixture' } });
+  if (path === '/repos/ruansilver/ruansilver/git/ref/heads/main') return reply({ ref: 'refs/heads/main', object: { sha: '1'.repeat(40) } });
   if (path.startsWith('/repos/ruansilver/ruansilver/git/trees/')) return reply({ tree: treeEntries(), truncated: false });
   if (path.endsWith('/settings/api')) return reply({ default_paging_num: 30 });
   if (path === '/repos/ruansilver/ruansilver/file-contents') return reply((body?.files || []).map((file) => ({ path: file, encoding: 'base64', content: encoded(files.get(file) || '') })));
