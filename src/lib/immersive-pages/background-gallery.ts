@@ -92,6 +92,7 @@ export class BackgroundGalleryController {
   private observer: IntersectionObserver | null = null;
   private loading = false;
   private destroyed = false;
+  private selection = 0;
 
   constructor(options: BackgroundGalleryOptions) {
     this.options = { ...options };
@@ -158,6 +159,7 @@ export class BackgroundGalleryController {
   };
 
   private readonly restoreDefault = (): void => {
+    this.selection++;
     const key = this.options.mode === 'clock' ? CLOCK_BACKGROUND_KEY : FOCUS_BACKGROUND_KEY;
     clearBackgroundPreference(key, this.options.storage);
     this.currentId = this.defaultEntry?.id ?? this.options.defaultId ?? '';
@@ -179,7 +181,7 @@ export class BackgroundGalleryController {
       this.defaultEntry = this.options.defaultId
         ? this.entries.get(this.options.defaultId) ?? null
         : sortedEntries.find((entry) => entry.variants.display.src === this.options.defaultSrc) ?? null;
-      if (!this.currentId && this.defaultEntry) this.currentId = this.defaultEntry.id;
+      if (!this.entries.has(this.currentId) && this.defaultEntry) this.currentId = this.defaultEntry.id;
       const pinnedEntries = [this.entries.get(this.currentId), this.defaultEntry]
         .filter((entry): entry is BackgroundManifestEntry => Boolean(entry));
       const pinnedIds = new Set(pinnedEntries.map(({ id }) => id));
@@ -231,21 +233,26 @@ export class BackgroundGalleryController {
 
   private async select(id: string): Promise<void> {
     const entry = this.entries.get(id);
-    if (!entry || id === this.currentId) return;
+    if (!entry) return;
+    const selection = ++this.selection;
+    if (id === this.currentId) {
+      this.setStatus('');
+      return;
+    }
     this.setStatus('正在预加载背景…');
     try {
       await preloadResponsiveBackground(
         entry,
         this.options.imageFactory ?? (() => new Image() as unknown as GalleryImageLike),
       );
-      if (this.destroyed) return;
+      if (this.destroyed || selection !== this.selection) return;
       this.currentId = id;
       saveBackgroundPreference(this.options.mode === 'clock' ? CLOCK_BACKGROUND_KEY : FOCUS_BACKGROUND_KEY, id, Date.now(), this.options.storage);
       this.markSelected();
       this.dispatchBackground(entry, false);
       this.setStatus(`已切换至 ${filenameFromId(id)}`);
     } catch {
-      this.setStatus('背景预加载失败，当前背景未改变，可重试。');
+      if (selection === this.selection) this.setStatus('背景预加载失败，当前背景未改变，可重试。');
     }
   }
 
@@ -264,7 +271,7 @@ export class BackgroundGalleryController {
   }
 
   private setStatus(message: string): void {
-    if (this.status) this.status.textContent = message;
+    if (!this.destroyed && this.status) this.status.textContent = message;
   }
 
   private destroy(): void {

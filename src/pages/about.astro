@@ -1,4 +1,5 @@
 ---
+import { TOOL_PAGES } from '../config/tools.mjs';
 import Base from '../layouts/Base.astro';
 import home from '../data/home.json';
 ---
@@ -14,30 +15,14 @@ import home from '../data/home.json';
       </ul>
       <h2>小工具 / Tools</h2>
       <nav class="about-tools" aria-label="小工具">
-        <a class="about-tool" href="/clock/">
-          <span class="about-tool-meta mono"><span>01 / CLOCK</span><span class="about-tool-arrow" aria-hidden="true">↗</span></span>
-          <span class="about-tool-display mono" aria-hidden="true">24H</span>
-          <span class="about-tool-copy">
-            <strong>Clock</strong>
-            <span>24 小时沉浸时钟</span>
-          </span>
-          <span class="about-tool-action mono">进入 Clock <span aria-hidden="true">→</span></span>
-        </a>
-        <a class="about-tool" href="/focus/">
-          <span class="about-tool-meta mono"><span>02 / FOCUS</span><span class="about-tool-arrow" aria-hidden="true">↗</span></span>
-          <span class="about-tool-display mono" aria-hidden="true">25′</span>
-          <span class="about-tool-copy">
-            <strong>Focus</strong>
-            <span>沉浸专注倒计时</span>
-          </span>
-          <span class="about-tool-action mono">进入 Focus <span aria-hidden="true">→</span></span>
-        </a>
-        <a class="about-tool about-tool-transfer" href="/transfer/">
-          <span class="about-tool-meta mono"><span>03 / TRANSFER</span><span class="about-tool-arrow" aria-hidden="true">↗</span></span>
-          <span class="about-tool-display mono" aria-hidden="true">A ↔ B</span>
-          <span class="about-tool-copy"><strong>Transfer</strong><span>临时房间 · 文字与文件</span></span>
-          <span class="about-tool-action mono">进入 Transfer <span aria-hidden="true">→</span></span>
-        </a>
+        {TOOL_PAGES.map(({ id, path, title, display, caption }, index) => (
+          <a class:list={['about-tool', `about-tool-${id}`]} href={path}>
+            <span class="about-tool-meta mono"><span>{String(index + 1).padStart(2, '0')} / {title.toUpperCase()}</span><span class="about-tool-arrow" aria-hidden="true">↗</span></span>
+            <span class="about-tool-display mono" aria-hidden="true">{display}</span>
+            <span class="about-tool-copy"><strong>{title}</strong><span>{caption}</span></span>
+            <span class="about-tool-action mono">进入 {title} <span aria-hidden="true">→</span></span>
+          </a>
+        ))}
       </nav>
     </div>
   </main>

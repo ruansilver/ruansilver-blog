@@ -15,7 +15,8 @@ import {
   parseImmersivePreferences,
   readBackgroundPreference,
   saveBackgroundPreference,
-  updateImmersivePreferences,
+  clockPreferences,
+  focusPreferences,
 } from '../../src/lib/immersive-pages/immersive-preferences.ts';
 import { clearPreferenceMemory } from '../../src/lib/immersive-pages/local-preference-store.ts';
 import { BACKGROUND_GALLERY_PAGE_SIZE, resetBackgroundManifestMemo, fetchBackgroundManifest } from '../../src/lib/immersive-pages/background-gallery.ts';
@@ -113,12 +114,19 @@ function verifyPreferenceMerge() {
   ] }), new Date(2026, 7, 11, 12).getTime());
   assert.deepEqual(log.entries.map(({ seconds }) => seconds), [120]);
   const storage = new MemoryStorage();
-  updateImmersivePreferences(defaults, { focus: { sound: 'glass' } }, storage);
+  const clock = clockPreferences(defaults.clock, storage);
+  const focus = focusPreferences(defaults.focus, storage);
+  focus.persist({ sound: 'glass' });
   assert.equal(JSON.parse(storage.getItem(IMMERSIVE_PREFERENCES_KEY)).clock, undefined);
-  updateImmersivePreferences(defaults, { clock: { showSeconds: true } }, storage);
+  clock.persist({ showSeconds: true });
   const independentlyStored = JSON.parse(storage.getItem(IMMERSIVE_PREFERENCES_KEY));
   assert.equal(independentlyStored.clock.showSeconds, true);
-  assert.equal(independentlyStored.focus.sound, 'glass');
+  assert.deepEqual(independentlyStored, { version: 1, clock: { showSeconds: true }, focus: { sound: 'glass' } });
+  focus.persist({ durationMinutes: 20 });
+  assert.deepEqual(focusPreferences({ ...defaults.focus, volume: 0.8 }, storage).preferences, {
+    ...defaults.focus, sound: 'glass', durationMinutes: 20, volume: 0.8,
+  });
+  assert.equal(clockPreferences(defaults.clock, storage).preferences.showSeconds, true);
   pass('Clock / Focus 子域逐字段回落、未知字段隔离与今日日志清理');
 }
 

@@ -1,7 +1,5 @@
-import { FOCUS_SOUND_OPTIONS } from './focus-rules.ts';
-export { FOCUS_SOUND_OPTIONS } from './focus-rules.ts';
-
-export type FocusSoundName = (typeof FOCUS_SOUND_OPTIONS)[number]['value'];
+import { clampFocusVolume, type FocusSoundName } from './focus-rules.ts';
+export { FOCUS_SOUND_OPTIONS, isFocusSoundName, clampFocusVolume, type FocusSoundName } from './focus-rules.ts';
 
 interface AudioParamLike {
   value: number;
@@ -66,15 +64,6 @@ function browserAudioContextFactory(): FocusAudioContextLike {
     ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioContextConstructor) throw new Error('Web Audio unavailable');
   return new AudioContextConstructor() as unknown as FocusAudioContextLike;
-}
-
-export function isFocusSoundName(value: unknown): value is FocusSoundName {
-  return FOCUS_SOUND_OPTIONS.some((option) => option.value === value);
-}
-
-export function clampFocusVolume(value: unknown, fallback = 0.35): number {
-  const parsed = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : fallback;
 }
 
 export class FocusAudioController {

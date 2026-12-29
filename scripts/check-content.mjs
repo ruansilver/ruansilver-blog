@@ -4,8 +4,8 @@ import {
   IMMERSIVE_BACKGROUND_SOURCE_PREFIX,
   validateImmersiveBackgrounds,
 } from './lib/validate-immersive-backgrounds.mjs';
-import { validateFocusDefaults } from './lib/validate-focus-defaults.mjs';
-import { validateClockDefaults } from './lib/validate-clock-defaults.mjs';
+import { TOOL_PAGES } from '../src/config/tools.mjs';
+import { checkTools } from './lib/validate-tools.mjs';
 
 // 内容守卫：拦截「粘贴/转换残留」与「断图引用」流入正文渲染。接进 npm run build（见 package.json），
 // 发现问题即 exit 1 → 本地构建与 Cloudflare 部署都会失败，坏内容上不了线。
@@ -14,8 +14,6 @@ const ROOT = 'src/content';
 const EXTS = new Set(['.md', '.mdoc']);
 const IMMERSIVE_BACKGROUND_CONFIG = 'src/data/immersive-pages.json';
 const IMMERSIVE_BACKGROUND_DIRECTORY = 'src/assets/bg';
-const FOCUS_DEFAULT_CONFIG = 'src/data/focus-defaults.json';
-const CLOCK_DEFAULT_CONFIG = 'src/data/clock-defaults.json';
 
 function walk(dir) {
   const out = [];
@@ -49,10 +47,12 @@ const RULES = [
     desc: 'Clock / Focus 默认背景必须为空，或指向 src/assets/bg/ 中真实存在的 .webp 源文件；该源路径只作构建期稳定 ID，不可直接用于浏览器请求。',
     test: null, // 跨配置与图库目录检测：见下方 immersiveBackgroundIssues()
   },
+  { id: 'tool-page', desc: '登记的工具必须对应唯一的静态页面和公开入口。', test: null },
+  { id: 'tool-client', desc: '工具脚本必须可在浏览器独立加载，不得引入服务端身份或运行时。', test: null },
   {
     id: 'focus-defaults',
     desc: 'Focus 默认设置字段必须完整，时长 / 预设 / 音色 / 音量 / 可读性须落在前台支持范围内。',
-    test: null, // 独立配置检测：见下方 focusDefaultIssues()
+    test: null,
   },
   {
     id: 'clock-defaults',
@@ -86,29 +86,6 @@ function immersiveBackgroundIssues() {
       .map((entry) => `${IMMERSIVE_BACKGROUND_SOURCE_PREFIX}${entry.name}`),
   );
   return validateImmersiveBackgrounds(config, availableBackgroundPaths);
-}
-
-function focusDefaultIssues() {
-  let config;
-  try {
-    config = JSON.parse(readFileSync(FOCUS_DEFAULT_CONFIG, 'utf8'));
-  } catch (error) {
-    return [{
-      code: 'invalid-json',
-      message: `无法读取或解析 ${FOCUS_DEFAULT_CONFIG}：${error.message}`,
-    }];
-  }
-  return validateFocusDefaults(config);
-}
-
-function clockDefaultIssues() {
-  let config;
-  try {
-    config = JSON.parse(readFileSync(CLOCK_DEFAULT_CONFIG, 'utf8'));
-  } catch (error) {
-    return [{ code: 'invalid-json', message: `无法读取或解析 ${CLOCK_DEFAULT_CONFIG}：${error.message}` }];
-  }
-  return validateClockDefaults(config);
 }
 
 // 系列父子环检测：posts 的 parent 指针（后台「上级」字段，存目标 slug=文件名）不能成环。
@@ -213,22 +190,9 @@ for (const backgroundIssue of immersiveBackgroundIssues()) {
   });
 }
 
-for (const focusIssue of focusDefaultIssues()) {
-  hits.push({
-    file: FOCUS_DEFAULT_CONFIG,
-    line: 1,
-    rule: 'focus-defaults',
-    text: focusIssue.message,
-  });
-}
-
-for (const clockIssue of clockDefaultIssues()) {
-  hits.push({
-    file: CLOCK_DEFAULT_CONFIG,
-    line: 1,
-    rule: 'clock-defaults',
-    text: clockIssue.message,
-  });
+const tools = await checkTools(TOOL_PAGES);
+for (const { file, rule, message } of tools.issues) {
+  hits.push({ file, line: 1, rule, text: message });
 }
 
 if (hits.length) {
@@ -245,4 +209,4 @@ if (hits.length) {
   process.exit(1);
 }
 
-console.log(`✓ 内容守卫：已扫描 ${files.length} 个内容文件，无粘贴残留 / 格式 / 断图问题，沉浸页与 Focus 默认配置有效。`);
+console.log(`✓ 内容守卫：已扫描 ${files.length} 个内容文件，无粘贴残留 / 格式 / 断图问题，工具入口、浏览器依赖和沉浸页默认配置有效。`);

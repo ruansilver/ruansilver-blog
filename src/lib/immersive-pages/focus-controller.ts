@@ -24,32 +24,13 @@ import {
   type FocusSessionResult,
   type FocusTimerState,
 } from './focus-timer';
+import { mountImmersiveControls } from './immersive-controls';
 import {
-  DARK_TEXT_COLOR,
-  LIGHT_TEXT_COLOR,
-  MAX_LOCAL_OVERLAY,
-  type ReadabilityTone,
-} from './readability';
-import { ScreenWakeLockController } from './screen-wake-lock';
-import { mountImmersiveCursor } from './immersive-cursor';
-import { fetchBackgroundManifest, mountBackgroundGallery } from './background-gallery';
-import { transitionBackgroundLayers } from './background-layer-transition';
-import {
-  FOCUS_BACKGROUND_KEY,
-  clearBackgroundPreference,
-  readBackgroundPreference,
   readFocusLog,
-  readImmersivePreferences,
+  focusPreferences,
   saveFocusLog,
-  updateImmersivePreferences,
   type FocusPreferences,
-  type ImmersivePreferenceDefaults,
-  type PreferenceStorage,
 } from './immersive-preferences';
-import { decideImmersiveReadability } from './readability';
-import type { BackgroundManifestEntry } from '../immersive-backgrounds/manifest';
-
-type Cleanup = () => void;
 
 interface GestureState {
   pointerId: number;
@@ -87,13 +68,7 @@ function timerAriaLabel(remainingMs: number): string {
   return `剩余 ${minutes} 分 ${seconds} 秒`;
 }
 
-export function mountFocusPage(): Cleanup | null {
-  const appElement = document.getElementById('focus-app');
-  if (!appElement || appElement.dataset.controllerReady === 'true') return null;
-  const app: HTMLElement = appElement;
-  app.dataset.controllerReady = 'true';
-
-  const abortController = new AbortController();
+export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => void {
   const listen = (
     target: EventTarget,
     type: string,
@@ -101,7 +76,7 @@ export function mountFocusPage(): Cleanup | null {
     options: Omit<AddEventListenerOptions, 'signal'> = {},
   ): void => target.addEventListener(type, listener, {
     ...options,
-    signal: abortController.signal,
+    signal,
   } as AddEventListenerOptions);
   const query = <ElementType extends Element>(selector: string): ElementType | null => (
     app.querySelector<ElementType>(selector)
@@ -120,30 +95,18 @@ export function mountFocusPage(): Cleanup | null {
   const durationMessage = query<HTMLOutputElement>('[data-focus-duration-message]');
   const toggleButton = query<HTMLButtonElement>('[data-focus-toggle]');
   const resetButton = query<HTMLButtonElement>('[data-focus-reset]');
-  const fullscreenButton = query<HTMLButtonElement>('[data-focus-fullscreen]');
-  const themeButton = query<HTMLButtonElement>('[data-focus-theme]');
   const presetEditor = query<HTMLInputElement>('[data-focus-preset-editor]');
   const presetError = query<HTMLOutputElement>('[data-focus-preset-error]');
   const showSecondsToggle = query<HTMLInputElement>('[data-focus-show-seconds]');
   const autoHideToggle = query<HTMLInputElement>('[data-focus-auto-hide]');
   const breathingToggle = query<HTMLInputElement>('[data-focus-breathing]');
-  const solidBackgroundToggle = query<HTMLInputElement>('[data-immersive-solid-background]');
-  const customCursorToggle = query<HTMLInputElement>('[data-immersive-custom-cursor]');
-  const cursor = query<HTMLElement>('[data-immersive-cursor]');
   const soundEnabledToggle = query<HTMLInputElement>('[data-focus-sound-enabled]');
   const soundSelect = query<HTMLSelectElement>('[data-focus-sound]');
   const volumeRange = query<HTMLInputElement>('[data-focus-volume]');
   const volumeOutput = query<HTMLOutputElement>('[data-focus-volume-output]');
   const previewSoundButton = query<HTMLButtonElement>('[data-focus-preview-sound]');
   const audioStatus = query<HTMLOutputElement>('[data-focus-audio-status]');
-  const toneSelect = query<HTMLSelectElement>('[data-immersive-text-tone]');
-  const overlayRange = query<HTMLInputElement>('[data-immersive-overlay]');
-  const overlayOutput = query<HTMLOutputElement>('[data-immersive-overlay-output]');
-  const overlayAutoButton = query<HTMLButtonElement>('[data-immersive-overlay-auto]');
-  const wakeToggle = query<HTMLInputElement>('[data-immersive-wake-lock]');
-  const wakeStatus = query<HTMLOutputElement>('[data-immersive-wake-status]');
   const gestureZone = query<HTMLElement>('[data-focus-gesture-zone]');
-  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const originalTitle = document.title;
 
   const initialDuration = normalizeFocusDurationMinutes(app.dataset.durationMinutes);
@@ -154,202 +117,50 @@ export function mountFocusPage(): Cleanup | null {
       return null;
     }
   })();
-  const storage: PreferenceStorage | null | undefined = undefined;
   const parsedDefaultSound: FocusSoundName = isFocusSoundName(app.dataset.sound) ? app.dataset.sound : 'soft-gong';
-  const defaults: ImmersivePreferenceDefaults = {
-    clock: {
-      showSeconds: false,
-      solidBackground: false,
-      customCursor: true,
-      textTone: 'auto',
-      overlayPercent: null,
-      wakeLock: false,
-    },
-    focus: {
-      durationMinutes: initialDuration,
-      presetMinutes: parsedPresets ?? [15, 25, 45, 60],
-      sound: parsedDefaultSound,
-      soundEnabled: parseBoolean(app.dataset.soundEnabled, true),
-      volume: clampFocusVolume(app.dataset.volume),
-      showSeconds: parseBoolean(app.dataset.showSeconds, false),
-      autoHideControls: parseBoolean(app.dataset.autoHideControls, true),
-      breathingEnabled: parseBoolean(app.dataset.breathingEnabled, false),
-      solidBackground: parseBoolean(app.dataset.defaultSolidBackground, false),
-      customCursor: true,
-      textTone: app.dataset.defaultTextTone === 'light' || app.dataset.defaultTextTone === 'dark'
-        ? app.dataset.defaultTextTone
-        : 'auto',
-      overlayPercent: app.dataset.defaultOverlayMode === 'manual'
-        ? Math.min(60, Math.max(0, Number(app.dataset.defaultOverlayPercent)))
-        : null,
-      wakeLock: false,
-    },
+  const initialFocus: FocusPreferences = {
+    durationMinutes: initialDuration,
+    presetMinutes: parsedPresets ?? [15, 25, 45, 60],
+    sound: parsedDefaultSound,
+    soundEnabled: parseBoolean(app.dataset.soundEnabled, true),
+    volume: clampFocusVolume(app.dataset.volume),
+    showSeconds: parseBoolean(app.dataset.showSeconds, false),
+    autoHideControls: parseBoolean(app.dataset.autoHideControls, true),
+    breathingEnabled: parseBoolean(app.dataset.breathingEnabled, false),
+    solidBackground: parseBoolean(app.dataset.defaultSolidBackground, false),
+    customCursor: true,
+    textTone: app.dataset.defaultTextTone === 'light' || app.dataset.defaultTextTone === 'dark'
+      ? app.dataset.defaultTextTone
+      : 'auto',
+    overlayPercent: app.dataset.defaultOverlayMode === 'manual'
+      ? Math.min(60, Math.max(0, Number(app.dataset.defaultOverlayPercent)))
+      : null,
+    wakeLock: false,
   };
-  const preferences = readImmersivePreferences(defaults, storage);
-  let timerState: FocusTimerState = createFocusTimer(preferences.focus.durationMinutes);
-  let focusLog: FocusLog = readFocusLog(Date.now(), storage) as FocusLog;
-  let presetMinutes = [...preferences.focus.presetMinutes];
-  let showSeconds = preferences.focus.showSeconds;
-  let autoHideControls = preferences.focus.autoHideControls;
-  let breathingEnabled = preferences.focus.breathingEnabled;
-  let solidBackground = preferences.focus.solidBackground;
-  let customCursor = preferences.focus.customCursor;
-  let soundEnabled = preferences.focus.soundEnabled;
-  let sound: FocusSoundName = preferences.focus.sound;
-  let volume = preferences.focus.volume;
-  let selectedTone: 'auto' | ReadabilityTone = preferences.focus.textTone;
-  let manualOverlay: number | null = preferences.focus.overlayPercent === null ? null : preferences.focus.overlayPercent / 100;
+  const { preferences, persist: persistFocus } = focusPreferences(initialFocus);
+  let timerState: FocusTimerState = createFocusTimer(preferences.durationMinutes);
+  let focusLog: FocusLog = readFocusLog(Date.now()) as FocusLog;
+  let presetMinutes = [...preferences.presetMinutes];
+  let showSeconds = preferences.showSeconds;
+  let autoHideControls = preferences.autoHideControls;
+  let breathingEnabled = preferences.breathingEnabled;
+  let soundEnabled = preferences.soundEnabled;
+  let sound: FocusSoundName = preferences.sound;
+  let volume = preferences.volume;
   let settingsOpen = false;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let dayBoundaryTimer: ReturnType<typeof setTimeout> | null = null;
   let completionTimer: ReturnType<typeof setTimeout> | null = null;
   let gesture: GestureState | null = null;
-  let galleryCleanup: Cleanup | null = null;
-
   const audio = new FocusAudioController();
-  const wakeLock = new ScreenWakeLockController(wakeToggle, wakeStatus);
-  const immersiveCursor = mountImmersiveCursor(app, cursor, customCursor, abortController.signal);
-
-  const persistFocus = (patch: Partial<FocusPreferences>): void => {
-    updateImmersivePreferences(defaults, { focus: patch }, storage);
-  };
-
   const clearTimer = (timer: ReturnType<typeof setTimeout> | null): void => {
     if (timer !== null) clearTimeout(timer);
   };
 
-  function automaticDecision(prefix: 'time' | 'micro'): {
-    tone: ReadabilityTone;
-    overlay: number;
-    shadow: boolean;
-  } {
-    const capitalized = `${prefix[0].toUpperCase()}${prefix.slice(1)}`;
-    const tone = app.dataset[`auto${capitalized}Tone`] as ReadabilityTone;
-    const overlay = Number(app.dataset[`auto${capitalized}Overlay`]);
-    return {
-      tone: tone === 'dark' ? 'dark' : 'light',
-      overlay: Number.isFinite(overlay) ? Math.min(MAX_LOCAL_OVERLAY, Math.max(0, overlay)) : 0.42,
-      shadow: app.dataset[`auto${capitalized}Shadow`] === 'true',
-    };
-  }
-
-  function applyReadability(): void {
-    const imageBackground = app.classList.contains('has-background-image') && !solidBackground;
-    const themeTone: ReadabilityTone = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-    for (const prefix of ['time', 'micro'] as const) {
-      const automatic = automaticDecision(prefix);
-      const tone = selectedTone === 'auto'
-        ? (imageBackground ? automatic.tone : themeTone)
-        : selectedTone;
-      const overlay = imageBackground ? (manualOverlay ?? automatic.overlay) : 0;
-      app.style.setProperty(`--focus-${prefix}-color`, tone === 'light' ? LIGHT_TEXT_COLOR : DARK_TEXT_COLOR);
-      app.style.setProperty(`--focus-${prefix}-overlay-rgb`, tone === 'light' ? '0 0 0' : '255 255 255');
-      app.style.setProperty(`--focus-${prefix}-overlay`, String(overlay));
-      app.dataset[`${prefix}Tone`] = tone;
-      app.dataset[`${prefix}Shadow`] = String(imageBackground && (automatic.shadow || selectedTone !== 'auto'));
-    }
-  }
-
-  function automaticOverlayPercent(): number {
-    return Math.round(Math.max(
-      automaticDecision('time').overlay,
-      automaticDecision('micro').overlay,
-    ) * 100);
-  }
-
-  function syncOverlayControl(): void {
-    const percent = manualOverlay === null ? automaticOverlayPercent() : Math.round(manualOverlay * 100);
-    if (overlayRange) overlayRange.value = String(percent);
-    if (overlayOutput) overlayOutput.value = `${percent}%`;
-    if (overlayAutoButton) overlayAutoButton.disabled = manualOverlay === null;
-  }
-
-  function updateThemeButton(): void {
-    const lightTheme = document.documentElement.dataset.theme === 'light';
-    if (!themeButton) return;
-    themeButton.textContent = lightTheme ? '◑' : '◐';
-    themeButton.setAttribute('aria-label', lightTheme ? '切换为深色主题' : '切换为浅色主题');
-  }
-
-  function toggleTheme(): void {
-    const root = document.documentElement;
-    const next = root.dataset.theme === 'light' ? 'dark' : 'light';
-    root.dataset.theme = next;
-    try { localStorage.setItem('rs-theme', next); } catch {}
-    updateThemeButton();
-    applyReadability();
-  }
-
-  function fullscreenSupported(): boolean {
-    return Boolean(document.fullscreenEnabled && document.documentElement.requestFullscreen);
-  }
-
-  function syncFullscreen(): void {
-    if (!fullscreenButton) return;
-    const active = Boolean(document.fullscreenElement);
-    fullscreenButton.hidden = !fullscreenSupported();
-    fullscreenButton.setAttribute('aria-pressed', String(active));
-    fullscreenButton.setAttribute('aria-label', active ? '退出全屏' : '进入全屏');
-  }
-
-  async function toggleFullscreen(): Promise<void> {
-    if (!fullscreenSupported()) return;
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await document.documentElement.requestFullscreen();
-    } catch {
-      // 用户拒绝或浏览器取消时保持页面可用。
-    } finally {
-      syncFullscreen();
-    }
-  }
-
-  function setAutomaticData(entry: BackgroundManifestEntry): void {
-    const decision = decideImmersiveReadability(entry.readability.center, entry.readability.lowerThird);
-    for (const [prefix, value] of [['time', decision.time], ['micro', decision.microcopy]] as const) {
-      const capitalized = `${prefix[0].toUpperCase()}${prefix.slice(1)}`;
-      app.dataset[`auto${capitalized}Tone`] = value.tone;
-      app.dataset[`auto${capitalized}Overlay`] = String(value.overlayOpacity);
-      app.dataset[`auto${capitalized}Shadow`] = String(value.shadow);
-    }
-  }
-
-  async function applyBackground(entry: BackgroundManifestEntry | null, immediate = false): Promise<void> {
-    if (!entry) {
-      app.querySelector<HTMLElement>('[data-background-layer-container]')?.remove();
-      app.classList.remove('has-background-image');
-      applyReadability();
-      return;
-    }
-    let picture = app.querySelector<HTMLElement>('[data-background-layer-container]');
-    if (!picture) {
-      picture = document.createElement('picture');
-      picture.className = 'focus-background';
-      picture.dataset.backgroundLayerContainer = 'true';
-      picture.setAttribute('aria-hidden', 'true');
-      picture.innerHTML = '<img data-background-layer="front" alt="" decoding="async"><img data-background-layer="back" alt="" decoding="async">';
-      app.prepend(picture);
-    }
-    const front = picture.querySelector<HTMLImageElement>('[data-background-layer="front"]');
-    let back = picture.querySelector<HTMLImageElement>('[data-background-layer="back"]');
-    if (!front) return;
-    if (!back) {
-      back = document.createElement('img');
-      back.dataset.backgroundLayer = 'back';
-      back.alt = '';
-      back.decoding = 'async';
-      picture.append(back);
-    }
-    const changed = await transitionBackgroundLayers(picture, entry, {
-      immediate: immediate || !front.currentSrc,
-      reducedMotion: reducedMotion.matches,
-    });
-    if (!changed) return;
-    app.classList.add('has-background-image');
-    setAutomaticData(entry);
-    applyReadability();
-  }
+  const { toggleFullscreen, immersiveCursor, reducedMotion } = mountImmersiveControls(
+    'focus', app, signal, preferences, persistFocus,
+  );
 
   function updateDurationControls(durationMinutes: number): void {
     if (durationRange) durationRange.value = String(durationMinutes);
@@ -482,8 +293,9 @@ export function mountFocusPage(): Cleanup | null {
   }
 
   function refresh(): void {
+    clearTimer(refreshTimer);
     refreshTimer = null;
-    if (settingsOpen || document.hidden) return;
+    if (signal.aborted || settingsOpen || document.hidden) return;
     const now = Date.now();
     const result = transitionFocusTimer(timerState, { type: 'advance', now });
     timerState = result.state;
@@ -503,8 +315,8 @@ export function mountFocusPage(): Cleanup | null {
 
   function commitSession(session: FocusSessionResult): void {
     focusLog = appendFocusSession(focusLog, session);
-    saveFocusLog(focusLog, Date.now(), storage);
-    focusLog = readFocusLog(Date.now(), storage) as FocusLog;
+    saveFocusLog(focusLog, Date.now());
+    focusLog = readFocusLog(Date.now()) as FocusLog;
     if (session.reason === 'completed') playCompletionFeedback();
   }
 
@@ -565,9 +377,11 @@ export function mountFocusPage(): Cleanup | null {
 
   function scheduleDayBoundary(): void {
     clearTimer(dayBoundaryTimer);
+    dayBoundaryTimer = null;
+    if (document.hidden) return;
     const now = Date.now();
     dayBoundaryTimer = setTimeout(() => {
-      focusLog = readFocusLog(Date.now(), storage) as FocusLog;
+      focusLog = readFocusLog(Date.now()) as FocusLog;
       updateToday(Date.now());
       scheduleDayBoundary();
     }, millisecondsUntilNextLocalDay(now));
@@ -595,10 +409,6 @@ export function mountFocusPage(): Cleanup | null {
     volume = clampFocusVolume(Number(volumeRange?.value ?? 35) / 100);
     if (volumeOutput) volumeOutput.value = `${Math.round(volume * 100)}%`;
     if (shouldPersist) persistFocus({ volume });
-  }
-
-  function settingsHidden(): boolean {
-    return document.getElementById('immersive-settings')?.hidden ?? true;
   }
 
   function exitFocus(): void {
@@ -655,6 +465,8 @@ export function mountFocusPage(): Cleanup | null {
     if (document.hidden) {
       clearTimer(refreshTimer);
       clearTimer(idleTimer);
+      clearTimer(completionTimer);
+      app.classList.remove('show-completion-light');
       refreshTimer = null;
       idleTimer = null;
       app.classList.remove('focus-ui-idle');
@@ -662,49 +474,32 @@ export function mountFocusPage(): Cleanup | null {
       refresh();
       revealControls();
     }
-    wakeLock.handleVisibilityChange();
+    scheduleDayBoundary();
     updateBreathingState();
   }
 
-  const defaultBackgroundSrc = app.dataset.defaultBackgroundSrc ?? '';
-  const savedBackground = readBackgroundPreference(FOCUS_BACKGROUND_KEY, Date.now(), storage);
-  galleryCleanup = mountBackgroundGallery({ mode: 'focus', defaultSrc: defaultBackgroundSrc, currentId: savedBackground?.id, storage });
-  listen(document, 'immersive-background:change', ((event: CustomEvent<{ mode: string; entry: BackgroundManifestEntry | null; immediate: boolean }>) => {
-    if (event.detail.mode === 'focus') void applyBackground(event.detail.entry, event.detail.immediate);
-  }) as EventListener);
-  listen(document, 'visibilitychange', onVisibilityChange as EventListener);
-  listen(document, 'fullscreenchange', syncFullscreen as EventListener);
-  listen(document, 'immersive-settings:open', (() => {
-    settingsOpen = true;
-    clearTimer(refreshTimer);
-    clearTimer(idleTimer);
-    refreshTimer = null;
-    idleTimer = null;
-    app.classList.remove('focus-ui-idle');
-    updateBreathingState();
-  }) as EventListener);
-  listen(document, 'immersive-settings:close', (() => {
-    settingsOpen = false;
-    immersiveCursor.hide();
-    refresh();
-    revealControls();
-  }) as EventListener);
-  listen(document, 'immersive-gallery:open', (() => {
-    settingsOpen = true;
-    clearTimer(refreshTimer);
-    clearTimer(idleTimer);
-    refreshTimer = idleTimer = null;
-    app.classList.remove('focus-ui-idle');
-    updateBreathingState();
-  }) as EventListener);
-  listen(document, 'immersive-gallery:close', (() => {
-    settingsOpen = false;
-    immersiveCursor.hide();
-    refresh();
-    revealControls();
-  }) as EventListener);
+  listen(document, 'visibilitychange', onVisibilityChange);
+  listen(window, 'pageshow', (event) => {
+    if ((event as PageTransitionEvent).persisted) onVisibilityChange();
+  });
+  for (const kind of ['settings', 'gallery']) {
+    listen(document, `immersive-${kind}:open`, () => {
+      settingsOpen = true;
+      clearTimer(refreshTimer);
+      clearTimer(idleTimer);
+      refreshTimer = idleTimer = null;
+      app.classList.remove('focus-ui-idle');
+      updateBreathingState();
+    });
+    listen(document, `immersive-${kind}:close`, () => {
+      settingsOpen = false;
+      immersiveCursor.hide();
+      refresh();
+      revealControls();
+    });
+  }
   listen(window, 'pointermove', revealControls as EventListener, { passive: true });
-  listen(window, 'pointerdown', (() => { revealControls(); wakeLock.activateAfterUserGesture(); }) as EventListener, { passive: true });
+  listen(window, 'pointerdown', revealControls, { passive: true });
   listen(app, 'pointerdown', onGestureStart as EventListener);
   listen(app, 'pointerup', onGestureEnd as EventListener);
   listen(app, 'pointercancel', (() => { gesture = null; }) as EventListener);
@@ -718,12 +513,11 @@ export function mountFocusPage(): Cleanup | null {
 
   listen(document, 'keydown', ((event: KeyboardEvent) => {
     revealControls();
-    wakeLock.activateAfterUserGesture();
     if (event.defaultPrevented
         || event.ctrlKey
         || event.metaKey
         || event.altKey
-        || !settingsHidden()) return;
+        || settingsOpen) return;
     if (event.key === 'Escape') {
       if (!document.fullscreenElement) {
         event.preventDefault();
@@ -745,140 +539,74 @@ export function mountFocusPage(): Cleanup | null {
     }
   }) as EventListener);
 
-  toggleButton?.addEventListener('click', toggleTimer, { signal: abortController.signal });
-  resetButton?.addEventListener('click', resetTimerState, { signal: abortController.signal });
-  fullscreenButton?.addEventListener('click', () => void toggleFullscreen(), { signal: abortController.signal });
-  themeButton?.addEventListener('click', toggleTheme, { signal: abortController.signal });
-  durationRange?.addEventListener('input', () => setDuration(durationRange.value), { signal: abortController.signal });
+  toggleButton?.addEventListener('click', toggleTimer, { signal });
+  resetButton?.addEventListener('click', resetTimerState, { signal });
+  durationRange?.addEventListener('input', () => setDuration(durationRange.value), { signal });
   durationInput?.addEventListener('input', () => {
     if (durationInput.value !== '') setDuration(durationInput.value, false);
-  }, { signal: abortController.signal });
-  durationInput?.addEventListener('change', () => setDuration(durationInput.value), { signal: abortController.signal });
+  }, { signal });
+  durationInput?.addEventListener('change', () => setDuration(durationInput.value), { signal });
   presetContainer?.addEventListener('click', (event) => {
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-focus-preset]');
     if (button) setDuration(button.dataset.focusPreset);
-  }, { signal: abortController.signal });
-  presetEditor?.addEventListener('change', updatePresetEditor, { signal: abortController.signal });
+  }, { signal });
+  presetEditor?.addEventListener('change', updatePresetEditor, { signal });
   showSecondsToggle?.addEventListener('change', () => {
     showSeconds = showSecondsToggle.checked;
     persistFocus({ showSeconds });
     render(Date.now());
-  }, { signal: abortController.signal });
+  }, { signal });
   autoHideToggle?.addEventListener('change', () => {
     autoHideControls = autoHideToggle.checked;
     persistFocus({ autoHideControls });
     revealControls();
-  }, { signal: abortController.signal });
+  }, { signal });
   breathingToggle?.addEventListener('change', () => {
     breathingEnabled = breathingToggle.checked;
     persistFocus({ breathingEnabled });
     updateBreathingState();
-  }, { signal: abortController.signal });
-  solidBackgroundToggle?.addEventListener('change', () => {
-    solidBackground = solidBackgroundToggle.checked;
-    app.classList.toggle('is-solid', solidBackground);
-    persistFocus({ solidBackground });
-    applyReadability();
-  }, { signal: abortController.signal });
-  customCursorToggle?.addEventListener('change', () => {
-    customCursor = customCursorToggle.checked;
-    immersiveCursor.setEnabled(customCursor);
-    persistFocus({ customCursor });
-  }, { signal: abortController.signal });
+  }, { signal });
   soundEnabledToggle?.addEventListener('change', () => {
     soundEnabled = soundEnabledToggle.checked;
     persistFocus({ soundEnabled });
     if (audioStatus) audioStatus.value = soundEnabled ? '' : '提示音已关闭';
-  }, { signal: abortController.signal });
+  }, { signal });
   soundSelect?.addEventListener('change', () => {
     if (isFocusSoundName(soundSelect.value)) {
       sound = soundSelect.value;
       persistFocus({ sound });
     }
-  }, { signal: abortController.signal });
-  volumeRange?.addEventListener('input', () => updateVolume(), { signal: abortController.signal });
+  }, { signal });
+  volumeRange?.addEventListener('input', () => updateVolume(), { signal });
   previewSoundButton?.addEventListener('click', async () => {
     if (audioStatus) audioStatus.value = '正在试听…';
     const played = await audio.play(sound, volume);
-    if (audioStatus) audioStatus.value = played ? '已播放' : '当前浏览器未能播放，页面功能不受影响';
-  }, { signal: abortController.signal });
-  toneSelect?.addEventListener('change', () => {
-    selectedTone = toneSelect.value === 'light' || toneSelect.value === 'dark'
-      ? toneSelect.value
-      : 'auto';
-    persistFocus({ textTone: selectedTone });
-    applyReadability();
-  }, { signal: abortController.signal });
-  overlayRange?.addEventListener('input', () => {
-    manualOverlay = Math.min(MAX_LOCAL_OVERLAY, Math.max(0, Number(overlayRange.value) / 100));
-    persistFocus({ overlayPercent: Math.round(manualOverlay * 100) });
-    syncOverlayControl();
-    applyReadability();
-  }, { signal: abortController.signal });
-  overlayAutoButton?.addEventListener('click', () => {
-    manualOverlay = null;
-    persistFocus({ overlayPercent: null });
-    syncOverlayControl();
-    applyReadability();
-  }, { signal: abortController.signal });
-  wakeToggle?.addEventListener('change', () => {
-    wakeLock.setDesired(wakeToggle.checked);
-    persistFocus({ wakeLock: wakeToggle.checked });
-  }, { signal: abortController.signal });
-
-  const teardown = (): void => {
-    abortController.abort();
-    clearTimer(refreshTimer);
-    clearTimer(idleTimer);
-    clearTimer(dayBoundaryTimer);
-    clearTimer(completionTimer);
-    document.title = originalTitle;
-    document.documentElement.classList.remove('rs-page-hidden', 'rs-lock');
-    app.classList.remove('focus-ui-idle', 'show-completion-light');
-    void wakeLock.destroy();
-    galleryCleanup?.();
-    galleryCleanup = null;
-    void audio.destroy();
-    delete app.dataset.controllerReady;
-  };
-
-  listen(document, 'astro:before-swap', teardown as EventListener);
-  listen(window, 'pagehide', (() => {
-    document.title = originalTitle;
-    void wakeLock.release();
-  }) as EventListener);
+    if (!signal.aborted && audioStatus) audioStatus.value = played ? '已播放' : '当前浏览器未能播放，页面功能不受影响';
+  }, { signal });
 
   app.classList.toggle('reduce-motion', reducedMotion.matches);
+  document.documentElement.classList.toggle('rs-page-hidden', document.hidden);
   if (showSecondsToggle) showSecondsToggle.checked = showSeconds;
   if (autoHideToggle) autoHideToggle.checked = autoHideControls;
   if (breathingToggle) breathingToggle.checked = breathingEnabled;
-  if (solidBackgroundToggle) solidBackgroundToggle.checked = solidBackground;
-  if (customCursorToggle) customCursorToggle.checked = customCursor;
   if (soundEnabledToggle) soundEnabledToggle.checked = soundEnabled;
   if (soundSelect) soundSelect.value = sound;
   if (presetEditor) presetEditor.value = presetMinutes.join(', ');
-  if (toneSelect) toneSelect.value = selectedTone;
   if (volumeRange) volumeRange.value = String(Math.round(volume * 100));
   updateVolume(false);
-  updateThemeButton();
-  app.classList.toggle('is-solid', solidBackground);
-  syncOverlayControl();
-  applyReadability();
-  syncFullscreen();
-  wakeLock.initialize();
-  wakeLock.restoreDesired(preferences.focus.wakeLock);
   rebuildPresetButtons();
-  updateDurationControls(initialDuration);
+  updateDurationControls(preferences.durationMinutes);
   render(Date.now());
   scheduleRefresh();
   scheduleDayBoundary();
   revealControls();
-  if (savedBackground) {
-    void fetchBackgroundManifest().then((manifest) => {
-      const entry = manifest.backgrounds.find(({ id }) => id === savedBackground.id);
-      if (entry) void applyBackground(entry, true);
-      else clearBackgroundPreference(FOCUS_BACKGROUND_KEY, storage);
-    }).catch(() => {});
-  }
-  return teardown;
+
+  return () => {
+    clearTimer(refreshTimer);
+    clearTimer(idleTimer);
+    clearTimer(dayBoundaryTimer);
+    clearTimer(completionTimer);
+    app.classList.remove('focus-ui-idle', 'show-completion-light');
+    void audio.destroy();
+  };
 }

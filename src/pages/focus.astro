@@ -1,4 +1,5 @@
 ---
+import { getToolPage } from '../config/tools.mjs';
 import Base from '../layouts/Base.astro';
 import ImmersiveSettings from '../components/immersive/ImmersiveSettings.astro';
 import ImmersiveCursor from '../components/immersive/ImmersiveCursor.astro';
@@ -62,13 +63,7 @@ const initialStyle = [
 ].join('; ');
 ---
 
-<Base
-  title="Focus"
-  description="沉浸式纯专注倒计时"
-  path="/focus/"
-  noindex
-  immersive
->
+<Base {...getToolPage('focus')} immersive>
   {defaultDisplay && (
     <Fragment slot="head">
       <link
@@ -304,19 +299,9 @@ const initialStyle = [
   </main>
 
   <script>
+    import { registerToolPage } from '../lib/tool-page';
     import { mountFocusPage } from '../lib/immersive-pages/focus-controller';
 
-    let cleanupFocus: (() => void) | null = null;
-
-    function mountFocus(): void {
-      const app = document.getElementById('focus-app');
-      if (app?.dataset.controllerReady === 'true') return;
-      cleanupFocus?.();
-      cleanupFocus = mountFocusPage();
-    }
-
-    document.addEventListener('astro:page-load', mountFocus);
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountFocus, { once: true });
-    else mountFocus();
+    registerToolPage('focus-app', mountFocusPage);
   </script>
 </Base>

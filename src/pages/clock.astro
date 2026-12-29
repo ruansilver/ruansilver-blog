@@ -1,4 +1,5 @@
 ---
+import { getToolPage } from '../config/tools.mjs';
 import Base from '../layouts/Base.astro';
 import ImmersiveSettings from '../components/immersive/ImmersiveSettings.astro';
 import ImmersiveCursor from '../components/immersive/ImmersiveCursor.astro';
@@ -47,7 +48,7 @@ const initialStyle = [
 ].join('; ');
 ---
 
-<Base title="Clock" description="沉浸式全屏时钟" path="/clock/" noindex immersive>
+<Base {...getToolPage('clock')} immersive>
   {defaultDisplay && (
     <Fragment slot="head">
       <link rel="preload" as="image" href={defaultDisplay.src} imagesrcset={responsiveSrcset} imagesizes="100vw" fetchpriority="high" />
@@ -107,17 +108,9 @@ const initialStyle = [
   </main>
 
   <script>
+    import { registerToolPage } from '../lib/tool-page';
     import { mountClockPage } from '../lib/immersive-pages/clock-controller';
 
-    let cleanupClock: (() => void) | null = null;
-    function mountClock(): void {
-      const app = document.getElementById('clock-app');
-      if (app?.dataset.controllerReady === 'true') return;
-      cleanupClock?.();
-      cleanupClock = mountClockPage();
-    }
-    document.addEventListener('astro:page-load', mountClock);
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountClock, { once: true });
-    else mountClock();
+    registerToolPage('clock-app', mountClockPage);
   </script>
 </Base>

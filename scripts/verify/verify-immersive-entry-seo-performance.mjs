@@ -237,7 +237,7 @@ function requestPathnameToFile(pathname) {
   return filePath;
 }
 
-function createStaticServer() {
+export function createStaticServer() {
   return createServer(async (request, response) => {
     try {
       const requestUrl = new URL(request.url ?? '/', baseUrl ?? 'http://127.0.0.1');

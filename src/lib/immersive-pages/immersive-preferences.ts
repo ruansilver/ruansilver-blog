@@ -5,13 +5,12 @@ import {
   writePreferenceRaw,
 } from './local-preference-store.ts';
 export type { PreferenceStorage } from './local-preference-store.ts';
-import { isFocusSoundName, type FocusSoundName } from './focus-audio.ts';
 import {
+  isFocusSoundName, clampFocusVolume, type FocusSoundName,
   FOCUS_DURATION_MINUTES_MAX,
   FOCUS_DURATION_MINUTES_MIN,
   normalizeFocusPresetMinutes,
-} from './focus-timer.ts';
-import { clampFocusVolume } from './focus-audio.ts';
+} from './focus-rules.ts';
 
 export const IMMERSIVE_PREFERENCE_VERSION = 1 as const;
 export const IMMERSIVE_PREFERENCES_KEY = 'rs-focus-prefs';
@@ -139,77 +138,56 @@ export function normalizeFocusPreferences(
   };
 }
 
-export function createDefaultImmersivePreferences(defaults: ImmersivePreferenceDefaults): ImmersivePreferences {
-  return {
-    version: IMMERSIVE_PREFERENCE_VERSION,
-    clock: { ...defaults.clock },
-    focus: { ...defaults.focus, presetMinutes: [...defaults.focus.presetMinutes] },
-  };
+function parseStoredFields(raw: string | null): Record<string, unknown> {
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (isRecord(parsed) && parsed.version === IMMERSIVE_PREFERENCE_VERSION) return parsed;
+  } catch {
+    // 旧版本或损坏数据使用页面默认设置。
+  }
+  return {};
 }
 
 export function parseImmersivePreferences(
   raw: string | null,
   defaults: ImmersivePreferenceDefaults,
 ): ImmersivePreferences {
-  const fallback = createDefaultImmersivePreferences(defaults);
-  if (!raw) return fallback;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed) || parsed.version !== IMMERSIVE_PREFERENCE_VERSION) return fallback;
-    return {
-      version: IMMERSIVE_PREFERENCE_VERSION,
-      clock: normalizeClockPreferences(parsed.clock, fallback.clock),
-      focus: normalizeFocusPreferences(parsed.focus, fallback.focus),
-    };
-  } catch {
-    return fallback;
-  }
+  const stored = parseStoredFields(raw);
+  return {
+    version: IMMERSIVE_PREFERENCE_VERSION,
+    clock: normalizeClockPreferences(stored.clock, defaults.clock),
+    focus: normalizeFocusPreferences(stored.focus, defaults.focus),
+  };
 }
 
-export function readImmersivePreferences(
-  defaults: ImmersivePreferenceDefaults,
+// 页面只解释自己的字段。每次修改重新读取存储，保留另一个工具及已有访客设置。
+function pagePreferences<T extends ClockPreferences | FocusPreferences>(
+  mode: 'clock' | 'focus',
+  defaults: T,
+  normalize: (value: unknown, fallback: T) => T,
   storage?: PreferenceStorage | null,
-): ImmersivePreferences {
-  return parseImmersivePreferences(readPreferenceRaw(IMMERSIVE_PREFERENCES_KEY, storage), defaults);
+) {
+  const read = () => parseStoredFields(readPreferenceRaw(IMMERSIVE_PREFERENCES_KEY, storage));
+  const preferences = normalize(read()[mode], defaults);
+  function persist(patch: Partial<T>): void {
+    const stored = read();
+    const previous = stored[mode];
+    const fields = { ...(isRecord(previous) ? previous : {}), ...patch };
+    const normalized = normalize(fields, defaults);
+    const selected = Object.entries(normalized).filter(([key]) => Object.hasOwn(fields, key));
+    stored.version = IMMERSIVE_PREFERENCE_VERSION;
+    stored[mode] = Object.fromEntries(selected);
+    writePreferenceRaw(IMMERSIVE_PREFERENCES_KEY, JSON.stringify(stored), storage);
+  }
+  return { preferences, persist };
 }
 
-export function saveImmersivePreferences(
-  preferences: ImmersivePreferences,
-  storage?: PreferenceStorage | null,
-): boolean {
-  const normalized = createDefaultImmersivePreferences(preferences);
-  normalized.clock = normalizeClockPreferences(preferences.clock, normalized.clock);
-  normalized.focus = normalizeFocusPreferences(preferences.focus, normalized.focus);
-  return writePreferenceRaw(IMMERSIVE_PREFERENCES_KEY, JSON.stringify(normalized), storage);
+export function clockPreferences(defaults: ClockPreferences, storage?: PreferenceStorage | null) {
+  return pagePreferences('clock', defaults, normalizeClockPreferences, storage);
 }
 
-export function updateImmersivePreferences(
-  defaults: ImmersivePreferenceDefaults,
-  patch: { clock?: Partial<ClockPreferences>; focus?: Partial<FocusPreferences> },
-  storage?: PreferenceStorage | null,
-): ImmersivePreferences {
-  const raw = readPreferenceRaw(IMMERSIVE_PREFERENCES_KEY, storage);
-  let stored: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = raw ? JSON.parse(raw) : null;
-    if (isRecord(parsed) && parsed.version === IMMERSIVE_PREFERENCE_VERSION) stored = parsed;
-  } catch {
-    stored = {};
-  }
-  const current = parseImmersivePreferences(raw, defaults);
-  const nextStored: {
-    version: typeof IMMERSIVE_PREFERENCE_VERSION;
-    clock?: ClockPreferences;
-    focus?: FocusPreferences;
-  } = { version: IMMERSIVE_PREFERENCE_VERSION };
-  if (isRecord(stored.clock) || patch.clock) {
-    nextStored.clock = normalizeClockPreferences({ ...current.clock, ...patch.clock }, defaults.clock);
-  }
-  if (isRecord(stored.focus) || patch.focus) {
-    nextStored.focus = normalizeFocusPreferences({ ...current.focus, ...patch.focus }, defaults.focus);
-  }
-  writePreferenceRaw(IMMERSIVE_PREFERENCES_KEY, JSON.stringify(nextStored), storage);
-  return parseImmersivePreferences(JSON.stringify(nextStored), defaults);
+export function focusPreferences(defaults: FocusPreferences, storage?: PreferenceStorage | null) {
+  return pagePreferences('focus', defaults, normalizeFocusPreferences, storage);
 }
 
 export function readBackgroundPreference(

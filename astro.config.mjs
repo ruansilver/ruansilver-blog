@@ -1,8 +1,9 @@
 import { defineConfig } from 'astro/config';
 import markdoc from '@astrojs/markdoc';
 import sitemap from '@astrojs/sitemap';
+import { TOOL_PAGES } from './src/config/tools.mjs';
 
-const immersiveToolPaths = new Set(['/clock/', '/focus/', '/transfer/']);
+const excludedToolPaths = new Set(TOOL_PAGES.filter(tool => tool.noindex).map(tool => tool.path));
 
 // https://astro.build/config
 export default defineConfig({
@@ -11,7 +12,7 @@ export default defineConfig({
   integrations: [
     markdoc(),
     sitemap({
-      filter: (page) => !immersiveToolPaths.has(new URL(page).pathname),
+      filter: (page) => !excludedToolPaths.has(new URL(page).pathname),
     }),
   ],
   prefetch: { prefetchAll: true, defaultStrategy: 'viewport' },

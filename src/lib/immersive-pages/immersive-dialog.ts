@@ -62,10 +62,37 @@ export function handleImmersiveDialogKeydown(event: KeyboardEvent): void {
   }
 }
 
-export function cleanupImmersiveDialogs(): void {
-  document.querySelectorAll<HTMLElement>('[data-immersive-dialog]').forEach((dialog) => {
+export function cleanupImmersiveDialogs(app: HTMLElement): void {
+  app.querySelectorAll<HTMLElement>('[data-immersive-dialog]').forEach((dialog) => {
     dialog.hidden = true;
     delete dialog.dataset.returnFocusId;
   });
-  document.documentElement.classList.remove('rs-lock');
+  if (app.isConnected) document.documentElement.classList.remove('rs-lock');
+}
+
+export function mountImmersiveSettings(app: HTMLElement, signal: AbortSignal): void {
+  const settings = app.querySelector<HTMLElement>('#immersive-settings');
+  if (!settings) return;
+  const events = { openEvent: 'immersive-settings:open', closeEvent: 'immersive-settings:close' };
+
+  app.addEventListener('click', event => {
+    const target = event.target as Element | null;
+    const opener = target?.closest<HTMLElement>('[data-open-immersive-settings]');
+    if (opener && settings.hidden) {
+      event.preventDefault();
+      openImmersiveDialog(settings, opener, events);
+    } else if (target?.closest('[data-close-immersive-settings]')) {
+      event.preventDefault();
+      closeImmersiveDialog(settings, events);
+    }
+  }, { signal });
+  document.addEventListener('keydown', event => {
+    if (settings.hidden) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeImmersiveDialog(settings, events);
+    } else {
+      handleImmersiveDialogKeydown(event);
+    }
+  }, { signal });
 }

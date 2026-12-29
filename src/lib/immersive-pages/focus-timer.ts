@@ -1,5 +1,5 @@
-import { FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX, FOCUS_PRESET_COUNT_MAX } from './focus-rules.ts';
-export { FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX, FOCUS_PRESET_COUNT_MAX } from './focus-rules.ts';
+import { FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX } from './focus-rules.ts';
+export { normalizeFocusPresetMinutes, FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX, FOCUS_PRESET_COUNT_MAX } from './focus-rules.ts';
 
 export type FocusTimerPhase = 'idle' | 'running' | 'paused' | 'completed';
 
@@ -65,20 +65,6 @@ export function normalizeFocusDurationMinutes(value: unknown, fallback = 25): nu
     FOCUS_DURATION_MINUTES_MAX,
     Math.max(FOCUS_DURATION_MINUTES_MIN, Math.round(parsed)),
   );
-}
-
-export function normalizeFocusPresetMinutes(values: readonly unknown[]): number[] | null {
-  if (!Array.isArray(values) || values.length === 0 || values.length > FOCUS_PRESET_COUNT_MAX) {
-    return null;
-  }
-  const parsed = values.map((value) => Number(value));
-  if (parsed.some((value) => (
-    !Number.isInteger(value)
-    || value < FOCUS_DURATION_MINUTES_MIN
-    || value > FOCUS_DURATION_MINUTES_MAX
-  ))) return null;
-  if (new Set(parsed).size !== parsed.length) return null;
-  return [...parsed].sort((first, second) => first - second);
 }
 
 export function createFocusTimer(durationMinutes: number): FocusTimerState {

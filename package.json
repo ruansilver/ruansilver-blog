@@ -8,6 +8,7 @@
     "check:content": "node scripts/check-content.mjs",
     "build": "node scripts/check-content.mjs && astro build && pagefind --site dist && node scripts/build-transfer-routes.mjs",
     "preview": "astro preview",
+    "verify:tools": "node scripts/verify/verify-tools.mjs && node scripts/verify/verify-tool-navigation.mjs",
     "verify:clock": "npm run build && node scripts/verify/verify-clock.mjs",
     "verify:focus": "npm run build && node scripts/verify/verify-focus.mjs",
     "verify:transfer": "node scripts/verify/verify-transfer.mjs",
