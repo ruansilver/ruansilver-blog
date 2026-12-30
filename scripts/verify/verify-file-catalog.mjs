@@ -35,7 +35,7 @@ function fixture(options = {}) {
     transfer: e => f.transfers.push(e), cleanupError: () => assert.fail('No content cleanup expected'),
     capability: (ready, reason) => f.capabilities.push({ ready, reason }),
   }, { version: 5, changed: e => { f.changes.push(e); options.changed?.(e, f); },
-    received: e => { f.received.push(e); options.received?.(e, f); }, stopped: () => { f.stopped++; options.stopped?.(f); } });
+    received: e => { f.received.push(e); return options.received?.(e, f); }, stopped: () => { f.stopped++; options.stopped?.(f); } });
   f.catalog = f.session.catalog;
   f.generation = channel.sent[0].generation;
   channel.receive({ version: 5, type: 'file-hello', generation: remoteGeneration });
@@ -106,6 +106,24 @@ try {
     assert.equal(f.catalog.remoteSources.length, 0); assert.equal(f.received.length, 2);
     f.channel.bufferedAmount = 0; f.channel.wake();
     assert.deepEqual(f.channel.sent.filter(frame => frame.type === 'file-source-ack').map(frame => frame.catalogSequence), [3]);
+  });
+  await check('unregistered-add-never-ACKs-even-on-reentry-replay-or-later-sequence', () => {
+    for (const sequence of [1, 2]) {
+      const f = fixture({ received(event, owner) {
+        if (event.source.sourceSequence !== sequence) return true;
+        assert.ok(owner.catalog.remoteSources.includes(event.source));
+        owner.channel.receive(owner.add(event.source, sequence, sequence));
+        return false;
+      } });
+      if (sequence === 2) f.channel.receive(f.add(metadata()));
+      const rejected = f.add(metadata(), sequence, sequence);
+      f.channel.receive(rejected);
+      f.channel.receive(rejected);
+      f.channel.receive(f.add(metadata(), sequence + 1, sequence + 1));
+      assert.equal(f.session.ready, false); assert.equal(f.stopped, 1);
+      assert.equal(f.catalog.remoteSources.length, 0); assert.equal(f.received.length, sequence);
+      assert.deepEqual(f.channel.sent.filter(e => e.type === 'file-source-ack').map(e => e.catalogSequence), sequence === 2 ? [1] : []);
+    }
   });
   await check('local-forget-keeps-high-water-rejects-mismatch-and-allows-only-new-source-sequence', () => {
     for (const replay of [false, true]) {

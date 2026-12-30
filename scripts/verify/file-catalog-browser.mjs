@@ -131,7 +131,11 @@ function setup({ selfId, ids, pressure, ownerReplacement, ownerCleanup, nativeFr
     fileCapability: event => { s.capabilities.push(event); if (!event.ready) { s.sender?.stopped(event.memberId, event.reason); s.receiver?.stopped(event.memberId, event.reason); } },
     fileCleanupError: error => s.errors.push(error),
     fileCatalog: {
-      received: (memberId, event) => { s.received.push({ memberId, ...event }); s.receiver?.received(memberId, event); },
+      received: (memberId, event) => {
+        if (s.fault.registration && event.operation === 'add') return false;
+        s.received.push({ memberId, ...event });
+        return s.receiver?.received(memberId, event);
+      },
       changed: (memberId, event) => {
         s.changes.push({ memberId, ...event });
         s.sender?.catalogChanged(memberId, event);

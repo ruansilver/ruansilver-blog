@@ -31,13 +31,14 @@ function senderTargetStatus(target: FileSenderTarget): { phase: FileView['phase'
   if (target.content === 'delivered') return { phase: 'delivered', status: '已交给对方浏览器' };
   if (target.content !== 'idle') return { phase: target.content,
     status: contentLabels[target.content] + (withdrawal ? ` · ${withdrawal}` : '') };
+  if (target.notification === 'unavailable') return { phase: 'unavailable', status: '未能通知对方' };
   if (withdrawal) return { phase: ['queued', 'pending', 'sent'].includes(target.closure) ? 'withdrawing'
     : target.closure === 'unavailable' ? 'unavailable' : 'cancelled', status: withdrawal };
   return {
-    phase: target.notification === 'notified' ? 'available' : target.notification === 'unavailable' ? 'unavailable'
+    phase: target.notification === 'notified' ? 'available'
       : target.notification === 'cancelled' ? 'cancelled' : 'notifying',
     status: { queued: '等待通知对方', pending: '正在通知对方', sent: '等待对方确认通知',
-      notified: '已通知，等待对方选择', cancelled: '通知已取消', unavailable: '未能通知对方' }[target.notification],
+      notified: '已通知，等待对方选择', cancelled: '通知已取消' }[target.notification],
   };
 }
 

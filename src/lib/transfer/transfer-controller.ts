@@ -906,11 +906,14 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
           fileCatalog: {
             canStartContent: () => current() && !fileCleanupFailed,
             received: (memberId, event) => {
+              if (!current() || view.screen !== 'chat') return false;
               const key = fileReceiverKey(memberId, event.source);
-              const registering = current() && event.operation === 'add' && !incomingSources.has(key);
+              const registering = event.operation === 'add' && !incomingSources.has(key);
               if (registering) incomingSources.set(key, { snapshot: { memberId, source: event.source,
                 available: true, state: 'idle', writtenBytes: 0, cleanup: 'none' } });
-              if (!receiver.received(memberId, event) && registering) incomingSources.delete(key);
+              const registered = receiver.received(memberId, event);
+              if (!registered && registering) incomingSources.delete(key);
+              return registered;
             },
             changed: (memberId, event) => { sender.catalogChanged(memberId, event); },
             stopped: (memberId, reason) => { sender.stopped(memberId, reason); receiver.stopped(memberId, reason); },
@@ -1583,7 +1586,7 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
       const overlay = document.createElement('div');
       overlay.className = 'transfer-drop-overlay';
       overlay.dataset.dropOverlay = '';
-      overlay.textContent = '松开以发送';
+      overlay.textContent = '松开添加到草稿，点击发送后通知对方';
       root.querySelector('.transfer-chat')!.append(overlay);
     }
   }, { signal });

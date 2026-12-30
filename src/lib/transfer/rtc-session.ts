@@ -65,7 +65,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   fileStopped?: (memberId: string, reason?: FileChannelFailureReason) => Promise<void>;
   fileCatalog?: {
     canStartContent?: () => boolean;
-    received: (memberId: string, event: Parameters<FileCatalogCallbacks['received']>[0]) => void;
+    received: (memberId: string, event: Parameters<FileCatalogCallbacks['received']>[0]) => ReturnType<FileCatalogCallbacks['received']>;
     changed: (memberId: string, event: Parameters<FileCatalogCallbacks['changed']>[0]) => void;
     stopped: (memberId: string, reason?: FileChannelFailureReason) => void;
     requested?: (memberId: string, request: Parameters<NonNullable<FileContentCallbacks['requested']>>[0]) => void;
@@ -400,7 +400,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
         },
       }, callbacks.fileCatalog ? { version: 5,
         canStartContent: () => alive(peer) && !peer.fileCleanup && peer.state === 'connected' && canStartFileContent(),
-        received: (event) => { if (alive(peer)) callbacks.fileCatalog!.received(peer.id, event); },
+        received: (event) => alive(peer) && callbacks.fileCatalog!.received(peer.id, event),
         changed: (event) => { if (alive(peer)) callbacks.fileCatalog!.changed(peer.id, event); },
         stopped: reason => callbacks.fileCatalog!.stopped(peer.id, reason),
         requested: callbacks.fileCatalog.requested ? request => { if (alive(peer)) callbacks.fileCatalog!.requested!(peer.id, request); } : undefined,
@@ -661,33 +661,40 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
       try { peer.channel!.send(frame); return true; } catch { fail(peer); return false; }
     },
   };
-  function filePeer(memberId: string, starting = false) {
-    if (starting && !canStartFileContent()) {
+  function filePeer(memberId: string, operation: 'start' | 'register' | 'reject' = 'start') {
+    if (operation === 'start' && !canStartFileContent()) {
       throw new DOMException('File cleanup capacity is in use', 'InvalidStateError');
     }
     const peer = peers.get(memberId);
-    if (!peer || !alive(peer) || (starting && peer.fileCleanup) || peer.state !== 'connected' || !peer.files || peer.fileChannel?.readyState !== 'open'
-      || (starting && !peer.files.ready)) {
+    if (!peer || !alive(peer) || (operation !== 'reject' && peer.fileCleanup) || peer.state !== 'connected' || !peer.files || peer.fileChannel?.readyState !== 'open'
+      || (operation !== 'reject' && !peer.files.ready)) {
       throw new DOMException('File peer is unavailable', 'InvalidStateError');
     }
     return peer.files;
   }
   const files = {
-    catalog: (memberId: string) => filePeer(memberId, true).catalog,
-    content: (memberId: string) => filePeer(memberId, true).content,
+    // A new incoming directory needs a live v5 peer, but no content slot.
+    // Keep publish out of this binding. Cached content still checks each start.
+    incoming: (memberId: string) => {
+      const { catalog, content } = filePeer(memberId, 'register');
+      if (!catalog || !content) throw new DOMException('File catalog is unavailable', 'InvalidStateError');
+      return { catalog: { get remoteSources() { return catalog.remoteSources; }, forgetRemote: catalog.forgetRemote }, content };
+    },
+    catalog: (memberId: string) => filePeer(memberId).catalog,
+    content: (memberId: string) => filePeer(memberId).content,
     ready: (memberId: string): boolean => {
       const peer = peers.get(memberId);
       return Boolean(peer && alive(peer) && !peer.fileCleanup && peer.state === 'connected' && peer.files?.ready
         && peer.fileChannel?.readyState === 'open');
     },
-    offer: (memberId: string, file: File, identity?: FileSourceIdentity) => filePeer(memberId, true).offer(file, identity),
-    sendSourceControl: (memberId: string, frame: FileSourceRequest) => filePeer(memberId, true).sendSourceControl(frame),
+    offer: (memberId: string, file: File, identity?: FileSourceIdentity) => filePeer(memberId).offer(file, identity),
+    sendSourceControl: (memberId: string, frame: FileSourceRequest) => filePeer(memberId).sendSourceControl(frame),
     generations: (memberId: string) => {
       const peer = peers.get(memberId);
       return peer && alive(peer) && peer.state === 'connected' ? peer.files?.generations ?? null : null;
     },
-    accept: (memberId: string, transferId: string, factory?: FileSinkFactory) => filePeer(memberId, true).accept(transferId, factory),
-    reject: (memberId: string, transferId: string) => filePeer(memberId).reject(transferId),
+    accept: (memberId: string, transferId: string, factory?: FileSinkFactory) => filePeer(memberId).accept(transferId, factory),
+    reject: (memberId: string, transferId: string) => filePeer(memberId, 'reject').reject(transferId),
     cancel: (memberId: string, transferId: string): Promise<void> => {
       // Terminal callbacks can synchronously replace the Map entry midway
       // through coordinator cancellation. The transfer UUID still owns its

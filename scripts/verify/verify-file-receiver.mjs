@@ -41,8 +41,7 @@ function fixture(options = {}) {
   const api = options.module ?? m;
   const f = { peers: new Map(), all: [], snapshots: [], errors: [], prepares: 0, accepts: 0, cancels: [] };
   f.files = {
-    catalog: id => f.peers.get(id)?.session.catalog,
-    content: id => f.peers.get(id)?.session.content,
+    incoming: id => f.peers.get(id).session,
     generations: id => f.peers.get(id)?.session.generations ?? null,
     accept(id, transferId, factory) { f.accepts++; return f.peers.get(id).session.accept(transferId, factory); },
     cancel(id, transferId) { const p = f.all.find(p => p.id === id && p.session.hasTransfer(transferId));
@@ -56,7 +55,7 @@ function fixture(options = {}) {
     p.session = api.createFileSession(id, p.channel, () => 65536, {
       transfer: e => { p.events.push(e); f.receiver.transfer(e); options.transfer?.(e, f); }, cleanupError: e => f.errors.push(e),
       capability: (ready, reason) => { if (!ready) f.receiver.stopped(id, reason); },
-    }, { version: 5, received: e => { f.receiver.received(id, e); }, changed: () => {}, stopped: reason => f.receiver.stopped(id, reason),
+    }, { version: 5, received: e => f.receiver.received(id, e), changed: () => {}, stopped: reason => f.receiver.stopped(id, reason),
       requestChanged: e => { p.changes.push(e); f.receiver.requestChanged(id, e); options.requestChanged?.(e, f); } });
     p.generation = p.channel.sent[0].generation;
     p.channel.receive({ version: 5, type: 'file-hello', generation: p.remote });
@@ -493,6 +492,11 @@ try {
     assert.equal(f.receiver.decline('b', source), false); assert.deepEqual(f.receiver.get('b', source), failed);
     assert.equal(f.receiver.decline('b', other), true);
     assert.throws(() => f.receiver.select('b', other, f.prepare), { name: 'InvalidStateError' });
+    const fresh = f.add('c'), incoming = fresh.source();
+    assert.equal(f.receiver.get('c', incoming)?.state, 'idle');
+    assert.equal(fresh.channel.sent.at(-1).type, 'file-source-ack');
+    assert.throws(() => f.receiver.select('c', incoming, f.prepare), { name: 'InvalidStateError' });
+    assert.equal(f.prepares, 0);
     assert.deepEqual(f.receiver.get('b', source), failed); assert.equal(f.errors.length, 1);
     await assert.rejects(f.receiver.close('b', source), error => error === failure);
     await assert.rejects(f.receiver.dispose(), error => error === failure); assert.equal(f.receiver.size, 1); await f.dispose();

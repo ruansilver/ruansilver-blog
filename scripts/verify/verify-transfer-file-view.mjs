@@ -68,7 +68,7 @@ const controllerBundle = baseline ? null : await build({ stdin: { contents:
             peers.set(memberId, p); return p;
           };
           const files = { ready: () => true, generations: () => generations,
-            catalog: memberId => peer(memberId).catalog, content: memberId => peer(memberId).content,
+            incoming: peer, catalog: memberId => peer(memberId).catalog, content: memberId => peer(memberId).content,
             cancel(memberId, transferId) { cancellations.push({ memberId, transferId }); return Promise.resolve(); },
             accept(memberId, transferId, factory) {
               const event = transfers.get(memberId);

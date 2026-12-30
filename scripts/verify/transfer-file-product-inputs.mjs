@@ -141,6 +141,18 @@ export async function dispatchProductFileInput({ context, page, files, entry, ov
       assert.ok(events.every(event => event.overlay));
       await page.locator('[data-drop-overlay]').waitFor({ state: 'visible' });
       overlayCapture = await captureProductViewport({ page, path: overlayScreenshot });
+      const label = await session.send('Runtime.evaluate', { userGesture: false, returnByValue: true,
+        expression: `(() => {
+          const overlay = document.querySelector('[data-drop-overlay]');
+          const range = document.createRange(); range.selectNodeContents(overlay);
+          const box = overlay.getBoundingClientRect(), lines = [...range.getClientRects()];
+          return { text: overlay.innerText, lines: lines.length, visible: lines.every(r => r.width > 0 && r.height > 0
+            && r.left >= Math.max(0, box.left) && r.right <= Math.min(innerWidth, box.right)
+            && r.top >= Math.max(0, box.top) && r.bottom <= Math.min(innerHeight, box.bottom)) };
+        })()` });
+      overlayCapture.label = label.result.value;
+      assert.equal(overlayCapture.label.text, '松开添加到草稿，点击发送后通知对方');
+      assert.ok(overlayCapture.label.lines && overlayCapture.label.visible);
     }
     events.push(await dispatch(entry)); assert.equal(events.at(-1).overlay, false);
     return { method: 'test API DataTransfer with original physical fixture bytes', userGesture: false,

@@ -7,7 +7,8 @@ export const FILE_CATALOG_TIMEOUT_MS = 30_000;
 export type FileCatalogChange = { operation: 'add' | 'close'; state: 'sent' | 'acknowledged' | 'cancelled';
   source: Readonly<FileCatalogSource> };
 export type FileCatalogCallbacks = {
-  received: (event: { operation: 'add' | 'close'; source: Readonly<FileCatalogSource> }) => void;
+  // Legacy observers return void. A receiver can explicitly refuse an add.
+  received: (event: { operation: 'add' | 'close'; source: Readonly<FileCatalogSource> }) => boolean | void;
   changed: (event: FileCatalogChange) => void;
   stopped: () => void;
 };
@@ -31,6 +32,7 @@ export function createFileCatalog(transport: {
   let sourceSequence = 0;
   let acknowledgedSequence = 0;
   let receivedSequence = 0;
+  let registering = false;
   let receivedSourceSequence = 0;
   const local = new Map<string, Readonly<FileCatalogSource>>();
   const remote = new Map<string, Readonly<FileCatalogSource>>();
@@ -119,27 +121,41 @@ export function createFileCatalog(transport: {
       return;
     }
     if (frame.sourceGeneration !== current.remote) throw invalid();
+    // A synchronous replay during registration must not ACK the provisional record.
+    if (registering) return;
     if (frame.catalogSequence > receivedSequence) {
       if (frame.catalogSequence !== receivedSequence + 1) throw invalid();
       const existing = remote.get(frame.sourceId);
-      let changed: Readonly<FileCatalogSource> | undefined;
       if (frame.type === 'file-source-add') {
         if (existing) {
           if (!sameIdentity(existing, frame) || !sameMetadata(existing, frame)) throw invalid();
         } else {
           if (frame.sourceSequence <= receivedSourceSequence) throw invalid();
-          changed = Object.freeze({ sourceId: frame.sourceId, sourceSequence: frame.sourceSequence,
+          const source = Object.freeze({ sourceId: frame.sourceId, sourceSequence: frame.sourceSequence,
             sourceGeneration: frame.sourceGeneration, name: frame.name, sizeBytes: frame.sizeBytes, mediaType: frame.mediaType });
-          remote.set(frame.sourceId, changed);
+          // The receiver verifies this identity against the current catalog.
+          // Commit both high-water marks only after it has registered the row.
+          remote.set(frame.sourceId, source);
+          registering = true;
+          try {
+            if (callbacks.received({ operation: 'add', source }) === false) {
+              remote.delete(frame.sourceId);
+              // v5 has no negative catalog ACK. Stop this file channel so a
+              // later cumulative ACK can never cover the missing operation.
+              transport.failed(unavailable());
+              return;
+            }
+          } finally { registering = false; }
+          if (disposed) return;
           receivedSourceSequence = frame.sourceSequence;
         }
       } else {
         if (existing && !sameIdentity(existing, frame)) throw invalid();
         if (frame.sourceSequence > receivedSourceSequence) throw invalid();
-        if (existing) { remote.delete(frame.sourceId); changed = existing; }
+        remote.delete(frame.sourceId);
       }
       receivedSequence = frame.catalogSequence;
-      if (changed) callbacks.received({ operation: frame.type === 'file-source-add' ? 'add' : 'close', source: changed });
+      if (frame.type === 'file-source-close' && existing) callbacks.received({ operation: 'close', source: existing });
     }
     if (disposed || !transport.generations()) return;
     // One coalesced ACK slot always confirms the highest applied operation;

@@ -31,7 +31,7 @@ export function fileCatalogUiChecks({ pages, ids, downloadPages, items, report, 
       .some(r => r.source.name === name && r.available), name);
     return pages[0].evaluate(name => window.__catalogOwner().view.messages.find(m => m.file?.name === name).file.sourceId, name);
   }
-  async function finishDownload(index, name, previous) {
+  async function finishDownload(index, name, previous, remainingProtections = 0) {
     const page = pages[index];
     await page.waitForFunction(name => window.__catalogOwner().fileReceiver.records().some(r => r.source.name === name
       && r.state === 'delivered' && r.cleanup === 'complete'), name);
@@ -50,7 +50,8 @@ export function fileCatalogUiChecks({ pages, ids, downloadPages, items, report, 
     assert.ok(event); assert.ok(report.downloadCompletions.some(e => e.index === index && e.guid === event.guid && e.state === 'completed'));
     const gesture = await page.evaluate(() => window.__downloadProbe.clicks.at(-1));
     assert.equal(gesture.trusted, true); assert.equal(gesture.active, true);
-    await page.waitForFunction(() => !window.__downloadProbe.beforeUnload.size && !window.__catalogOwner().requestActivity.size);
+    await page.waitForFunction(count => window.__downloadProbe.beforeUnload.size === count
+      && !window.__catalogOwner().requestActivity.size, remainingProtections);
     report.downloads.push({ index, name, item, actual, expected, file, offer, event, gesture });
   }
   async function remember(page, fileRow, control) {

@@ -2,7 +2,7 @@ import { observeNativeProductDownloads } from './transfer-file-product-observer.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { observeAdmissionPage, oldAttachments, verifyRetiredPeers } from './transfer-file-product-admission.mjs';
+import { observeAdmissionPage, oldAttachments, readyPeers, verifyNewMemberFiles, verifyRetiredPeers } from './transfer-file-product-admission.mjs';
 import { fileCatalogUiChecks } from './transfer-file-catalog-ui-checks.mjs';
 import { failNextWrite } from './transfer-file-catalog-product-failure-ui.mjs';
 import { observeChannelPreparation, observeChannelWriter } from './transfer-file-channel-observer.mjs';
@@ -119,7 +119,7 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
     const roomCode = await readTransferRoomCode(pages[0]);
     for (const page of pages.slice(1)) { await page.bringToFront(); await page.getByLabel('房间码', { exact: true }).fill(roomCode); }
     for (const page of pages) {
-      await page.waitForFunction(() => Array.from(window.__catalogOwner().fileCapabilities.values()).filter(v => v.ready).length === 2);
+      await readyPeers(page);
       ids.push(await page.evaluate(() => window.__catalogOwner().view.selfId));
     }
     report.memberIds = ids;
@@ -269,6 +269,14 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
     if (oldSources) {
       report.stage = 'failed-old-attachments';
       await oldSources.probe({ failed: true, pending: 0 });
+      report.stage = 'failed-cleanup-new-member';
+      await pages[0].bringToFront(); await exitTransferRoom(pages[0]);
+      await pages[1].waitForFunction(id => !window.__catalogOwner().view.members.some(m => m.id === id), ids[0]);
+      await pages[0].getByLabel('房间码', { exact: true }).fill(roomCode);
+      await Promise.all(pages.map(readyPeers));
+      const sample = await verifyNewMemberFiles({ pages, report, cleanup: { failed: true, pending: 0 }, label: 'failed-new', out });
+      assert.notEqual(sample.ids[0], ids[0]);
+      check('failed-cleanup-fresh-peer-directories-visible-selection-still-blocked');
     }
     report.final = await Promise.all(pages.map(snapshot)); assert.equal(report.downloads.length, cancelled ? 2 : 1);
   } catch (error) {
@@ -298,8 +306,8 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
     }
   }
   if (cancelled) {
-    await verifyRetiredPeers({ base, owned, downloadPages, items, report, check });
-    assert.equal(report.downloads.length, 6);
+    await verifyRetiredPeers({ base, owned, downloadPages, items, report, check, out });
+    assert.equal(report.downloads.length, 7);
     for (const scenario of [report.admission.failed, report.admission.busy]) {
       assert.equal(scenario.attempts.length, 2);
       for (const attempt of scenario.attempts) {

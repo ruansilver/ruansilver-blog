@@ -7,9 +7,12 @@ import type { createFileSession, FileSinkFactory, FileTransfer } from './file-se
 import type { FileSink } from './file-sink';
 
 type Session = ReturnType<typeof createFileSession>;
+type Incoming = {
+  catalog: Pick<NonNullable<Session['catalog']>, 'remoteSources' | 'forgetRemote'>;
+  content: Pick<NonNullable<Session['content']>, 'canStart' | 'request' | 'cancel'>;
+};
 type Files = {
-  catalog: (memberId: string) => Session['catalog'];
-  content: (memberId: string) => Session['content'];
+  incoming: (memberId: string) => Incoming;
   generations: (memberId: string) => { local: string; remote: string } | null;
   accept: (memberId: string, transferId: string, factory: FileSinkFactory) => Promise<void>;
   cancel: (memberId: string, transferId: string) => Promise<void>;
@@ -26,8 +29,7 @@ export type FileReceiverSnapshot = {
   channelReason?: FileTransfer['channelReason'];
 };
 export type FileReceiverPrepare = (source: Readonly<FileCatalogSource>, signal: AbortSignal) => Promise<FileSink>;
-type Peer = { memberId: string; local: string; remote: string; live: boolean;
-  catalog: NonNullable<Session['catalog']>; content: NonNullable<Session['content']> };
+type Peer = Incoming & { memberId: string; local: string; remote: string; live: boolean };
 type Source = { key: string; peer: Peer; view: FileReceiverSnapshot; failure?: Promise<void> };
 type Cleanup = { promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void; captured: boolean };
 type Attempt = { source: Source; intentId: string; lifetime: AbortController;
@@ -153,11 +155,12 @@ export function createFileReceiver(files: Files, callbacks: {
     const old = peers.get(memberId);
     if (old && current(old)) return old;
     if (old) revoke([old]);
-    if (disposed || cleanupFailure) throw unavailable();
+    if (disposed) throw unavailable();
     const inner = peers.get(memberId);
     if (inner && current(inner)) return inner;
-    const g = files.generations(memberId), catalog = files.catalog(memberId), content = files.content(memberId);
-    if (!g || !catalog || !content) throw unavailable();
+    const g = files.generations(memberId);
+    if (!g) throw unavailable();
+    const { catalog, content } = files.incoming(memberId);
     const peer = { memberId, ...g, catalog, content, live: true }; peers.set(memberId, peer); return peer;
   }
   function received(memberId: string, event: Parameters<FileCatalogCallbacks['received']>[0]): boolean {

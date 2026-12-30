@@ -130,7 +130,13 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
         await pages[0].waitForSelector('#transfer-app[data-screen=chat]');
         const code = await readTransferRoomCode(pages[0]);
         for (const page of pages.slice(1, retryRecipients ? 3 : pages.length)) { await page.bringToFront(); await page.getByLabel('房间码', { exact: true }).fill(code); }
-        for (const read of reads.slice(0, retryRecipients ? 3 : reads.length)) await until(() => read(count => Array.from(window.__catalogOwner().fileCapabilities.values()).filter(c => c.ready).length === count - 1, retryRecipients ? 3 : pages.length), 'all peers ready');
+        // Use the same live connection and handshake check as submitMessage.
+        for (const read of reads.slice(0, retryRecipients ? 3 : reads.length)) await until(() => read(count => {
+          const { view, rtc } = window.__catalogOwner();
+          if (view.screen !== 'chat' || !rtc) return false;
+          const others = view.members.filter(m => m.id !== view.selfId);
+          return others.length === count - 1 && others.every(m => rtc.files.ready(m.id));
+        }, retryRecipients ? 3 : pages.length), 'all peers ready');
         result.members = await Promise.all(reads.map(read => read(() => window.__catalogOwner().view.selfId)));
         result.readyBudgets = await Promise.all(reads.map(read => read(() => window.__catalogResources.usedBytes)));
         if (queueScenario) {
@@ -198,6 +204,18 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
           assert.equal(new Set(result.selected.draft.map(d => d.identity)).size, total);
           for (const event of events) assert.deepEqual(selected.draft.map(({ sourceId, ...file }) => file), event.files);
           assert.deepEqual(result.selected.draft.map(d => d.size), result.inputs.map(f => f.sizeBytes));
+          if (inputEntries) {
+            assert.equal(await pages[0].locator('[data-remove-file]').count(), count);
+            assert.equal(await pages[1].locator('[data-direction=receive]').count(), 0);
+            for (const [i, state] of (await Promise.all([0, 1].map(snapshot))).entries()) {
+              assert.deepEqual(state.frames, before[i].frames);
+              assert.deepEqual(state.counters, before[i].counters);
+              assert.deepEqual(state.received, []); assert.deepEqual(state.sources, []);
+              assert.equal(state.reservedBytes, before[i].reservedBytes);
+            }
+            assert.deepEqual(await reads[0](() => window.__batchFiles.reads), beforeReads);
+            check(label + '-removable-draft-only-before-submit');
+          }
           if (inputEntries || appendBatches) await captureProductViewport({ page: pages[0], path: path.join(root, label + '-draft.png'), evaluate: reads[0], captures: (result.captures ??= []) });
           sourceIds.push(...selected.draft.map(d => d.sourceId));
           check(label + '-' + entry + '-event-keeps-all-distinct-same-name-File-identities-and-sizes');

@@ -105,7 +105,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     stopped: () => sourceRequests.stopped(stopReason),
     received(event) {
       if (event.operation === 'close') closeSource(event.source, 'receive');
-      if (ready()) sourceRequests.received(event);
+      return ready() && sourceRequests.received(event);
     },
   }) : null;
   // The sender and receiver cache this peer across many catalog operations.

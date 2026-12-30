@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { dispatchProductFileInput, observeProductFiles } from './transfer-file-product-inputs.mjs';
 import { createHash } from 'node:crypto';
 import { fileCatalogUiChecks } from './transfer-file-catalog-ui-checks.mjs';
 import { observeNativeProductDownloads, snapshotFileProduct } from './transfer-file-product-observer.mjs';
@@ -111,17 +114,107 @@ export async function oldAttachments({ pages, ids, downloadPages, items, report,
   };
 }
 
+// Real v5 add/ACK pairs on both new connections. No request, preparation or
+// content allocation may accompany a draft or either directory operation.
+export async function verifyNewMemberFiles({ pages, report, cleanup, label, out }) {
+  const [sender, restricted] = pages;
+  const ids = await Promise.all(pages.map(page => page.evaluate(() => window.__catalogOwner().view.selfId)));
+  const snapshot = () => Promise.all(pages.map(snapshotFileProduct));
+  const reservations = () => Promise.all(pages.map(page => page.evaluate(() => window.__reservationCalls)));
+  const initial = await snapshot(), calls = await reservations();
+  const sample = (report.newMember ??= {})[label] = { ids, cleanup, entries: [] };
+  const owner = await admission(restricted, ids[0]);
+  assert.deepEqual(owner.cleanup, cleanup);
+  await sender.bringToFront();
+  for (const sequence of [1, 2]) {
+    const name = label + '-' + sequence + '.bin';
+    if (label === 'five' && sequence === 1) {
+      const input = path.join(out, name);
+      await writeFile(input, name);
+      const drop = suffix => dispatchProductFileInput({ context: sender.context(), page: sender, files: [input], entry: 'drop',
+        overlayScreenshot: path.join(out, 'drop-' + suffix + '.png') });
+      await sender.setViewportSize({ width: 568, height: 320 });
+      sample.shortScreen = await drop('short');
+      const remove = sender.getByRole('button', { name: '移除 ' + name, exact: true });
+      const removed = await remove.getAttribute('data-remove-file');
+      await remove.click();
+      assert.deepEqual((await snapshotFileProduct(sender)).draft, []);
+      await sender.setViewportSize({ width: 320, height: 568 });
+      sample.narrowScreen = await drop('narrow');
+      assert.notEqual(await remove.getAttribute('data-remove-file'), removed);
+      await sender.setViewportSize({ width: 1040, height: 800 });
+    } else {
+      await sender.getByLabel('选择文件', { exact: true }).setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(name) });
+    }
+    const draft = await snapshotFileProduct(sender);
+    assert.equal(draft.draft.length, 1);
+    const [sourceId] = draft.draft;
+    assert.ok(!draft.frames.some(f => f.sourceId === sourceId));
+    for (const page of pages.slice(1)) assert.equal(await fileRow(page, name).count(), 0);
+    if (sequence === 1) await sender.getByRole('button', { name: '发送', exact: true }).click();
+    else await sender.getByLabel('输入消息').press('Enter');
+    await sender.waitForFunction(id => window.__catalogOwner().fileSender.get(id)?.targets.every(t => t.notification === 'notified'), sourceId);
+    const states = await snapshot(), source = states[0].sources.find(s => s.sourceId === sourceId);
+    assert.deepEqual(source.targets.map(t => t.memberId).sort(), ids.slice(1).sort());
+    assert.deepEqual(states[0].draft, []);
+    const entry = { sourceId, name, targets: [] }; sample.entries.push(entry);
+    for (const i of [1, 2]) {
+      const { peer } = await admission(pages[i], ids[0]);
+      const target = source.targets.find(t => t.memberId === ids[i]);
+      const frames = states[i].frames.filter(f => f.channelId === peer.fileChannelId);
+      const hello = frames.filter(f => f.type === 'file-hello' && f.version === 5);
+      assert.deepEqual(hello.map(f => f.direction).sort(), ['received', 'sent']);
+      assert.equal(hello.find(f => f.direction === 'received').generation, target.source.sourceGeneration);
+      const channel = (await admission(sender, ids[i])).peer.fileChannelId;
+      for (const [index, direction] of [[0, 'sent'], [i, 'received']]) {
+        const pair = states[index].frames.filter(f => f.channelId === (index ? peer.fileChannelId : channel)
+          && f.catalogSequence === sequence && f.sourceGeneration === target.source.sourceGeneration);
+        assert.deepEqual(pair.map(f => f.type), ['file-source-add', 'file-source-ack']);
+        assert.equal(pair[0].direction, direction); assert.notEqual(pair[1].direction, direction);
+        assert.equal(pair[0].sourceId, sourceId); assert.equal(pair[0].sourceSequence, target.source.sourceSequence);
+      }
+      const records = states[i].received.filter(r => r.source.sourceId === sourceId);
+      assert.equal(records.length, 1); assert.equal(records[0].memberId, ids[0]);
+      assert.deepEqual(records[0].source, target.source);
+      assert.ok(records[0].available && records[0].state === 'idle' && !records[0].intentId);
+      const row = fileRow(pages[i], name), rowId = await row.getAttribute('data-message-id');
+      assert.equal(await row.count(), 1);
+      assert.equal(rowId, 'file-receive:' + JSON.stringify([ids[0], target.source.sourceGeneration, sourceId, target.source.sourceSequence]));
+      const disabled = await row.getByRole('button', { name: '接收文件', exact: true }).isDisabled();
+      assert.equal(disabled, i === 1 && cleanup.failed);
+      if (disabled) assert.match(await row.innerText(), /传输资源清理失败，请退出房间后重试/);
+      entry.targets.push({ peer, channel, target, rowId, disabled, hello });
+    }
+    for (const [i, state] of states.entries()) {
+      assert.deepEqual(state.counters, initial[i].counters);
+      assert.equal(state.binaryBytes, initial[i].binaryBytes);
+      assert.equal(state.reservedBytes, initial[i].reservedBytes);
+      assert.ok(state.frames.slice(initial[i].frames.length).every(f => ['file-source-add', 'file-source-ack'].includes(f.type)));
+    }
+    assert.deepEqual(await reservations(), calls);
+    assert.deepEqual((await admission(restricted, ids[0])).cleanup, cleanup);
+  }
+  return sample;
+}
+
+export const readyPeers = page => page.waitForFunction(() => {
+  const { view, rtc } = window.__catalogOwner();
+  if (view.screen !== 'chat' || !rtc) return false;
+  const peers = view.members.filter(m => m.id !== view.selfId);
+  return peers.length === 2 && peers.every(m => rtc.files.ready(m.id));
+});
+
 // In a separate room B leaves five successive connections while A still owns
 // one real slice read on each. C and the A–C catalog stay connected throughout.
-export async function verifyRetiredPeers({ base, owned, downloadPages, items, report, check }) {
+export async function verifyRetiredPeers({ base, owned, downloadPages, items, report, check, out }) {
   const pages = [], ids = [];
   const snapshot = snapshotFileProduct;
-  const ready = page => page.waitForFunction(() => [...window.__catalogOwner().fileCapabilities.values()].filter(v => v.ready).length === 2);
   const pending = count => pages[1].waitForFunction(n => window.__productFileCleanup().pending === n, count);
   try {
     report.stage = 'busy-join';
     for (const [index, chrome] of owned.entries()) {
       const page = await chrome.context.newPage(); pages.push(page);
+      if (index === 0) await page.addInitScript(observeProductFiles);
       await observeNativeProductDownloads(page, report, { index });
       page.on('pageerror', error => report.errors.push({ index, message: error.message }));
       await observeAdmissionPage(page, base, report, index);
@@ -134,7 +227,7 @@ export async function verifyRetiredPeers({ base, owned, downloadPages, items, re
       await page.waitForSelector('#transfer-app[data-screen=chat]');
     };
     await join(b); await join(c);
-    for (const page of pages) { await ready(page); ids.push(await page.evaluate(() => window.__catalogOwner().view.selfId)); }
+    for (const page of pages) { await readyPeers(page); ids.push(await page.evaluate(() => window.__catalogOwner().view.selfId)); }
     const old = await oldAttachments({ pages, ids, downloadPages, items, report, snapshot, prefix: 'busy' });
     const { send } = fileCatalogUiChecks({ pages: [a, b, c], ids: [ids[1], ids[0], ids[2]], report, snapshot });
     const reverse = 'reverse.bin';
@@ -172,7 +265,26 @@ export async function verifyRetiredPeers({ base, owned, downloadPages, items, re
       await b.waitForFunction(() => window.__catalogResources.usedBytes === 0);
       await a.waitForFunction(id => !window.__catalogOwner().view.members.some(m => m.id === id), memberId);
       retired.push({ memberId, sourceId, transferId: target.transferId, ...await admission(a, ids[2]) });
-      await join(b); await Promise.all(pages.map(ready));
+      await join(b); await Promise.all(pages.map(readyPeers));
+      if (n < 4) continue;
+      assert.deepEqual((await snapshot(b)).draft, []);
+      assert.equal((await snapshot(b)).received.length, 0);
+      report.stage = 'new-member-' + n;
+      const sample = await verifyNewMemberFiles({ pages, report, cleanup: { failed: false, pending: n },
+        label: n === 4 ? 'four' : 'five', out });
+      assert.ok(!retired.some(r => r.memberId === sample.ids[0]));
+      if (n === 4) {
+        const input = path.join(out, 'leave-with-draft.bin');
+        await writeFile(input, 'unsent');
+        busy.leaveDraft = await dispatchProductFileInput({ context: b.context(), page: b, files: [input], entry: 'drop',
+          overlayScreenshot: path.join(out, 'leave-draft.png') });
+        [busy.unsent] = (await snapshot(b)).draft;
+        assert.ok(busy.unsent);
+      } else {
+        assert.ok(!(await snapshot(b)).frames.some(f => f.sourceId === busy.unsent));
+        for (const page of [a, c]) assert.equal(await fileRow(page, 'leave-with-draft.bin').count(), 0);
+      }
+      check('fresh-' + n + '-two-directories-each-target-registered-before-ACK-no-early-content');
     }
     assert.equal(new Set(retired.map(r => r.memberId)).size, 5);
     report.stage = 'busy-probe';
@@ -194,6 +306,15 @@ export async function verifyRetiredPeers({ base, owned, downloadPages, items, re
     assert.deepEqual(busy.recovered.cleanup, { failed: false, pending: 4 });
     assert.deepEqual(busy.recovered.peer, owner.peer);
     await old.retry();
+    const fresh = report.newMember.five.entries[0];
+    const freshChecks = fileCatalogUiChecks({ pages, ids: report.newMember.five.ids, downloadPages,
+      items, report, snapshot, expected: expectedFile(fresh.name) });
+    const prior = (await items(1)).map(item => item.id);
+    await a.bringToFront();
+    await fileRow(a, fresh.name).getByRole('button', { name: '接收文件', exact: true }).click();
+    await freshChecks.finishDownload(1, fresh.name, prior, 1);
+    assert.deepEqual((await admission(a, currentB)).cleanup, busy.recovered.cleanup);
+    check('removed-readded-drop-click-submit-select-after-one-release-system-SHA');
     const previous = (await items(1)).map(item => item.id);
     await a.bringToFront(); await fileRow(a, reverse).getByRole('button', { name: '接收文件', exact: true }).click();
     await a.waitForFunction(name => window.__catalogOwner().fileReceiver.records()

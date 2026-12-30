@@ -167,6 +167,18 @@ export async function verifyFileSenderBrowser({ pages, report, check }) {
   check('native-close-revokes-both-targets-before-receiver-writer-cleanup-without-restarting-content');
   report.beforeReplacementDelivery = await delivery(b, await select(b, 'a', second.ids.at(-1)));
   await a.waitForFunction(id => window.catalogFixture.sender.get(id).targets[0].cleanup === 'complete', second.ids.at(-1));
+  // A refused registration has no v5 negative ACK. Only that file channel
+  // stops. The other target gets exactly one add and must not be retried.
+  await b.evaluate(() => { window.catalogFixture.fault.registration = true; });
+  const [refusedId] = (await submit(a, 1, ['b', 'c'], 17)).ids;
+  await notified(a, [refusedId], 'c');
+  await a.waitForFunction(id => window.catalogFixture.sender.get(id).targets[0].notification === 'unavailable', refusedId);
+  const refused = await a.evaluate(id => window.catalogFixture.sender.get(id), refusedId);
+  assert.equal(refused.targets[0].closure, 'unavailable');
+  assert.equal((await snapshot(b)).received.some(e => e.source.sourceId === refusedId), false);
+  assert.equal(await a.evaluate(id => window.catalogFixture.sender.retry(id, 'c'), refusedId), false);
+  await texts();
+  await b.evaluate(() => { window.catalogFixture.fault.registration = false; });
   // Replace one native connection under the same room/member identities.
   const old = await a.evaluate(() => { const s = window.catalogFixture;
     return { change: s.changes.find(e => e.memberId === 'b' && e.state === 'acknowledged'),
@@ -181,6 +193,16 @@ export async function verifyFileSenderBrowser({ pages, report, check }) {
   await a.waitForFunction(() => window.catalogFixture.rtc.files.ready('b')); await b.waitForFunction(() => window.catalogFixture.rtc.files.ready('a'));
   for (const [page, id] of [[a, 'b'], [b, 'a']]) await page.evaluate(id => { const s = window.catalogFixture; s.catalogs.set(id, s.rtc.files.catalog(id)); }, id);
   assert.equal(await b.evaluate(() => window.catalogFixture.rtc.files.catalog('a').remoteSources.length), 0);
+  assert.equal(await a.evaluate(id => window.catalogFixture.sender.retry(id, 'b'), refusedId), true);
+  await notified(a, [refusedId], 'b');
+  const retried = await a.evaluate(id => window.catalogFixture.sender.get(id), refusedId);
+  assert.notEqual(retried.targets[0].source.sourceGeneration, refused.targets[0].source.sourceGeneration);
+  assert.deepEqual(retried.targets[1], refused.targets[1]);
+  for (const page of [b, c]) assert.equal((await snapshot(page)).received
+    .filter(e => e.operation === 'add' && e.source.sourceId === refusedId).length, 1);
+  await a.evaluate(id => window.catalogFixture.sender.close(id), refusedId);
+  await a.waitForFunction(id => !window.catalogFixture.sender.get(id), refusedId);
+  check('native-refused-registration-stops-only-files-explicit-retry-after-replacement-does-not-replay-to-healthy-target');
   const retryId = first.ids[1];
   const original = await a.evaluate(id => window.catalogFixture.sender.get(id), retryId);
   const rebound = await a.evaluate(({ id, delivered }) => { const s = window.catalogFixture;

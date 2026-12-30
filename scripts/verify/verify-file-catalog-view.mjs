@@ -141,13 +141,14 @@ try {
       const observed = await page.evaluate(() => {
         const inputs = [target({ notification: 'queued' }), target({ notification: 'pending' }), target({ notification: 'sent' }), target(),
           target({ closure: 'queued' }), target({ closure: 'pending' }), target({ closure: 'sent' }), target({ closure: 'acknowledged' }),
-          target({ notification: 'cancelled', closure: 'cancelled' }), target({ notification: 'unavailable', closure: 'unavailable' })];
+          target({ notification: 'cancelled', closure: 'cancelled' }), target({ notification: 'unavailable', closure: 'unavailable' }),
+          target({ closure: 'unavailable' })];
         return inputs.map(t => { const file = outgoing([t]); show([file]); return { status: file.status, phase: file.phase,
           bytes: row().querySelector('[data-file-bytes]').hidden, meter: row().querySelector('[data-receiver-id] progress').hidden,
           actions: file.receivers[0].actions.map(item => item.action), text: row().textContent }; });
       });
       assert.deepEqual(observed.map(item => item.status), ['等待通知对方', '正在通知对方', '等待对方确认通知', '已通知，等待对方选择',
-        '正在撤回通知', '正在撤回通知', '等待对方确认撤回', '通知已撤回', '通知已取消', '文件连接不可用']);
+        '正在撤回通知', '正在撤回通知', '等待对方确认撤回', '通知已撤回', '通知已取消', '未能通知对方', '文件连接不可用']);
       assert.ok(observed.every(item => item.bytes && item.meter && !/NaN|Infinity|保持前台|已保存|已完成/.test(item.text)));
       assert.ok(observed.slice(0, 4).every(item => item.actions.includes('cancel-file') && !item.actions.includes('retry-file')));
       assert.ok(observed.slice(4).every(item => !item.actions.includes('cancel-file') && item.actions.includes('retry-file')));
