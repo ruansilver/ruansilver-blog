@@ -44,7 +44,7 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
       { id: 'single-system', senderId: 'peer-02', senderName: '访客', system: 'joined', text: '系统中文 English' },
       ...Array.from({ length: 25 }, (_, i) => ({ id: `single-scroll-${i}`, senderId: 'peer-02', senderName: '访客', text: '阅读保持 ' + i })),
     ] };
-    async function mount() {
+    async function mount(view = model) {
       await page.evaluate(() => {
         window.__singleNativeFetch ??= window.fetch;
         const control = window.__single = { posts: [], pending: [], modes: {}, allHeld: false, metadata: { revision: 1, available: true } };
@@ -57,13 +57,13 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
           const mode = control.modes[body.text];
           return new Promise(resolve => {
             const reply = status => resolve(new Response(JSON.stringify(status === 200
-              ? { revision: body.revision, text: `# ${body.targetLanguage} result\n\n**译文** [safe](https://example.test)\n\n\`\`\`js\nconst value = "<&>";\n\`\`\`\n\n${body.text}` }
+              ? { revision: body.revision, text: control.echo ? body.text : `# ${body.targetLanguage} result\n\n**译文** [safe](https://example.test)\n\n\`\`\`js\nconst value = "<&>";\n\`\`\`\n\n${body.text}` }
               : { error: 'controlled failure' }), { status }));
             if (control.allHeld || mode === 'hold') control.pending.push({ body, resolve: reply }); else reply(mode === 'fail' ? 502 : 200);
           });
         };
       });
-      await fixture(page, structuredClone(model));
+      await fixture(page, structuredClone(view));
     }
     async function readClipboard() {
       return page.evaluate(async () => {
@@ -131,6 +131,40 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
         results.matrix.push({ width, theme, independentTargets: true, originalAndDraftIdentity: true, headClears: true });
       }
       if (width !== 1440) continue;
+      const source = '  **保留原文** `a``b` 和 ``c`d``  ';
+      for (const mode of ['auto', 'single', 'same', 'failed']) {
+        await mount({ ...model, messages: [{ ...model.messages[1], text: source }] });
+        await page.evaluate(mode => {
+          window.__single.allHeld = true;
+          window.__single.echo = mode === 'same';
+          return navigator.clipboard.writeText('before-translation');
+        }, mode);
+        if (mode === 'auto') await setTranslationLanguage(page, 'en');
+        else await select('single-peer', 'en');
+        await page.waitForFunction(() => window.__single.pending.length === 1);
+        await state('single-peer', 'pending', 'en');
+        await open('single-peer', false);
+        const copyOriginal = await menu().getByRole('button', { name: '复制原文', exact: true }).elementHandle();
+        await release(0, mode === 'failed' ? 502 : 200);
+        await state('single-peer', mode === 'failed' ? 'failed' : 'translated', 'en');
+        const body = row('single-peer').locator(':scope > .transfer-message-text');
+        if (mode === 'failed' || mode === 'same') assert.equal(await body.locator('strong').textContent(), '保留原文');
+        else assert.equal(await body.locator('h1').textContent(), 'en result');
+        await copyOriginal.click();
+        assert.equal(await menu().count(), 0);
+        await row('single-peer').locator('[data-action="message-more"][data-copy-result]').waitFor({ state: 'attached', timeout: 3000 });
+        const values = await readClipboard();
+        assert.equal(values['text/plain'], source, mode + ' original after translation');
+        assert.deepEqual(await page.evaluate(html => {
+          const content = document.createElement('div'); content.innerHTML = html;
+          return [...content.querySelectorAll('strong,code')].map(node => node.textContent);
+        }, values['text/html']), ['保留原文', 'a``b', 'c`d']);
+        assert.doesNotMatch(values['text/html'], /en result|译文|<script|<img|data-action=/);
+        assert.equal(await page.locator('[data-code-copy-status]').textContent(), '原文已复制');
+        assert.equal(await row('single-peer').locator('[data-action="message-more"]').evaluate(node =>
+          node === document.activeElement && node.dataset.copyResult === 'success'), true);
+        results.clipboard.push(mode + '-original-menu-survives-translation');
+      }
       for (const available of [true, false]) {
         await mount();
         await page.evaluate(() => window.__single.allHeld = true);
@@ -138,8 +172,10 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
         await page.waitForFunction(() => window.__single.pending.length === 1);
         await page.evaluate(available => window.__single.metadata = { revision: 2, available }, available);
         await select('single-mixed', 'en');
-        if (available) await page.waitForFunction(() => window.__single.pending.length === 2);
-        else await state('single-mixed', 'failed', 'en');
+        if (available) {
+          await page.waitForFunction(() => window.__single.pending.length === 2);
+          await open('single-mixed', false);
+        } else await state('single-mixed', 'failed', 'en');
         await release(0, available ? 409 : 200);
         await state('single-own', 'failed', 'en');
         assert.equal(await row('single-own').locator('h1').textContent(), '自己的原文');
@@ -147,6 +183,10 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
         if (available) {
           await release(1);
           await state('single-mixed', 'translated', 'en');
+          await menu().getByRole('button', { name: '复制原文', exact: true }).click();
+          await row('single-mixed').locator('[data-action="message-more"][data-copy-result="success"]').waitFor({ state: 'attached' });
+          assert.equal((await readClipboard())['text/plain'], model.messages[2].text);
+          results.races.push('open-original-across-other-conflict-and-current-success');
           await select('single-mixed', 'en');
           await state('single-mixed', 'translated', 'en');
           assert.match(await row('single-mixed').locator(':scope > .transfer-message-text').textContent(), /^en result/);
@@ -284,5 +324,6 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
   }
   pass('单条翻译六组亮暗桌面/触控菜单：本人/他人/混合目标、头部清除、非目标DOM/原文/草稿/文件/阅读保持');
   pass('单条翻译失败/30秒超时/满队列、明确目标重试、同语种清除、晚结果和过期菜单隔离、复制快照独立准入');
+  pass('自动与单条待译期间开菜单，成功、同文、失败、他行旧冲突后原按钮一次复制原文，保留双格式、反馈与焦点');
   pass('单条译文/原文/代码/选区原生剪贴板与非目标复制异步身份保持');
 }

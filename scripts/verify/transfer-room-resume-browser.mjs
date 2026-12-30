@@ -205,6 +205,7 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
   }
   try {
     server = await chromium.launchServer({ channel: 'chrome', headless: true,
+      ignoreDefaultArgs: ['--disable-back-forward-cache'],
       args: ['--proxy-bypass-list=<-loopback>;127.0.0.1;localhost'] });
     report.resources.browserRoot = await processIdentity(server.process().pid, 'browser');
     assert.ok(report.resources.browserRoot);
@@ -271,8 +272,122 @@ export async function verifyRoomResumeBrowser({ base, signed, out }) {
       report.scenarios.refresh = { memberId: originalId, generationChanged: true, survivingPeersClosedOldPCs: true,
         otherNativeReferencesPreserved: true, oldMessageId: firstMessageId, nextMessageId: nextId, distinctSequenceOneRows: true };
     });
-    for (const page of six.slice(1)) await exit(page);
-    await exit(six[0]);
+    // Two independent tabs in the existing signed contexts keep A at 6/6.
+    // After the full-room cases the same A becomes available, then expires.
+    const guest = await six[1].context().newPage(), peer = await six[2].context().newPage();
+    for (const [alias, page] of [['invite-guest', guest], ['invite-peer', peer]]) {
+      pageEntries.push({ page, alias });
+      page.on('pageerror', error => errors.push({ alias, name: error.name }));
+    }
+    const codeA = await readTransferRoomCode(six[0]);
+    const cleanUrl = base + '/transfer/?tag=one&tag=two#anchor';
+    const inviteUrl = base + '/transfer/?tag=one&room=' + codeA + '&tag=two#anchor';
+    const switches = report.scenarios.invitationSwitches = [];
+    await guest.addInitScript(() => {
+      if (location.pathname !== '/transfer/') return;
+      for (const type of ['pagehide', 'pageshow']) window.addEventListener(type, event => {
+        sessionStorage.setItem('test-' + type, JSON.stringify({ persisted: event.persisted, trusted: event.isTrusted }));
+      });
+    });
+    const savedRoom = () => guest.evaluate(() => {
+      const saved = JSON.parse(sessionStorage.getItem('rs-transfer-resume'));
+      return saved && { roomCode: saved.roomCode, memberId: saved.memberId, state: saved.state };
+    });
+    await peer.goto(base + '/transfer/', { waitUntil: 'domcontentloaded' });
+    for (const ending of ['full', 'exit', 'expired']) {
+      if (ending === 'exit') {
+        for (const page of six.slice(1)) await exit(page);
+        await count(six[0], 1);
+      }
+      if (ending === 'expired') await exit(six[0]);
+      for (const entry of ['create', 'code']) await check(ending + ' invitation then ' + entry + ' restores only B', async () => {
+        const result = { ending, entry, codeA, recoveries: [] };
+        switches.push(result);
+        await guest.goto(inviteUrl, { waitUntil: 'domcontentloaded' });
+        await guest.getByRole('button', { name: '加入 ' + codeA, exact: true }).click();
+        if (ending === 'exit') {
+          await count(guest, 2);
+          await mesh([six[0], guest], 'invited-A');
+          await broadcast(six[0], [six[0], guest], '旧房消息');
+          await guest.getByLabel('输入消息').fill('旧房草稿');
+          await guest.getByLabel('选择文件', { exact: true }).setInputFiles({
+            name: 'old-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('draft'),
+          });
+          await guest.locator('[data-pending-files] li').waitFor();
+          await guest.locator('[data-action="members"]').click();
+          await guest.keyboard.press('Escape');
+          await guest.waitForFunction(() => history.state.__rsTransferPanel?.panel === false);
+          result.panel = await guest.evaluate(() => history.state.__rsTransferPanel);
+          assert.equal(guest.url(), inviteUrl);
+          await exit(guest); await count(six[0], 1);
+          assert.deepEqual(await guest.evaluate(() => history.state.__rsTransferPanel), result.panel);
+        } else {
+          await guest.waitForSelector('#transfer-app[data-screen="error"]');
+          assert.match(await guest.locator('#transfer-room-notice').textContent(), ending === 'full' ? /房间已满/ : /没有找到房间/);
+          assert.equal(guest.url(), inviteUrl);
+          await guest.getByRole('button', { name: '返回', exact: true }).click();
+        }
+        await guest.locator('[data-action="create"]').waitFor();
+        assert.equal(guest.url(), cleanUrl);
+        assert.equal(await savedRoom(), null);
+        const codeB = result.codeB = await create(entry === 'create' ? guest : peer);
+        assert.notEqual(codeB, codeA);
+        await join(entry === 'create' ? peer : guest, codeB);
+        const group = [guest, peer];
+        const [before, other] = await mesh(group, 'switch-B');
+        const generation = (state, id) => state.members.find(member => member.memberId === id).rtcGeneration;
+        let previous = generation(before, before.selfId);
+        assert.ok(previous);
+        const active = { roomCode: codeB, memberId: before.selfId, state: 'active' };
+        assert.deepEqual(await savedRoom(), active);
+        if (result.panel) {
+          for (const panel of [true, false]) {
+            await guest.evaluate(forward => forward ? history.forward() : history.back(), panel);
+            await guest.waitForFunction(panel => history.state.__rsTransferPanel?.panel === panel, panel);
+            assert.equal(guest.url(), cleanUrl);
+            assert.equal(await selfId(guest), before.selfId);
+          }
+        }
+        assert.equal(await guest.getByLabel('输入消息').inputValue(), '');
+        assert.equal(await guest.locator('[data-message-id],[data-pending-files] li,[data-file-content]').count(), 0);
+        for (const action of ['reload', 'history', 'controlled']) {
+          location = ending + '-' + entry + '-' + action;
+          await preserveReferences(peer);
+          if (action === 'reload') await guest.reload({ waitUntil: 'domcontentloaded' });
+          if (action === 'history') {
+            await guest.goto(base + '/about/', { waitUntil: 'load' });
+            assert.deepEqual(await savedRoom(), { ...active, state: 'suspended' });
+            await guest.evaluate(() => history.back());
+          }
+          if (action === 'controlled') {
+            await guest.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+            assert.deepEqual(await savedRoom(), { ...active, state: 'suspended' });
+            await guest.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+          }
+          await guest.waitForSelector('#transfer-app[data-screen="chat"]');
+          const [after, remote] = await mesh(group, location);
+          assert.equal(guest.url(), cleanUrl);
+          assert.equal(await readTransferRoomCode(guest), codeB);
+          assert.deepEqual(await savedRoom(), active);
+          assert.equal(after.selfId, before.selfId);
+          assert.equal(remote.selfId, other.selfId);
+          assert.equal(generation(remote, other.selfId), generation(other, other.selfId));
+          const next = generation(after, before.selfId);
+          assert.ok(next && next !== previous);
+          assert.equal(generation(remote, before.selfId), next);
+          assert.equal(await referencesMatch(peer, before.selfId), true);
+          assert.equal(after.productAcceptances.at(-1).type, 'resume-accepted');
+          const [hide, show] = await guest.evaluate(() => ['pagehide', 'pageshow'].map(type =>
+            JSON.parse(sessionStorage.getItem('test-' + type))));
+          assert.equal(hide.trusted, action !== 'controlled');
+          assert.equal(show.trusted, action !== 'controlled');
+          if (action !== 'history') assert.equal(show.persisted, action === 'controlled');
+          result.recoveries.push({ action, hide, show, memberId: after.selfId, previous, next, oldPairClosed: true });
+          previous = next;
+        }
+        await exit(guest); await exit(peer);
+      });
+    }
     await Promise.all(contexts.map(context => context.close()));
     await check('joining during a held resume defers the suspended pair and restores it without replacing healthy native peers', async () => {
       let heldPacket, upstream, heldAtMs, gateUsed = false;

@@ -90,17 +90,21 @@ export function createMessageCopy(root: HTMLElement, signal: AbortSignal) {
     clearFeedback(); collapseActions(); touchStart = null;
   }
 
-  function prepareOriginal(target: HTMLButtonElement, originalText: string) {
+  function prepareOriginal(target: HTMLButtonElement, originalText: string, messageIsCurrent: () => boolean) {
     const row = target.closest<HTMLElement>('[data-message-id]');
-    const selector = row?.querySelector('[data-translation-original]')
-      ? ':scope > [data-translation-original] .transfer-message-text' : ':scope > .transfer-message-text';
-    const body = row?.querySelector<HTMLElement>(selector);
-    const content = body && getMessageClipboardContent(body);
-    if (!row || !body || !content || content.text !== originalText || !root.contains(target) || signal.aborted) return;
-    const messageId = row.dataset.messageId;
-    const isCurrent = () => !signal.aborted && root.contains(target) && target.closest('[data-message-id]') === row
-      && row.dataset.messageId === messageId && row.querySelector(selector) === body && getMessageClipboardContent(body) === content;
-    return { isCurrent, copy: () => copy(target, { content, isCurrent }) };
+    if (!row || !messageIsCurrent()) return;
+    // A translation moves the original into details without replacing the row.
+    // Only accept the renderer's cached source, never the visible translation.
+    const readOriginal = () => {
+      const details = row.querySelector(':scope > [data-translation-original]');
+      const body = (details ?? row).querySelector<HTMLElement>(':scope > .transfer-message-text');
+      return body && getMessageClipboardContent(body);
+    };
+    const content = readOriginal();
+    if (!content || content.text !== originalText) return;
+    const isCurrent = () => messageIsCurrent() && target.closest('[data-message-id]') === row
+      && readOriginal()?.text === originalText;
+    return { copy: () => copy(target, { content, isCurrent }) };
   }
 
   async function copy(target: HTMLButtonElement, original?: { content: { text: string; html: string }; isCurrent: () => boolean }): Promise<void> {

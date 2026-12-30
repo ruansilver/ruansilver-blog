@@ -466,11 +466,14 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     const message = view.messages.find(({ id }) => id === messageId);
     if (!message || message.system || typeof message.text !== 'string' || !hasMessageContent(message.text)) return;
     const originalText = message.text;
-    const prepared = messageCopy.prepareOriginal(trigger, originalText);
+    const { senderId } = message;
+    const { roomCode, selfId } = view;
     const generation = operationGeneration;
     const isCurrent = () => !signal.aborted && operationGeneration === generation && view.screen === 'chat'
-      && view.messages.includes(message) && message.id === messageId && message.text === originalText
+      && view.roomCode === roomCode && view.selfId === selfId
+      && view.messages.includes(message) && message.id === messageId && message.senderId === senderId && message.text === originalText
       && root.contains(trigger) && trigger.closest<HTMLElement>('[data-message-id]')?.dataset.messageId === messageId;
+    const prepared = messageCopy.prepareOriginal(trigger, originalText, isCurrent);
     messageCopy.reset();
     const menu = document.createElement('dialog');
     menu.className = 'transfer-dialog transfer-menu transfer-message-menu';
@@ -481,10 +484,9 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     openDialog(menu, trigger);
     menu.querySelector('[data-action="copy-original"]')!.addEventListener('click', () => {
       if (dialog !== menu) return;
-      const valid = isCurrent() && prepared?.isCurrent();
       // close() removes modal inert synchronously; Back runs in a later microtask.
       closeDialog();
-      if (valid) void prepared!.copy();
+      void prepared?.copy();
     }, { signal: dialogLifetime!.signal });
     menu.querySelector('[data-action="translate-message"]')!.addEventListener('click', (event) => {
       if (dialog !== menu || !isCurrent()) return;
@@ -513,6 +515,13 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
       delete message.translationTarget;
       renderMessages(root, view);
     }
+  }
+  function finishInvitation(): void {
+    if (sharedRoomInput === null) return;
+    const url = new URL(location.href);
+    if (url.searchParams.get('room') !== sharedRoomInput) return;
+    url.searchParams.delete('room');
+    panelHistory.replaceUrl(url);
   }
   function requestExit(): void {
     if (view.screen !== 'chat') return;
@@ -544,6 +553,8 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
   }
   function changeView(next: TransferView): void {
     closeDialog();
+    // Cancelling a pending invitation still returns to its own join button.
+    if (next.screen === 'lobby' && !next.sharedRoomCode && sharedRoomCode) finishInvitation();
     clearFeedback();
     fileDraft.clear();
     roomCodeSelection = null;
@@ -796,13 +807,7 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     roomSession = createRoomSession({
       joined: (room) => {
         if (!current()) return;
-        if (sharedRoomNotice) {
-          const url = new URL(location.href);
-          if (url.searchParams.get('room') === sharedRoomInput) {
-            url.searchParams.delete('room');
-            history.replaceState(history.state, '', url);
-          }
-        }
+        if (sharedRoomNotice) finishInvitation();
         changeView({ screen: 'chat', roomCode: room.roomCode, selfId: room.memberId,
           connection: 'joined', members: memberViews(room.members), messages: [] });
         for (const member of room.members) peerRtcGenerations.set(member.memberId, member.rtcGeneration);

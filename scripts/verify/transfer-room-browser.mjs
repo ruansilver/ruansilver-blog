@@ -101,6 +101,48 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.equal(after.roomCode, before.roomCode); assert.equal(after.memberId, before.memberId);
       await exit(recovered); await recovered.context().close();
     });
+    await check('a new explicit invitation wins over a suspended room; a cancelled join stays on the invitation', async () => {
+      const host = await pageFor('browser-invite-host'), guest = await pageFor('browser-invite-guest');
+      for (const page of [host, guest]) {
+        await open(page);
+        await page.locator('[data-action="create"]').click();
+        await screen(page, 'chat');
+      }
+      const code = await readTransferRoomCode(host), previous = await readTransferRoomCode(guest);
+      assert.notEqual(previous, code);
+      const sockets = guest.roomSockets.length;
+      const invitation = '?room=' + code;
+      await open(guest, invitation);
+      const join = guest.getByRole('button', { name: '加入 ' + code, exact: true });
+      await join.waitFor();
+      assert.deepEqual(await guest.evaluate(() => {
+        const saved = JSON.parse(sessionStorage.getItem('rs-transfer-resume'));
+        return [saved.roomCode, saved.state];
+      }), [previous, 'suspended']);
+      assert.equal(guest.roomSockets.length, sockets);
+      await open(guest, '?room=123456789012');
+      assert.match(await guest.locator('#transfer-room-notice').textContent(), /旧版房间码已失效/);
+      assert.equal(guest.roomSockets.length, sockets);
+      await open(guest, invitation);
+      await guest.evaluate(() => {
+        document.querySelector('[data-action="join-shared"]').click();
+        document.querySelector('[data-action="back"]').click();
+      });
+      await join.waitFor();
+      assert.equal(new URL(guest.url()).search, invitation);
+      await join.click(); await screen(guest, 'chat');
+      const id = await guest.evaluate(() => JSON.parse(sessionStorage.getItem('rs-transfer-resume')).memberId);
+      await guest.reload({ waitUntil: 'domcontentloaded' }); await screen(guest, 'chat');
+      assert.equal(new URL(guest.url()).search, invitation);
+      assert.equal(await readTransferRoomCode(guest), code);
+      assert.equal(await guest.evaluate(() => JSON.parse(sessionStorage.getItem('rs-transfer-resume')).memberId), id);
+      await exit(guest); await count(host, 1);
+      await guest.reload({ waitUntil: 'domcontentloaded' }); await screen(guest, 'lobby');
+      await guest.locator('[data-action="create"]').waitFor();
+      assert.equal(await guest.evaluate(() => sessionStorage.getItem('rs-transfer-resume') === null), true);
+      await exit(host);
+      await Promise.all([host.context().close(), guest.context().close()]);
+    });
     first = await pageFor('browser-first');
     await check('invalid/short/alphabetic codes are rejected without any room request', async () => {
       await open(first);

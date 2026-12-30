@@ -33,6 +33,15 @@ export function createPanelHistory(signal: AbortSignal, dismiss: (panelTraversal
     pair = { id, url, baseKey, panelKey: navigation?.currentEntry?.key };
     previous = readEntry(history.state);
   }
+  function replaceUrl(url: URL): void {
+    const entry = readEntry(history.state);
+    if (pair && entry?.id === pair.id && location.href === pair.url) {
+      // The other half of this pair can only be updated when visited.
+      pair.url = url.href;
+      if (backStarted) return;
+    }
+    history.replaceState(history.state, '', url);
+  }
   function show(): void {
     if (signal.aborted) return;
     open = true;
@@ -82,7 +91,9 @@ export function createPanelHistory(signal: AbortSignal, dismiss: (panelTraversal
   }
   function isTraversal(event: NavigationTraversal): boolean {
     const destination = event.destination;
-    if (!pair || event.navigationType !== 'traverse' || !destination?.sameDocument || destination.url !== pair.url) return false;
+    if (!pair || event.navigationType !== 'traverse' || !destination?.sameDocument) return false;
+    // A retired panel may still have the original invitation URL until its first traversal.
+    if (destination.url !== pair.url && !(previous?.id === pair.id && destination.url === previous.url)) return false;
     const currentKey = navigation?.currentEntry?.key;
     const owned = Boolean(pair.baseKey && pair.panelKey && (
       currentKey === pair.panelKey && destination.key === pair.baseKey
@@ -101,8 +112,9 @@ export function createPanelHistory(signal: AbortSignal, dismiss: (panelTraversal
       if (open) pushPanel();
       return;
     }
+    const pairUrl = pair && current?.id === pair.id ? pair.url : current?.url;
     const panelTraversal = current && previous && current.id === previous.id && current.panel !== previous.panel
-      && current.url === previous.url && location.href === current.url;
+      && current.url === previous.url && (location.href === current.url || location.href === pairUrl);
     previous = current;
     const wasReturning = returning;
     returning = false;
@@ -113,6 +125,7 @@ export function createPanelHistory(signal: AbortSignal, dismiss: (panelTraversal
       return;
     }
     beforeEvent.preventDefault();
+    if (pairUrl && location.href !== pairUrl) history.replaceState(history.state, '', pairUrl);
     if (wasReturning && open && !current.panel) pushPanel();
     else {
       open = false;
@@ -135,5 +148,5 @@ export function createPanelHistory(signal: AbortSignal, dismiss: (panelTraversal
     history.replaceState(state, '');
     pair = null;
   }, { once: true });
-  return { show, close, isTraversal };
+  return { show, close, isTraversal, replaceUrl };
 }

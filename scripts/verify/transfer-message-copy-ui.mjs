@@ -254,6 +254,39 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
     }
     pass('original menu reads exact cached Markdown and native dual MIME for closed/open translated details, self, pending, failed and mixed text/file');
 
+    // Use the same trigger across the move into collapsed original details.
+    // Also finish a translation while a native write is awaiting rejection.
+    for (const mode of ['native', 'reject', 'failure', 'pending']) {
+      const id = 'rich-pending';
+      await mount(mode, mode === 'failure' ? 'throw' : 'native');
+      await openOriginal(id);
+      const action = await page.getByRole('button', { name: '复制原文', exact: true }).elementHandle();
+      if (mode === 'pending') await action.click();
+      await page.evaluate(({ id, translated }) => {
+        window.__fixtureState.messages.find(message => message.id === id).translation = { state: 'translated', text: translated };
+        window.__transferController.renderMessages(document.getElementById('transfer-app'), window.__fixtureState);
+      }, { id, translated });
+      if (mode === 'pending') await settle(0, true);
+      else await action.click();
+      const { calls, legacy } = await page.evaluate(() => ({ calls: window.__richControl.calls, legacy: window.__richControl.legacy }));
+      assert.deepEqual(calls.map(call => call.method), mode === 'failure' ? ['write', 'writeText'] : ['write']);
+      const [call] = calls;
+      assert.ok(call.trusted && call.active && call.insideClick && !call.dialogs && !call.locked);
+      assert.equal(call.focusAction, 'message-more');
+      assert.equal(legacy.length, mode === 'native' ? 0 : 1);
+      await result(more(id), mode === 'failure' ? 'failure' : 'success');
+      assert.ok(await more(id).evaluate(node => document.activeElement === node));
+      const status = await page.locator('[data-code-copy-status]').textContent();
+      if (mode === 'failure') assert.match(status, /手动选中文字/);
+      else {
+        const actual = await read();
+        assert.equal(actual.values['text/plain'], state.messages.find(message => message.id === id).text);
+        assert.ok(actual.types.includes('text/html')); assert.equal(actual.forbidden, 0);
+        assert.equal(status, '原文已复制');
+      }
+      originals.races.push('translation-during-' + mode);
+    }
+
     for (const mode of ['missing', 'reject', 'throw', 'missing-item', 'plain', 'failure', 'partial']) {
       await mount(mode === 'missing-item' ? 'native' : mode === 'partial' ? 'reject' : mode,
         mode === 'plain' ? 'false' : mode === 'failure' ? 'throw' : mode === 'partial' ? 'plain-event' : 'native');
@@ -317,31 +350,58 @@ export async function verifyTransferMessageCopy({ browser, baseUrl, fixture, cha
       await settle(0, true); assert.equal(await winner.getAttribute('data-copy-result'), 'success');
       assert.equal(await page.evaluate(() => window.__richControl.legacy.length), 0); originals.races.push(direction);
     }
-    for (const invalidation of ['content', 'remove', 'language', 'unmount', 'exit', 'new-menu']) {
+    async function invalidateOriginal(kind) {
+      if (kind === 'new-menu') return openOriginal('rich-own');
+      if (kind === 'exit' || kind === 'room') {
+        await exitTransferRoom(page);
+        if (kind === 'room') await fixture(page, { ...structuredClone(state), roomCode: '000001' });
+        return;
+      }
+      await page.evaluate(kind => {
+        const view = window.__fixtureState, index = view.messages.findIndex(m => m.id === 'rich-main');
+        const message = view.messages[index], row = document.querySelector('[data-message-id="rich-main"]');
+        if (kind === 'unrendered-text' || kind === 'rendered-text') message.text += 'changed';
+        if (kind === 'sender') message.senderId = 'peer-03';
+        if (kind === 'self') view.selfId = 'other';
+        if (kind === 'room-code') view.roomCode = '000002';
+        if (kind === 'message') view.messages[index] = { ...message };
+        if (kind === 'row-id') row.dataset.messageId = 'wrong';
+        if (kind === 'detach') row.remove();
+        if (kind === 'trigger') {
+          const button = row.querySelector('[data-action="message-more"]');
+          button.replaceWith(button.cloneNode(true));
+        }
+        if (kind === 'source') row.querySelector('[data-translation-original] .transfer-message-text')
+          .replaceWith(document.querySelector('[data-message-id="rich-own"] > .transfer-message-text'));
+        if (kind === 'row') {
+          // Keep the ID, button and original source nodes, replace only the row.
+          const replacement = row.cloneNode(false);
+          replacement.append(...row.childNodes); row.replaceWith(replacement);
+        }
+        if (kind === 'remove') view.messages.splice(index, 1);
+        if (kind === 'rendered-text' || kind === 'remove') window.__transferController.renderMessages(document.getElementById('transfer-app'), view);
+        if (kind === 'language') document.querySelector('[data-language="original"]').click();
+        if (kind === 'unmount') window.__fixtureCleanup();
+      }, kind);
+    }
+    const stale = ['unrendered-text', 'rendered-text', 'sender', 'self', 'room-code', 'message', 'row-id', 'row', 'detach', 'trigger', 'source',
+      'remove', 'unmount', 'exit', 'room'];
+    for (const invalidation of [...stale, 'language', 'new-menu']) {
       await mount('pending'); await copyOriginal();
-      if (invalidation === 'new-menu') await openOriginal('rich-own');
-      else if (invalidation === 'exit') await exitTransferRoom(page);
-      else await page.evaluate(invalidation => {
-        if (invalidation === 'content') { window.__fixtureState.messages.find(m => m.id === 'rich-main').text += 'changed'; window.__transferController.renderMessages(document.getElementById('transfer-app'), window.__fixtureState); }
-        if (invalidation === 'remove') { window.__fixtureState.messages = window.__fixtureState.messages.filter(m => m.id !== 'rich-main'); window.__transferController.renderMessages(document.getElementById('transfer-app'), window.__fixtureState); }
-        if (invalidation === 'language') document.querySelector('[data-language="original"]').click();
-        if (invalidation === 'unmount') window.__fixtureCleanup();
-      }, invalidation);
-      await settle(0, true); assert.equal(await page.evaluate(() => window.__richControl.legacy.length), 0);
+      await invalidateOriginal(invalidation);
+      await settle(0, true);
+      assert.deepEqual(await page.evaluate(() => [window.__richControl.calls.length, window.__richControl.legacy.length]), [1, 0], invalidation);
       assert.equal(await page.locator('[data-copy-result]').count(), 0); originals.races.push(invalidation);
       if (invalidation === 'new-menu') { assert.equal(await page.getByRole('dialog', { name: '消息操作' }).count(), 1); await page.keyboard.press('Escape'); }
     }
-    for (const invalidation of ['unrendered-text', 'rendered-text', 'row-id', 'remove']) {
+    for (const invalidation of stale) {
       await mount('pending'); await openOriginal();
-      await page.evaluate(invalidation => {
-        const message = window.__fixtureState.messages.find(m => m.id === 'rich-main');
-        if (invalidation === 'unrendered-text' || invalidation === 'rendered-text') message.text += 'changed';
-        if (invalidation === 'rendered-text') window.__transferController.renderMessages(document.getElementById('transfer-app'), window.__fixtureState);
-        if (invalidation === 'row-id') document.querySelector('[data-message-id="rich-main"]').dataset.messageId = 'wrong';
-        if (invalidation === 'remove') document.querySelector('[data-message-id="rich-main"]').remove();
-      }, invalidation);
-      await page.getByRole('button', { name: '复制原文', exact: true }).click();
-      assert.equal(await page.evaluate(() => window.__richControl.calls.length), 0); assert.equal(await page.locator('dialog').count(), 0);
+      const action = await page.getByRole('button', { name: '复制原文', exact: true }).elementHandle();
+      await invalidateOriginal(invalidation);
+      if (await action.evaluate(node => node.isConnected)) await action.click();
+      else await action.evaluate(node => node.click()); // Replay a detached old action after teardown.
+      assert.deepEqual(await page.evaluate(() => [window.__richControl.calls.length, window.__richControl.legacy.length]), [0, 0], invalidation);
+      assert.equal(await page.locator('[data-copy-result],dialog').count(), 0);
       originals.races.push('before-click-' + invalidation);
     }
     pass('original/current/code share generations and stale original menus reject source changes, new menus, row replacement, language, exit and unmount');
