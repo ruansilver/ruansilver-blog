@@ -5,7 +5,6 @@ import {
   type FocusSoundName,
 } from './focus-audio';
 import {
-  appendFocusSession,
   createFocusLog,
   focusSecondsForLocalDay,
   focusSessionEntries,
@@ -28,7 +27,7 @@ import { mountImmersiveControls } from './immersive-controls';
 import {
   readFocusLog,
   focusPreferences,
-  saveFocusLog,
+  commitFocusEntries,
   type FocusPreferences,
 } from './immersive-preferences';
 
@@ -139,7 +138,7 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
   };
   const { preferences, persist: persistFocus } = focusPreferences(initialFocus);
   let timerState: FocusTimerState = createFocusTimer(preferences.durationMinutes);
-  let focusLog: FocusLog = readFocusLog(Date.now()) as FocusLog;
+  let focusLog: FocusLog = readFocusLog();
   let presetMinutes = [...preferences.presetMinutes];
   let showSeconds = preferences.showSeconds;
   let autoHideControls = preferences.autoHideControls;
@@ -205,6 +204,7 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
       durationMinutes: parsed,
     }).state;
     persistFocus({ durationMinutes: parsed });
+    focusLog = readFocusLog();
     updateDurationControls(parsed);
     render(Date.now());
   }
@@ -314,9 +314,7 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
   }
 
   function commitSession(session: FocusSessionResult): void {
-    focusLog = appendFocusSession(focusLog, session);
-    saveFocusLog(focusLog, Date.now());
-    focusLog = readFocusLog(Date.now()) as FocusLog;
+    focusLog = commitFocusEntries(focusSessionEntries(session));
     if (session.reason === 'completed') playCompletionFeedback();
   }
 
@@ -381,7 +379,7 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
     if (document.hidden) return;
     const now = Date.now();
     dayBoundaryTimer = setTimeout(() => {
-      focusLog = readFocusLog(Date.now()) as FocusLog;
+      focusLog = readFocusLog();
       updateToday(Date.now());
       scheduleDayBoundary();
     }, millisecondsUntilNextLocalDay(now));
@@ -471,6 +469,7 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
       idleTimer = null;
       app.classList.remove('focus-ui-idle');
     } else {
+      focusLog = readFocusLog();
       refresh();
       revealControls();
     }
@@ -493,6 +492,8 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
     });
     listen(document, `immersive-${kind}:close`, () => {
       settingsOpen = false;
+      // 设置或选图成功可能同时补存了先前拒写的日志。
+      focusLog = readFocusLog();
       immersiveCursor.hide();
       refresh();
       revealControls();

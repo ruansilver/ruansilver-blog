@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { chromium } from 'playwright';
+import { verifyImmersiveSession } from './verify-immersive-session.mjs';
 import {
   BACKGROUND_PREFERENCE_TTL_MS,
   CLOCK_BACKGROUND_KEY,
@@ -13,11 +14,15 @@ import {
   normalizeFocusPreferences,
   parseFocusLog,
   parseImmersivePreferences,
+  clearBackgroundPreference,
+  commitFocusEntries,
+  readFocusLog,
   readBackgroundPreference,
   saveBackgroundPreference,
   clockPreferences,
   focusPreferences,
 } from '../../src/lib/immersive-pages/immersive-preferences.ts';
+import { focusSecondsForLocalDay } from '../../src/lib/immersive-pages/focus-stats.ts';
 import { clearPreferenceMemory } from '../../src/lib/immersive-pages/local-preference-store.ts';
 import { BACKGROUND_GALLERY_PAGE_SIZE, resetBackgroundManifestMemo, fetchBackgroundManifest } from '../../src/lib/immersive-pages/background-gallery.ts';
 import { validateClockDefaults } from '../lib/validate-clock-defaults.mjs';
@@ -73,6 +78,88 @@ function verifyStorageAndExpiry() {
   };
   assert.doesNotThrow(() => saveBackgroundPreference(FOCUS_BACKGROUND_KEY, '/src/assets/bg/demo.webp', now, throwing));
   pass('背景 30 天边界、坏 JSON / 版本 / ID / 未来时间戳与 Storage 异常内存降级');
+}
+
+function verifyPendingChanges() {
+  const now = new Date(2026, 7, 11, 12).getTime();
+  const first = { startedAt: now - 150_000, seconds: 60 };
+  const second = { startedAt: now - 90_000, seconds: 90 };
+  const other = { startedAt: now - 300_000, seconds: 75 };
+  const encode = entries => JSON.stringify({ version: 1, entries });
+  const quota = () => { throw new DOMException('quota', 'QuotaExceededError'); };
+  for (const base of [[], [other]]) {
+    clearPreferenceMemory();
+    const storage = new MemoryStorage();
+    if (base.length) storage.setItem(FOCUS_LOG_KEY, encode(base));
+    const original = storage.getItem(FOCUS_LOG_KEY);
+    storage.setItem = quota;
+    commitFocusEntries([first], now - 90_000, storage);
+    const total = () => focusSecondsForLocalDay(readFocusLog(now, storage), now);
+    const offset = base.length ? other.seconds : 0;
+    assert.equal(total(), offset + 60);
+    commitFocusEntries([second], now, storage);
+    assert.equal(total(), offset + 150);
+    assert.equal(storage.getItem(FOCUS_LOG_KEY), original);
+    // 另一页也已保存 first，恢复时两页的同一条记录只保留一次。
+    storage.values.set(FOCUS_LOG_KEY, encode([other, first, first]));
+    delete storage.setItem;
+    assert.equal(total(), 225);
+    assert.equal(storage.getItem(FOCUS_LOG_KEY), encode([other, first, second]));
+    storage.removeItem(FOCUS_LOG_KEY);
+    assert.equal(total(), 0);
+    assert.equal(storage.getItem(FOCUS_LOG_KEY), null);
+  }
+
+  clearPreferenceMemory();
+  const storage = new MemoryStorage();
+  const selectedAt = Date.now();
+  const old = '/src/assets/bg/old.webp';
+  const fresh = '/src/assets/bg/fresh.webp';
+  saveBackgroundPreference(CLOCK_BACKGROUND_KEY, old, selectedAt - 100, storage);
+  storage.setItem = quota;
+  storage.removeItem = quota;
+  assert.equal(saveBackgroundPreference(CLOCK_BACKGROUND_KEY, fresh, selectedAt, storage), false);
+  assert.equal(readBackgroundPreference(CLOCK_BACKGROUND_KEY, selectedAt, storage)?.id, fresh);
+  clearBackgroundPreference(CLOCK_BACKGROUND_KEY, storage);
+  assert.equal(readBackgroundPreference(CLOCK_BACKGROUND_KEY, selectedAt, storage), null);
+  delete storage.removeItem;
+  assert.equal(readBackgroundPreference(CLOCK_BACKGROUND_KEY, selectedAt, storage), null);
+  assert.equal(storage.getItem(CLOCK_BACKGROUND_KEY), null);
+
+  // 拒绝删除期间，另一页随后选择的新图应保留。
+  storage.values.set(CLOCK_BACKGROUND_KEY, JSON.stringify({ version: 1, id: old, savedAt: selectedAt }));
+  storage.removeItem = quota;
+  clearBackgroundPreference(CLOCK_BACKGROUND_KEY, storage);
+  const newer = Date.now() + 1;
+  storage.values.set(CLOCK_BACKGROUND_KEY, JSON.stringify({ version: 1, id: fresh, savedAt: newer }));
+  delete storage.removeItem;
+  assert.equal(readBackgroundPreference(CLOCK_BACKGROUND_KEY, newer, storage)?.id, fresh);
+
+  saveBackgroundPreference(FOCUS_BACKGROUND_KEY, old, now, storage);
+  const later = now + BACKGROUND_PREFERENCE_TTL_MS + 1;
+  storage.values.set(FOCUS_BACKGROUND_KEY, JSON.stringify({ version: 1, id: fresh, savedAt: later }));
+  delete storage.setItem;
+  assert.equal(readBackgroundPreference(FOCUS_BACKGROUND_KEY, later, storage)?.id, fresh);
+  assert.equal(JSON.parse(storage.getItem(FOCUS_BACKGROUND_KEY)).id, fresh);
+
+  // 只改显式字段，不把原来的同分区字段或另一分区带回。
+  const prefs = { version: 1, clock: { customCursor: true }, focus: { sound: 'glass' } };
+  storage.setItem(IMMERSIVE_PREFERENCES_KEY, JSON.stringify(prefs));
+  storage.setItem = quota;
+  clockPreferences(defaults.clock, storage).persist({ showSeconds: true });
+  focusPreferences(defaults.focus, storage).persist({ volume: 0.7 });
+  prefs.clock.customCursor = false;
+  prefs.focus.sound = 'droplet';
+  storage.values.set(IMMERSIVE_PREFERENCES_KEY, JSON.stringify(prefs));
+  assert.equal(clockPreferences(defaults.clock, storage).preferences.customCursor, false);
+  assert.equal(focusPreferences(defaults.focus, storage).preferences.volume, 0.7);
+  delete storage.setItem;
+  commitFocusEntries([first], now, storage);
+  assert.deepEqual(JSON.parse(storage.getItem(IMMERSIVE_PREFERENCES_KEY)), {
+    version: 1, clock: { customCursor: false, showSeconds: true }, focus: { sound: 'droplet', volume: 0.7 },
+  });
+  clearPreferenceMemory();
+  pass('只拒写的 60 + 90 秒、空值与 75 秒旧值、跨页去重、背景过期和清除、逐字段恢复');
 }
 
 function verifyPreferenceMerge() {
@@ -208,18 +295,21 @@ async function verifyBrowser() {
     page.on('request', (request) => { if (new URL(request.url()).pathname.startsWith('/src/')) sourceRequests.push(request.url()); });
     page.on('request', (request) => { if (new URL(request.url()).pathname.includes('/gallery-thumb-')) thumbnailRequests.push(request.url()); });
     page.on('request', (request) => { if (new URL(request.url()).pathname.includes('/gallery-') && !new URL(request.url()).pathname.includes('/gallery-thumb-')) galleryImageRequests.push(request.url()); });
-    await page.route('**/bg-manifest.json', (route) => route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(galleryManifest),
-    }));
-    await page.route('**/_astro/gallery-*.webp', (route) => {
-      const pathname = new URL(route.request().url()).pathname;
-      if (pathname.includes('gallery-display-2') || pathname.includes('gallery-hd-2')) {
-        return route.fulfill({ status: 500, body: 'fixture failure' });
-      }
-      return route.fulfill({ status: 200, contentType: 'image/webp', body: fixtureBytes });
-    });
+    async function routeGallery(target) {
+      await target.route('**/bg-manifest.json', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(galleryManifest),
+      }));
+      await target.route('**/_astro/gallery-*.webp', (route) => {
+        const pathname = new URL(route.request().url()).pathname;
+        if (pathname.includes('gallery-display-2') || pathname.includes('gallery-hd-2')) {
+          return route.fulfill({ status: 500, body: 'fixture failure' });
+        }
+        return route.fulfill({ status: 200, contentType: 'image/webp', body: fixtureBytes });
+      });
+    }
+    await routeGallery(page);
     await page.goto(`${BASE_URL}/clock/`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(250);
     await page.getByRole('button', { name: '切换 Clock 背景' }).click();
@@ -302,6 +392,7 @@ async function verifyBrowser() {
     assert.equal(await isolatedPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
     await isolatedContext.close();
     await context.close();
+    await verifyImmersiveSession(browser, BASE_URL, galleryManifest, routeGallery);
     pass('60 张浏览器图库分页、预加载成功 / 失败、刷新持久化、默认恢复、隔离上下文与横竖屏边界');
   } finally {
     if (browser) await browser.close();
@@ -311,6 +402,7 @@ async function verifyBrowser() {
 
 verifyStorageAndExpiry();
 verifyPreferenceMerge();
+verifyPendingChanges();
 await verifyManifestMemo();
 await verifyBrowser();
 console.log('\n✓ 沉浸页本地偏好与访客图库验证通过，临时存储 / manifest / 浏览器已清理。');

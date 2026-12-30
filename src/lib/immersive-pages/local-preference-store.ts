@@ -1,74 +1,63 @@
-/**
- * Browser-only persistence for immersive pages.
- *
- * The module deliberately does not touch localStorage while it is imported: Astro
- * renders these pages during the build and private browsing contexts may throw
- * from every Storage operation.  A session memory map keeps the UI usable when
- * that happens, while a successful Storage write remains the source of truth.
- */
+/** 同一文档内，最近成功读取的副本和仍需保存的修改分开保留。 */
 export interface PreferenceStorage {
   getItem: (key: string) => string | null;
   setItem: (key: string, value: string) => void;
   removeItem: (key: string) => void;
 }
 
-const memoryValues = new Map<string, string>();
+const storedValues = new Map<string, string>();
+// 日志和设置只暂存增量，由各自的读写规则合并。
+const pendingChanges = new Map<string, string>();
 
 function browserStorage(): PreferenceStorage | null {
   try {
-    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+    return typeof window !== 'undefined' ? window.localStorage : null;
   } catch {
     return null;
   }
 }
 
-function memoryGet(key: string): string | null {
-  return memoryValues.get(key) ?? null;
+function remember(key: string, value: string | null): void {
+  if (value === null) storedValues.delete(key);
+  else storedValues.set(key, value);
 }
 
-export function readPreferenceRaw(key: string, storage: PreferenceStorage | null = browserStorage()): string | null {
-  if (storage) {
-    try {
-      const value = storage.getItem(key);
-      if (value === null) {
-        memoryValues.delete(key);
-        return null;
-      }
-      memoryValues.set(key, value);
-      return value;
-    } catch {
-      return memoryGet(key);
+export function hasPendingPreference(key: string): boolean {
+  return pendingChanges.has(key);
+}
+
+export function readPreferenceState(key: string, storage: PreferenceStorage | null = browserStorage()) {
+  try {
+    if (storage) remember(key, storage.getItem(key));
+  } catch {
+    // 无法确认最新内容时，不用旧副本覆盖其他标签页。
+    storage = null;
+  }
+  const stored = storedValues.get(key) ?? null;
+  const pending = pendingChanges.get(key);
+
+  // 读时清洗不产生用户修改。失败后由下一次读取重新判断。
+  function save(value: string | null, changes?: string): boolean {
+    if (storage) {
+      try {
+        if (stored !== value) {
+          if (value === null) storage.removeItem(key);
+          else storage.setItem(key, value);
+          remember(key, value);
+        }
+        pendingChanges.delete(key);
+        return true;
+      } catch { /* 保留尚未写入的部分 */ }
     }
+    if (changes === undefined) pendingChanges.delete(key);
+    else pendingChanges.set(key, changes);
+    return false;
   }
-  return memoryGet(key);
-}
 
-export function writePreferenceRaw(
-  key: string,
-  value: string,
-  storage: PreferenceStorage | null = browserStorage(),
-): boolean {
-  if (storage) {
-    try {
-      storage.setItem(key, value);
-      memoryValues.delete(key);
-      return true;
-    } catch {
-      memoryValues.set(key, value);
-      return false;
-    }
-  }
-  memoryValues.set(key, value);
-  return false;
-}
-
-export function removePreferenceRaw(key: string, storage: PreferenceStorage | null = browserStorage()): void {
-  memoryValues.delete(key);
-  if (storage) {
-    try { storage.removeItem(key); } catch { /* memory fallback is already cleared */ }
-  }
+  return { stored, pending, save };
 }
 
 export function clearPreferenceMemory(): void {
-  memoryValues.clear();
+  storedValues.clear();
+  pendingChanges.clear();
 }
