@@ -202,7 +202,7 @@ export function createFileReceiver(files: Files, callbacks: {
   function select(memberId: string, identity: Readonly<FileCatalogSource>,
     prepare: FileReceiverPrepare = (source, signal) => openFileDownload(source.name, source.sizeBytes, signal)): FileReceiverSnapshot {
     const source = sources.get(fileReceiverKey(memberId, identity));
-    if (disposed || cleanupFailure || !source?.view.available || !current(source.peer)
+    if (disposed || cleanupFailure || !source?.view.available || !current(source.peer) || !source.peer.content.canStart()
       || !sameFileCatalogMetadata(source.view.source, identity)) throw unavailable();
     if (waiting.has(source)) {
       if (source.view.state === 'queued') return snapshot(source);
@@ -222,6 +222,10 @@ export function createFileReceiver(files: Files, callbacks: {
     active.add(attempt); publish(source);
     if (!current(source.peer)) revoke([source.peer]);
     if (attempt.cleanup || disposed) return snapshot(source);
+    if (!source.peer.content.canStart()) {
+      fail(attempt, new DOMException('File cleanup capacity is in use', 'FileBudgetError'), { errorStage: 'receive-accept' });
+      return snapshot(source);
+    }
     let resolve!: (sink: FileSink) => void, reject!: (error: unknown) => void;
     attempt.opening = new Promise<FileSink>((yes, no) => { resolve = yes; reject = no; });
     void attempt.opening.catch(error => {

@@ -64,6 +64,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   fileCleanupError?: (event: { memberId: string; transferId: string; name: string }) => void;
   fileStopped?: (memberId: string, reason?: FileChannelFailureReason) => Promise<void>;
   fileCatalog?: {
+    canStartContent?: () => boolean;
     received: (memberId: string, event: Parameters<FileCatalogCallbacks['received']>[0]) => void;
     changed: (memberId: string, event: Parameters<FileCatalogCallbacks['changed']>[0]) => void;
     stopped: (memberId: string, reason?: FileChannelFailureReason) => void;
@@ -93,6 +94,9 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
   const fileCleanups = new Map<Peer, Promise<void>>();
   let fileCleanupFailure: Promise<void> | null = null;
   let fileCleanupFailed = false;
+  // A prepared download can also fail cleanup before ownership reaches a file session.
+  const canStartFileContent = () => !fileCleanupFailed && fileCleanups.size < FILE_RETIRED_PEERS_MAX
+    && (callbacks.fileCatalog?.canStartContent?.() ?? true);
   let disposal: Promise<void> | null = null;
   let turnAvailable = false;
   let turnState: TurnState | null = null;
@@ -395,6 +399,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
           callbacks.fileCleanupError?.(event);
         },
       }, callbacks.fileCatalog ? { version: 5,
+        canStartContent: () => alive(peer) && !peer.fileCleanup && peer.state === 'connected' && canStartFileContent(),
         received: (event) => { if (alive(peer)) callbacks.fileCatalog!.received(peer.id, event); },
         changed: (event) => { if (alive(peer)) callbacks.fileCatalog!.changed(peer.id, event); },
         stopped: reason => callbacks.fileCatalog!.stopped(peer.id, reason),
@@ -657,7 +662,7 @@ export function createRtcSession(selfId: string, sendSignal: RoomSession['sendSi
     },
   };
   function filePeer(memberId: string, starting = false) {
-    if (starting && (fileCleanups.size >= FILE_RETIRED_PEERS_MAX || fileCleanupFailed)) {
+    if (starting && !canStartFileContent()) {
       throw new DOMException('File cleanup capacity is in use', 'InvalidStateError');
     }
     const peer = peers.get(memberId);

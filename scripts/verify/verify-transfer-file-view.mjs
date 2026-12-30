@@ -52,6 +52,7 @@ const controllerBundle = baseline ? null : await build({ stdin: { contents:
               cancelPending() { return false; },
             };
             p.content = {
+              canStart: callbacks.fileCatalog.canStartContent,
               offer(file, identity) {
                 const event = transfer(memberId, 'send', identity);
                 transfers.set(memberId, event); callbacks.file(event); return event.transferId;

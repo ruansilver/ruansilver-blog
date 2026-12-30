@@ -17,6 +17,16 @@ import { verifyFileCatalogProductDesktopUi } from './transfer-file-catalog-produ
 import { verifyFileCatalogProductUi } from './transfer-file-catalog-product-ui.mjs';
 import { createReadOnlyProductEvaluator } from './transfer-file-product-inputs.mjs';
 
+// Count attempts as well as successful reservations, including those released before a snapshot.
+function observeReservations(file, source) {
+  if (!file.endsWith('file-resources.ts')) return source;
+  for (const signature of ['reserve(bytes: number) {', 'function resize(nextBytes: number): boolean {']) {
+    assert.equal(source.split(signature).length, 2);
+    source = source.replace(signature, signature + '\nwindow.__reservationCalls++;');
+  }
+  return 'window.__reservationCalls = 0;\n' + source;
+}
+
 export async function verifyFileCatalogProductBrowser({ base, signed, out, before = false, actions = false, ui = false, progressUi = false, failureUi = false, cleanupUi = false, dualErrors = false, cleanupFailedUi = false, desktopUi = false, touchUi = false, historyUi = false }) {
   assert.ok([before, actions, ui, progressUi, failureUi, cleanupUi, dualErrors, cleanupFailedUi, desktopUi, touchUi, historyUi].filter(Boolean).length <= 1, 'Catalog product modes are exclusive');
   out = path.join(out, historyUi ? 'file-catalog-product-history-ui' : touchUi ? 'file-catalog-product-touch-ui' : desktopUi ? 'file-catalog-product-desktop-ui' : cleanupFailedUi ? 'file-catalog-product-cleanup-failed-ui' : dualErrors ? 'file-catalog-product-dual-errors' : cleanupUi ? 'file-catalog-product-cleanup-ui' : failureUi ? 'file-catalog-product-failure-ui' : progressUi ? 'file-catalog-product-progress-ui' : ui ? 'file-catalog-product-ui' : actions ? 'file-catalog-product-actions' : before ? 'file-catalog-product-before' : 'file-catalog-product');
@@ -32,7 +42,9 @@ export async function verifyFileCatalogProductBrowser({ base, signed, out, befor
   if (desktopUi) report.scope = 'Three independent system Chrome profiles/Pages/DO/native RTC/default SW. Real text ACK/read, trusted mouse and actual keyboard traversal, native details versus receipt popovers, two-theme/five-width screenshots, target-specific cancel/retry and close focus. Only the real SW consumed callback is held for preparation cancellation; no owner/state replacement. Touch/history updates remain separate.';
   if (touchUi) report.scope = 'Three independent system Chrome/default contexts/Pages/DO/native RTC/default SW, CDP native touch emulation. Trusted tap/move and real text ACK/read on the original channels. The future-arrival case holds the original read callbacks until the later text reaches both members. Native file details/receipt popovers, two-theme/five-width screenshots, per-target cancel/retry/close and two system-file SHAs. The native consumed callback is held for cancellation. Android hardware and historical scrolling remain separate.';
   if (historyUi) report.scope = 'Three independent system Chrome/default contexts/Pages/DO/native RTC/default SW. Real wheel history position, original held text-read frames and settled native writes. Read-only scroll/node/focus/panel observations, separate following bottom-gap assertions, two themes/five widths and twenty system-file SHAs. Hardware/IME acceptance remains separate.';
-  const script = await buildObservedFileProduct(report, before, { slots: cleanupUi || dualErrors || cleanupFailedUi, errors: dualErrors || cleanupFailedUi });
+  const script = await buildObservedFileProduct(report, before, { slots: cleanupUi || dualErrors || cleanupFailedUi, errors: dualErrors || cleanupFailedUi,
+    peers: cleanupFailedUi, retirements: cleanupFailedUi, measure: cleanupFailedUi ? observeReservations : undefined });
+  if (cleanupFailedUi) report.observedScript = { sha256: createHash('sha256').update(script).digest('hex'), responses: [] };
   const displaySession = startTestDisplay();
   const display = displaySession.child;
   const displayExit = displaySession.exited.then(({ code, signal }) => [code, signal]);

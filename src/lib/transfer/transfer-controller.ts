@@ -904,6 +904,7 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
             });
           },
           fileCatalog: {
+            canStartContent: () => current() && !fileCleanupFailed,
             received: (memberId, event) => {
               const key = fileReceiverKey(memberId, event.source);
               const registering = current() && event.operation === 'add' && !incomingSources.has(key);

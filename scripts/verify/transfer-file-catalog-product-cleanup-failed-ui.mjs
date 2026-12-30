@@ -2,6 +2,7 @@ import { observeNativeProductDownloads } from './transfer-file-product-observer.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { observeAdmissionPage, oldAttachments, verifyRetiredPeers } from './transfer-file-product-admission.mjs';
 import { fileCatalogUiChecks } from './transfer-file-catalog-ui-checks.mjs';
 import { failNextWrite } from './transfer-file-catalog-product-failure-ui.mjs';
 import { observeChannelPreparation, observeChannelWriter } from './transfer-file-channel-observer.mjs';
@@ -78,7 +79,7 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
         assert.equal(state.counters.sinks, 1);
         assert.equal(state.received.find(r => r.source.sourceId === file.sourceId).errorName, recordErrorName);
         assert.equal(state.writer[0].releaseFailure, 'SecurityError'); assert.equal(state.writer[0].nativeReleaseCalled, false);
-        assert.equal(state.frames.filter(f => f.type === 'file-source-request').length, 1);
+        assert.equal(state.frames.filter(f => f.type === 'file-source-request' && f.direction === 'sent').length, 1);
         if (cancelled) assert.equal(state.binaryBytes, 0);
       }
     }
@@ -111,7 +112,7 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
         };
       });
       page.on('pageerror', error => report.errors.push({ index, message: error.message }));
-      await page.goto(base + '/transfer/'); await page.waitForSelector('#transfer-app[data-controller-ready=true]');
+      await observeAdmissionPage(page, base, report, index);
     }
     await pages[0].bringToFront(); await pages[0].getByRole('button', { name: '创建房间', exact: true }).click();
     await pages[0].waitForSelector('#transfer-app[data-screen=chat]');
@@ -127,11 +128,14 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
     await text(2, '**核对要点**\n\n- 文件状态逐端显示\n- 另一端仍可独立接收\n\n> 请检查浏览器下载列表。');
     const healthyExisting = '第三端已有通知_验证全局清理屏障.txt';
     await sendFromThird(healthyExisting);
+    const oldSources = cancelled ? await oldAttachments({ pages, ids, downloadPages, items, report, snapshot, prefix: 'failed' }) : null;
     const id = await send(name, bytes);
     report.initial = await Promise.all(pages.map(snapshot));
-    for (const state of report.initial) {
-      assert.deepEqual(state.counters, { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 });
-      assert.equal(state.binaryBytes, 0); assert.equal(state.iframes, 0); assert.equal(state.protecting, 0);
+    for (const [index, state] of report.initial.entries()) {
+      const prior = oldSources?.afterDelivery[index];
+      assert.deepEqual(state.counters, prior?.counters ?? { slices: 0, wholeReads: 0, integrity: 0, sinks: 0 });
+      assert.equal(state.binaryBytes, prior?.binaryBytes ?? 0); assert.equal(state.iframes, prior?.iframes ?? 0);
+      assert.equal(state.protecting, 0);
     }
     check(mode + '-native-catalogs-and-zero-early-content');
     await pages[0].bringToFront(); await row(0).locator('summary').click();
@@ -152,7 +156,7 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
       const selected = await snapshot(pages[1]), old = selected.received.find(r => r.source.sourceId === id);
       assert.ok(old.intentId && old.request && old.transferId);
       assert.equal(selected.writer[0].writes, 0); assert.equal(selected.binaryBytes, 0);
-      assert.equal(selected.frames.filter(f => f.type === 'file-accept').length, 0);
+      assert.equal(selected.frames.filter(f => f.type === 'file-accept' && f.direction === 'sent').length, 0);
       await row(1).getByRole('button', { name: '取消接收', exact: true }).click();
       await pages[1].waitForFunction(id => window.__channelWriter.held && window.__catalogOwner().fileReceiver.records()
         .some(r => r.source.sourceId === id && r.state === 'cancelled' && r.cleanup === 'pending'), id);
@@ -186,7 +190,7 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
       assert.deepEqual(boundary, { transferId: failed.transferId, stage: 'receive-prepare', name: 'AggregateError',
         cause: 'AbortError', errors: ['AbortError', 'SecurityError'] });
       assert.equal(state.sessionFailures.length, 1);
-      assert.equal(state.frames.filter(f => f.type === 'file-accept').length, 0); assert.equal(state.binaryBytes, 0);
+      assert.equal(state.frames.filter(f => f.type === 'file-accept' && f.direction === 'sent').length, 0); assert.equal(state.binaryBytes, 0);
     } else {
       assert.deepEqual(boundary, { transferId: failed.transferId, stage: 'receive-write', name: 'AggregateError',
         cause: 'QuotaExceededError', errors: ['QuotaExceededError', 'SecurityError'] });
@@ -207,7 +211,7 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
       assert.equal(offer[key], failed.request[key]);
     assert.equal(state.slots.filter(s => s.busy).length, 1); assert.ok(state.reservedBytes > report.initial[1].reservedBytes);
     assert.equal(state.protecting, 1); assert.equal(state.requestActivity, 1);
-    assert.equal(state.frames.filter(f => f.type === 'file-delivered').length, 0);
+    assert.equal(state.frames.filter(f => f.type === 'file-delivered' && f.direction === 'sent').length, 0);
     const cancellations = state.frames.filter(f => f.type === 'file-cancel' && f.transferId === failed.transferId);
     assert.equal(cancellations.length, 1); assert.equal(cancellations[0].reason, cancelled ? 'cancelled' : 'failed');
     const register = state.downloads.find(d => d.type === 'register');
@@ -262,7 +266,11 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
     }
     report.afterHealthyTarget = after;
     check(mode + '-failed-admission-stays-sealed-during-independent-system-SHA-and-text-ACK-read');
-    report.final = await Promise.all(pages.map(snapshot)); assert.equal(report.downloads.length, 1);
+    if (oldSources) {
+      report.stage = 'failed-old-attachments';
+      await oldSources.probe({ failed: true, pending: 0 });
+    }
+    report.final = await Promise.all(pages.map(snapshot)); assert.equal(report.downloads.length, cancelled ? 2 : 1);
   } catch (error) {
     report.failureSnapshots = await Promise.all(pages.map(page => snapshot(page).catch(() => null)));
     for (const [index, page] of pages.entries()) await page.screenshot({ path: path.join(out, `failure-peer-${index}.png`), fullPage: true }).catch(() => {});
@@ -287,6 +295,22 @@ export async function verifyFileCatalogProductCleanupFailedUi({ base, owned, dow
           boundary: 'Page/Chrome closure is test teardown, not successful product cleanup.' });
       } catch (error) { report.errors.push({ stage: mode + '-teardown', index, message: error.message }); }
       await page.close();
+    }
+  }
+  if (cancelled) {
+    await verifyRetiredPeers({ base, owned, downloadPages, items, report, check });
+    assert.equal(report.downloads.length, 6);
+    for (const scenario of [report.admission.failed, report.admission.busy]) {
+      assert.equal(scenario.attempts.length, 2);
+      for (const attempt of scenario.attempts) {
+        assert.equal(attempt.state, 'rejected');
+        assert.equal(attempt.reason, 'busy');
+        assert.equal(attempt.transferId, null);
+        assert.equal(attempt.rejects, 1);
+        assert.match(attempt.hint, /稍后重试/);
+        assert.deepEqual(attempt.starts, { offers: 0, accepts: 0, reads: 0, reservations: 0 });
+      }
+      check(scenario.prefix + '-first-and-repeat-rejected-without-content');
     }
   }
 }

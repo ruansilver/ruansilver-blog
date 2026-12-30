@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
+import { verifyRtcContentAdmission } from './rtc-content-admission.mjs';
 
 export async function verifyRtcFileAdmission() {
 const results = [];
@@ -8,9 +9,15 @@ const { createRtcSession } = await import(`data:text/javascript;base64,${Buffer.
 class Channel extends EventTarget {
   constructor(label) { super(); this.label = this.protocol = label; this.ordered = true; this.maxRetransmits = this.maxPacketLifeTime = null; }
   readyState = 'open'; bufferedAmount = 0;
-  send() {}
+  sent = [];
+  send(wire) {
+    const frame = typeof wire === 'string' ? JSON.parse(wire) : wire;
+    this.sent.push(frame);
+    if (frame.type === 'file-hello') queueMicrotask(() => this.receive({ version: frame.version, type: 'file-hello',
+      ...(frame.version === 5 ? { generation: crypto.randomUUID() } : {}) }));
+  }
   close() { this.readyState = 'closed'; }
-  receive(frame) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) })); }
+  receive(frame) { this.dispatchEvent(new MessageEvent('message', { data: frame instanceof ArrayBuffer ? frame : JSON.stringify(frame) })); }
 }
 const native = globalThis.RTCPeerConnection, pcs = [], releases = []; let reads = 0, factories = 0;
 const FakePC = class extends EventTarget {
@@ -18,7 +25,6 @@ const FakePC = class extends EventTarget {
   constructor() { super(); pcs.push(this); }
   createDataChannel(label) {
     const dc = new Channel(label); this.channels.push(dc);
-    if (label === 'transfer-file-v1') queueMicrotask(() => dc.receive({ version: 3, type: 'file-hello' }));
     return dc;
   }
   async createOffer() { return { type: 'offer', sdp: 'fixture' }; }
@@ -75,6 +81,9 @@ try {
   await assert.rejects(failedRtc.dispose());
   results.push({ name: 'RTC-cleanup-error-closes-admission-before-callback-reentry', method: 'production-RTC-owner-with-deterministic-PC-and-sink-cleanup-error', passed: true });
 } finally { await failedRtc.dispose().catch(() => {}); globalThis.RTCPeerConnection = native; }
+globalThis.RTCPeerConnection = FakePC;
+try { results.push(...await verifyRtcContentAdmission({ pcs, tick, until })); }
+finally { globalThis.RTCPeerConnection = native; }
 for (const result of results) console.log(`PASS ${result.name}`);
 return results;
 }

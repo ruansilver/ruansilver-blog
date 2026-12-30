@@ -33,7 +33,7 @@ export type FileTransfer = {
 export type FileSourceSessionOptions = {
   version: 4; control: (frame: Readonly<FileSourceRequest>) => void; offered: (offer: Readonly<FileSourceOffer>) => boolean;
 };
-export type FileCatalogSessionOptions = { version: 5; stopped: (reason?: FileChannelFailureReason) => void }
+export type FileCatalogSessionOptions = { version: 5; canStartContent?: () => boolean; stopped: (reason?: FileChannelFailureReason) => void }
   & Omit<FileCatalogCallbacks, 'stopped'> & FileContentCallbacks;
 export type FileSinkFactory = (offer: Readonly<FileOffer>, signal: AbortSignal) => Promise<FileSink>;
 type TaskKind = 'integrity' | 'pump' | 'read' | 'writer' | 'opening' | 'closing';
@@ -108,10 +108,14 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
       if (ready()) sourceRequests.received(event);
     },
   }) : null;
+  // The sender and receiver cache this peer across many catalog operations.
+  // Only new content needs permission. Existing transfers keep their reservations.
+  const canStartContent = () => ready() && !cleanupFailure
+    && (sourceRequests?.version !== 5 || (sourceRequests.canStartContent?.() ?? true));
   const content = sourceRequests?.version === 5 ? createFileContentRequests({
     generations: () => ready() && generation && remoteGeneration ? { local: generation, remote: remoteGeneration } : null,
     source: (direction, sourceId) => direction === 'send' ? catalog!.localSource(sourceId) : catalog!.remoteSource(sourceId),
-    available: (direction) => ready() && !cleanupFailure && !(direction === 'send' ? outgoing : incoming),
+    available: (direction) => canStartContent() && !(direction === 'send' ? outgoing : incoming),
     send: (frame, sent) => control(frame, undefined, sent),
     cancel: cancelContent,
     failed: (error) => stop(error),
@@ -430,7 +434,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     return Object.freeze({ ...fields, type: 'file-source-request' });
   }
   function offerContent(file: File, request: Readonly<FileContentRequest>): string {
-    if (!content || !ready() || cleanupFailure || outgoing) throw unavailable();
+    if (!content || !canStartContent() || outgoing) throw unavailable();
     if (!content.canOffer(request) || !sameFileCatalogMetadata(request, { sourceId: request.sourceId,
       name: file.name, sizeBytes: file.size, mediaType: file.type })) throw invalid();
     return startOffer(file, { version: 5, type: 'file-offer', transferId: crypto.randomUUID(),
@@ -441,6 +445,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   }
   function startOffer(file: File, frame: FileOffer): string {
     encodeFileControl(frame);
+    if (frame.version === 5 && (!canStartContent() || outgoing)) throw unavailable();
     const reservation = fileResources.reserve(FILE_INTEGRITY_STATE_BYTES + 2 * READ_BYTES_MAX + FILE_BUFFER_BYTES_MAX + FILE_FRAME_BYTES_MAX + 32 * 1024);
     if (!reservation) throw new DOMException('File memory budget is in use', 'FileBudgetError');
     const t = outgoing = make(Object.freeze(frame), 'send', file, reservation);
@@ -474,6 +479,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
   function accept(transferId: string, factory: FileSinkFactory = (offered, signal) => openFileDownload(offered.name, offered.sizeBytes, signal)): Promise<void> {
     const t = incoming;
     if (!ready() || !t || t.offer.transferId !== transferId || !active(t) || t.state !== 'offered') return Promise.reject(unavailable());
+    if (t.offer.version === 5 && !canStartContent()) return Promise.reject(unavailable());
     if (!t.reservation?.resize(receiveReservation(t, t.windowBytes))) return Promise.reject(new DOMException('File memory budget is in use', 'FileBudgetError'));
     t.state = 'opening';
     // Reserve synchronously, then start the download sink in the same user action.
@@ -485,6 +491,12 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         stage = 'receive-verify';
         await t.hash.ready;
         if (!active(t)) return;
+        // Preparation may span another peer's cleanup. The sink is ours now:
+        // retire it through the normal cancellation and cleanup path on denial.
+        if (t.offer.version === 5 && !canStartContent()) {
+          stage = 'receive-accept';
+          throw new DOMException('File cleanup capacity is in use', 'FileBudgetError');
+        }
         t.state = 'transferring'; t.limitBytes = Math.min(t.offer.sizeBytes, t.windowBytes);
         stage = 'receive-transfer';
         control({ version, type: 'file-accept', transferId, writtenBytes: 0, sendLimitBytes: t.limitBytes }, t);
@@ -635,7 +647,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
         if (frame.version === 5 && (!content || !content.consumeOffer(frame))) {
           control({ version, type: 'file-reject', transferId: frame.transferId, reason: 'declined' }); return;
         }
-        const reservation = fileResources.reserve(FILE_INTEGRITY_STATE_BYTES);
+        const reservation = frame.version === 5 && !canStartContent() ? null : fileResources.reserve(FILE_INTEGRITY_STATE_BYTES);
         if (!reservation) {
           control({ version, type: 'file-reject', transferId: frame.transferId, reason: 'busy' });
           if (frame.version === 5) content!.offered(frame, 'busy');
@@ -760,7 +772,7 @@ export function createFileSession(memberId: string, channel: RTCDataChannel, max
     return () => { if (pending && controls.get(key) === pending) controls.delete(key); };
   }
   return { offer, accept, reject, cancel, sendSourceControl,
-    content: content ? { request: content.request, cancel: content.cancel, offer: offerContent, reject: content.reject } : null,
+    content: content ? { canStart: canStartContent, request: content.request, cancel: content.cancel, offer: offerContent, reject: content.reject } : null,
     catalog: catalog ? { publish: catalog.publish, close: catalog.close, cancelPending: catalog.cancelPending, forgetRemote: catalog.forgetRemote,
       get busy() { return catalog.busy; }, get localSources() { return catalog.localSources; },
       get remoteSources() { return catalog.remoteSources; } } : null,
