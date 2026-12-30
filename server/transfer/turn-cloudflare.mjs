@@ -122,7 +122,7 @@ export async function readTurnBilling(env, nowMs, fetcher = fetch) {
   const cycleEndAtMs = Math.min(...windows.map((item) => item.endAtMs));
   let egressBytes = 0;
   let turnInclusiveEgressBytes = 0;
-  const coverageIntervals = [];
+  const settledTurnRows = [];
   for (const row of realtimeRows) {
     const periodStartAtMs = Date.parse(row.BillingPeriodStart);
     if (!Number.isFinite(periodStartAtMs) || periodStartAtMs > nowMs) throw new TurnFailure(503, 'turn-billing-unavailable');
@@ -141,17 +141,21 @@ export async function readTurnBilling(env, nowMs, fetcher = fetch) {
       // A monthly charge row may describe an ongoing period. Its observed
       // quantity cannot cover TURN that arrived later in that same period.
       if (Number.isFinite(startAtMs) && Number.isFinite(endAtMs) && startAtMs >= cycleStartAtMs
-        && endAtMs > startAtMs && endAtMs <= nowMs) coverageIntervals.push({ startAtMs, endAtMs });
+        && endAtMs > startAtMs && endAtMs <= nowMs) {
+        settledTurnRows.push({ startAtMs, endAtMs, egressBytes: bytes });
+      }
     }
   }
+  // Preserve the merged interval summary for the admin API. Only the original
+  // rows carry the individual limits needed to match analytics slices.
   const coverage = [];
-  for (const interval of coverageIntervals.sort((a, b) => a.startAtMs - b.startAtMs)) {
+  for (const interval of settledTurnRows.sort((a, b) => a.startAtMs - b.startAtMs)) {
     const last = coverage.at(-1);
     if (last && interval.startAtMs <= last.endAtMs) last.endAtMs = Math.max(last.endAtMs, interval.endAtMs);
-    else coverage.push({ ...interval });
+    else coverage.push({ startAtMs: interval.startAtMs, endAtMs: interval.endAtMs });
   }
   return { updatedAtMs: nowMs, cycleStartAtMs, cycleEndAtMs, egressBytes,
-    turnInclusiveEgressBytes, coverageIntervals: coverage,
+    turnInclusiveEgressBytes, coverageIntervals: coverage, settledTurnRows,
     sharedUsageKnown: realtimeRows.length > 0, source: 'cloudflare-billable-usage',
     status: realtimeRows.length ? 'daily-estimate' : 'awaiting-first-billing-record' };
 }

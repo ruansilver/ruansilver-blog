@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -56,11 +57,17 @@ async function openFixture(base, options = {}) {
     };
   }, { token: options.token === undefined ? TOKEN : options.token, forceUtc: options.forceUtc === true });
   const page = await context.newPage();
+  if (options.clock) await page.clock.install();
+  const moduleResponse = page.waitForResponse((item) => new URL(item.url()).pathname === '/admin/turn.js');
   page.on('pageerror', (error) => report.errors.push(error.message));
   const fixture = { page, context, value: options.value ?? sample(), status: options.status ?? 200, requests: [], hold: null };
   await page.route('**/api/transfer/admin/turn**', async (route) => {
     const request = route.request();
     fixture.requests.push({ method: request.method(), path: new URL(request.url()).pathname, body: request.postDataJSON() });
+    if (fixture.abortSave && request.method() === 'PUT') {
+      fixture.abortSave = false;
+      return route.abort();
+    }
     if (fixture.hold) {
       const hold = fixture.hold;
       fixture.hold = null;
@@ -73,7 +80,46 @@ async function openFixture(base, options = {}) {
     await route.fulfill({ status: fixture.status, contentType: 'application/json', body: JSON.stringify(fixture.status === 200 ? fixture.value : { error: 'fixture-private-error', apiKey: 'fixture-secret' }) });
   });
   await page.goto(`${base}/admin/turn.html`, { waitUntil: 'domcontentloaded' });
+  const script = await moduleResponse;
+  assert.equal(script.status(), 200);
+  const source = await script.body();
+  assert.deepEqual(source, await readFile(resolve(PUBLIC, 'admin/turn.js')));
+  report.moduleSha256 = createHash('sha256').update(source).digest('hex');
   return fixture;
+}
+async function setHidden(page, hidden) {
+  await page.evaluate((value) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+async function poll(fixture, trigger = 'timer') {
+  const { page, requests } = fixture;
+  const before = requests.length;
+  if (trigger === 'visible') {
+    await setHidden(page, true);
+    await page.clock.fastForward(120000);
+    assert.equal(requests.length, before);
+  }
+  const response = page.waitForResponse((item) => new URL(item.url()).pathname === PATH);
+  if (trigger === 'visible') await setHidden(page, false);
+  else await page.clock.fastForward(60000);
+  assert.equal((await response).status(), fixture.status);
+  await page.locator('#turn-form[aria-busy="false"]').waitFor();
+  assert.equal(requests.length, before + 1);
+  assert.equal(requests.at(-1).method, 'GET');
+}
+async function observe(fixture, trigger) {
+  const result = await fixture.page.evaluate(() => {
+    const field = (id) => document.getElementById('turn-' + id);
+    const status = field('status');
+    return { message: status.textContent, error: status.dataset.error, color: getComputedStyle(status).color,
+      total: field('total').textContent, remaining: field('remaining').textContent, percent: field('percent').textContent,
+      state: field('state').textContent, reason: field('reason').textContent, warning: field('warning').value,
+      saveDisabled: field('save').disabled, reloadDisabled: field('reload').disabled, refreshDisabled: field('refresh').disabled };
+  });
+  report.recovery.push({ trigger, request: fixture.requests.length, method: fixture.requests.at(-1).method, status: fixture.status, ...result });
+  return result;
 }
 async function screenshot(page, name) {
   const file = resolve(OUTPUT, `${name}.png`);
@@ -104,7 +150,112 @@ try {
     pass(`HTTP ${status} displays a usable error without zero usage or private upstream details`);
   }
 
-  const normal = await openFixture(base);
+  report.recovery = [];
+  for (const firstRead of [true, false]) {
+    for (const trigger of ['timer', 'visible']) {
+      const fixture = await openFixture(base, { clock: true, status: firstRead ? 503 : 200 });
+      const { page } = fixture;
+      await waitStatus(page, firstRead ? '监控暂不可用' : '已加载最新');
+      const initial = await observe(fixture, 'load');
+      if (!firstRead) {
+        await page.locator('#turn-warning').fill('73');
+        fixture.status = 503;
+        await poll(fixture);
+      }
+      const failure = firstRead ? initial : await observe(fixture, 'timer');
+      assert.equal(failure.error, 'true');
+      assert.match(failure.message, /监控暂不可用/);
+      assert.equal(failure.total, firstRead ? '—' : '450 GB');
+      await poll(fixture);
+      const repeated = await observe(fixture, 'timer');
+      assert.deepEqual(repeated, failure);
+
+      fixture.status = 200;
+      if (trigger === 'visible') {
+        Object.assign(fixture.value.usage, { sharedEgressBytes: 900e9, remainingBytes: 100e9, percent: 90 });
+        Object.assign(fixture.value.protection, { state: 'stopped', reason: 'turn-budget-exhausted' });
+      }
+      await poll(fixture, trigger);
+      const restored = await observe(fixture, trigger);
+      assert.equal(restored.warning, firstRead ? '80' : '73');
+      assert.equal(restored.saveDisabled || restored.reloadDisabled || restored.refreshDisabled, false);
+      assert.equal(restored.state, trigger === 'visible' ? '已停止签发' : '正常签发');
+      assert.equal(restored.total, trigger === 'visible' ? '900 GB' : '450 GB');
+      assert.equal(restored.remaining, trigger === 'visible' ? '100 GB' : '550 GB');
+      assert.equal(restored.percent, trigger === 'visible' ? '90% 已用' : '45% 已用');
+      assert.doesNotMatch(restored.message, /监控暂不可用/);
+      assert.equal(restored.error, 'false');
+      assert.notEqual(restored.color, failure.color);
+      await fixture.context.close();
+      contexts.delete(fixture.context);
+    }
+  }
+  pass('Initial and polling 503s persist until timer or foreground recovery, preserving edits and the 900 GB stop');
+
+  const monitoring = await openFixture(base, { clock: true, status: 503 });
+  await waitStatus(monitoring.page, '监控暂不可用');
+  monitoring.status = 200;
+  Object.assign(monitoring.value.protection, { state: 'warning', reason: 'ready' });
+  Object.assign(monitoring.value.usage, { sharedEgressBytes: 810e9, percent: 81, remainingBytes: 190e9 });
+  await poll(monitoring);
+  const warning = await observe(monitoring, 'timer');
+  assert.equal(warning.state, '接近保护阈值');
+  assert.equal(warning.error, 'false');
+  monitoring.status = 503;
+  await poll(monitoring);
+  monitoring.status = 200;
+  Object.assign(monitoring.value.protection, { state: 'unavailable', reason: 'turn-analytics-unavailable', lastError: 'turn-analytics-unavailable' });
+  await poll(monitoring);
+  const unavailable = await observe(monitoring, 'timer');
+  assert.doesNotMatch(unavailable.message, /监控暂不可用/);
+  assert.equal(unavailable.state, '暂停签发');
+  assert.match(unavailable.reason, /官方用量暂不可用/);
+  assert.equal(unavailable.error, 'false');
+  Object.assign(monitoring.value.protection, { state: 'disabled', reason: 'turn-disabled' });
+  await poll(monitoring);
+  const disabled = await observe(monitoring, 'timer');
+  assert.equal(disabled.state, '已关闭签发');
+  assert.match(disabled.reason, /官方用量暂不可用/);
+  pass('Successful GET clears its previous failure without hiding a warning or the current sync error');
+
+  const editing = await openFixture(base, { clock: true });
+  await waitStatus(editing.page, '已加载最新');
+  await editing.page.locator('#turn-warning').fill('74');
+  editing.status = 502;
+  await editing.page.locator('#turn-refresh').click();
+  await waitStatus(editing.page, 'Cloudflare 返回异常');
+  editing.status = 200;
+  await poll(editing);
+  const failedRefresh = await observe(editing, 'timer');
+  assert.match(failedRefresh.message, /Cloudflare 返回异常/);
+  assert.equal(failedRefresh.error, 'true');
+  assert.equal(failedRefresh.warning, '74');
+  assert.equal(failedRefresh.saveDisabled, false);
+  pass('A background read does not claim a failed manual sync succeeded');
+
+  editing.abortSave = true;
+  await editing.page.locator('#turn-save').click();
+  await waitStatus(editing.page, '保存结果');
+  assert.equal(editing.requests.at(-1).method, 'PUT');
+  assert.equal(await editing.page.locator('#turn-save').isDisabled(), true);
+  editing.status = 503;
+  await poll(editing);
+  editing.status = 200;
+  editing.value.settings.revision++;
+  await poll(editing, 'visible');
+  const unknown = await observe(editing, 'visible');
+  assert.match(unknown.message, /保存结果/);
+  assert.doesNotMatch(unknown.message, /监控暂不可用/);
+  assert.equal(unknown.error, 'true');
+  assert.equal(unknown.saveDisabled, true);
+  assert.equal(unknown.warning, '74');
+  await editing.page.locator('#turn-reload').click();
+  await waitStatus(editing.page, '已加载最新');
+  assert.equal(await editing.page.locator('#turn-save').isEnabled(), true);
+  assert.equal(await editing.page.locator('#turn-warning').inputValue(), '80');
+  pass('An unknown save result requires explicit reload across failed and successful background reads');
+
+  const normal = await openFixture(base, { clock: true });
   const page = normal.page;
   await waitStatus(page, '已加载最新用量');
   assert.equal(await page.locator('#turn-total').textContent(), '450 GB');
@@ -176,12 +327,17 @@ try {
   await page.getByRole('button', { name: '保存保护设置' }).click();
   await waitStatus(page, '保护设置已被更新');
   assert.equal(await page.getByRole('button', { name: '保存保护设置' }).isDisabled(), true);
+  normal.status = 503;
+  await poll(normal);
+  assert.equal(await page.locator('#turn-save').isDisabled(), true);
   normal.status = 200;
   normal.value.settings.revision = 2;
   normal.value.settings.warningPercent = 76;
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await poll(normal, 'visible');
   await page.locator('#turn-revision').filter({ hasText: '版本 2' }).waitFor({ state: 'visible' });
   await page.waitForFunction(() => !document.querySelector('#turn-reload').disabled);
+  await waitStatus(page, '保护设置已被更新');
+  assert.equal(await page.locator('#turn-status').getAttribute('data-error'), 'true');
   assert.equal(await page.getByRole('button', { name: '保存保护设置' }).isDisabled(), true);
   assert.equal(await page.getByLabel('预警阈值（%）').inputValue(), '75');
   await page.getByRole('button', { name: '重新加载' }).click();

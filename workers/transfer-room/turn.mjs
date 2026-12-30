@@ -13,9 +13,29 @@ const BILLING_MAX_AGE_MS = 60 * 60 * 1000;
 const MAX_ACTIVE_CREDENTIALS = 24;
 const DAY_MS = 86400000;
 
-function hasSfuUsage(usage) {
-  return Number.isFinite(usage?.sfuEgressBytes) && usage.sfuEgressBytes >= 0
-    && Number.isFinite(usage?.sfuIngressBytes) && usage.sfuIngressBytes >= 0;
+function hasSharedUsage(usage) {
+  return Number.isFinite(usage?.deduplicatedTurnBytes) && usage.deduplicatedTurnBytes >= 0
+    && Number.isFinite(usage.sfuEgressBytes) && usage.sfuEgressBytes >= 0
+    && Number.isFinite(usage.sfuIngressBytes) && usage.sfuIngressBytes >= 0;
+}
+
+function matchSettledTurnBytes(rows, slices, current) {
+  // Slices are disjoint and chronological. Use the earliest ending bill first
+  // so a wider bill can still cover later slices. Never spend either side twice.
+  const available = slices.map((slice) => current[slice.startAtMs].accountEgressBytes);
+  let matchedBytes = 0;
+  for (const row of rows.toSorted((a, b) => a.endAtMs - b.endAtMs || a.startAtMs - b.startAtMs)) {
+    let remainingBytes = row.egressBytes;
+    for (let i = 0; i < slices.length && remainingBytes > 0; i++) {
+      if (slices[i].endAtMs > row.endAtMs) break;
+      if (slices[i].startAtMs < row.startAtMs) continue;
+      const bytes = Math.min(remainingBytes, available[i]);
+      available[i] -= bytes;
+      remainingBytes -= bytes;
+      matchedBytes += bytes;
+    }
+  }
+  return matchedBytes;
 }
 
 // One logical DO owns the account's usage snapshot and every issuance decision.
@@ -97,7 +117,7 @@ export class TurnService {
       return { ...result, state: 'unavailable', reason: 'turn-not-configured' };
     }
     if (error) return { ...result, state: 'unavailable', reason: error };
-    if (!hasSfuUsage(usage) || !limits?.sources?.sfu?.enabled
+    if (!hasSharedUsage(usage) || !limits?.sources?.sfu?.enabled
       || now - usage.updatedAtMs > USAGE_MAX_AGE_MS || now < usage.updatedAtMs
       || now >= usage.cycleEndAtMs) return { ...result, state: 'unavailable', reason: 'turn-usage-stale' };
     if (stoppedCycle === usage.cycleStartAtMs || usage.percent >= settings.stopPercent) {
@@ -113,7 +133,9 @@ export class TurnService {
   async status() {
     const settings = await this.settings();
     const usage = await this.ctx.storage.get('turn-usage') ?? null;
-    const billing = await this.ctx.storage.get('turn-billing') ?? null;
+    const snapshot = await this.ctx.storage.get('turn-billing');
+    const billing = snapshot ? { ...snapshot } : null;
+    if (billing) delete billing.settledTurnRows;
     return { settings, configured: turnConfiguration(this.env), usage,
       protection: await this.protection(settings, usage), billing };
   }
@@ -156,7 +178,8 @@ export class TurnService {
     try {
       const nowMs = this.now();
       let billing = await this.ctx.storage.get('turn-billing');
-      if (force || !billing || nowMs - billing.updatedAtMs > BILLING_MAX_AGE_MS
+      // A legacy merged interval cannot tell how much was billed for that period.
+      if (force || !Array.isArray(billing?.settledTurnRows) || nowMs - billing.updatedAtMs > BILLING_MAX_AGE_MS
         || nowMs >= billing.cycleEndAtMs || nowMs < billing.updatedAtMs) {
         billing = await readTurnBilling(this.env, nowMs, this.fetcher);
         await this.ctx.storage.put('turn-billing', billing);
@@ -199,10 +222,8 @@ export class TurnService {
       if (sameCycle) {
         for (const field of Object.keys(totals)) totals[field] = Math.max(totals[field], previous[field] ?? 0);
       }
-      const coveredTurnBytes = Object.values(current).reduce((bytes, record) => bytes
-        + (billing.coverageIntervals?.some((interval) => interval.startAtMs <= record.startAtMs
-          && interval.endAtMs >= record.endAtMs) ? record.accountEgressBytes : 0), 0);
-      const billingExtraBytes = billing.egressBytes - Math.min(billing.turnInclusiveEgressBytes ?? 0, coveredTurnBytes);
+      const deduplicatedTurnBytes = matchSettledTurnBytes(billing.settledTurnRows, slices, current);
+      const billingExtraBytes = billing.egressBytes - deduplicatedTurnBytes;
       // SFU raw analytics may overlap both TURN paths and daily billing. Keep
       // that overlap as a conservative reserve instead of undercounting it.
       const sharedEgressBytes = Math.max(totals.accountEgressBytes + billingExtraBytes + totals.sfuEgressBytes,
@@ -212,7 +233,7 @@ export class TurnService {
         ? (totals.accountEgressBytes + totals.sfuEgressBytes - previous.accountEgressBytes - previous.sfuEgressBytes) / elapsedSeconds : 0;
       const peakEgressBytesPerSecond = Math.max(observedRate, sameCycle ? previous.peakEgressBytesPerSecond ?? 0 : 0);
       const usage = { ...totals, cycleStartAtMs: billing.cycleStartAtMs, cycleEndAtMs: billing.cycleEndAtMs,
-        updatedAtMs: nowMs, sharedEgressBytes, quotaBytes: TURN_QUOTA_BYTES,
+        updatedAtMs: nowMs, sharedEgressBytes, deduplicatedTurnBytes, quotaBytes: TURN_QUOTA_BYTES,
         remainingBytes: Math.max(0, TURN_QUOTA_BYTES - sharedEgressBytes), percent: sharedEgressBytes / TURN_QUOTA_BYTES * 100,
         peakEgressBytesPerSecond, history: [...history].map(([date, egressBytes]) => ({ date, egressBytes })) };
       await this.ctx.storage.transaction(async (storage) => {
@@ -247,7 +268,7 @@ export class TurnService {
     const memberExpiresAtMs = await this.authorizeMember(request, member);
     const usage = await this.ctx.storage.get('turn-usage');
     const limits = await this.ctx.storage.get('turn-analytics-limits');
-    if (!hasSfuUsage(usage) || !limits?.sources?.sfu?.enabled
+    if (!hasSharedUsage(usage) || !limits?.sources?.sfu?.enabled
       || this.now() - usage.updatedAtMs >= POLL_MS || this.now() >= usage.cycleEndAtMs) await this.refresh();
     else await this.schedule();
     const protection = await this.enforce();

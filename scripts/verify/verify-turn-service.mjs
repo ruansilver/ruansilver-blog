@@ -45,7 +45,7 @@ function memory() {
 
 function fixture(options = {}) {
   const ctx = memory();
-  let now = fixtureNow;
+  let now = options.nowMs ?? fixtureNow;
   let generated = 0;
   let revoked = 0;
   let totalBytes = options.totalBytes ?? 0;
@@ -64,7 +64,7 @@ function fixture(options = {}) {
   const fetcher = async (url, init) => {
     calls.push({ url: String(url), method: init?.method });
     if (String(url).endsWith('/billable-usage/info')) return Response.json({ success: true,
-      result: { covered: true, subscriptions: [{ id: 'realtime-fixture', billing_cycle_anchor_timestamp: anchor.toISOString() }] } });
+      result: { covered: true, subscriptions: [{ id: 'realtime-fixture', billing_cycle_anchor_timestamp: new Date(options.cycleStartAtMs ?? anchor).toISOString() }] } });
     if (String(url).endsWith('/billable-usage')) return Response.json({ success: true, result: options.billingRows ?? [] });
     if (String(url).endsWith('/graphql')) {
       const query = JSON.parse(init.body).query;
@@ -604,41 +604,140 @@ try {
     assert.equal((await (await status).json()).protection.activeCredentials, 1);
     assert.equal(f.ctx.data.get('turn-credentials').length, 1);
   });
-  const todayAtMs = Math.floor(fixtureNow / 86400000) * 86400000;
-  const yesterdayAtMs = todayAtMs - 86400000;
-  const coveredUsage = (start, end) => end <= todayAtMs && start >= yesterdayAtMs ? 100e9
-    : start >= todayAtMs ? 100e9 : 0;
-  const billingRow = (extra = {}) => ({ ServiceName: 'Realtime data transfer', SubscriptionId: 'realtime-fixture',
-    BillingPeriodStart: anchor.toISOString(), ConsumedUnit: 'GB', ConsumedQuantity: 800,
-    ChargePeriodStart: new Date(yesterdayAtMs).toISOString(), ChargePeriodEnd: new Date(todayAtMs).toISOString(), ...extra });
-  await check('mixed historical SFU and current TURN are summed after covered-period deduplication', async () => {
-    const f = fixture({ sliceUsage: coveredUsage, billingRows: [billingRow()] }); await f.refresh();
-    const value = await f.service.status();
+  const dayMs = 86400000;
+  const todayAtMs = Date.UTC(2026, 10, 12);
+  const yesterdayAtMs = todayAtMs - dayMs;
+  const cycleStartAtMs = Date.UTC(2026, 10, 7);
+  const nowMs = todayAtMs + 10 * 3600000;
+  const billingRow = (quantity, start = yesterdayAtMs, end = todayAtMs, service = 'Realtime data transfer') => ({
+    ServiceName: service, SubscriptionId: 'realtime-fixture', ConsumedUnit: 'GB', ConsumedQuantity: quantity,
+    BillingPeriodStart: new Date(cycleStartAtMs).toISOString(),
+    ChargePeriodStart: new Date(start).toISOString(), ChargePeriodEnd: new Date(end).toISOString(),
+  });
+  const coverageFixture = (billingRows, sliceUsage = (start) => start >= yesterdayAtMs ? 100e9 : 0) =>
+    fixture({ nowMs, cycleStartAtMs, sliceUsage, billingRows });
+  const ongoing = billingRow(700, todayAtMs, todayAtMs + dayMs);
+  const mixed = [billingRow(20), ongoing];
+  for (const sync of ['alarm', 'manual']) {
+    for (const rows of [mixed, mixed.toReversed()]) {
+      await check(`first ${sync} sync stops issuance at 900 GB with rows ${rows.map((row) => row.ConsumedQuantity)}`, async () => {
+        const f = coverageFixture(rows);
+        if (sync === 'alarm') await f.service.alarm();
+        else assert.equal((await f.refresh()).status, 200);
+        const { usage, billing, protection } = await f.service.status();
+        const response = await f.credentials();
+        assert.equal(usage.cycleStartAtMs, cycleStartAtMs);
+        assert.equal(usage.accountEgressBytes, 200e9);
+        assert.equal(usage.sfuEgressBytes, 0);
+        assert.equal(billing.egressBytes, 720e9);
+        assert.deepEqual(billing.coverageIntervals, [{ startAtMs: yesterdayAtMs, endAtMs: todayAtMs }]);
+        assert.equal(billing.turnInclusiveEgressBytes, 720e9);
+        assert.equal(usage.sharedEgressBytes, 900e9);
+        assert.equal(usage.deduplicatedTurnBytes, 20e9);
+        assert.equal(usage.remainingBytes, 100e9);
+        assert.equal(usage.percent, 90);
+        assert.equal(protection.reservedBytes, 100e9);
+        assert.equal(protection.state, 'stopped');
+        assert.equal(response.status, 503);
+        assert.equal((await response.json()).error, 'turn-budget-exhausted');
+        assert.equal(f.generated(), 0);
+      });
+    }
+  }
+  await check('historical shared billing plus current TURN reaches the stop threshold', async () => {
+    const f = coverageFixture([billingRow(800)]);
+    const value = await (await f.refresh()).json();
     assert.equal(value.usage.accountEgressBytes, 200e9);
     assert.equal(value.usage.sharedEgressBytes, 900e9);
     assert.equal(value.protection.state, 'stopped');
   });
-  await check('pure TURN daily billing deduplicates historical TURN without halving the allowance', async () => {
-    const f = fixture({ sliceUsage: coveredUsage, billingRows: [billingRow({ ConsumedQuantity: 100 })] }); await f.refresh();
-    assert.equal((await f.service.status()).usage.sharedEgressBytes, 200e9);
+  const earlier = yesterdayAtMs - 2 * dayMs;
+  const noon = yesterdayAtMs + dayMs / 2;
+  for (const [name, rows, deductionGB, historyStart = yesterdayAtMs] of [
+    ['only ongoing', [ongoing], 0],
+    ['partial day', [billingRow(800, yesterdayAtMs + 3600000)], 0],
+    ['future end', [billingRow(800, yesterdayAtMs, nowMs + dayMs)], 0],
+    ['full day', [billingRow(100)], 100],
+    ['same day twice', [billingRow(400), billingRow(400)], 100],
+    ['split quantity', [billingRow(20), billingRow(60)], 80],
+    ['two partial days', [billingRow(100, yesterdayAtMs, noon), billingRow(100, noon)], 0],
+    ['adjacent days', [billingRow(180, yesterdayAtMs - dayMs, yesterdayAtMs), billingRow(20)], 120, yesterdayAtMs - dayMs],
+    ['disjoint days', [billingRow(180, earlier, earlier + dayMs), billingRow(20)], 120, earlier],
+    ['nested periods', [billingRow(100, earlier), billingRow(100, earlier, earlier + dayMs)], 200, earlier],
+    ['overlap with excess', [billingRow(240, earlier, yesterdayAtMs), billingRow(20, earlier + dayMs)], 220, earlier],
+    ['only SFU', [billingRow(700, yesterdayAtMs, todayAtMs, 'Realtime SFU data transfer')], 0],
+    ['explicit SFU', [billingRow(700, yesterdayAtMs, todayAtMs, 'Realtime SFU data transfer'), billingRow(20)], 20],
+    ['straddling cycle start', [billingRow(700, cycleStartAtMs - dayMs), billingRow(20)], 20],
+  ]) {
+    await check(`settled TURN coverage: ${name} deducts ${deductionGB} GB regardless of row order`, async () => {
+      for (const order of [rows, rows.toReversed()]) {
+        const f = coverageFixture(order, (start) => start >= historyStart ? 100e9 : 0);
+        const { usage, billing } = await (await f.refresh()).json();
+        const billedGB = rows.reduce((sum, row) => sum + row.ConsumedQuantity, 0);
+        assert.equal(billing.egressBytes, billedGB * 1e9);
+        assert.equal(usage.sharedEgressBytes, usage.accountEgressBytes + (billedGB - deductionGB) * 1e9);
+        assert.equal(usage.deduplicatedTurnBytes, deductionGB * 1e9);
+      }
+    });
+  }
+  await check('a previous cycle bill contributes neither usage nor coverage to this cycle', async () => {
+    const prior = billingRow(700, cycleStartAtMs - dayMs, cycleStartAtMs);
+    prior.BillingPeriodStart = new Date(Date.UTC(2026, 9, 7)).toISOString();
+    const f = coverageFixture([prior, billingRow(20)]);
+    const { usage, billing } = await (await f.refresh()).json();
+    assert.equal(billing.egressBytes, 20e9);
+    assert.equal(usage.sharedEgressBytes, 200e9);
+    assert.equal(usage.deduplicatedTurnBytes, 20e9);
   });
-  await check('overlapping charge intervals deduct their covered TURN only once', async () => {
-    const f = fixture({ sliceUsage: coveredUsage, billingRows: [billingRow({ ConsumedQuantity: 400 }), billingRow({ ConsumedQuantity: 400 })] });
-    await f.refresh(); assert.equal((await f.service.status()).usage.sharedEgressBytes, 900e9);
+  await check('old merged coverage is recollected before using a fresh legacy estimate for issuance', async () => {
+    for (const fail of [false, true]) {
+      const f = coverageFixture(mixed);
+      await f.service.alarm();
+      const legacy = f.ctx.data.get('turn-usage');
+      delete legacy.deduplicatedTurnBytes;
+      Object.assign(legacy, { sharedEgressBytes: 820e9, remainingBytes: 180e9, percent: 82 });
+      delete f.ctx.data.get('turn-billing').settledTurnRows;
+      f.ctx.data.delete('turn-stopped-cycle');
+      assert.equal((await f.service.status()).protection.reason, 'turn-usage-stale');
+      if (fail) f.failAnalytics();
+      const response = await f.credentials();
+      assert.equal(response.status, 503);
+      assert.equal(f.generated(), 0);
+      const status = await f.service.status();
+      assert.equal(status.protection.state, fail ? 'unavailable' : 'stopped');
+      if (!fail) assert.equal(status.usage.sharedEgressBytes, 900e9);
+      assert.equal(f.calls.filter(({ url }) => url.endsWith('/billable-usage')).length, 2);
+    }
   });
-  await check('partial-day and future billing coverage stay conservative', async () => {
-    const partial = fixture({ sliceUsage: coveredUsage, billingRows: [billingRow({
-      ChargePeriodStart: new Date(yesterdayAtMs + 3600000).toISOString(),
-    })] });
-    await partial.refresh(); assert.equal((await partial.service.status()).usage.sharedEgressBytes, 1000e9);
-    const future = fixture({ sliceUsage: coveredUsage, billingRows: [billingRow({
-      ChargePeriodEnd: new Date(fixtureNow + 86400000).toISOString(),
-    })] });
-    await future.refresh(); assert.equal((await future.service.status()).usage.sharedEgressBytes, 1000e9);
+  await check('automatic sync can reuse settled rows without consuming their balances', async () => {
+    const f = coverageFixture(mixed);
+    await f.service.alarm();
+    f.advance(60000);
+    await f.service.alarm();
+    assert.equal(f.calls.filter(({ url }) => url.endsWith('/billable-usage')).length, 1);
+    const status = await f.service.status();
+    assert.equal(status.usage.sharedEgressBytes, 900e9);
+    assert.equal(status.usage.deduplicatedTurnBytes, 20e9);
+    assert.equal(status.protection.state, 'stopped');
+    assert.equal(Object.hasOwn(status.billing, 'settledTurnRows'), false);
   });
-  await check('explicit SFU billing rows add fully and do not deduct TURN', async () => {
-    const f = fixture({ sliceUsage: coveredUsage, billingRows: [billingRow({ ServiceName: 'Realtime SFU data transfer', ConsumedQuantity: 700 })] });
-    await f.refresh(); assert.equal((await f.service.status()).usage.sharedEgressBytes, 900e9);
+  await check('mixed usage and stop survive lower bills until the next verified cycle', async () => {
+    const rows = [...mixed];
+    const f = coverageFixture(rows, (start) => [yesterdayAtMs, todayAtMs].includes(start) ? 100e9 : 0);
+    await f.service.alarm();
+    rows.length = 0;
+    f.advance(60000);
+    const corrected = await (await f.refresh()).json();
+    assert.equal(corrected.usage.sharedEgressBytes, 900e9);
+    assert.equal(corrected.protection.state, 'stopped');
+    assert.equal(f.ctx.data.get('turn-stopped-cycle'), cycleStartAtMs);
+    f.advance(30 * dayMs);
+    await f.service.alarm();
+    const next = await f.service.status();
+    assert.equal(next.usage.cycleStartAtMs, Date.UTC(2026, 11, 7));
+    assert.equal(next.usage.sharedEgressBytes, 0);
+    assert.equal(next.protection.state, 'active');
+    assert.equal(f.ctx.data.has('turn-stopped-cycle'), false);
   });
   await check('a newly verified subscription cycle releases the previous stop latch', async () => {
     const f = fixture({ totalBytes: 910e9 }); await f.refresh();

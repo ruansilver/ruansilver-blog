@@ -81,7 +81,9 @@ function mountTurnSettings() {
   const lifecycle = new AbortController();
   let data;
   let pending;
-  let needsReload = false;
+  let reloadMessage = '';
+  let actionError = '';
+  let readFailed = false;
   let dirty = false;
   let pollTimer;
 
@@ -91,7 +93,7 @@ function mountTurnSettings() {
     status.dataset.error = String(error);
   }
   function updateControls() {
-    fields.disabled = Boolean(pending) || !data || needsReload;
+    fields.disabled = Boolean(pending) || !data || Boolean(reloadMessage);
     saveButton.disabled = fields.disabled;
     reloadButton.disabled = Boolean(pending);
     refreshButton.disabled = Boolean(pending) || !data;
@@ -104,7 +106,7 @@ function mountTurnSettings() {
     ttl.value = String(settings.credentialTtlSeconds);
     stop.min = String(settings.warningPercent + 1);
     dirty = false;
-    needsReload = false;
+    reloadMessage = '';
   }
   function display(value, replaceSettings = false) {
     data = value;
@@ -211,11 +213,17 @@ function mountTurnSettings() {
       if (lifecycle.signal.aborted || pending !== operation) return;
       if (readGitHubToken() !== token) throw Object.assign(new Error('github-login-changed'), { status: 401 });
       const changedWhileEditing = dirty && data && result.settings.revision !== data.settings.revision;
-      if (changedWhileEditing) needsReload = true;
-      display(result, kind === 'save' || kind === 'load' || !data || (!dirty && !needsReload));
-      if (needsReload) showStatus(FAILURE_MESSAGES[409], true);
-      else if (kind === 'refresh' && result.protection.lastError) showStatus('官方用量同步异常，请查看服务端保护状态后重试。', true);
-      else if (kind !== 'poll') showStatus(kind === 'save' ? '保护设置已保存。' : kind === 'refresh' ? '已完成官方用量同步。' : '已加载最新用量和保护设置。');
+      if (changedWhileEditing) reloadMessage ||= FAILURE_MESSAGES[409];
+      display(result, kind === 'save' || kind === 'load' || !data || (!dirty && !reloadMessage));
+      // A successful GET resolves a read failure, not a failed action or an uncertain save.
+      if (kind !== 'poll') {
+        actionError = kind === 'refresh' && result.protection.lastError ? '官方用量同步异常，请查看服务端保护状态后重试。' : '';
+      }
+      if (reloadMessage || actionError) showStatus(reloadMessage || actionError, true);
+      else if (kind !== 'poll' || readFailed) {
+        showStatus(kind === 'save' ? '保护设置已保存。' : kind === 'refresh' ? '已完成官方用量同步。' : '已加载最新用量和保护设置。');
+      }
+      readFailed = false;
     } catch (error) {
       if (lifecycle.signal.aborted || pending !== operation) return;
       if (error.status === 401 || error.status === 403) clearDisplay();
@@ -226,11 +234,14 @@ function mountTurnSettings() {
         setText('state', `上次状态 · ${STATES[data.protection.state]}`);
         setText('reason', '当前显示上次成功读取的用量与保护状态，请重新加载确认。');
       }
-      if (error.status === 409 || (kind === 'save' && !error.status)) needsReload = true;
+      if (error.status === 409) reloadMessage ||= FAILURE_MESSAGES[409];
+      if (kind === 'save' && !error.status) reloadMessage = '保存结果尚未确认。请重新加载最新设置后再保存。';
       const message = operation.timedOut ? '请求超时，请重新加载后重试。'
         : error.message === 'invalid-response' || error instanceof SyntaxError ? '服务返回格式异常，请重新加载后重试。'
         : FAILURE_MESSAGES[error.status] || '请求未完成，请检查网络和 GitHub 登录后重新加载。';
-      showStatus(message, true);
+      readFailed = kind === 'load' || kind === 'poll';
+      if (!readFailed) actionError = message;
+      showStatus(reloadMessage && !readFailed ? reloadMessage : message, true);
     } finally {
       clearTimeout(timer);
       if (pending === operation) {
@@ -246,7 +257,7 @@ function mountTurnSettings() {
   }, { signal: lifecycle.signal });
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (pending || !data || needsReload) return;
+    if (pending || !data || reloadMessage) return;
     stop.setCustomValidity(Number(stop.value) <= Number(warning.value) ? '停止阈值须高于预警阈值。' : '');
     if (!form.reportValidity()) return;
     void request('save', { revision: data.settings.revision, enabled: enabled.checked, warningPercent: Number(warning.value), stopPercent: Number(stop.value), credentialTtlSeconds: Number(ttl.value) });
@@ -263,7 +274,8 @@ function mountTurnSettings() {
     pending = undefined;
     clearDisplay();
     dirty = false;
-    needsReload = false;
+    reloadMessage = '';
+    actionError = '';
     void request('load');
   }, { signal: lifecycle.signal });
   window.addEventListener('pagehide', () => {
