@@ -53,18 +53,40 @@ export async function verifyTransferComposer({ browser, baseUrl, fixture, chatFi
     assert.deepEqual(composition, { prevented: [false, false, false, false], notice: '' });
     await input.press('Enter');
     assert.match(await page.locator('[data-compose-notice]').textContent(), /暂时无法发送/);
+    async function verifyEnter(target, pointer) {
+      await target.waitForFunction(pointer => matchMedia(`(pointer: ${pointer})`).matches, pointer);
+      const draft = target.getByLabel('输入消息', { exact: true });
+      await draft.fill('第一行');
+      await draft.press('Shift+Enter');
+      assert.equal(await draft.inputValue(), '第一行\n');
+      await draft.fill('第一行');
+      await target.locator('[data-compose-notice]').evaluate(node => { node.textContent = ''; });
+      await draft.press('Enter');
+      assert.equal(await draft.inputValue(), pointer === 'fine' ? '第一行' : '第一行\n');
+      assert.equal(await target.locator('[data-compose-notice]').textContent(), pointer === 'fine' ? '暂时无法发送，请稍后重试' : '');
+    }
     const cdp = await context.newCDPSession(page);
-    for (const pointer of ['fine', 'coarse', 'none']) {
-      if (pointer !== 'fine') await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: pointer === 'coarse' });
-      await page.waitForFunction(pointer => matchMedia(`(pointer: ${pointer})`).matches, pointer);
-      await input.fill('第一行');
-      await input.press('Shift+Enter');
-      assert.equal(await input.inputValue(), '第一行\n');
-      await input.fill('第一行');
-      await page.locator('[data-compose-notice]').evaluate(node => { node.textContent = ''; });
-      await input.press('Enter');
-      assert.equal(await input.inputValue(), pointer === 'fine' ? '第一行' : '第一行\n');
-      assert.equal(await page.locator('[data-compose-notice]').textContent(), pointer === 'fine' ? '暂时无法发送，请稍后重试' : '');
+    await verifyEnter(page, 'fine');
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await verifyEnter(page, 'coarse');
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    // Chrome restores its original pointer when touch emulation ends. Start a
+    // separate no-pointer browser and verify its actual media queries as well.
+    const noPointer = await browser.browserType().launch({ channel: 'chrome',
+      args: ['--blink-settings=primaryPointerType=1,availablePointerTypes=1', '--no-proxy-server'] });
+    try {
+      const other = await noPointer.newPage();
+      other.on('pageerror', error => errors.push(error.message));
+      await other.route('**/api/transfer/translation', route => route.fulfill({ json: { revision: 0, available: false } }));
+      await other.goto(baseUrl + '/transfer/');
+      await fixture(other, structuredClone(chatFixture));
+      const touch = await other.context().newCDPSession(other);
+      await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+      await verifyEnter(other, 'coarse');
+      await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+      await verifyEnter(other, 'none');
+    } finally {
+      await noPointer.close();
     }
     pass('常驻发送按有效内容禁用，动态fine/coarse/none、Shift+Enter和IME组合/结束键保持草稿');
 

@@ -261,7 +261,13 @@ export async function verifyFileActivityBrowser({ base, signed, out, selectedMod
           const page = await context.newPage(); pages.push(page);
           page.setDefaultTimeout(20000);
           page.on('pageerror', error => report.pageErrors.push({ name: error.name, message: error.message }));
-          await page.goto(base + '/transfer/');
+          const [entry] = await Promise.all([
+            page.waitForResponse('**/_astro/transfer.astro_astro_type_script_index_0_lang.*.js'),
+            page.goto(base + '/transfer/'),
+          ]);
+          const loaded = { mode, url: new URL(entry.url()).pathname, sha256: sha256(await entry.body()) };
+          (report.loadedScripts ??= []).push(loaded);
+          assert.equal(loaded.sha256, report.bundleSha256);
           await page.waitForSelector('#transfer-app[data-controller-ready=true]');
           // Astro creates the preceding real page entry for traverse protection.
           if (mode === 'traverse') {

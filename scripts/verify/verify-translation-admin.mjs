@@ -177,9 +177,9 @@ try {
   });
   report.browser = browser.version();
   for (const [user, expectedText, expectedRequests] of [
-    [{ backendName: 'local' }, '本地仓库需要', 0],
+    [{ backendName: 'local' }, '请点击下方按钮选择项目根目录', 0],
     [{}, '请先在 Sveltia 内容库完成 GitHub 登录', 0],
-    [{ token: FIXTURE_GITHUB_TOKEN }, '没有可展示的博客节点', 1],
+    [{ backendName: 'github', token: FIXTURE_GITHUB_TOKEN }, '没有可展示的博客节点', 2],
   ]) {
     const contentContext = await browser.newContext();
     await contentContext.addInitScript((storedUser) => {
@@ -191,15 +191,25 @@ try {
     contentPage.on('pageerror', (error) => contentErrors.push(error.message));
     await contentPage.route('**/sveltia-cms.js', (route) => route.fulfill({ contentType: 'text/javascript', body: '' }));
     await contentPage.route('https://api.github.com/**', async (route) => {
-      githubRequests.push(route.request().headers().authorization === `Bearer ${FIXTURE_GITHUB_TOKEN}`);
-      await route.fulfill({ contentType: 'application/json', body: '[]' });
+      const request = route.request();
+      const url = new URL(request.url());
+      githubRequests.push({ method: request.method(), path: url.pathname + url.search,
+        authorized: request.headers().authorization === `Bearer ${FIXTURE_GITHUB_TOKEN}` });
+      const head = { ref: 'refs/heads/main', object: { sha: '1'.repeat(40) } };
+      await route.fulfill({ json: url.pathname.endsWith('/git/ref/heads/main') ? head : [] });
     });
     await contentPage.goto(`${baseUrl}/admin/index.html`, { waitUntil: 'domcontentloaded' });
     await contentPage.locator('#tree-empty-text').filter({ hasText: expectedText }).waitFor({ state: 'visible', timeout: 5000 });
     assert.deepEqual(contentErrors, []);
     assert.equal(await contentPage.locator('#tree-refresh').isEnabled(), true);
     assert.equal(githubRequests.length, expectedRequests);
-    assert.ok(githubRequests.every(Boolean));
+    assert.ok(githubRequests.every(request => request.method === 'GET' && request.authorized));
+    if (expectedRequests) assert.deepEqual(githubRequests.map(request => request.path), [
+      '/repos/ruansilver/ruansilver/git/ref/heads/main',
+      '/repos/ruansilver/ruansilver/contents/src/content/posts?ref=' + '1'.repeat(40),
+    ]);
+    const links = contentPage.locator('.rs-admin-nav a[href="/admin/translation.html"]');
+    assert.deepEqual(await links.allTextContents(), ['翻译设置', '翻译设置']);
     await contentContext.close();
   }
   pass('The actual content tree preserves local, signed-out and GitHub login modes through the shared reader');
@@ -418,9 +428,12 @@ try {
   assert.match(index, /<script src="\/admin\/admin-nav\.js"><\/script>/);
   assert.match(index, /window.RSAdminNavigation.mountWorkbench()/);
   assert.match(navigation, /label: '翻译设置'/);
-  assert.match(navigation, /translation: localHtmlRoutes/);
-  assert.match(navigation, /'\/admin\/translation\.html'/);
-  assert.match(navigation, /'\/admin\/translation'/);
+  // 生产地址与源目录直开使用同一导航，检查两处实际渲染的链接。
+  const directory = await browser.newPage();
+  await directory.route('**/sveltia-cms.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
+  await directory.goto(baseUrl + '/admin/');
+  assert.deepEqual(await directory.locator('.rs-admin-nav a[href="/admin/translation"]').allTextContents(), ['翻译设置', '翻译设置']);
+  await directory.close();
   assert.equal(report.pageErrors.length, 0);
   pass('Desktop and mobile workspace navigation expose the settings page and all scenarios have no page errors');
   report.fixtureRequests = fixture.requests.length;

@@ -78,26 +78,7 @@ function setMobileTreeOpen(open) {
   elements.mobileOpen.setAttribute('aria-expanded', String(open));
 }
 
-function entryIdFromHash() {
-  const match = window.location.hash.match(/^#\/collections\/posts\/entries\/([^/?#]+)/);
-  if (!match) return null;
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return null;
-  }
-}
-
-function adminRouteFromHash() {
-  const hash = window.location.hash;
-  if (/^#\/collections\/posts(?:\/|$)/.test(hash)) return 'posts';
-  if (/^#\/collections\/notes(?:\/|$)/.test(hash)) return 'notes';
-  if (hash.includes('/entries/home')) return 'home';
-  if (hash.includes('/entries/immersive_pages')) return 'immersive';
-  if (hash.includes('/entries/focus_defaults')) return 'focus';
-  if (hash.includes('/entries/clock_defaults')) return 'clock';
-  return null;
-}
+const { readWorkbenchRoute, syncWorkbench, postEditorHash } = window.RSAdminNavigation;
 
 function navigateAdmin(event) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -108,27 +89,6 @@ function navigateAdmin(event) {
   link.closest('details')?.removeAttribute('open');
   if (window.location.hash !== target.hash) window.location.hash = target.hash;
   else syncSveltiaLayout();
-}
-
-function syncAdminNavigation() {
-  const route = adminRouteFromHash();
-  elements.navLinks.forEach((link) => {
-    const isCurrent = link.dataset.navRoute === route;
-    link.classList.toggle('is-active', isCurrent);
-    if (isCurrent) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
-  });
-  const context = document.querySelector('.rs-admin-context');
-  const contexts = {
-    posts: '博客内容工作台',
-    notes: '随心记录',
-    home: '首页设置',
-    immersive: '沉浸页设置',
-    focus: 'Focus 默认设置',
-    clock: 'Clock 默认设置',
-  };
-  if (context && contexts[route]) context.textContent = contexts[route];
-  if (contexts[route]) document.title = `ruansilver · ${contexts[route]}`;
 }
 
 function wakeGlobalToolbar() {
@@ -152,8 +112,8 @@ function scheduleGlobalToolbarWake() {
   check();
 }
 
-function syncCurrentSelection({ scroll = false } = {}) {
-  const id = entryIdFromHash();
+function syncCurrentSelection({ scroll = false, route = readWorkbenchRoute() } = {}) {
+  const id = route.item?.id === 'posts' ? route.entryId ?? null : null;
   state.selectedId = id;
   if (!state.tree) return;
 
@@ -181,24 +141,16 @@ function syncCurrentSelection({ scroll = false } = {}) {
 }
 
 function syncSveltiaLayout() {
-  const isPostsMode = /^#\/collections\/posts(?:\/|$)/.test(window.location.hash);
-  const isUnifiedContent = Boolean(adminRouteFromHash());
-  document.body.classList.toggle('rs-posts-mode', isPostsMode);
-  document.body.classList.toggle('rs-unified-content', isUnifiedContent);
-  if (!isPostsMode || entryIdFromHash() || window.location.hash === '#/collections/posts/new') setMobileTreeOpen(false);
-  syncAdminNavigation();
+  const route = syncWorkbench();
+  if (route.item?.id !== 'posts' || route.entryId || route.isNew) setMobileTreeOpen(false);
   scheduleGlobalToolbarWake();
-  syncCurrentSelection({ scroll: true });
+  syncCurrentSelection({ scroll: true, route });
 }
 
 function clearEmpty() {
   if (!elements.empty) return;
   elements.empty.hidden = true;
   elements.connect.hidden = false;
-}
-
-function editUrl(id) {
-  return `#/collections/posts/entries/${encodeURIComponent(id)}`;
 }
 
 function selectNode(id) {
@@ -216,7 +168,7 @@ function selectNode(id) {
   elements.inspectorParent.textContent = node.parentId ? state.tree.byId.get(node.parentId)?.title || node.parentId : '顶层';
   elements.inspectorOrder.textContent = String(node.order);
   elements.inspectorDescendants.textContent = String(state.tree.descendants(node.id).length);
-  elements.inspectorEdit.href = editUrl(node.id);
+  elements.inspectorEdit.href = postEditorHash(node.id);
 }
 
 function ancestorsOf(row, rowById) {
@@ -316,7 +268,7 @@ function rowElement(entry, depth) {
 
   const link = document.createElement('a');
   link.className = 'tree-entry';
-  link.href = editUrl(entry.id);
+  link.href = postEditorHash(entry.id);
   // 等路由确认后再由 syncCurrentSelection 选中，取消离开时仍指向当前草稿。
   const icon = document.createElement('span');
   icon.className = `tree-icon${hasChildren ? ' is-folder' : ''}`;

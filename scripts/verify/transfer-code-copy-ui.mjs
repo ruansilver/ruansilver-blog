@@ -116,8 +116,11 @@ export async function verifyTransferCodeCopy({ browser, baseUrl, fixture, chatFi
     });
     assert.equal(report.codeCopy.timing.tooltipTransition.delay, 400);
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-timing="tooltip"]')).visibility === 'visible');
-    report.codeCopy.timing.tooltipMs = await page.evaluate(startTime => document.timeline.currentTime - startTime,
-      report.codeCopy.timing.tooltipTransition.startTime);
+    // Convert both DOM timestamps to integral microseconds before subtraction:
+    // 3005.7 - 2605.7000000000003 would otherwise fail the 400 ms boundary.
+    const visibleAtMs = await page.evaluate(() => document.timeline.currentTime);
+    const { startTime } = report.codeCopy.timing.tooltipTransition;
+    report.codeCopy.timing.tooltipMs = (Math.round(visibleAtMs * 1000) - Math.round(startTime * 1000)) / 1000;
     assert.ok(report.codeCopy.timing.tooltipMs >= 400);
     await button.focus();
     await page.keyboard.press('Tab');

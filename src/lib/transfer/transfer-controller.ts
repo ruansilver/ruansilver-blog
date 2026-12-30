@@ -1,3 +1,4 @@
+import { mountTool } from '../tool-page';
 import { FILE_CHANNEL_HINTS, fileChannelHint } from './file-failure-hints';
 import { createComposerNotices } from './composer-notices';
 import { createMessageCopy } from './message-copy';
@@ -40,13 +41,12 @@ export function detectFileDownloadCapabilities() {
   };
 }
 
-// The initial view is a display input for isolated UI tests and future service integration.
-// Production calls this without chat data and cannot fabricate room membership.
-export function mountTransferPage(root: HTMLElement, initialView?: TransferView): (reason?: 'leave' | 'pagehide') => void {
-  if (root.dataset.controllerReady === 'true') return () => {};
-  root.dataset.controllerReady = 'true';
-  const lifetime = new AbortController();
-  const { signal } = lifetime;
+// 隔离的 UI 验证可直接传入展示数据。生产入口从真实大厅及会话开始。
+export function mountTransferPage(root: HTMLElement, initialView?: TransferView) {
+  return mountTool(root, (app, signal) => mountTransferController(app, signal, initialView))?.dispose ?? (() => {});
+}
+
+export function mountTransferController(root: HTMLElement, signal: AbortSignal, initialView?: TransferView): (reason?: 'leave' | 'pagehide') => void {
   const messageCopy = createMessageCopy(root, signal);
   const receiptDetails = createMessageReceiptDetails(root, signal);
   const sharedRoomInput = new URL(location.href).searchParams.get('room');
@@ -1641,7 +1641,6 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
   return (reason) => {
     stopRoom(reason === 'pagehide');
     translationClient.dispose();
-    lifetime.abort();
     void wakeLock.destroy();
     clearFeedback();
     navigationObserver.disconnect();
@@ -1660,6 +1659,5 @@ export function mountTransferPage(root: HTMLElement, initialView?: TransferView)
     root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea').forEach((input) => { input.value = ''; });
     root.replaceChildren();
     root.dataset.screen = 'lobby';
-    delete root.dataset.controllerReady;
   };
 }

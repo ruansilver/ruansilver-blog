@@ -7,7 +7,7 @@
         id: 'content',
         label: '内容',
         items: [
-          { id: 'posts', label: '博客', hash: '#/collections/posts' },
+          { id: 'posts', label: '博客', title: '博客内容工作台', hash: '#/collections/posts' },
           { id: 'notes', label: '随心记录', hash: '#/collections/notes' },
         ],
       },
@@ -16,30 +16,65 @@
         label: '设置',
         items: [
           { id: 'home', label: '首页设置', hash: '#/collections/_singletons/entries/home' },
-          { id: 'immersive', label: '沉浸页', hash: '#/collections/_singletons/entries/immersive_pages' },
-          { id: 'focus', label: 'Focus', hash: '#/collections/_singletons/entries/focus_defaults' },
-          { id: 'clock', label: 'Clock', hash: '#/collections/_singletons/entries/clock_defaults' },
+          { id: 'immersive', label: '沉浸页', title: '沉浸页设置', hash: '#/collections/_singletons/entries/immersive_pages' },
+          { id: 'focus', label: 'Focus', title: 'Focus 默认设置', hash: '#/collections/_singletons/entries/focus_defaults' },
+          { id: 'clock', label: 'Clock', title: 'Clock 默认设置', hash: '#/collections/_singletons/entries/clock_defaults' },
           { id: 'translation', label: '翻译设置', page: 'translation' },
           { id: 'turn', label: 'TURN 流量', page: 'turn' },
         ],
       },
     ],
   };
-  const localHtmlRoutes = ['/admin/index.html', '/admin/translation.html', '/admin/turn.html'].includes(window.location.pathname);
-  const workbenchPath = localHtmlRoutes ? '/admin/index.html' : '/admin/';
-  const standalonePath = {
-    translation: localHtmlRoutes ? '/admin/translation.html' : '/admin/translation',
-    turn: localHtmlRoutes ? '/admin/turn.html' : '/admin/turn',
-  };
+  const items = navigation.groups.flatMap(group => group.items);
+  const posts = items.find(item => item.id === 'posts');
+  const html = window.location.pathname.endsWith('.html');
+  const workbenchPath = html ? '/admin/index.html' : '/admin/';
+  for (const item of items) {
+    item.href = item.hash ? workbenchPath + item.hash : '/admin/' + item.page + (html ? '.html' : '');
+    Object.freeze(item);
+  }
 
-  function hrefFor(item) {
-    return item.hash ? workbenchPath + item.hash : standalonePath[item.page];
+  function postEditorHash(id) {
+    return posts.hash + (id === undefined ? '/new' : '/entries/' + encodeURIComponent(id));
+  }
+
+  // 只认完整的集合、条目和单例路径。文章名可以和设置名相同。
+  function readWorkbenchRoute(hash = window.location.hash) {
+    const path = hash.split('?')[0].replace(/\/$/, '');
+    const editor = path.match(/^(#\/collections\/[^/]+)\/(new|entries\/([^/#]+))$/);
+    const target = items.find(item => item.hash === path);
+    if (target || !editor) return { item: target };
+    const item = items.find(item => item.hash === editor[1]);
+    if (!item) return {};
+    if (editor[2] === 'new') return { item, isNew: true };
+    try {
+      return { item, entryId: decodeURIComponent(editor[3]) };
+    } catch {
+      return {};
+    }
+  }
+
+  function syncWorkbench() {
+    const route = readWorkbenchRoute();
+    const { item } = route;
+    const title = item?.title ?? item?.label ?? '内容工作台';
+    document.body.classList.toggle('rs-posts-mode', item === posts);
+    document.body.classList.toggle('rs-unified-content', Boolean(item));
+    for (const link of document.querySelectorAll('[data-nav-route]')) {
+      const current = link.dataset.navRoute === item?.id;
+      link.classList.toggle('is-active', current);
+      if (current) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    document.querySelector('.rs-admin-context').textContent = title;
+    document.title = 'ruansilver · ' + title;
+    return route;
   }
 
   function makeLink(item, className, currentPage = '') {
     const link = document.createElement('a');
     link.className = `rs-shell ${className}`;
-    link.href = hrefFor(item);
+    link.href = item.href;
     link.textContent = item.label;
     if (item.hash) {
       link.dataset.navRoute = item.id;
@@ -94,7 +129,7 @@
     brandWrap.className = 'rs-shell rs-admin-brand-wrap';
     const brand = document.createElement('a');
     brand.className = 'rs-shell rs-admin-brand';
-    brand.href = workbenchPath + '#/collections/posts';
+    brand.href = posts.href;
     brand.setAttribute('aria-label', currentPage === 'workbench' ? '返回博客工作台' : '返回内容工作台');
     const mark = document.createElement('span');
     mark.className = 'rs-shell rs-admin-mark';
@@ -199,13 +234,17 @@
 
   function mountWorkbench() {
     if (!document.body || document.querySelector('.rs-admin-nav')) return;
+    if (!window.location.hash || ['#/', '#/collections'].includes(window.location.hash)) {
+      history.replaceState(history.state, '', posts.hash);
+    }
     document.body.insertBefore(makeHeader('workbench', '内容工作台', true), document.body.firstChild);
+    syncWorkbench();
   }
 
   function mountStandalone(slot) {
     const currentPage = slot?.dataset.adminPage;
-    if (!slot || !['translation', 'turn'].includes(currentPage)) return;
-    const activeItem = navigation.groups.flatMap((group) => group.items).find((item) => item.page === currentPage);
+    if (!currentPage) return;
+    const activeItem = items.find(item => item.page === currentPage);
     if (!activeItem) return;
     const shell = document.createElement('div');
     shell.className = 'rs-shell rs-admin-shell';
@@ -213,6 +252,8 @@
     slot.replaceWith(shell);
   }
 
-  window.RSAdminNavigation = Object.freeze({ mountWorkbench });
+  window.RSAdminNavigation = Object.freeze({
+    items: Object.freeze(items), mountWorkbench, readWorkbenchRoute, syncWorkbench, postEditorHash,
+  });
   mountStandalone(script?.previousElementSibling);
 })();

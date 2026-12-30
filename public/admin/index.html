@@ -95,7 +95,7 @@
       </div>
 
       <div class="tree-actions">
-        <a class="tree-new" href="#/collections/posts/new"><span aria-hidden="true">＋</span> 新建博客文章</a>
+        <a class="tree-new"><span aria-hidden="true">＋</span> 新建博客文章</a>
       </div>
 
       <div class="tree-state" id="tree-state" aria-live="polite"><span class="state-dot"></span><span>正在连接内容仓库…</span></div>
@@ -144,12 +144,7 @@
         document.documentElement.dataset.autoTheming = 'false';
       })();
 
-      // 后台默认进入博客工作台；站点设置等入口使用 Sveltia 的真实单例路由。
-      if (!location.hash || location.hash === '#/' || location.hash === '#/collections') {
-        history.replaceState(null, '', `${location.pathname}${location.search}#/collections/posts`);
-      }
-      document.body.classList.toggle('rs-posts-mode', /^#\/collections\/posts(?:\/|$)/.test(location.hash));
-      document.body.classList.toggle('rs-unified-content', /^(?:#\/collections\/(?:posts|notes)(?:\/|$)|#\/collections\/_singletons\/entries\/(?:home|immersive_pages|focus_defaults|clock_defaults)(?:\/|$))/.test(location.hash));
+      document.querySelector('.tree-new').href = window.RSAdminNavigation.postEditorHash();
     </script>
     <script src="/admin/sveltia-cms.js"></script>
     <script type="module" src="/admin/content-tree.js?v=20260828-8"></script>

@@ -197,7 +197,12 @@ export async function verifyQueueRoomExit({ pages, reads, result, check, roomCod
       await reads[2](holdProductCatalogAck, fresh.members[0]);
       await action(0, queued.sourceId, '关闭文件');
       await until(() => reads[2](() => window.__multiAck?.hits === 1), 'actual close ACK held on original native channel');
-      senderExit.closing = await reads[0](id => window.__catalogOwner().fileSender.get(id), queued.sourceId);
+      // The two close ACKs travel over independent channels. Holding one does
+      // not establish that the sender has already processed the other.
+      senderExit.closing = await until(() => reads[0](({ id, member }) => {
+        const source = window.__catalogOwner().fileSender.get(id);
+        return source?.targets.some(t => t.memberId === member && t.closure === 'acknowledged') && source;
+      }, { id: queued.sourceId, member: fresh.members[1] }), 'unheld peer acknowledges the same source close');
       assert.equal(senderExit.closing.closing, true); assert.equal(senderExit.closing.hasSource, false);
       assert.equal(senderExit.closing.targets.find(t => t.memberId === fresh.members[2]).closure, 'sent');
       assert.equal(senderExit.closing.targets.find(t => t.memberId === fresh.members[1]).closure, 'acknowledged');

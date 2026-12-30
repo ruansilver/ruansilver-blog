@@ -104,6 +104,12 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
             }
           }
           page.on('pageerror', error => report.errors.push({ count, index: i, message: error.message }));
+          let entryResponse;
+          page.on('response', response => {
+            if (new URL(response.url()).pathname.startsWith('/_astro/transfer.astro_astro_type_script_index_0_lang.')) {
+              entryResponse = response;
+            }
+          });
           if (queueWaitUi && i === 1) {
             const { holdQueueFontStylesheet } = await import('./transfer-file-queue-fonts.mjs');
             fontGate = await holdQueueFontStylesheet(page, result);
@@ -115,6 +121,9 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
           } else {
             await page.goto(base + '/transfer/'); await page.waitForSelector('#transfer-app[data-controller-ready=true]');
           }
+          const entrySha256 = sha256(await entryResponse.body());
+          assert.equal(entrySha256, report.bundleSha256);
+          (result.initialResponses ??= []).push({ index: i, url: new URL(entryResponse.url()).pathname, sha256: entrySha256 });
         }
         if (viewport) for (const read of reads) await read(theme => { document.documentElement.dataset.theme = theme; }, viewport.theme);
         await pages[0].bringToFront(); await pages[0].getByRole('button', { name: '创建房间', exact: true }).click();

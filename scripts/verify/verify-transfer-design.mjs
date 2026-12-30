@@ -142,9 +142,22 @@ function assertShell(observation) {
   assert.equal(observation.attachmentInputs, 3);
   assert.equal(observation.input.height, 44);
   assert.equal(observation.composerRadius, viewport.width <= 640 ? '22px' : '24px');
-  assert.ok(Math.abs(inputRow.left - message.left) < 1, JSON.stringify({ inputRow, message }));
-  assert.ok(Math.abs(inputRow.width - message.width) < 1, JSON.stringify({ inputRow, message }));
+  const shortLandscape = viewport.height <= 500 && viewport.width > viewport.height;
   const limit = viewport.width > 1100 ? 760 : 680;
+  if (shortLandscape && observation.latest.visible) {
+    // The history view reserves a separate column for "latest". Both rows
+    // must fill and center in their own columns until that column closes.
+    const { stream, composer, latest } = observation;
+    assert.ok(stream.right <= latest.left && latest.bottom <= composer.top);
+    assert.ok(latest.width >= 44 && latest.height >= 44);
+    for (const [row, parent] of [[message, stream], [inputRow, composer]]) {
+      assert.ok(Math.abs(row.width - Math.min(limit, parent.clientWidth)) < 1);
+      assert.ok(Math.abs(row.left - parent.left - (parent.clientWidth - row.width) / 2) < 1);
+    }
+  } else {
+    assert.ok(Math.abs(inputRow.left - message.left) < 1, JSON.stringify({ inputRow, message }));
+    assert.ok(Math.abs(inputRow.width - message.width) < 1, JSON.stringify({ inputRow, message }));
+  }
   assert.ok(message.width <= limit + 1);
   if (viewport.width <= 640) {
     assert.equal(chat.left, 0);
@@ -154,7 +167,7 @@ function assertShell(observation) {
     assert.ok(Math.abs(chat.top - nav.bottom) < 1);
   } else {
     assert.ok(Math.abs(chat.width - viewport.width * .84) < 1);
-    const gap = viewport.height < 500 ? 8 : 16;
+    const gap = shortLandscape ? 4 : 16;
     assert.ok(Math.abs(chat.top - nav.bottom - gap) < 1);
   }
 }
@@ -164,7 +177,7 @@ async function observe(page) {
     const root = document.getElementById('transfer-app');
     const box = (selector) => {
       const element = document.querySelector(selector);
-      return element ? { ...element.getBoundingClientRect().toJSON(), visible: element.checkVisibility(), font: getComputedStyle(element).font, cursor: getComputedStyle(element).cursor } : null;
+      return element ? { ...element.getBoundingClientRect().toJSON(), clientWidth: element.clientWidth, visible: element.checkVisibility(), font: getComputedStyle(element).font, cursor: getComputedStyle(element).cursor } : null;
     };
     const style = getComputedStyle(root);
     const tokens = Object.fromEntries(['--bg', '--ink', '--teal', '--yellow', '--rule', '--soft', '--sans', '--serif', '--disp', '--mono', '--transfer-muted', '--transfer-surface', '--transfer-surface-2', '--transfer-border', '--transfer-accent', '--transfer-on-primary', '--transfer-danger', '--transfer-warn', '--transfer-column-width', '--transfer-nav-overlap'].map((key) => [key, style.getPropertyValue(key).trim()]));
@@ -195,7 +208,7 @@ async function observe(page) {
       contrast.push({ text: text.slice(0, 35), ratio: (Math.max(a, b) + .05) / (Math.min(a, b) + .05) });
     }
     return { theme: document.documentElement.dataset.theme, screen: root.dataset.screen, viewport: { width: innerWidth, height: innerHeight }, tokens,
-      nav: box('.nav'), lobby: box('.transfer-lobby'), chat: box('.transfer-chat'), header: box('.transfer-chat-bar'), stream: box('[data-message-stream]'), input: box('textarea'), message: box('.transfer-message'), inputRow: box('.transfer-input-row'), composer: box('.transfer-composer'), title: box('.transfer-lobby h1'), subtitle: box('.transfer-lobby header p'),
+      nav: box('.nav'), lobby: box('.transfer-lobby'), chat: box('.transfer-chat'), header: box('.transfer-chat-bar'), stream: box('[data-message-stream]'), latest: box('[data-action=latest]'), input: box('textarea'), message: box('.transfer-message'), inputRow: box('.transfer-input-row'), composer: box('.transfer-composer'), title: box('.transfer-lobby h1'), subtitle: box('.transfer-lobby header p'),
       documentWidth: document.documentElement.scrollWidth, documentHeight: document.documentElement.scrollHeight,
       viewportMeta: document.querySelector('meta[name=viewport]').content, orbCount: document.querySelectorAll('.orb').length, visibleOrbs: [...document.querySelectorAll('.orb')].filter((element) => element.checkVisibility()).length,
       navControls: [...document.querySelectorAll('.nav .icon-btn,.nav .mark,.navlinks a')].filter((element) => element.checkVisibility()).map((element) => ({ label: element.getAttribute('aria-label'), ...element.getBoundingClientRect().toJSON() })),
@@ -251,6 +264,15 @@ try {
         assert.equal(observation.theme, theme);
         assert.equal(observation.screen, screen);
         assertShell(observation);
+        if (screen === 'chat' && viewport.height <= 500 && viewport.width > viewport.height) {
+          assert.ok(observation.latest.visible);
+          await page.locator('[data-action=latest]').tap();
+          await page.locator('[data-action=latest]').waitFor({ state: 'hidden' });
+          const following = await observe(page);
+          assert.equal(following.latest.visible, false);
+          assertShell(following);
+          observation.following = { stream: following.stream, inputRow: following.inputRow, message: following.message };
+        }
         if (observation.coarse) {
           const touchTargets = observation.controls.filter((control) => !(control.tagName === 'input' && control.type === 'file'));
           assert.ok(touchTargets.every((control) => control.width >= 44 && control.height >= 44),

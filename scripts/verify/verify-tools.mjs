@@ -46,11 +46,11 @@ const inputs = Object.fromEntries([...clients].map(([id, values]) => [
   id, [...values].filter(file => file.startsWith('src/')).sort(),
 ]));
 for (const id of ['clock', 'focus', 'transfer']) {
+  assert.ok(inputs[id].includes('src/lib/tool-page.ts'));
   assert.deepEqual(inputs[id].filter(file => file.endsWith('-controller.ts')).map(file => file.split('/').at(-1)),
     [id + '-controller.ts']);
 }
 for (const id of ['clock', 'focus']) {
-  assert.ok(inputs[id].includes('src/lib/tool-page.ts'));
   assert.ok(inputs[id].includes('src/lib/immersive-pages/immersive-controls.ts'));
   assert.ok(inputs[id].every(path => !path.includes('/transfer/')));
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { readAdminNavigation, validateAdminNavigation } from '../lib/validate-admin-navigation.mjs';
 
 const index = fs.readFileSync('public/admin/index.html', 'utf8');
 const navigation = fs.readFileSync('public/admin/admin-nav.js', 'utf8');
@@ -56,10 +57,29 @@ assert.match(styles, /toolbar-wrapper[^}]*position:\s*relative[^}]*z-index:\s*30
 assert.match(styles, /toolbar-wrapper\[inert\][^}]*filter:\s*none\s*!important/s);
 assert.match(styles, /content-editor[^}]*position:\s*absolute/s);
 assert.match(styles, /Content Preview/);
-assert.match(tree, /function entryIdFromHash/);
+assert.doesNotMatch(index + tree, /#\/collections\//, '首屏和树不得再维护第二张路由表');
 assert.match(tree, /function syncCurrentSelection/);
-assert.match(tree, /function syncAdminNavigation/);
-assert.match(tree, /adminRouteFromHash/);
+assert.match(tree, /syncWorkbench\(\)/);
+assert.match(tree, /readWorkbenchRoute\(\)/);
+validateAdminNavigation();
+for (const [from, to] of [
+  ["id: 'focus'", "id: 'clock'"],
+  ['entries/home', 'entries/home_extra'],
+  ["page: 'turn'", "page: 'unknown'"],
+  ['Focus 默认设置', 'Focus'],
+]) {
+  assert.throws(() => validateAdminNavigation(navigation.replace(from, to)), /后台导航/);
+}
+const { readWorkbenchRoute, postEditorHash } = readAdminNavigation('/admin/');
+assert.equal(postEditorHash(), '#/collections/posts/new');
+assert.equal(readWorkbenchRoute(postEditorHash()).isNew, true);
+assert.equal(readWorkbenchRoute(postEditorHash('路径/01')).entryId, '路径/01');
+assert.equal(readWorkbenchRoute('#/collections/posts/entries/home?tab=1').item.id, 'posts');
+assert.equal(readWorkbenchRoute('#/collections/notes/entries/focus_defaults').item.id, 'notes');
+for (const hash of ['#/other/entries/home', '#/collections/posts-extra', '#/collections/notes/entries/%zz',
+  '#/collections/_singletons/entries/focus_defaults_bad', '#/collections/_singletons/entries/home/more']) {
+  assert.equal(readWorkbenchRoute(hash).item, undefined, hash);
+}
 assert.match(tree, /scrollIntoView/);
 assert.match(tree, /REQUEST_TIMEOUT_MS/);
 assert.match(tree, /function scheduleContentTreeLoad/);

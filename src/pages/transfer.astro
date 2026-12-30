@@ -4,29 +4,15 @@ import Base from '../layouts/Base.astro';
 import { lobbyMarkup } from '../lib/transfer/transfer-view';
 import '../styles/transfer.css';
 ---
-<Base {...getToolPage('transfer')} transferViewport>
+<Base {...getToolPage('transfer')} viewport="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <main class="transfer-page" id="transfer-app" data-screen="lobby" data-connection="disconnected">
     <Fragment set:html={lobbyMarkup} />
     <noscript><p>请启用 JavaScript 后使用此工具。</p></noscript>
   </main>
   <script>
-    import { mountTransferPage } from '../lib/transfer/transfer-controller';
-    let cleanupTransfer: ((reason?: 'leave' | 'pagehide') => void) | null = null;
-    function mountTransfer(): void {
-      const root = document.getElementById('transfer-app');
-      if (root?.dataset.controllerReady === 'true') return;
-      cleanupTransfer?.();
-      cleanupTransfer = root ? mountTransferPage(root) : null;
-    }
-    function cleanupPage(event: Event): void {
-      cleanupTransfer?.(event.type === 'pagehide' ? 'pagehide' : 'leave');
-      cleanupTransfer = null;
-    }
-    document.addEventListener('astro:before-swap', cleanupPage);
-    window.addEventListener('pagehide', cleanupPage);
-    window.addEventListener('pageshow', mountTransfer);
-    document.addEventListener('astro:page-load', mountTransfer);
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountTransfer, { once: true });
-    else mountTransfer();
+    import { registerToolPage } from '../lib/tool-page';
+    import { mountTransferController } from '../lib/transfer/transfer-controller';
+
+    registerToolPage('transfer-app', mountTransferController, { remountOnPageShow: true });
   </script>
 </Base>

@@ -211,11 +211,46 @@ async function verifyHistory(page) {
   report.history = await page.evaluate(() => window.toolTrace.mounts);
   assert.deepEqual(report.history.map(item => item.cleanups), [1, 1, 1, 1]);
 
+  const viewport = page.locator('meta[name="viewport"]');
+  const ordinary = 'width=device-width, initial-scale=1';
+  const transfer = ordinary + ', viewport-fit=cover, interactive-widget=resizes-content';
+  assert.equal(await viewport.getAttribute('content'), ordinary);
   await navigate(page, () => page.locator('.hero-tool[href="/transfer/"]').click(), '/transfer/');
   await page.locator('#transfer-app[data-controller-ready="true"]').waitFor();
   assert.equal(await page.title(), report.entries['/transfer/'].title);
+  assert.equal(await viewport.getAttribute('content'), transfer);
+  const code = page.locator('#transfer-room-code');
+  await code.fill('Room-001');
+  assert.equal(await code.inputValue(), '001');
+  report.transferCache = await page.evaluate(() => {
+    const root = document.querySelector('#transfer-app');
+    const before = root.querySelector('input');
+    const show = () => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    document.dispatchEvent(new Event('astro:page-load'));
+    const same = before === root.querySelector('input') && before.value === '001';
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    const released = !root.dataset.controllerReady && !before.isConnected;
+    show();
+    const restored = root.querySelector('input');
+    show();
+    document.dispatchEvent(new Event('astro:page-load'));
+    window.previousTransfer = root;
+    return { same, released, fresh: !!restored && restored !== before && restored === root.querySelector('input') };
+  });
+  assert.deepEqual(report.transferCache, { same: true, released: true, fresh: true });
+  await code.fill('Room-002');
+  assert.equal(await code.inputValue(), '002');
+  await navigate(page, () => page.goBack(), '/');
+  await checkReleased(page);
+  assert.equal(await viewport.getAttribute('content'), ordinary);
+  assert.equal(await page.evaluate(() => window.previousTransfer.dataset.controllerReady), undefined);
+  await navigate(page, () => page.goForward(), '/transfer/');
+  assert.equal(await viewport.getAttribute('content'), transfer);
+  await code.fill('Room-003');
+  assert.equal(await code.inputValue(), '003');
   await navigate(page, () => page.locator('#nav a.mark').click(), '/');
   await checkReleased(page);
+  assert.equal(await viewport.getAttribute('content'), ordinary);
   report.transferReturn = await page.title();
 }
 
