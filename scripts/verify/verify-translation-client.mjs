@@ -107,6 +107,38 @@ await check('CommonMark tilde, longer and nested code fences plus variable inlin
     assert.equal(needsTranslation(code, 'zh'), false, code);
   }
 });
+await check('whole inline delimiters protect exact source without absorbing adjacent prose', () => {
+  for (const code of ['`a``中文`', '``a`中文``', '`  a``中文  `', '`` a`中文 ``', '`a```中文\r\n下一行`']) {
+    const inline = parseMessageMarkdown(code).find(token => token.type === 'inline');
+    assert.deepEqual(inline.children.map(token => token.type), ['code_inline']);
+    assert.equal(needsTranslation(code, 'en'), false, code);
+    const input = '前文 ' + code + ' 后文';
+    const protectedText = protectTranslationText(input);
+    assert.deepEqual(protectedText.values.map(entry => entry.value), [code]);
+    assert.equal(protectedText.text, '前文 ' + protectedText.values[0].marker + ' 后文');
+    assert.equal(restoreTranslationText(protectedText.text, protectedText), input);
+  }
+  for (const input of ['``中文`', '`中文``', '`中文\n\n正文`']) {
+    assert.equal(needsTranslation(input, 'en'), true, input);
+  }
+});
+await check('inline code uses parser offsets even after identical titles, escapes and nested line prefixes', () => {
+  const code = '`a``中文`';
+  const link = '[文](https://example.test "' + code + '")';
+  const mixed = link + ' 前文 ' + code + ' 后文';
+  const protectedText = protectTranslationText(mixed);
+  assert.ok(protectedText.text.endsWith(' 前文 ' + protectedText.values.at(-1).marker + ' 后文'));
+  for (const [input, expected] of [
+    ['\\`' + code + ' **' + code + '**', [code, code]],
+    ['> 前文 `a``中文\r\n> 下一行` 后文', ['`a``中文\r\n> 下一行`']],
+    ['前文 `a``中文\nnpm 代码` 后文 https://example.test', ['`a``中文\nnpm 代码`', 'https://example.test']],
+    ['![' + code + '](image) 前文 [' + code + '](doc)', [code, code]],
+  ]) {
+    const result = protectTranslationText(input);
+    assert.deepEqual(result.values.map(({ value }) => value), expected);
+    assert.equal(restoreTranslationText(result.text, result), input);
+  }
+});
 await check('ordinary and balanced-parenthesis Markdown links keep their closing syntax outside URL placeholders', () => {
   for (const url of ['https://example.test/path', 'https://example.test/path_(value)']) {
     const text = `# 中文标题\n\n- **条目** 和 [普通链接](${url})、\`value\`。`;
@@ -315,6 +347,95 @@ await check('invalid output and mismatched revision use original fallback', asyn
       assert.equal(f.calls.length, 2);
     } finally { f.client.dispose(); }
   }
+});
+for (const available of [true, false]) {
+  for (const oldFirst of [true, false]) {
+    await check(`r1 ${available ? 'conflict' : 'success'} ${oldFirst ? 'before' : 'after'} r2 ${available ? 'success' : 'disabled metadata'}`, async () => {
+      const held = controlledFetch();
+      const f = fixture(held.fetcher);
+      const a = { id: 'A', text: '旧消息' }, b = { id: 'B', text: '新消息' };
+      const delayed = Promise.withResolvers();
+      const requests = held.requests;
+      try {
+        f.client.setLanguage('en', [a, b]);
+        requests[0].resolve();
+        await until(() => requests.length === 3);
+        assert.equal(requests[2].body.revision, 1);
+        // Hold a successful response inside json(), after the server has replied.
+        const success = { ok: true, json: () => delayed.promise };
+        const completeOld = () => available ? requests[2].resolve(new Response(null, { status: 409 }))
+          : delayed.resolve({ revision: 1, text: 'Old' });
+        const completeNew = () => available ? delayed.resolve({ revision: 2, text: 'New' })
+          : requests[1].resolve(Response.json({ revision: 2, available: false }));
+        if (available) {
+          requests[1].resolve(Response.json({ revision: 2, available: true }));
+          await until(() => requests.length === 4);
+          assert.equal(requests[3].body.revision, 2);
+          requests[3].resolve(success);
+        } else requests[2].resolve(success);
+        await tick();
+        const [first, second] = oldFirst ? [completeOld, completeNew] : [completeNew, completeOld];
+        first();
+        await until(() => terminal(f.events).length === 1);
+        second();
+        await until(() => terminal(f.events).length === 2);
+        const old = !available && oldFirst ? { id: 'A', state: 'translated', text: 'Old' } : { id: 'A', state: 'failed' };
+        const next = available ? { id: 'B', state: 'translated', text: 'New' } : { id: 'B', state: 'failed' };
+        assert.deepEqual(terminal(f.events), oldFirst ? [old, next] : [next, old]);
+        assert.equal(requests.length, available ? 4 : 3);
+
+        // Recheck B's cache or challenge the disabled revision with stale metadata.
+        f.client.enqueue(available ? b : a);
+        requests.at(-1).resolve(Response.json({ revision: available ? 2 : 1, available: true }));
+        await tick();
+        assert.equal(requests.length, available ? 5 : 4);
+        assert.deepEqual(terminal(f.events)[2], available ? next : { id: 'A', state: 'failed' });
+        const revision = available ? 2 : 3;
+        f.client.enqueue(a, 'en');
+        requests.at(-1).resolve(Response.json({ revision, available: true }));
+        await until(() => requests.at(-1).body?.revision === revision);
+        requests.at(-1).resolve(Response.json({ revision, text: 'Retried' }));
+        await until(() => terminal(f.events).length === 4);
+        assert.deepEqual(terminal(f.events).at(-1), { id: 'A', state: 'translated', text: 'Retried' });
+        observations.push({ name: 'revision-order', available, oldFirst, events: f.events,
+          calls: requests.map(({ options, body }) => [options.method, body?.revision]) });
+      } finally { f.client.dispose(); delayed.resolve(); held.settle(); await tick(); }
+    });
+  }
+}
+await check('a delayed old metadata body cannot roll back revision or start a POST', async () => {
+  const body = Promise.withResolvers();
+  const f = fixture((url, options) => f.calls.length === 1 ? { ok: true, json: () => body.promise }
+    : standardResponse(url, options, 2));
+  try {
+    f.client.setLanguage('en', [message('old'), message('new')]);
+    await until(() => terminal(f.events).length === 1);
+    body.resolve({ revision: 1, available: true });
+    await until(() => terminal(f.events).length === 2);
+    assert.deepEqual(terminal(f.events).map(event => [event.id, event.state]), [['new', 'translated'], ['old', 'failed']]);
+    f.client.enqueue(message('new'));
+    await until(() => terminal(f.events).length === 3);
+    assert.equal(terminal(f.events).at(-1).state, 'translated');
+    assert.deepEqual(f.calls.map(call => call.options.method), ['GET', 'GET', 'POST', 'GET']);
+  } finally { body.resolve(); f.client.dispose(); }
+});
+await check('malformed metadata cannot advance revision or displace cached success', async () => {
+  let metadata;
+  const f = fixture((url, options) => metadata === undefined ? standardResponse(url, options) : Response.json(metadata));
+  try {
+    for (const invalid of [undefined, null, { revision: 9 }, { revision: 9, available: 'false' },
+      { revision: -1, available: true }, { revision: 2.5, available: false }, { revision: 2 ** 53, available: true }]) {
+      metadata = invalid;
+      f.client.enqueue(message('cached'), 'en');
+      await until(() => f.events.at(-1).state !== 'pending');
+      assert.equal(f.events.at(-1).state, invalid === undefined ? 'translated' : 'failed');
+    }
+    metadata = undefined;
+    f.client.enqueue(message('cached'), 'en');
+    await until(() => f.events.at(-1).state !== 'pending');
+    assert.equal(f.events.at(-1).state, 'translated');
+    assert.equal(f.calls.filter(({ options }) => options.method === 'POST').length, 1);
+  } finally { f.client.dispose(); }
 });
 await check('newer metadata invalidates an earlier in-flight configuration result', async () => {
   let revision = 1;

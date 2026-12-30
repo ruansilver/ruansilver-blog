@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createServer } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
+import { createTranslationClient } from '../../src/lib/transfer/translation-client.ts';
 import { TranslationService } from '../../workers/transfer-room/translation.mjs';
 import { transferGateway } from '../../server/transfer/gateway.mjs';
 
@@ -49,6 +50,14 @@ const deferred = () => {
   const promise = new Promise((complete) => { resolve = complete; });
   return { promise, resolve };
 };
+
+async function until(condition) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, 'translation client fixture timed out');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
 
 function createMemoryStorage() {
   const records = new Map();
@@ -425,6 +434,92 @@ try {
     assert.equal((await response.json()).text, text.replace('中文标题', 'Translated heading').replace('条目', 'item').replace('普通链接', 'link'));
     assert.equal((await fixture.getConfig()).usage.attempts, 1);
   });
+  await check('automatic and single translation skip pure inline code and charge only for mixed prose', async () => {
+    const fixture = createFixture({ upstream: (url, init) => {
+      const input = JSON.parse(init.body).messages.at(-1).content;
+      assert.match(input, /^前文 \[RS_[a-f\d]{32}_0\] 后文$/);
+      return Response.json({ choices: [{ message: { content: input.replace('前文', 'Before').replace('后文', 'After') } }] });
+    } });
+    assert.equal((await fixture.save()).status, 200);
+    let attempts = 0;
+    for (const code of ['`a``中文`', '``a`中文``', '`  a``中文  `', '``  a`中文  ``']) {
+      for (const automatic of [true, false]) {
+        const methods = [], events = [];
+        const client = createTranslationClient({
+          fetcher: (path, init) => {
+            methods.push(init.method);
+            return fixture.invoke(path, { ...init, token: tokens.member });
+          },
+          update: (id, display) => events.push({ id, ...display }),
+        });
+        const send = text => automatic ? client.setLanguage('en', [{ id: 'sample', text }])
+          : client.enqueue({ id: 'sample', text }, 'en');
+        try {
+          assert.equal(send(code), undefined);
+          assert.deepEqual(events, []);
+          assert.deepEqual(methods, []);
+          assert.equal((await fixture.getConfig()).usage.attempts, attempts);
+          send('前文 ' + code + ' 后文');
+          await until(() => events.length === 2);
+          assert.deepEqual(methods, ['GET', 'POST']);
+          assert.deepEqual(events, [{ id: 'sample', state: 'pending' },
+            { id: 'sample', state: 'translated', text: 'Before ' + code + ' After' }]);
+          assert.equal((await fixture.getConfig()).usage.attempts, ++attempts);
+          assert.equal(fixture.calls.length, attempts);
+        } finally { client.dispose(); }
+      }
+    }
+  });
+  for (const disable of [false, true]) {
+    await check(`parallel client and service isolate the old ${disable ? 'delayed response after disable' : 'conflict after model change'}`, async () => {
+      const releaseOld = deferred(), releaseNew = deferred();
+      const fixture = createFixture({ upstream: async (url, init) => {
+        const old = JSON.parse(init.body).model === 'fixture-model';
+        if (!disable) await (old ? releaseOld : releaseNew).promise;
+        return Response.json({ choices: [{ message: { content: old ? 'Old' : 'New' } }] });
+      } });
+      const events = [], statuses = [];
+      const client = createTranslationClient({
+        fetcher: async (path, init) => {
+          const response = await fixture.invoke(path, { ...init, token: tokens.member });
+          if (init.method === 'POST') {
+            statuses.push(response.status);
+            if (disable && statuses.length === 1) await releaseOld.promise;
+          }
+          return response;
+        },
+        update: (id, display) => { if (display.state !== 'pending') events.push({ id, ...display }); },
+      });
+      try {
+        assert.equal((await fixture.save({ baseUrl: root })).status, 200);
+        client.enqueue({ id: 'A', text: '旧消息' }, 'en');
+        await until(() => disable ? statuses.length === 1 : fixture.calls.length === 1);
+        assert.equal((await fixture.save({ baseUrl: exact + 'a', apiKey: secondApiKey })).status, 400);
+        assert.deepEqual(await metadata(fixture), { revision: 1, available: true });
+        const saved = await fixture.save({ baseUrl: root + '/v1/', model: disable ? '' : 'second-model' });
+        assert.equal((await saved.json()).revision, 2);
+        assert.deepEqual(await metadata(fixture), { revision: 2, available: !disable });
+        const b = { id: 'B', text: '新消息' };
+        client.enqueue(b, 'en');
+        await until(() => disable ? events.length === 1 : fixture.calls.length === 2);
+        releaseOld.resolve();
+        await until(() => events.some(event => event.id === 'A'));
+        releaseNew.resolve();
+        await until(() => events.length === 2);
+        assert.deepEqual(events.find(event => event.id === 'A'), { id: 'A', state: 'failed' });
+        assert.deepEqual(events.find(event => event.id === 'B'), disable ? { id: 'B', state: 'failed' }
+          : { id: 'B', state: 'translated', text: 'New' });
+        assert.deepEqual(statuses, disable ? [200] : [409, 200]);
+        if (disable) assert.equal((await (await fixture.save({ model: 'second-model' })).json()).revision, 3);
+        client.enqueue(b, 'en');
+        await until(() => events.length === 3);
+        assert.deepEqual(events.at(-1), { id: 'B', state: 'translated', text: 'New' });
+        assert.equal((await fixture.getConfig()).usage.attempts, 2);
+        assert.equal(fixture.calls.length, 2);
+        assert.equal(fixture.service.pending, 0);
+      } finally { releaseOld.resolve(); releaseNew.resolve(); client.dispose(); }
+    });
+  }
   await check('invalid language oversized text and client-supplied model are rejected before attempts', async () => {
     const fixture = createFixture();
     assert.equal((await fixture.save()).status, 200);

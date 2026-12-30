@@ -37,7 +37,8 @@ export function createTranslationClient({ update, fetcher = fetch, timeoutMs = 3
     try { response?.body?.cancel().catch(() => {}); } catch { /* Best effort for a locked/closed body. */ }
   }
 
-  async function requestJson(path: string, job: Job, body?: object) {
+  async function requestJson(path: string, job: Job, body?: { revision: number; targetLanguage: TranslationTarget; text: string }) {
+    const requestConfiguration = configurationGeneration;
     const { signal } = job.controller;
     let response: Response | undefined;
     let rejectAbort: () => void = () => {};
@@ -61,7 +62,12 @@ export function createTranslationClient({ update, fetcher = fetch, timeoutMs = 3
       }
       if (!response.ok) {
         cancelBody(response);
-        if (response.status === 409 && current(job)) { cache.clear(); configurationGeneration++; }
+        // Only the POST for the still-current configuration can invalidate its peers.
+        if (response.status === 409 && current(job) && body?.revision === latestRevision
+          && requestConfiguration === configurationGeneration) {
+          cache.clear();
+          configurationGeneration++;
+        }
         throw new Error('Translation unavailable');
       }
       const result = await response.json();
@@ -86,7 +92,7 @@ export function createTranslationClient({ update, fetcher = fetch, timeoutMs = 3
     try {
       const metadata = await requestJson('/api/transfer/translation', job);
       if (!current(job)) return;
-      if (!Number.isSafeInteger(metadata?.revision) || metadata.revision < 0 || metadata.available !== true) throw new Error('Translation unavailable');
+      if (!Number.isSafeInteger(metadata?.revision) || metadata.revision < 0 || typeof metadata.available !== 'boolean') throw new Error('Translation unavailable');
       const revision: number = metadata.revision;
       if (latestRevision !== null && revision < latestRevision) throw new Error('Translation configuration changed');
       if (revision !== latestRevision) {
@@ -94,6 +100,8 @@ export function createTranslationClient({ update, fetcher = fetch, timeoutMs = 3
         configurationGeneration++;
         latestRevision = revision;
       }
+      // A disabled configuration still supersedes every earlier revision.
+      if (!metadata.available) throw new Error('Translation unavailable');
       const currentConfiguration = configurationGeneration;
       const key = JSON.stringify([id, originalText, targetLanguage, revision]);
       const cached = cache.get(key);

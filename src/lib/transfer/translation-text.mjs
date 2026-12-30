@@ -4,7 +4,6 @@ import { isMessageMarkdownNestingLimited, parseMessageMarkdown } from './message
 // never depend on model fidelity. The response must retain their exact markers.
 const protectedSpans = new RegExp([
   /\[RS_[a-f\d]{32}_\d+\]/.source,
-  /(?<ticks>`+)(?!`)[\s\S]*?\k<ticks>(?!`)/.source,
   /https?:\/\/[^\s<>"'`，。！？；、（）【】]+/.source,
   /\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/.source,
   /^\s*(?:\$ |(?:git|npm|npx|node|python3?|curl|ssh|docker|kubectl|pip|pnpm|yarn|sudo) )[^\n]+/.source,
@@ -16,6 +15,33 @@ const protectedSpans = new RegExp([
   /\b[a-zA-Z]\w*_\w+\b/.source,
   /\b[A-Za-z]\w*(?:\.[A-Za-z]\w*)+\b/.source,
 ].join('|'), 'gm');
+
+function* inlineCodes(children, offset = 0) {
+  for (const child of children) {
+    if (child.type === 'code_inline') yield [offset + child.inlineStart, child];
+    // Image labels are tokenized separately, starting just after "![".
+    if (child.type === 'image') yield* inlineCodes(child.children, offset + child.inlineStart + 2);
+  }
+}
+
+function addInlineCodeRanges(token, source, start, ranges) {
+  // Block parsing removes quote prefixes and indentation but preserves the
+  // order of literal backticks. Map their positions back to the untouched text.
+  const ticks = Array.from(source.matchAll(/`/g), match => start + match.index);
+  let cursor = 0, tick = 0;
+  for (const [pos, code] of inlineCodes(token.children)) {
+    if (!token.content.startsWith(code.markup, pos)) return false;
+    while (cursor < pos) {
+      if (token.content[cursor] === '`') tick++;
+      cursor++;
+    }
+    const count = 2 * code.markup.length + (code.content.match(/`/g)?.length ?? 0);
+    const last = ticks[tick + count - 1];
+    if (last === undefined) return false;
+    ranges.push([ticks[tick], last + 1]);
+  }
+  return true;
+}
 
 function protectedRanges(text) {
   const tokens = parseMessageMarkdown(text);
@@ -29,7 +55,21 @@ function protectedRanges(text) {
   // longer delimiters, nested lists/quotes and unclosed fences. Keep them exact.
   const ranges = tokens.filter((token) => ['fence', 'code_block'].includes(token.type))
     .map((token) => [offsets[token.map[0]], offsets[token.map[1]] ?? text.length]);
-  for (const match of text.matchAll(protectedSpans)) {
+  for (const token of tokens) {
+    if (token.type !== 'inline' || !token.content.includes('`')) continue;
+    const start = offsets[token.map[0]];
+    const source = text.slice(start, offsets[token.map[1]]);
+    if (!addInlineCodeRanges(token, source, start, ranges)) return [[0, text.length]];
+  }
+  // Hide code before scanning for commands. A line inside multiline code
+  // starting with e.g. "npm " must not protect prose after the closing ticks.
+  const spans = ranges.length ? text.split('') : null;
+  for (const [start, end] of ranges) {
+    for (let index = start; index < end; index++) {
+      if (text[index] !== '\n' && text[index] !== '\r') spans[index] = '`';
+    }
+  }
+  for (const match of (spans?.join('') ?? text).matchAll(protectedSpans)) {
     let value = match[0];
     if (/^https?:\/\//.test(value)) {
       // A Markdown link's closing ')' is syntax, while balanced URL parentheses

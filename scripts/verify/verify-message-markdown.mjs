@@ -15,6 +15,7 @@ export { hasMessageContent } from './src/lib/transfer/message-markdown-parser.mj
   plugins: [{ name: 'controlled-parser-failure', setup(build) {
     build.onResolve({ filter: /^markdown-it$/ }, () => ({ path: 'parser-failure', namespace: 'fixture' }));
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export default class {
+      inline = { State: class {} };
       parse(source) { if (source === 'controlled-unknown') return [{ type: 'future_token', nesting: 0, content: '' }]; window.__parseFailures = (window.__parseFailures || 0) + 1; throw new Error('controlled parse failure'); }
     }` }));
   } }] });

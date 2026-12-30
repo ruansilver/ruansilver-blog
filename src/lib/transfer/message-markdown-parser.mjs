@@ -9,6 +9,16 @@ const parser = new MarkdownIt('commonmark', {
   html: false, linkify: false, typographer: false, maxNesting: MESSAGE_MARKDOWN_MAX_NESTING,
 });
 
+// markdown-it emits these tokens while pos still points at their opening
+// delimiter. Keep that offset before padding and line breaks are normalized.
+parser.inline.State = class extends parser.inline.State {
+  push(type, tag, nesting) {
+    const token = super.push(type, tag, nesting);
+    if (type === 'code_inline' || type === 'image') token.inlineStart = this.pos;
+    return token;
+  }
+};
+
 export function parseMessageMarkdown(text) {
   return parser.parse(text, {});
 }

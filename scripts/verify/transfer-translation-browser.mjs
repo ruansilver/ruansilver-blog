@@ -137,8 +137,24 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
         if (hold) { heldResponses.delete(hold); hold.done.resolve(); }
       }
     });
-    await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
+    const assets = [];
+    const observeAsset = response => {
+      const url = new URL(response.url());
+      if (url.origin !== base || !/^\/_astro\/[^/]+\.(js|css)$/.test(url.pathname)) return;
+      assets.push(response);
+    };
+    page.on('response', observeAsset);
+    const html = await page.goto(`${base}/transfer/`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#transfer-app[data-controller-ready="true"]');
+    page.off('response', observeAsset);
+    assert.ok(assets.some(response => response.url().endsWith('.js')));
+    const hashes = {};
+    for (const response of [html, ...assets]) {
+      const file = response === html ? '/transfer/index.html' : new URL(response.url()).pathname;
+      hashes[file] = sha256(await response.body());
+      assert.equal(hashes[file], sha256(await readFile('dist' + file)), file);
+    }
+    (report.pageAssets ??= []).push(hashes);
     return endpoint;
   }
 
@@ -218,8 +234,10 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
 
   const sentTextCounts = () => Promise.all(endpoints.map(({ page }) => page.evaluate(() => window.__mesh.frames
     .filter((frame) => frame.channelKind === 'text' && frame.type === 'text' && frame.direction === 'sent').length)));
-  const textFrames = () => Promise.all(endpoints.map(({ page }) => page.evaluate(() => window.__mesh.frames
-    .filter((frame) => frame.channelKind === 'text'))));
+  // Trusted menu pointer movement can legitimately send text-read receipts.
+  // Compare all other text-channel traffic and account for reads separately.
+  const nonReadFrames = () => Promise.all(endpoints.map(({ page }) => page.evaluate(() => window.__mesh.frames
+    .filter((frame) => frame.channelKind === 'text' && frame.type !== 'text-read'))));
   const retry = (endpoint, id) => row(endpoint.page, id).getByRole('button', { name: '重试翻译', exact: true }).click();
 
   async function single(endpoint, id, targetLanguage) {
@@ -342,11 +360,35 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       await broadcast(endpoints[0], '`const x = 1;` https://example.test API', { translated: false });
       assert.deepEqual(endpoints.map((endpoint) => endpoint.requests.length), counts);
     });
+    await check('Both inline delimiter orders skip every translation request and keep mixed code on automatic and single targets', async () => {
+      const [sender, , receiver] = endpoints;
+      const counts = () => Promise.all(endpoints.map(({ page }) => page.evaluate(() => window.__translationProbe.requests.length)));
+      for (const [code, visible] of [['`  a``中文  `', ' a``中文 '], ['``  a`中文  ``', ' a`中文 ']]) {
+        const before = await counts();
+        const pure = await broadcast(sender, code, { translated: false });
+        await single(sender, pure, 'en');
+        assert.deepEqual(await counts(), before);
+        for (const endpoint of [receiver, sender]) {
+          assert.equal(await row(endpoint.page, pure).locator('code').textContent(), visible);
+          assert.equal(await row(endpoint.page, pure).locator('[data-translation-feedback],details').count(), 0);
+        }
+        const text = '前文 English ' + code + ' 后文';
+        const mixed = await broadcast(sender, text);
+        await single(sender, mixed, 'en');
+        await display(sender.page, mixed, translatedText('en', text), { original: text });
+        for (const endpoint of [receiver, sender]) {
+          const message = row(endpoint.page, mixed);
+          assert.equal(await message.locator(':scope > .transfer-message-text code').textContent(), visible);
+          assert.equal(await message.locator('[data-translation-original] code').textContent(), visible);
+          assert.equal(endpoint.requests.at(-1).textSha256, sha256(text));
+        }
+      }
+    });
     await check('Explicit own and peer targets remain independent of original headers and never resend native originals or ACKs', async () => {
       const source = endpoints[0], peer = endpoints[1], text = '单条目标 independent 中文 English！';
       const previous = [source.language, peer.language];
       await language(source, 'original'); await language(peer, 'original');
-      const id = await broadcast(source, text), frames = await textFrames();
+      const id = await broadcast(source, text), frames = await nonReadFrames();
       await single(source, id, 'en'); await display(source.page, id, translatedText('en', text), { original: text });
       await single(peer, id, 'zh'); await display(peer.page, id, translatedText('zh', text), { original: text });
       assert.equal(await getTranslationLanguage(source.page), 'original'); assert.equal(await getTranslationLanguage(peer.page), 'original');
@@ -356,14 +398,14 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       await display(source.page, id, text); await display(peer.page, id, text);
       assert.equal(await row(source.page, id).locator('[data-translation-original]').count(), 0);
       assert.equal(await row(peer.page, id).locator('[data-translation-original]').count(), 0);
-      assert.deepEqual(await textFrames(), frames);
+      assert.deepEqual(await nonReadFrames(), frames);
       await language(source, previous[0]); await language(peer, previous[1]);
-      report.singleTranslation = { id, own: 'en', peer: 'zh', originalHeaders: true, extraRtcFrames: 0 };
+      report.singleTranslation = { id, own: 'en', peer: 'zh', originalHeaders: true, extraTextOrAckFrames: 0 };
     });
     await check('Own explicit failure retries its saved target and a newer explicit target excludes the held native response', async () => {
       const endpoint = endpoints[0], previous = endpoint.language, text = '本人失败 explicit retry 中文 English！';
       await language(endpoint, 'original');
-      const id = await broadcast(endpoint, text), frames = await textFrames();
+      const id = await broadcast(endpoint, text), frames = await nonReadFrames();
       endpoint.failures.set(text, 502); await single(endpoint, id, 'en'); await display(endpoint.page, id, text, { failed: true });
       endpoint.failures.delete(text);
       const held = hold(endpoint, text); await retry(endpoint, id); await waitForHeldResponse(held.started.promise);
@@ -374,12 +416,12 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       await endpoint.page.waitForFunction(index => window.__translationProbe.requests[index].aborted, requestIndex);
       held.released.resolve(); await waitForHeldResponse(held.done.promise);
       await display(endpoint.page, id, translatedText('zh', text), { original: text });
-      assert.deepEqual(await textFrames(), frames); await language(endpoint, previous);
+      assert.deepEqual(await nonReadFrames(), frames); await language(endpoint, previous);
     });
     await check('Same-language explicit selection clears its old native task and head selection clears a held own override', async () => {
       const endpoint = endpoints[0], previous = endpoint.language, text = '仅含中文的原文';
       await language(endpoint, 'original');
-      const id = await broadcast(endpoint, text, { skipped: endpoints.filter(item => item.language === 'zh').map(item => item.index) }), frames = await textFrames(), held = hold(endpoint, text);
+      const id = await broadcast(endpoint, text, { skipped: endpoints.filter(item => item.language === 'zh').map(item => item.index) }), frames = await nonReadFrames(), held = hold(endpoint, text);
       await single(endpoint, id, 'en'); await waitForHeldResponse(held.started.promise);
       const requestIndex = await endpoint.page.evaluate(() => window.__translationProbe.requests.length - 1);
       await single(endpoint, id, 'zh');
@@ -396,14 +438,14 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       await display(endpoint.page, id2, text2);
       assert.equal(await row(endpoint.page, id2).locator('[data-translation-original]').count(), 0);
       // The second broadcast is independently included in the final authoritative frame audit.
-      assert.ok((await textFrames())[0].length >= frames[0].length); await language(endpoint, previous);
+      assert.ok((await nonReadFrames())[0].length >= frames[0].length); await language(endpoint, previous);
     });
     await check('429 and 502 manual retries update the original row once without new RTC text or ACKs', async () => {
       const text = '## 服务失败 Chinese 中文！\n\n- **保留这一行** 和 `roomCode`\n\n[说明](https://example.test/retry)\n\n```js\nconst value = 1;\n```';
       endpoints[4].failures.set(text, 429);
       endpoints[5].failures.set(text, 502);
       const id = await broadcast(endpoints[0], text, { failed: [4, 5] });
-      const frames = await textFrames();
+      const frames = await nonReadFrames();
       const rows = await Promise.all(endpoints.map(({ page }) => page.locator('[data-message-id]').count()));
       const delivery = await row(endpoints[0].page, id).locator('[data-receipt-ack]').allTextContents();
       for (const endpoint of endpoints.slice(4)) await row(endpoint.page, id).evaluate((element) => { window.__manualRetryRow = element; });
@@ -431,16 +473,16 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
         assert.equal(await row(endpoint.page, id).evaluate((element) => element === window.__manualRetryRow), true);
         assert.equal(await row(endpoint.page, id).getByRole('button', { name: '重试翻译', exact: true }).count(), 0);
       }
-      assert.deepEqual(await textFrames(), frames);
+      assert.deepEqual(await nonReadFrames(), frames);
       assert.deepEqual(await Promise.all(endpoints.map(({ page }) => page.locator('[data-message-id]').count())), rows);
       assert.deepEqual(await row(endpoints[0].page, id).locator('[data-receipt-ack]').allTextContents(), delivery);
-      report.manualRetry = { id, sameRow: true, originalPreserved: true, duplicatePosts: 0, extraRtcFrames: 0, repeatedFailureRecoverable: true };
+      report.manualRetry = { id, sameRow: true, originalPreserved: true, duplicatePosts: 0, extraTextOrAckFrames: 0, repeatedFailureRecoverable: true };
       for (const endpoint of endpoints) assert.doesNotMatch(await endpoint.page.locator('#transfer-app').textContent(), /private fixture service diagnostic/);
     });
     await check('Language switch during manual retry aborts the old result and uses the current target', async () => {
       const endpoint = endpoints[1], text = '语言切换 held 中文 English！';
       const { id, held, requestIndex } = await holdManualRetry(endpoint, text);
-      const frames = await textFrames();
+      const frames = await nonReadFrames();
       await language(endpoint, 'en');
       await display(endpoint.page, id, translatedText('en', text), { original: text });
       await endpoint.page.waitForFunction((index) => window.__translationProbe.requests[index].aborted, requestIndex);
@@ -448,7 +490,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
       await waitForHeldResponse(held.done.promise);
       await display(endpoint.page, id, translatedText('en', text), { original: text });
       assert.deepEqual(endpoint.requests.at(-1), { language: 'en', textSha256: sha256(text), bytes: Buffer.byteLength(text) });
-      assert.deepEqual(await textFrames(), frames);
+      assert.deepEqual(await nonReadFrames(), frames);
     });
     await check('Room exit during manual retry prevents late output from filling the lobby or new member', async () => {
       const endpoint = endpoints[5], text = '退出房间 late 中文 English！';
@@ -499,6 +541,11 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     await check('Every received original and ACK crosses its authoritative native channel exactly once', async () => {
       const frames = await Promise.all(endpoints.map(({ page }) => page.evaluate(() => window.__mesh.frames)));
       const hashes = await Promise.all(endpoints.map(({ page }) => page.evaluate(() => window.__translationProbe.textHashes)));
+      report.readReceipts = frames.map(rows => {
+        const reads = rows.filter(frame => frame.type === 'text-read');
+        assert.ok(reads.every(frame => frame.sequence !== null && (frame.direction === 'sent' || frame.trusted)));
+        return reads.length;
+      });
       for (const message of report.messages) {
         const sequence = Number(message.id.split(':').at(-1));
         for (const target of message.targets) {

@@ -1,6 +1,7 @@
 import { exitTransferRoom, getTranslationLanguage, setTranslationLanguage } from './transfer-room-controls.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join, resolve, relative } from 'node:path';
 import { build } from 'esbuild';
@@ -67,7 +68,7 @@ const chatFixture = {
   ],
 };
 async function fixture(page, state) {
-  await page.evaluate(async ({ controllerModule, state }) => {
+  const digest = await page.evaluate(async ({ controllerModule, state, verifyBundle }) => {
     window.__fixtureCleanup?.();
     document.dispatchEvent(new Event('astro:before-swap'));
     window.__transferController = await import(controllerModule);
@@ -77,7 +78,15 @@ async function fixture(page, state) {
     document.dispatchEvent(new Event('astro:page-load'));
     const rows = document.querySelectorAll('#transfer-app .transfer-message');
     await Promise.all([...rows].flatMap(row => row.getAnimations()).map(animation => animation.finished.catch(() => {})));
-  }, { controllerModule, state });
+    if (verifyBundle) {
+      const bytes = Uint8Array.from(atob(controllerModule.split(',')[1]), char => char.charCodeAt(0));
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+    }
+  }, { controllerModule, state, verifyBundle: !report.controllerSha256 });
+  if (digest) {
+    report.controllerSha256 = Buffer.from(digest).toString('hex');
+    assert.equal(report.controllerSha256, createHash('sha256').update(controllerBundle.outputFiles[0].contents).digest('hex'));
+  }
   await ready(page);
 }
 async function textContrast(page, includeIcons = false) {

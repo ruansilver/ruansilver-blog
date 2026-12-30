@@ -47,9 +47,9 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
     async function mount() {
       await page.evaluate(() => {
         window.__singleNativeFetch ??= window.fetch;
-        const control = window.__single = { posts: [], pending: [], modes: {}, allHeld: false };
+        const control = window.__single = { posts: [], pending: [], modes: {}, allHeld: false, metadata: { revision: 1, available: true } };
         window.fetch = (input, init = {}) => {
-          if (input === '/api/transfer/translation') return Promise.resolve(new Response('{"revision":1,"available":true}'));
+          if (input === '/api/transfer/translation') return Promise.resolve(Response.json(control.metadata));
           if (input !== '/api/transfer/translate') return window.__singleNativeFetch(input, init);
           const body = JSON.parse(init.body), entry = { ...body, aborted: false };
           control.posts.push(entry);
@@ -57,7 +57,7 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
           const mode = control.modes[body.text];
           return new Promise(resolve => {
             const reply = status => resolve(new Response(JSON.stringify(status === 200
-              ? { revision: 1, text: `# ${body.targetLanguage} result\n\n**译文** [safe](https://example.test)\n\n\`\`\`js\nconst value = "<&>";\n\`\`\`\n\n${body.text}` }
+              ? { revision: body.revision, text: `# ${body.targetLanguage} result\n\n**译文** [safe](https://example.test)\n\n\`\`\`js\nconst value = "<&>";\n\`\`\`\n\n${body.text}` }
               : { error: 'controlled failure' }), { status }));
             if (control.allHeld || mode === 'hold') control.pending.push({ body, resolve: reply }); else reply(mode === 'fail' ? 502 : 200);
           });
@@ -131,6 +131,38 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
         results.matrix.push({ width, theme, independentTargets: true, originalAndDraftIdentity: true, headClears: true });
       }
       if (width !== 1440) continue;
+      for (const available of [true, false]) {
+        await mount();
+        await page.evaluate(() => window.__single.allHeld = true);
+        await select('single-own', 'en');
+        await page.waitForFunction(() => window.__single.pending.length === 1);
+        await page.evaluate(available => window.__single.metadata = { revision: 2, available }, available);
+        await select('single-mixed', 'en');
+        if (available) await page.waitForFunction(() => window.__single.pending.length === 2);
+        else await state('single-mixed', 'failed', 'en');
+        await release(0, available ? 409 : 200);
+        await state('single-own', 'failed', 'en');
+        assert.equal(await row('single-own').locator('h1').textContent(), '自己的原文');
+        assert.equal(await row('single-own').locator('[data-translation-original]').count(), 0);
+        if (available) {
+          await release(1);
+          await state('single-mixed', 'translated', 'en');
+          await select('single-mixed', 'en');
+          await state('single-mixed', 'translated', 'en');
+          assert.match(await row('single-mixed').locator(':scope > .transfer-message-text').textContent(), /^en result/);
+        } else {
+          assert.equal(await row('single-mixed').locator(':scope > .transfer-message-text').textContent(), '混合附件中文 English');
+        }
+        await page.evaluate(() => {
+          window.__single.allHeld = false;
+          window.__single.metadata = { revision: 3, available: true };
+        });
+        await row('single-own').getByRole('button', { name: '重试翻译', exact: true }).click();
+        await state('single-own', 'translated', 'en');
+        assert.equal(await row('single-own').locator('[data-translation-original] h1').textContent(), '自己的原文');
+        assert.deepEqual(await page.evaluate(() => window.__single.posts.map(entry => entry.revision)), available ? [1, 2, 3] : [1, 3]);
+        results.races.push(available ? 'late-conflict-preserves-current-cache' : 'disabled-rejects-old-success');
+      }
       await mount();
       await page.evaluate(text => window.__single.modes[text] = 'fail', ownText);
       await select('single-own', 'en'); await state('single-own', 'failed', 'en');
