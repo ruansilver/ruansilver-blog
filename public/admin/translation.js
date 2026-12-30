@@ -1,4 +1,5 @@
 import { readGitHubToken } from './github-auth.js';
+import { parseTranslationBaseUrl } from './translation-base-url.js';
 
 const CONFIGURATION_PATH = '/api/transfer/admin/translation';
 const REQUEST_TIMEOUT_MS = 30000;
@@ -14,9 +15,9 @@ const FAILURE_MESSAGES = {
   504: '模型服务响应超时，请稍后重试。',
 };
 
-function readConfiguration(value) {
+function readConfiguration(value, kind) {
   if (!value || !Number.isSafeInteger(value.revision) || value.revision < 0
-    || typeof value.baseUrl !== 'string' || value.baseUrl.length > 2048
+    || typeof value.baseUrl !== 'string'
     || typeof value.hasApiKey !== 'boolean' || typeof value.model !== 'string' || value.model.length > 256
     || !Number.isInteger(value.dailyLimit) || value.dailyLimit < 1 || value.dailyLimit > 100000
     || !Number.isInteger(value.minuteLimit) || value.minuteLimit < 1 || value.minuteLimit > 600
@@ -24,7 +25,11 @@ function readConfiguration(value) {
     || !Number.isSafeInteger(value.usage.attempts) || value.usage.attempts < 0) {
     throw new Error('invalid-response');
   }
+  // A previously saved invalid address must not lock the administrator out of repairs.
+  const needsUrlRepair = value.baseUrl !== '' && !parseTranslationBaseUrl(value.baseUrl);
+  if (kind === 'save' && (needsUrlRepair || !value.baseUrl)) throw new Error('invalid-response');
   return {
+    needsUrlRepair,
     revision: value.revision,
     baseUrl: value.baseUrl,
     hasApiKey: value.hasApiKey,
@@ -59,8 +64,8 @@ function mountTranslationSettings() {
     status.dataset.error = String(error);
   }
 
-  function hasConnectionChanges() {
-    return !configuration || baseUrl.value.trim() !== configuration.baseUrl || apiKey.value.length > 0;
+  function hasConnectionChanges(address = parseTranslationBaseUrl(baseUrl.value)) {
+    return !configuration || address !== configuration.baseUrl || apiKey.value.length > 0;
   }
 
   function updateControls() {
@@ -69,7 +74,7 @@ function mountTranslationSettings() {
     saveButton.disabled = busy || !configuration || needsReload;
     reloadButton.disabled = busy;
     modelsButton.disabled = busy || !configuration?.hasApiKey || needsReload || hasConnectionChanges();
-    modelList.disabled = busy || needsReload || modelList.options.length < 2;
+    modelList.disabled = modelsButton.disabled || modelList.options.length < 2;
     form.setAttribute('aria-busy', String(busy));
   }
 
@@ -153,7 +158,12 @@ function mountTranslationSettings() {
         modelList.value = result.models.includes(model.value) ? model.value : '';
         showStatus(result.models.length ? `已获取 ${result.models.length} 个模型。选择或手填模型 ID 后请保存。` : '连接没有返回可选模型，可手填服务商提供的模型 ID 后保存。');
       } else {
-        displayConfiguration(readConfiguration(result));
+        const saved = readConfiguration(result, kind);
+        displayConfiguration(saved);
+        if (saved.needsUrlRepair) {
+          showStatus('已保存的 Base URL 无效，翻译已暂停。请修正地址并输入新 API Key 后保存。', true);
+          return;
+        }
         showStatus(kind === 'save' ? '配置已保存。当前模型与调用上限已生效。' : '已加载最新配置。');
       }
     } catch (error) {
@@ -170,7 +180,10 @@ function mountTranslationSettings() {
       if (pending === operation) {
         pending = undefined;
         apiKey.value = '';
-        if (!lifecycle.signal.aborted) updateControls();
+        if (!lifecycle.signal.aborted) {
+          if (needsReload) clearModels();
+          updateControls();
+        }
       }
     }
   }
@@ -192,19 +205,26 @@ function mountTranslationSettings() {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     if (pending || !configuration || needsReload || !form.reportValidity()) return;
-    if ((!configuration.hasApiKey || baseUrl.value.trim() !== configuration.baseUrl) && !apiKey.value.trim()) {
+    const address = parseTranslationBaseUrl(baseUrl.value);
+    if (!address) {
+      baseUrl.focus();
+      showStatus('请填写有效的公共 HTTPS 地址。输入和补齐 /v1、编码后的 Base URL 均不能超过 2048 个字符。', true);
+      return;
+    }
+    const key = apiKey.value.trim();
+    if (!key && (!configuration.hasApiKey || hasConnectionChanges(address))) {
       apiKey.focus();
       showStatus('请为当前 Base URL 输入 API Key 后保存。', true);
       return;
     }
     const body = {
       revision: configuration.revision,
-      baseUrl: baseUrl.value.trim(),
+      baseUrl: baseUrl.value,
       model: model.value.trim(),
       dailyLimit: Number(dailyLimit.value),
       minuteLimit: Number(minuteLimit.value),
     };
-    if (apiKey.value.trim()) body.apiKey = apiKey.value.trim();
+    if (key) body.apiKey = key;
     void request('save', 'PUT', CONFIGURATION_PATH, body);
   }, { signal: lifecycle.signal });
 

@@ -1,3 +1,4 @@
+import { parseTranslationBaseUrl } from '../../public/admin/translation-base-url.js';
 import { verifyAccess, failureResponse } from '../../server/transfer/access.mjs';
 import { jsonResponse } from '../../server/transfer/http-response.mjs';
 import { hasEmptyRequestBody } from '../../server/transfer/request-body.mjs';
@@ -21,6 +22,9 @@ function requireFields(value, allowed, required = allowed) {
 function requireRevision(revision, current) {
   if (!Number.isSafeInteger(revision) || revision < 0) throw new TranslationFailure(400, 'translation-request-invalid');
   if (revision !== current.revision) throw new TranslationFailure(409, 'translation-config-changed');
+}
+function hasSavedConnection(settings) {
+  return Boolean(settings.key && parseTranslationBaseUrl(settings.baseUrl));
 }
 function singaporeDay(nowMs) {
   return new Date(nowMs + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -91,7 +95,7 @@ export class TranslationService {
     });
   }
   async upstream(request, settings, resource, body) {
-    if (!settings.key || !settings.baseUrl || (resource === 'chat/completions' && !settings.model)) {
+    if (!hasSavedConnection(settings) || (resource === 'chat/completions' && !settings.model)) {
       throw new TranslationFailure(503, 'translation-not-configured');
     }
     if (request.signal.aborted) throw new TranslationFailure(499, 'translation-cancelled');
@@ -163,7 +167,7 @@ export class TranslationService {
       if (url.pathname === PUBLIC_PATH && request.method === 'GET') {
         if (!await hasEmptyRequestBody(request)) throw new TranslationFailure(400, 'body-not-allowed');
         const settings = await this.settings();
-        return jsonResponse({ revision: settings.revision, available: !!(settings.baseUrl && settings.key && settings.model) });
+        return jsonResponse({ revision: settings.revision, available: Boolean(settings.model && hasSavedConnection(settings)) });
       }
       const expectedMethod = url.pathname === SETTINGS_PATH ? 'PUT' : 'POST';
       if (url.pathname === PUBLIC_PATH || request.method !== expectedMethod) throw new TranslationFailure(405, 'method-not-allowed');

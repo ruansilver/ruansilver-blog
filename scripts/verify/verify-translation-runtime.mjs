@@ -213,6 +213,7 @@ try {
   const runtimePorts = await Promise.all(Array.from({ length: 4 }, freePort));
   let pair = await startPair('initial', runtimePorts);
   const settingsPath = '/api/transfer/admin/translation';
+  const boundary = 'https://api.example.com/' + 'a'.repeat(2021);
   const getSettings = async () => {
     const response = await request(pair.base, settingsPath);
     const body = await response.json();
@@ -266,10 +267,15 @@ try {
     assert.equal((await getSettings()).revision, 2);
   });
   await check('runtime connection and key replacement changes the saved generation', async () => {
-    assert.equal((await save(2, { baseUrl: 'https://replacement.example.com/v1', apiKey: replacementApiKey, model: 'replacement-model' })).status, 200);
+    for (const baseUrl of [boundary + 'a', 'https://api.example.com/' + '中'.repeat(225)]) {
+      const response = await save(2, { baseUrl, apiKey: replacementApiKey });
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: 'translation-base-url-invalid' });
+    }
+    assert.equal((await save(2, { baseUrl: boundary, apiKey: replacementApiKey, model: 'replacement-model' })).status, 200);
     const settings = await getSettings();
     assert.equal(settings.revision, 3);
-    assert.equal(settings.baseUrl, 'https://replacement.example.com/v1');
+    assert.equal(settings.baseUrl, boundary + '/v1');
     assert.equal(settings.model, 'replacement-model');
     assert.equal(JSON.stringify(settings).includes(replacementApiKey), false);
   });
@@ -277,7 +283,7 @@ try {
     for (const route of [settingsPath, '/api/transfer/translation', '/api/transfer/rooms']) {
       assert.equal((await request(pair.workerBase, route)).status, 404);
     }
-    for (const route of ['/', '/transfer/', '/admin/', '/admin/translation.html', '/admin/translation.js', '/admin/translation.css', '/admin/github-auth.js']) {
+    for (const route of ['/', '/transfer/', '/admin/', '/admin/translation.html', '/admin/translation.js', '/admin/translation-base-url.js', '/admin/translation.css', '/admin/github-auth.js']) {
       assert.equal((await fetch(`${pair.base}${route}`)).status, 200, route);
     }
     const unknown = await fetch(`${pair.base}/s064-unknown-static-path`);
@@ -306,9 +312,9 @@ try {
     pair = await startPair('restart', runtimePorts);
     const settings = await getSettings();
     assert.equal(settings.revision, 3);
-    assert.equal(settings.baseUrl, 'https://replacement.example.com/v1');
+    assert.equal(settings.baseUrl, boundary + '/v1');
     assert.equal(settings.hasApiKey, true);
-    assert.equal((await save(3, { baseUrl: 'https://replacement.example.com/v1', apiKey: undefined, model: 'after-restart' })).status, 200);
+    assert.equal((await save(3, { baseUrl: boundary, apiKey: undefined, model: 'after-restart' })).status, 200);
     assert.equal((await getSettings()).revision, 4);
     report.restart = { persistedRevision: 3, decryptAndResealRevision: 4 };
   });
@@ -322,6 +328,8 @@ export class TransferRoom extends ProductionTransferRoom {
   constructor(ctx, env) {
     super(ctx, env);
     this.translation.fetcher = async (url, init) => {
+      if (url === ${JSON.stringify(boundary + '/v1/models')}) return Response.json({ data: [{ id: 'after-restart' }] });
+      if (url !== ${JSON.stringify(boundary + '/v1/chat/completions')}) throw new Error('unexpected translation URL');
       const text = JSON.parse(init.body).messages.at(-1).content;
       if (text !== 'cancel-runtime') return Response.json({ choices: [{ message: { content: 'Hello!' }, finish_reason: 'stop' }] });
       return new Promise((resolve, reject) => {
@@ -376,6 +384,15 @@ export class TransferRoom extends ProductionTransferRoom {
       controllers.forEach((controller) => controller.abort());
       await Promise.all(pending);
     }
+  });
+  await check('the boundary connection lists models after restart and clearing the model publishes a disabled revision', async () => {
+    const response = await request(pair.base, settingsPath + '/models', { method: 'POST', body: { revision: 4 } });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { revision: 4, models: ['after-restart'] });
+    assert.equal((await save(4, { baseUrl: boundary, model: '', apiKey: undefined })).status, 200);
+    const metadata = await request(pair.base, '/api/transfer/translation', { token: memberToken });
+    assert.deepEqual(await metadata.json(), { revision: 5, available: false });
+    assert.equal((await getSettings()).usage.attempts, 8);
   });
   report.passed = true;
 } catch (error) {

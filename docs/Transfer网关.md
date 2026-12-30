@@ -210,7 +210,9 @@ picker 探针按实际点击行的 transferId 关联 sink，逐目标 saved 与�
 
 根密钥轮换依次增加新版本并指定active、暂保留旧版本，管理员重读并保存配置以重封密文，确认保存和实际调用使用新版本后再移除旧版。过早移除旧版会失败关闭。上游Base URL、API Key、当前模型与日/分钟上限通过页面保存，无需改代码或构建。更换地址须同时提交新Key，同一规范地址可省略Key保留。读响应仅有hasApiKey，保存后密码框清空。
 
-Base URL支持公共HTTPS根、末尾/v1及代理子路径，自动补充一次/v1。列表从已保存连接的models读取，必要时手填模型ID并保存。列表成功、模型可调用和质量分别验收。配置通过revision原子比较保存，多管理员冲突须重新加载。调用无自动重试，上游重定向以manual接收后拒绝，Bearer不会转发到重定向目标。
+Base URL 支持公共 HTTPS 根、末尾 /v1 及代理子路径。管理页与服务端共用 `public/admin/translation-base-url.js`，去除尾斜杠、补齐 /v1 后按规范地址比较。输入和最终序列化地址各限 2048 个字符，超限不截断、不保存、不更新 revision。若旧配置中的地址无效，管理员仍可加载并修正，保存时需输入新 Key。修正前普通用户看到原 revision 和不可用状态，模型列表与翻译均不计次、不发起上游请求。
+
+列表从已保存连接的models读取，必要时手填模型ID并保存。列表成功、模型可调用和质量分别验收。配置通过revision原子比较保存，多管理员冲突须重新加载。调用无自动重试，上游重定向以manual接收后拒绝，Bearer不会转发到重定向目标。
 
 新增API均在现有 `/api/transfer/*` Functions范围。管理员GET/PUT `/api/transfer/admin/translation` 与POST同路径 `/models`，普通GET `/api/transfer/translation` 只读配置代际/可用标志，POST `/api/transfer/translate` 只收语言、原文及revision。管理路径在DO验证GitHub仓库写权限，普通可用性/翻译路径在网关和DO验证工具用户Access。写入要求同源Origin及有界JSON。工具Access身份无法单独读写管理配置。
 

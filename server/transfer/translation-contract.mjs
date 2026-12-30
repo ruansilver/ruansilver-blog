@@ -1,3 +1,5 @@
+import { parseTranslationBaseUrl } from '../../public/admin/translation-base-url.js';
+
 export class TranslationFailure extends Error {
   constructor(status, code) {
     super(code);
@@ -7,25 +9,9 @@ export class TranslationFailure extends Error {
 }
 
 export function normalizeTranslationBaseUrl(value) {
-  try {
-    if (typeof value !== 'string' || value.length > 2048 || /[\u0000-\u0020\\?#]/u.test(value)
-      || /^[a-z][a-z0-9+.-]*:\/\/[^/]*@/iu.test(value)) throw new Error();
-    const url = new URL(value);
-    const hostname = url.hostname.toLowerCase();
-    const labels = hostname.split('.');
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash
-      || labels.length < 2 || hostname.length > 253 || hostname.endsWith('.')
-      || labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))
-      || !/[a-z]/u.test(labels.at(-1))
-      || /(?:^|\.)(?:localhost|local|internal)$/u.test(hostname)) throw new Error();
-    const path = url.pathname.replace(/\/+$/u, '');
-    if (/\/(?:models|chat\/completions)$/u.test(path)
-      || path.split('/').some((part) => /^v\d+$/u.test(part) && part !== 'v1')) throw new Error();
-    url.pathname = path.endsWith('/v1') ? path : `${path}/v1`;
-    return url.toString().replace(/\/$/u, '');
-  } catch {
-    throw new TranslationFailure(400, 'translation-base-url-invalid');
-  }
+  const baseUrl = parseTranslationBaseUrl(value);
+  if (!baseUrl) throw new TranslationFailure(400, 'translation-base-url-invalid');
+  return baseUrl;
 }
 
 export async function readTranslationJson(request, maxBytes = 16384) {

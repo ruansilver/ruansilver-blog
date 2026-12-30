@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { createServer } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { generateKeyPair, exportJWK, SignJWT } from 'jose';
@@ -268,6 +269,80 @@ try {
     assert.deepEqual(await response.json(), { revision: 1, available: false });
     assert.equal((await fixture.translate()).status, 503);
     assert.equal(fixture.calls.length, 0);
+  });
+  const root = 'https://api.example.com';
+  const exact = root + '/' + 'a'.repeat(2021);
+  const models = (fixture, revision) => fixture.invoke('/api/transfer/admin/translation/models', { method: 'POST', body: { revision } });
+  const metadata = async (fixture) => (await fixture.invoke('/api/transfer/translation', { token: tokens.member })).json();
+  await check('invalid legacy address can be repaired without charging attempts or reusing its key', async () => {
+    const initial = createFixture();
+    assert.equal((await initial.save()).status, 200);
+    const record = initial.memory.records.get('translation-settings');
+    record.baseUrl = exact + 'a/v1';
+    const fixture = createFixture({ memory: initial.memory });
+    const old = await fixture.getConfig();
+    assert.equal(old.baseUrl.length, 2049);
+    assert.equal(old.hasApiKey, true);
+    assert.equal(Object.hasOwn(old, 'key'), false);
+    assert.deepEqual(await metadata(fixture), { revision: 1, available: false });
+    assert.equal((await models(fixture, 1)).status, 503);
+    assert.equal((await fixture.translate()).status, 503);
+    assert.equal(fixture.calls.length, 0);
+    assert.equal((await fixture.getConfig()).usage.attempts, 0);
+    assert.equal((await fixture.save({ baseUrl: exact })).status, 400);
+    assert.equal((await fixture.save({ revision: 0, baseUrl: exact, apiKey: secondApiKey })).status, 409);
+    assert.deepEqual(await fixture.getConfig(), old);
+    const saved = await fixture.save({ baseUrl: exact, apiKey: secondApiKey });
+    assert.equal(saved.status, 200);
+    const rebuilt = createFixture({ memory: fixture.memory });
+    const current = await rebuilt.getConfig();
+    assert.deepEqual(await saved.json(), current);
+    assert.equal(current.baseUrl, exact + '/v1');
+    assert.deepEqual(await metadata(rebuilt), { revision: 2, available: true });
+    assert.equal((await models(rebuilt, 1)).status, 409);
+    assert.equal((await models(rebuilt, 2)).status, 200);
+    assert.equal((await rebuilt.translate()).status, 200);
+    assert.deepEqual(rebuilt.calls.map(call => call.url), [exact + '/v1/models', exact + '/v1/chat/completions']);
+    assert.ok(rebuilt.calls.every(call => call.init.headers.Authorization === 'Bearer ' + secondApiKey));
+    assert.equal((await rebuilt.save({ baseUrl: exact, dailyLimit: 321 })).status, 200);
+    assert.equal((await rebuilt.getConfig()).usage.attempts, 2);
+    assert.deepEqual(await metadata(rebuilt), { revision: 3, available: true });
+  });
+  await check('overlong original, appended version and encoded path preserve the stored record', async () => {
+    const fixture = createFixture();
+    assert.equal((await fixture.save({ baseUrl: root })).status, 200);
+    const snapshot = structuredClone(fixture.memory.records);
+    for (const baseUrl of [root + '/'.repeat(2026), exact + 'a', root + '/' + '中'.repeat(225)]) {
+      const response = await fixture.save({ baseUrl, apiKey: secondApiKey, model: 'replacement' });
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: 'translation-base-url-invalid' });
+      assert.ok(isDeepStrictEqual(fixture.memory.records, snapshot));
+      assert.deepEqual(await metadata(fixture), { revision: 1, available: true });
+    }
+  });
+  await check('root and proxy spellings retain one connection, revisions and model availability stay in sync', async () => {
+    for (const prefix of [root, root + '/proxy']) {
+      const fixture = createFixture();
+      assert.equal((await fixture.save({ baseUrl: prefix })).status, 200);
+      let revision = 1;
+      for (const suffix of ['', '/v1', '/v1/']) {
+        const response = await fixture.save({ baseUrl: prefix + suffix, model: 'second-model', dailyLimit: 321 });
+        assert.equal(response.status, 200);
+        const saved = await response.json();
+        assert.equal(saved.baseUrl, prefix + '/v1');
+        assert.equal(saved.revision, ++revision);
+        assert.equal((await models(fixture, revision)).status, 200);
+        assert.equal(fixture.calls.at(-1).url, prefix + '/v1/models');
+        assert.ok(fixture.calls.at(-1).init.headers.Authorization === 'Bearer ' + fixtureApiKey);
+      }
+      assert.equal((await fixture.save({ baseUrl: prefix + '/different' })).status, 400);
+      assert.equal((await fixture.save({ baseUrl: prefix, model: '' })).status, 200);
+      assert.deepEqual(await metadata(fixture), { revision: revision + 1, available: false });
+      assert.equal((await fixture.translate({ revision })).status, 409);
+      assert.equal((await fixture.translate()).status, 503);
+      assert.equal((await models(fixture, revision + 1)).status, 200);
+      assert.equal((await fixture.getConfig()).usage.attempts, 4);
+    }
   });
   await check('key retention is allowed only for the same normalized endpoint', async () => {
     const fixture = createFixture();

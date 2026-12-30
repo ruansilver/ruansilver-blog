@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join, relative, resolve } from 'node:path';
 import { chromium } from 'playwright';
+import { normalizeTranslationBaseUrl } from '../../server/transfer/translation-contract.mjs';
 
 const PUBLIC = resolve('public');
 const OUTPUT = resolve('output/s064/admin');
@@ -134,7 +135,7 @@ async function openFixture(baseUrl, options = {}) {
           fixture.configuration = {
             ...fixture.configuration,
             revision: fixture.configuration.revision + 1,
-            baseUrl: body.baseUrl,
+            baseUrl: normalizeTranslationBaseUrl(body.baseUrl),
             hasApiKey: fixture.configuration.hasApiKey || Boolean(body.apiKey),
             model: body.model,
             dailyLimit: body.dailyLimit,
@@ -158,6 +159,104 @@ async function openFixture(baseUrl, options = {}) {
 async function save(page) {
   await page.getByRole('button', { name: '保存配置', exact: true }).click();
   await waitForStatus(page, '配置已保存');
+}
+
+async function verifyConnectionEdits(baseUrl) {
+  const root = 'https://api.example.com';
+  for (const prefix of [root, root + '/proxy']) {
+    const fixture = await openFixture(baseUrl, { configuration: {
+      revision: 1, baseUrl: prefix + '/v1', hasApiKey: true, model: 'chat-main',
+    } });
+    const { page, requests } = fixture;
+    const input = page.locator('#translation-base-url');
+    const models = page.locator('#translation-load-models');
+    const list = page.locator('#translation-model-list');
+    await waitForStatus(page, '已加载最新配置');
+    let revision = 1;
+    for (const suffix of ['', '/v1', '/v1/']) {
+      await input.fill(prefix + suffix);
+      assert.ok(await models.isEnabled());
+      await models.click();
+      await waitForStatus(page, '已获取 3 个模型');
+      assert.deepEqual(requests.at(-1).body, { revision });
+      await list.selectOption('模型-中文');
+      await page.locator('#translation-daily-limit').fill(String(320 + revision));
+      await save(page);
+      assert.deepEqual(requests.at(-1).body, {
+        revision, baseUrl: prefix + suffix, model: '模型-中文', dailyLimit: 320 + revision, minuteLimit: 20,
+      });
+      assert.equal(await input.inputValue(), prefix + '/v1');
+      assert.equal(await page.locator('#translation-revision').textContent(), '版本 ' + ++revision);
+      assert.equal(await list.locator('option').count(), 1);
+    }
+    await models.click();
+    await waitForStatus(page, '已获取 3 个模型');
+    await page.locator('#translation-api-key').fill(FIXTURE_KEY);
+    assert.ok(await models.isDisabled() && await list.isDisabled());
+    await page.locator('#translation-api-key').fill('');
+    const before = requests.length;
+    await input.fill(prefix + '/other');
+    await page.locator('#translation-save').click();
+    await waitForStatus(page, '请为当前 Base URL 输入 API Key');
+    assert.ok(await models.isDisabled() && await list.isDisabled());
+    for (const address of [prefix + '?', prefix + '/v2', root + '/'.repeat(2026),
+      root + '/' + 'a'.repeat(2022), root + '/' + '中'.repeat(225)]) {
+      await input.fill(address);
+      assert.equal(await input.inputValue(), address);
+      assert.ok(await models.isDisabled() && await list.isDisabled());
+      await page.locator('#translation-save').click();
+      await waitForStatus(page, '2048');
+      assert.ok(await input.isEnabled());
+    }
+    assert.equal(requests.length, before);
+    assert.equal(fixture.configuration.revision, revision);
+    await input.fill(prefix);
+    fixture.modelsRevision = revision - 1;
+    await models.click();
+    await waitForStatus(page, '配置已被更新');
+    assert.equal(await list.locator('option').count(), 1);
+    assert.ok(await input.isDisabled());
+    await fixture.context.close();
+  }
+  pass('Root and proxy variants keep the saved Key and revision-bound list, while edits and invalid input block reuse');
+}
+
+async function verifyLegacyRepair(baseUrl) {
+  const exact = 'https://api.example.com/' + 'a'.repeat(2021);
+  const fixture = await openFixture(baseUrl, { configuration: {
+    revision: 7, baseUrl: exact + 'a/v1', hasApiKey: true, model: 'chat-main',
+  } });
+  const { page, requests } = fixture;
+  const input = page.locator('#translation-base-url');
+  const key = page.locator('#translation-api-key');
+  const models = page.locator('#translation-load-models');
+  await waitForStatus(page, '请修正地址');
+  assert.equal(await input.inputValue(), exact + 'a/v1');
+  assert.ok(await input.isEnabled() && await models.isDisabled());
+  assert.equal(await key.inputValue(), '');
+  await input.fill(exact);
+  await page.locator('#translation-save').click();
+  await waitForStatus(page, '请为当前 Base URL 输入 API Key');
+  assert.equal(requests.length, 1);
+  await key.fill(FIXTURE_KEY);
+  await save(page);
+  assert.equal(requests.at(-1).body.revision, 7);
+  assert.equal(await key.inputValue(), '');
+  await page.reload();
+  await waitForStatus(page, '已加载最新配置');
+  assert.equal(await input.inputValue(), exact + '/v1');
+  assert.ok(await input.isEnabled());
+  await models.click();
+  await waitForStatus(page, '已获取 3 个模型');
+  assert.deepEqual(requests.at(-1).body, { revision: 8 });
+  await page.locator('#translation-model').fill('');
+  await save(page);
+  assert.equal(Object.hasOwn(requests.at(-1).body, 'apiKey'), false);
+  assert.equal(fixture.configuration.revision, 9);
+  assert.equal(fixture.configuration.model, '');
+  assert.ok(await models.isEnabled());
+  await fixture.context.close();
+  pass('A legacy 2049-character address can be replaced, reloaded at 2048 and edited without exposing the Key');
 }
 
 async function screenshot(page, name) {
@@ -213,6 +312,9 @@ try {
     await contentContext.close();
   }
   pass('The actual content tree preserves local, signed-out and GitHub login modes through the shared reader');
+
+  await verifyLegacyRepair(baseUrl);
+  await verifyConnectionEdits(baseUrl);
 
   const fixture = await openFixture(baseUrl);
   const { page } = fixture;

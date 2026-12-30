@@ -36,6 +36,18 @@ await check('base URL adds one version and preserves proxy path', () => {
     ['https://api.example.com/proxy', 'https://api.example.com/proxy/v1'],
   ]) assert.equal(normalizeTranslationBaseUrl(input), expected);
 });
+await check('both input and serialized base URL fit 2048 characters and round-trip', () => {
+  const root = 'https://api.example.com/';
+  const exact = root + 'a'.repeat(2021);
+  for (const input of [exact, root + '中'.repeat(224) + 'a'.repeat(5)]) {
+    const canonical = normalizeTranslationBaseUrl(input);
+    assert.equal(canonical.length, 2048);
+    assert.equal(normalizeTranslationBaseUrl(canonical), canonical);
+    assert.throws(() => normalizeTranslationBaseUrl(input + 'a'), errorIs(400, 'translation-base-url-invalid'));
+  }
+  // Trimming trailing slashes would turn an overlong original into a valid short URL.
+  assert.throws(() => normalizeTranslationBaseUrl(root + '/'.repeat(2025)), errorIs(400, 'translation-base-url-invalid'));
+});
 await check('base URL rejects unsafe host, credentials, query and resource paths', () => {
   for (const input of [undefined, '', 'http://api.example.com', 'https://localhost', 'https://a.localhost',
     'https://api.local', 'https://api.internal', 'https://127.0.0.1', 'https://2130706433', 'https://0x7f000001',
