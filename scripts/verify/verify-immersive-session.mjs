@@ -243,6 +243,140 @@ async function roundTrip(context, mode, gallery) {
   await checkChoice(c, 'focus', focus, 3);
 }
 
+async function galleryState(page, tool) {
+  return page.evaluate(tool => {
+    const front = document.querySelector('[data-background-layer=front]');
+    const visible = front?.complete && front.naturalWidth > 0 && !front.parentElement.classList.contains('is-crossfading')
+      && front.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      && getComputedStyle(front).opacity === '1';
+    return {
+      src: visible ? new URL(front.currentSrc).pathname : null,
+      selected: [...document.querySelectorAll('[data-gallery-id][aria-pressed=true]')].map(el => el.dataset.galleryId),
+      stored: window.sessionTest.raw('rs-bg-' + tool)?.id ?? null,
+      status: document.querySelector('[data-gallery-status]').textContent,
+    };
+  }, tool);
+}
+
+async function checkGallery(page, tool, entry, stored, message) {
+  const state = await galleryState(page, tool);
+  assert.ok([entry.variants.display.src, entry.variants.highDensity.src].includes(state.src), JSON.stringify(state));
+  assert.deepEqual(state.selected, [entry.id]);
+  assert.equal(state.stored, stored);
+  assert.match(state.status, message);
+}
+
+async function restoreDuringLoad(context, tool, [initial, saved], fail) {
+  const release = Promise.withResolvers();
+  let requests = 0;
+  await context.route('**/bg-manifest.json', async route => {
+    requests++;
+    if (fail && requests === 1) return route.fulfill({ status: 503 });
+    await release.promise;
+    await route.fallback();
+  });
+  try {
+    const page = await openPage(context, tool, 'normal', {
+      ['rs-bg-' + tool]: { version: 1, id: saved.id, savedAt: START - 1000 },
+    });
+    if (fail) await page.waitForFunction(() => document.querySelector('[data-gallery-status]').textContent.includes('无法加载'));
+    await page.locator('#' + tool + '-background-button').click();
+    const before = await galleryState(page, tool);
+    assert.ok(before.src);
+    await page.locator('[data-gallery-default]').click();
+    const during = await galleryState(page, tool);
+    assert.equal(during.src, before.src);
+    assert.equal(during.stored, saved.id);
+    assert.doesNotMatch(during.status, /已恢复/);
+    release.resolve();
+    await page.waitForFunction(() => document.querySelector('[data-gallery-status]').textContent.includes('已恢复'), null, { timeout: 4000 });
+    assert.equal(requests, fail ? 2 : 1);
+    await checkGallery(page, tool, initial, null, /已恢复/);
+    await page.keyboard.press('Escape');
+    await page.locator('#' + tool + '-background-button').click();
+    await checkGallery(page, tool, initial, null, /已恢复/);
+  } finally {
+    release.resolve();
+  }
+}
+
+// 预载正常，只有实际后层解码被拒绝或挂起。旧结果在新操作完成后才释放。
+function observeLayers() {
+  const decode = HTMLImageElement.prototype.decode;
+  window.layers = { action: '', rejected: 0, preloaded: [] };
+  HTMLImageElement.prototype.decode = async function () {
+    await decode.call(this);
+    const state = window.layers;
+    if (!this.dataset.backgroundLayer) state.preloaded.push(this.currentSrc);
+    if (this.dataset.backgroundLayer !== 'back' || !state.action) return;
+    const action = state.action;
+    state.action = '';
+    if (action === 'fail') {
+      state.rejected++;
+      throw new Error('back decode');
+    }
+    await new Promise(resolve => { state.release = resolve; });
+  };
+}
+
+async function verifyLayers(context, tool, [initial, a, broken, b, c]) {
+  const page = await openPage(context, tool);
+  const other = tool === 'clock' ? 'focus' : 'clock';
+  const click = entry => page.locator('[data-gallery-id="' + entry.id + '"]').click();
+  const wait = text => page.waitForFunction(text => document.querySelector('[data-gallery-status]').textContent.includes(text), text, { timeout: 4000 });
+  await page.locator('#' + tool + '-background-button').click();
+  await click(a);
+  await wait('已切换至');
+  await checkGallery(page, tool, a, a.id, /已切换至/);
+  await click(broken);
+  await wait('预加载失败');
+  await checkGallery(page, tool, a, a.id, /失败.*重试/);
+  await page.evaluate(observeLayers);
+  await page.evaluate(() => { window.layers.action = 'fail'; });
+  await click(b);
+  await page.waitForFunction(() => window.layers.rejected === 1);
+  assert.ok(await page.evaluate(() => window.layers.preloaded.some(src => /gallery-(display|hd)-3\./.test(src))));
+  await checkGallery(page, tool, a, a.id, /失败.*重试/);
+  await click(b);
+  await wait('已切换至');
+  await checkGallery(page, tool, b, b.id, /已切换至/);
+
+  // 开启动画后，恢复默认若在后层失败也应保留原图，下一次恢复直接显示默认图。
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.evaluate(() => { window.layers.action = 'fail'; });
+  await page.locator('[data-gallery-default]').click();
+  await wait('切换失败');
+  await checkGallery(page, tool, b, b.id, /失败.*重试/);
+
+  for (const action of ['replace', 'restore', 'leave']) {
+    await page.evaluate(() => { window.layers.action = 'hold'; window.layers.release = null; });
+    await click(a);
+    await page.waitForFunction(() => Boolean(window.layers.release));
+    const previous = action === 'replace' ? b : action === 'restore' ? c : initial;
+    await checkGallery(page, tool, previous, previous === initial ? null : previous.id, /正在/);
+    if (action === 'replace') {
+      await click(c);
+      await wait('已切换至');
+    } else if (action === 'restore') {
+      await page.locator('[data-gallery-default]').click();
+      await wait('已恢复');
+    } else {
+      await page.keyboard.press('Escape');
+      await visit(page, tool, other);
+    }
+    await page.evaluate(async () => {
+      window.layers.release();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    if (action === 'replace') await checkGallery(page, tool, c, c.id, /已切换至/);
+    if (action === 'restore') await checkGallery(page, tool, initial, null, /已恢复/);
+    if (action === 'leave') {
+      await checkGallery(page, other, initial, null, /^$/);
+      assert.equal(await page.evaluate(key => window.sessionTest.raw(key), 'rs-bg-' + tool), null);
+    }
+  }
+}
+
 export async function verifyImmersiveSession(browser, origin, gallery, routeGallery) {
   const errors = [];
   async function scenario(name, verify) {
@@ -275,6 +409,12 @@ export async function verifyImmersiveSession(browser, origin, gallery, routeGall
   await scenario('全拒绝', ctx => rejectedLog(ctx, 'blocked', false));
   for (const mode of ['normal', 'readonly', 'blocked']) {
     await scenario('软导航 ' + mode, ctx => roundTrip(ctx, mode, gallery));
+  }
+  for (const tool of ['clock', 'focus']) {
+    for (const fail of [false, true]) {
+      await scenario(tool + (fail ? ' 清单失败后重试' : ' 清单加载中恢复'), ctx => restoreDuringLoad(ctx, tool, gallery.backgrounds, fail));
+    }
+    await scenario(tool + ' 预载、后层拒绝、重选、替换、恢复和离页', ctx => verifyLayers(ctx, tool, gallery.backgrounds));
   }
   if (errors.length) throw new AggregateError(errors, '沉浸页会话回归失败');
   console.log('PASS — 同源先后结算、拒写、恢复与 Clock / Focus 同文档往返');

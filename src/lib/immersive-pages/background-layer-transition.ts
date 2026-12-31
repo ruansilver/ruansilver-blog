@@ -120,7 +120,7 @@ export class BackgroundTransition {
 
   /**
    * 保持旧 front 层可绘制，直到隐藏的 back 层按浏览器真实响应式候选完成解码。
-   * back 淡入后再更新 front；因此任何异步等待阶段至少有一层保持可见。
+   * 淡入结束后直接将已解码的 back 作为 front，取消或失败时无需重写旧图。
    */
   async apply(
     picture: HTMLElement,
@@ -131,41 +131,29 @@ export class BackgroundTransition {
     const back = picture.querySelector<HTMLImageElement>('[data-background-layer="back"]');
     if (!front || !back || this.cancelled) return false;
 
-    let selectedSource: string;
+    const selectedSource = await preloadResponsiveBackground(entry);
+    if (this.cancelled) return false;
+    if (front.complete && front.naturalWidth > 0 && sourcesMatch(front.currentSrc || front.src, selectedSource)) {
+      return true;
+    }
     try {
-      selectedSource = await preloadResponsiveBackground(entry);
-      if (this.cancelled) return false;
-      if (front.complete && front.naturalWidth > 0 && sourcesMatch(front.currentSrc || front.src, selectedSource)) {
-        return true;
-      }
       await loadLayer(back, entry, selectedSource);
     } catch {
       return false;
     }
 
     if (this.cancelled) return false;
-    const instant = immediate || reducedMotion;
-    picture.classList.toggle('is-instant-switch', instant);
-    picture.classList.add('is-crossfading');
-    if (!instant) {
+    if (!immediate && !reducedMotion) {
+      // 缓存命中时解码可能在同一帧完成，先确认后层的初始透明度。
+      void getComputedStyle(back).opacity;
+      picture.classList.add('is-crossfading');
       await this.wait(BACKGROUND_CROSSFADE_SETTLE_MS);
       if (this.cancelled) return false;
     }
 
-    try {
-      await loadLayer(front, entry, selectedSource);
-    } catch {
-      if (!this.cancelled) picture.classList.remove('is-crossfading', 'is-instant-switch');
-      return false;
-    }
-
-    if (this.cancelled) return false;
+    front.remove();
+    back.dataset.backgroundLayer = 'front';
     picture.classList.remove('is-crossfading');
-    if (instant) {
-      await this.wait(0);
-      if (this.cancelled) return false;
-      picture.classList.remove('is-instant-switch');
-    }
     return true;
   }
 }

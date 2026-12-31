@@ -162,12 +162,11 @@
   display: block;
 }
 
-[data-background-layer] {
-  transition: opacity 220ms ease;
-}
-
-[data-background-layer-container].is-instant-switch [data-background-layer] {
-  transition: none;
+/* 仅在淡入期间过渡。恢复默认或取消切换时，前层应立即完全可见。 */
+@media (prefers-reduced-motion: no-preference) {
+  [data-background-layer-container].is-crossfading [data-background-layer] {
+    transition: opacity 220ms ease;
+  }
 }
 
 [data-background-layer='back'] {
@@ -190,11 +189,5 @@ html.rs-page-hidden [data-background-layer] {
 @media (min-width: 641px) {
   .immersive-gallery__grid {
     grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [data-background-layer] {
-    transition: none;
   }
 }

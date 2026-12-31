@@ -3,6 +3,7 @@ import {
   clearBackgroundPreference,
   CLOCK_BACKGROUND_KEY,
   FOCUS_BACKGROUND_KEY,
+  readBackgroundPreference,
   saveBackgroundPreference,
   type PreferenceStorage,
 } from './immersive-preferences.ts';
@@ -11,23 +12,17 @@ import {
   handleImmersiveDialogKeydown,
   openImmersiveDialog,
 } from './immersive-dialog.ts';
-import {
-  preloadResponsiveBackground,
-  type BackgroundPreloadImage,
-} from './background-layer-transition.ts';
 
 export const BACKGROUND_GALLERY_PAGE_SIZE = 16;
-
-export interface GalleryImageLike extends BackgroundPreloadImage {}
 
 export interface BackgroundGalleryOptions {
   mode: 'clock' | 'focus';
   defaultId?: string;
   defaultSrc?: string;
-  currentId?: string;
+  applyBackground: (entry: BackgroundManifestEntry | null, immediate: boolean) => Promise<boolean>;
+  cancelBackground: () => void;
   storage?: PreferenceStorage | null;
   fetchImpl?: typeof fetch;
-  imageFactory?: () => GalleryImageLike;
   intersectionObserver?: typeof IntersectionObserver;
 }
 
@@ -87,7 +82,9 @@ export class BackgroundGalleryController {
   private readonly entries = new Map<string, BackgroundManifestEntry>();
   private orderedEntries: BackgroundManifestEntry[] = [];
   private rendered = 0;
-  private currentId: string;
+  private readonly key: typeof CLOCK_BACKGROUND_KEY | typeof FOCUS_BACKGROUND_KEY;
+  private currentId = '';
+  private manifestLoad?: Promise<boolean>;
   private defaultEntry: BackgroundManifestEntry | null = null;
   private observer: IntersectionObserver | null = null;
   private loading = false;
@@ -102,7 +99,7 @@ export class BackgroundGalleryController {
     this.count = this.dialog?.querySelector<HTMLElement>('[data-gallery-count]') ?? null;
     this.sentinel = this.dialog?.querySelector<HTMLElement>('[data-gallery-sentinel]') ?? null;
     this.defaultButton = this.dialog?.querySelector<HTMLButtonElement>('[data-gallery-default]') ?? null;
-    this.currentId = options.currentId ?? options.defaultId ?? '';
+    this.key = options.mode === 'clock' ? CLOCK_BACKGROUND_KEY : FOCUS_BACKGROUND_KEY;
   }
 
   mount(): () => void {
@@ -114,11 +111,11 @@ export class BackgroundGalleryController {
     const Observer = this.options.intersectionObserver ?? window.IntersectionObserver;
     if (Observer && this.sentinel) {
       this.observer = new Observer((records) => {
-        if (records.some((record) => record.isIntersecting)) void this.appendNextPage();
+        if (records.some((record) => record.isIntersecting)) this.appendNextPage();
       }, { root: this.dialog.querySelector<HTMLElement>('.immersive-gallery__panel'), rootMargin: '240px' });
       this.observer.observe(this.sentinel);
     }
-    void this.loadManifest();
+    void this.ensureManifest();
     return () => this.destroy();
   }
 
@@ -158,22 +155,32 @@ export class BackgroundGalleryController {
     handleImmersiveDialogKeydown(event);
   };
 
-  private readonly restoreDefault = (): void => {
-    this.selection++;
-    const key = this.options.mode === 'clock' ? CLOCK_BACKGROUND_KEY : FOCUS_BACKGROUND_KEY;
-    clearBackgroundPreference(key, this.options.storage);
-    this.currentId = this.defaultEntry?.id ?? this.options.defaultId ?? '';
-    this.markSelected();
-    const entry = this.defaultEntry;
-    this.dispatchBackground(entry, true);
-    this.setStatus(entry ? '已恢复管理员默认背景' : '管理员默认背景当前不可用');
+  private beginSelection(): number {
+    this.options.cancelBackground();
+    return ++this.selection;
+  }
+
+  private readonly restoreDefault = async (): Promise<void> => {
+    const selection = this.beginSelection();
+    const loaded = await this.ensureManifest();
+    if (this.destroyed || selection !== this.selection) return;
+    if (!this.defaultEntry && (this.options.defaultId || this.options.defaultSrc)) {
+      if (loaded) this.setStatus('管理员默认背景暂不可用，请稍后重试。');
+      return;
+    }
+    await this.apply(this.defaultEntry, 'default', selection);
   };
 
-  private async loadManifest(): Promise<void> {
+  private ensureManifest(): Promise<boolean> {
+    return this.manifestLoad ??= this.loadManifest();
+  }
+
+  private async loadManifest(): Promise<boolean> {
+    const saved = readBackgroundPreference(this.key, Date.now(), this.options.storage);
     this.setStatus('正在加载背景…');
     try {
       const manifest = await fetchBackgroundManifest(this.options.fetchImpl ?? fetch);
-      if (this.destroyed) return;
+      if (this.destroyed) return false;
       const sortedEntries = manifest.backgrounds
         .filter((entry) => entry?.id && entry.variants?.thumbnail?.src?.startsWith('/_astro/'))
         .sort((a, b) => a.id.localeCompare(b.id));
@@ -181,8 +188,14 @@ export class BackgroundGalleryController {
       this.defaultEntry = this.options.defaultId
         ? this.entries.get(this.options.defaultId) ?? null
         : sortedEntries.find((entry) => entry.variants.display.src === this.options.defaultSrc) ?? null;
-      if (!this.entries.has(this.currentId) && this.defaultEntry) this.currentId = this.defaultEntry.id;
-      const pinnedEntries = [this.entries.get(this.currentId), this.defaultEntry]
+      // 首屏是构建时的默认图。访客旧图可以置顶，但须等应用完成后才选中。
+      this.currentId = this.defaultEntry?.id ?? '';
+      const current = this.selection === 0 && saved
+        ? readBackgroundPreference(this.key, Date.now(), this.options.storage) : null;
+      const restoreSaved = saved && current?.id === saved.id && current.savedAt === saved.savedAt;
+      const savedEntry = restoreSaved ? this.entries.get(saved.id) : undefined;
+      if (restoreSaved && !savedEntry) clearBackgroundPreference(this.key, this.options.storage);
+      const pinnedEntries = [savedEntry, this.defaultEntry]
         .filter((entry): entry is BackgroundManifestEntry => Boolean(entry));
       const pinnedIds = new Set(pinnedEntries.map(({ id }) => id));
       this.orderedEntries = [
@@ -190,18 +203,18 @@ export class BackgroundGalleryController {
         ...sortedEntries.filter(({ id }) => !pinnedIds.has(id)),
       ];
       this.count && (this.count.textContent = `${this.orderedEntries.length} 张背景`);
-      if (!this.orderedEntries.length) {
-        this.setStatus('当前图库为空，请稍后再试。');
-        return;
-      }
-      this.setStatus('');
-      await this.appendNextPage();
+      this.setStatus(this.orderedEntries.length ? '' : '当前图库为空，请稍后再试。');
+      this.appendNextPage();
+      if (savedEntry && savedEntry.id !== this.currentId) void this.apply(savedEntry, 'saved', this.selection);
+      return true;
     } catch {
+      this.manifestLoad = undefined;
       this.setStatus('暂时无法加载背景，请稍后重试。');
+      return false;
     }
   }
 
-  private async appendNextPage(): Promise<void> {
+  private appendNextPage(): void {
     if (this.loading || this.destroyed || !this.grid || this.rendered >= this.orderedEntries.length) return;
     this.loading = true;
     const entries = this.orderedEntries.slice(this.rendered, this.rendered + BACKGROUND_GALLERY_PAGE_SIZE);
@@ -234,32 +247,43 @@ export class BackgroundGalleryController {
   private async select(id: string): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) return;
-    const selection = ++this.selection;
+    const selection = this.beginSelection();
     if (id === this.currentId) {
       this.setStatus('');
       return;
     }
-    this.setStatus('正在预加载背景…');
-    try {
-      await preloadResponsiveBackground(
-        entry,
-        this.options.imageFactory ?? (() => new Image() as unknown as GalleryImageLike),
-      );
-      if (this.destroyed || selection !== this.selection) return;
-      this.currentId = id;
-      saveBackgroundPreference(this.options.mode === 'clock' ? CLOCK_BACKGROUND_KEY : FOCUS_BACKGROUND_KEY, id, Date.now(), this.options.storage);
-      this.markSelected();
-      this.dispatchBackground(entry, false);
-      this.setStatus(`已切换至 ${filenameFromId(id)}`);
-    } catch {
-      if (selection === this.selection) this.setStatus('背景预加载失败，当前背景未改变，可重试。');
-    }
+    await this.apply(entry, 'select', selection);
   }
 
-  private dispatchBackground(entry: BackgroundManifestEntry | null, immediate: boolean): void {
-    document.dispatchEvent(new CustomEvent('immersive-background:change', {
-      detail: { mode: this.options.mode, entry, immediate },
-    }));
+  private async apply(
+    entry: BackgroundManifestEntry | null,
+    action: 'select' | 'default' | 'saved',
+    selection: number,
+  ): Promise<void> {
+    this.setStatus('正在预加载背景…');
+    let applied: boolean;
+    try {
+      applied = await this.options.applyBackground(entry, action !== 'select');
+    } catch {
+      if (selection === this.selection) this.setStatus('背景预加载失败，当前背景未改变，可重试。');
+      return;
+    }
+    if (this.destroyed || selection !== this.selection) return;
+    if (!applied) {
+      this.setStatus('背景切换失败，当前背景未改变，可重试。');
+      return;
+    }
+    this.currentId = entry?.id ?? '';
+    this.markSelected();
+    if (action === 'default') {
+      clearBackgroundPreference(this.key, this.options.storage);
+      this.setStatus(entry ? '已恢复管理员默认背景' : '已恢复默认纯色背景');
+    } else if (action === 'select') {
+      saveBackgroundPreference(this.key, this.currentId, Date.now(), this.options.storage);
+      this.setStatus(`已切换至 ${filenameFromId(this.currentId)}`);
+    } else {
+      this.setStatus('');
+    }
   }
 
   private markSelected(): void {

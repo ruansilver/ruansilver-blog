@@ -342,6 +342,7 @@ async function verifyBrowser() {
     await page.waitForFunction(() => document.querySelector('[data-gallery-status]')?.textContent?.includes('预加载失败'));
     assert.match(await page.locator('[data-gallery-status]').textContent(), /当前背景未改变/);
     await page.getByRole('button', { name: '恢复默认' }).click();
+    await page.waitForFunction(() => document.querySelector('[data-gallery-status]').textContent.includes('已恢复'));
     assert.equal(await page.evaluate(() => localStorage.getItem('rs-bg-clock')), null);
     assert.equal(await page.locator(`[data-gallery-id="${defaultEntry.id}"]`).getAttribute('aria-pressed'), 'true');
     await page.setViewportSize({ width: 844, height: 390 });

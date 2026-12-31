@@ -133,6 +133,7 @@ export function mountClockPage(app: HTMLElement, signal: AbortSignal): () => voi
   }, { signal });
   document.addEventListener('keydown', event => {
     revealControls();
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target as HTMLElement | null;
     const typing = target?.matches('input,select,textarea') || target?.isContentEditable;
     if (event.key.toLowerCase() === 'f' && !typing && !modalOpen()) {

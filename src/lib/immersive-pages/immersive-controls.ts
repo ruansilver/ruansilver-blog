@@ -7,15 +7,9 @@ import {
 } from './readability';
 import { ScreenWakeLockController } from './screen-wake-lock';
 import { mountImmersiveCursor } from './immersive-cursor';
-import { fetchBackgroundManifest, mountBackgroundGallery } from './background-gallery';
+import { mountBackgroundGallery } from './background-gallery';
 import { BackgroundTransition } from './background-layer-transition';
-import {
-  CLOCK_BACKGROUND_KEY,
-  FOCUS_BACKGROUND_KEY,
-  clearBackgroundPreference,
-  readBackgroundPreference,
-  type ClockPreferences,
-} from './immersive-preferences';
+import type { ClockPreferences } from './immersive-preferences';
 import { cleanupImmersiveDialogs, mountImmersiveSettings } from './immersive-dialog';
 import type { BackgroundManifestEntry } from '../immersive-backgrounds/manifest';
 
@@ -146,15 +140,20 @@ export function mountImmersiveControls(
     }
   }
 
-  async function applyBackground(entry: BackgroundManifestEntry | null, immediate = false): Promise<void> {
+  function cancelBackground(): void {
     transition?.cancel();
+    transition = undefined;
+    app.querySelector('[data-background-layer-container]')?.classList.remove('is-crossfading');
+  }
+
+  async function applyBackground(entry: BackgroundManifestEntry | null, immediate: boolean): Promise<boolean> {
     const change = new BackgroundTransition();
     transition = change;
     if (!entry) {
       app.querySelector<HTMLElement>('[data-background-layer-container]')?.remove();
       app.classList.remove('has-background-image');
       applyReadability();
-      return;
+      return true;
     }
     let picture = app.querySelector<HTMLElement>('[data-background-layer-container]');
     if (!picture) {
@@ -163,12 +162,10 @@ export function mountImmersiveControls(
       picture.dataset.backgroundLayerContainer = 'true';
       picture.setAttribute('aria-hidden', 'true');
       picture.innerHTML = '<img data-background-layer="front" alt="" decoding="async"><img data-background-layer="back" alt="" decoding="async">';
-      app.prepend(picture);
     }
-    picture.classList.remove('is-crossfading', 'is-instant-switch');
     const front = picture.querySelector<HTMLImageElement>('[data-background-layer="front"]');
     let back = picture.querySelector<HTMLImageElement>('[data-background-layer="back"]');
-    if (!front) return;
+    if (!front) return false;
     if (!back) {
       back = document.createElement('img');
       back.dataset.backgroundLayer = 'back';
@@ -180,34 +177,18 @@ export function mountImmersiveControls(
       immediate: immediate || !front.currentSrc,
       reducedMotion: reducedMotion.matches,
     });
-    if (!changed || signal.aborted || change !== transition) return;
+    if (!changed || signal.aborted || change !== transition) return false;
+    if (!picture.isConnected) app.prepend(picture);
     app.classList.add('has-background-image');
     setAutomaticData(entry);
     syncOverlayControl();
     applyReadability();
+    return true;
   }
 
-  const key = mode === 'clock' ? CLOCK_BACKGROUND_KEY : FOCUS_BACKGROUND_KEY;
-  const saved = readBackgroundPreference(key);
   const destroyGallery = mountBackgroundGallery({
-    mode, defaultSrc: app.dataset.defaultBackgroundSrc, currentId: saved?.id,
+    mode, defaultSrc: app.dataset.defaultBackgroundSrc, applyBackground, cancelBackground,
   });
-  document.addEventListener('immersive-background:change', ((event: CustomEvent<{
-    mode: string; entry: BackgroundManifestEntry | null; immediate: boolean;
-  }>) => {
-    if (event.detail.mode === mode) void applyBackground(event.detail.entry, event.detail.immediate);
-  }) as EventListener, { signal });
-
-  if (saved) {
-    void fetchBackgroundManifest().then(manifest => {
-      if (signal.aborted || transition) return;
-      const current = readBackgroundPreference(key);
-      if (current?.id !== saved.id || current.savedAt !== saved.savedAt) return;
-      const entry = manifest.backgrounds.find(({ id }) => id === saved.id);
-      if (entry) void applyBackground(entry, true);
-      else clearBackgroundPreference(key);
-    }).catch(() => {});
-  }
 
   document.addEventListener('fullscreenchange', syncFullscreen, { signal });
   document.addEventListener('visibilitychange', () => wakeLock.handleVisibilityChange(), { signal });

@@ -599,6 +599,10 @@ async function installApiStubs(context, { supported }) {
       hidden: false,
     };
 
+    window.addEventListener('keydown', (event) => {
+      if (event.key.toLowerCase() === 'f') window.__clockApi.fPrevented = event.defaultPrevented;
+    });
+
     Object.defineProperty(document, 'hidden', {
       configurable: true,
       get: () => window.__clockApi.hidden,
@@ -659,6 +663,19 @@ async function installApiStubs(context, { supported }) {
   }, { apiSupported: supported });
 }
 
+async function verifyFullscreenKey(page, key, action = 'ignore') {
+  const before = await page.evaluate(() => {
+    window.__clockApi.fPrevented = null;
+    return window.__clockApi;
+  });
+  await page.keyboard.press(key);
+  const after = await page.evaluate(() => window.__clockApi);
+  assert.equal(after.fPrevented, action !== 'ignore', `${key} 的 keydown 取消状态`);
+  assert.equal(after.fullscreenRequests - before.fullscreenRequests, Number(action === 'enter'), `${key} 进入次数`);
+  assert.equal(after.fullscreenExits - before.fullscreenExits, Number(action === 'exit'), `${key} 退出次数`);
+  assert.equal(await page.locator('[data-clock-fullscreen]').getAttribute('aria-pressed'), String(after.fullscreenActive));
+}
+
 async function verifyBrowserApis(browser) {
   const context = await browser.newContext({ viewport: { width: 1100, height: 760 } });
   await installApiStubs(context, { supported: true });
@@ -666,23 +683,24 @@ async function verifyBrowserApis(browser) {
   const errors = [];
   collectPageErrors(page, errors);
   await page.goto(`${BASE_URL}/clock/`, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(100);
+  await page.locator('#clock-app[data-controller-ready="true"]').waitFor();
 
-  await page.keyboard.press('f');
-  assert.equal(await page.locator('[data-clock-fullscreen]').getAttribute('aria-pressed'), 'true');
-  await page.keyboard.press('F');
-  assert.equal(await page.locator('[data-clock-fullscreen]').getAttribute('aria-pressed'), 'false');
-
+  for (const key of ['f', 'F', 'Shift+KeyF']) {
+    for (const action of ['enter', 'exit']) {
+      for (const combo of ['Control+f', 'Meta+f', 'Alt+f']) await verifyFullscreenKey(page, combo);
+      await verifyFullscreenKey(page, key, action);
+    }
+  }
+  await page.getByRole('button', { name: '切换 Clock 背景' }).click();
+  await page.getByRole('dialog', { name: 'Clock 背景图库' }).waitFor();
+  await verifyFullscreenKey(page, 'f');
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '打开 Clock 设置' }).focus();
   await page.keyboard.press('Enter');
-  const toneSelect = page.getByRole('combobox', { name: '文字明暗' });
-  await toneSelect.focus();
-  const fullscreenRequestsBeforeTyping = await page.evaluate(() => window.__clockApi.fullscreenRequests);
-  await page.keyboard.press('f');
-  assert.equal(
-    await page.evaluate(() => window.__clockApi.fullscreenRequests),
-    fullscreenRequestsBeforeTyping,
-  );
+  await verifyFullscreenKey(page, 'Shift+KeyF');
+  await page.getByRole('combobox', { name: '文字明暗' }).focus();
+  await verifyFullscreenKey(page, 'f');
+  pass('Clock 全屏内外的查找组合键、f / F 单次切换与图库、设置、输入保护');
 
   const wakeToggle = page.getByRole('checkbox', { name: '防息屏' });
   await wakeToggle.check();
