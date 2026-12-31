@@ -132,6 +132,7 @@ docs/                 活需求文档、后台指南、设计原型与历史归�
 - **Astro 保持 static，无 adapter 和 `_worker.js`**：2.1 构建在 Pagefind 后生成 API 专用 `dist/_routes.json`，仅 include `/api/transfer` 与 `/api/transfer/*`，其余页面仍为静态。独立 Functions bundle 另由 Wrangler 构建；顶层 `404.html` 必须保留。不要恢复全站 SSR 或把所有路径交给 Functions。
 - **弹层打开必须冻结背景动画**：搜索、移动目录、大图查看器和沉浸图库统一用 `html.rs-lock`。全屏半透明 / 毛玻璃层叠常驻动画会逐帧重算并明显卡顿。
 - **大图查看器保持 `Base.astro` 的单一委托弹层**：`.prose img` 与 `.shots .ph[data-zoom]` 才可缩放；装饰图、视频封面和带链接图片要排除。缩放 / 平移走 Pointer Events + transform；移动端手势、焦点陷阱、Esc、reduced-motion 与 `rs-lock` 不能退化。
+- **搜索与大图回归**：`npm run verify:search-zoom` 在临时副本加入重复图片并构建，用隔离系统 Chrome 检查真实 Pagefind 跳转、相册与正文顺序、键盘和软导航。搜索乱序使用独立的延迟模块。报告写入 `output/playwright/search-zoom.json`。原内容构建上的 `verify:tools`、`verify:zoom` 和 `verify:mnav` 仍要分开运行。
 - **主页和沉浸页动效只走 CSS transform / opacity 合成层**：不要恢复 canvas 逐帧重绘；图片背景下必须关闭全站光球动效。
 - **Clock / Focus 隐藏时停止非必要工作**：计时以时间戳校准，不能用 `setInterval` 累加；`visibilitychange` 要清理刷新、idle timer 和动画，恢复时按真实时间校正。
 - **访客偏好只使用既定 4 键**：`rs-bg-clock`、`rs-bg-focus`、`rs-focus-prefs`、`rs-focus-log`。Clock / Focus 在 `rs-focus-prefs` 内分域，只持久化实际修改过的字段；不要增加平行键或把管理员默认整包固化到访客存储。

@@ -73,6 +73,7 @@
     "verify:content-tree": "node scripts/verify/verify-content-tree.mjs && node scripts/verify/verify-content-moves.mjs",
     "verify:content-sync": "node scripts/verify/verify-content-sync.mjs",
     "verify:zoom": "node scripts/verify/verify-zoom.mjs",
+    "verify:search-zoom": "node scripts/verify/verify-search-zoom.mjs",
     "verify:mnav": "node scripts/verify/verify-mnav.mjs",
     "astro": "astro",
     "verify:transfer-file-catalog": "node scripts/verify/verify-file-catalog.mjs",
