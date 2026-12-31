@@ -6,6 +6,7 @@ import { TOOL_PAGES } from '../../src/config/tools.mjs';
 import { chromium } from 'playwright';
 import { createStaticServer, installRuntimeInstrumentation } from './verify-immersive-entry-seo-performance.mjs';
 
+const { socials } = JSON.parse(await readFile('src/data/home.json', 'utf8'));
 const manifest = JSON.parse(await readFile('dist/bg-manifest.json', 'utf8'));
 const server = createStaticServer().listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -116,6 +117,13 @@ async function verifyLinks(page) {
   }
 }
 
+async function verifySocials(page, selector) {
+  const links = await page.locator(selector).evaluateAll(nodes => nodes.map(link => ({
+    label: link.textContent.trim(), url: link.getAttribute('href'),
+  })));
+  assert.deepEqual(links, socials);
+}
+
 async function verifyStaticPages(context) {
   const noScript = await browser.newPage({ javaScriptEnabled: false });
   await noScript.route('**/*', localOnly);
@@ -132,6 +140,13 @@ async function verifyStaticPages(context) {
     ]));
     assert.deepEqual(links, entries);
   }
+  const about = noScript.locator('.cols > .col').nth(2);
+  assert.equal(await about.locator('.links, .tool-tag:not(a[href])').count(), 0);
+  assert.deepEqual(await about.locator('a').evaluateAll(nodes => nodes.map(link => link.getAttribute('href'))),
+    ['/star/', ...TOOL_PAGES.map(tool => tool.path), '/about/']);
+  await verifySocials(noScript, '.hero .social a');
+  await about.locator('a.more[href="/about/"]').click();
+  await verifySocials(noScript, '.about-page .prose ul a');
   await noScript.close();
   report.staticLinks = entries;
   report.entries = {};
@@ -373,6 +388,10 @@ async function verifyLateWakeLock(context) {
 
 async function verifyContent(page) {
   await page.goto(origin + '/');
+  await navigate(page, () => page.locator('.cols a.more[href="/about/"]').click(), '/about/');
+  await verifySocials(page, '.about-page .prose ul a');
+  await navigate(page, () => page.goBack(), '/');
+  await verifySocials(page, '.hero .social a');
   const query = '博客';
   await page.locator('#searchBtn').click();
   await page.locator('#rs-search-input').fill(query);

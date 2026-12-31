@@ -15,8 +15,8 @@ const idx = await getWikiIndex();
     <div class="section-head reveal"><span class="idx mono">02</span><h1>随心 / 时间线</h1><span class="line"></span></div>
     {items.map(({ n, Content }) => (
       <article class="note reveal" style="padding:1.6rem 0">
-        <span class="when">{formatContentDate(n.data.date, 'YYYY / MM / DD')}</span>
-        {n.data.title && <p style="font-size:1.2rem;font-weight:700">{n.data.title}</p>}
+        <a class="when" href={`/notes/${n.id}/`}>{formatContentDate(n.data.date, 'YYYY / MM / DD')}</a>
+        {n.data.title?.trim() && <p style="font-size:1.2rem;font-weight:700"><a href={`/notes/${n.id}/`}>{n.data.title}</a></p>}
         <div class="prose" style="font-size:1rem"><Content wikiResolve={idx.map} /></div>
         {n.data.images.length > 0 && (
           <div class={n.data.images.length === 1 ? 'shots one' : 'shots'} style="margin-top:.8rem;max-width:420px">

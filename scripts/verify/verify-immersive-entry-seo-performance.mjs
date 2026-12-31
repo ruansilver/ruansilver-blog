@@ -427,15 +427,14 @@ async function verifyEntryAndSeo() {
       };
     });
     assert.equal(home.heading, '关于 / 小工具');
-    assert.deepEqual(home.tools.filter(({ tag }) => tag === 'SPAN').map(({ text }) => text), ['配色生成器', '中文排版检查']);
-    assert.deepEqual(home.tools.filter(({ tag }) => tag === 'A').map(({ text, href }) => [text, href]), [
+    assert.ok(home.tools.every(({ tag, tabIndex }) => tag === 'A' && tabIndex >= 0));
+    assert.deepEqual(home.tools.map(({ text, href }) => [text, href]), [
       ['星图 ◷', '/star/'],
       ['Clock', '/clock/'],
       ['Focus', '/focus/'],
       ['Transfer', '/transfer/'],
     ]);
     assert.deepEqual(home.heroTools, TOOL_PATHS);
-    assert.ok(home.tools.filter(({ href }) => TOOL_PATHS.includes(href)).every(({ tabIndex }) => tabIndex >= 0));
     const expectedNav = ['博客', '随心', '星图', '关于'];
     assert.deepEqual(home.headerNav, expectedNav);
     assert.equal(home.mobileNav.length, 4);

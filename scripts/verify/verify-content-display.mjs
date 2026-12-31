@@ -25,7 +25,7 @@ const notes = [
   { id: 'null-image', date: '2028-02-28', title: null, images: [b] },
   { id: 'missing-image-title', date: '2028-02-01', images: [a, b] },
   { id: 'new-year', date: '2028-01-01', body: '新年第一条随心。' },
-  { id: 'named-text', date: '2027-12-31', title: '原题 · 文字', body: '独立于标题的正文。' },
+  { id: 'named-text', date: '2027-12-31', title: '原题 · 文字 ' + 'NarrowScreen'.repeat(4), body: '独立于标题的正文。' },
   { id: 'named-image', date: '2027-12-30', title: '原题 · 图片', images: [b, a, b, a] },
 ];
 const homeMode = process.argv.includes('--home-settings');
@@ -172,10 +172,31 @@ async function verifyMetadata(page, entry, isPost) {
   }, canonical);
 }
 
+// Chrome 会自动拆开嵌套的 a，先在两份列表原文中核对开闭顺序。
+function verifyAnchorPairs(file) {
+  const html = read(file).toString().replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  let open = false;
+  for (const [, slash] of html.matchAll(/<(\/?)a(?=\s|>)/gi)) {
+    assert.equal(open, !!slash, file + ' 链接嵌套或闭合错误');
+    open = !slash;
+  }
+  assert.equal(open, false, file + ' 链接未闭合');
+}
+
 async function verifyNote(page, row, note, view) {
   const home = view === 'home';
-  const date = noteDate(note.date);
-  assert.equal(await row.locator('.when').innerText(), home ? date.slice(7) : date);
+  const date = home ? noteDate(note.date).slice(7) : noteDate(note.date);
+  const href = `/notes/${note.id}/`;
+  assert.equal(await row.locator('.when').innerText(), date);
+  if (view === 'detail') {
+    assert.equal(await row.locator('a.when, a .when, .when a').count(), 0);
+  } else {
+    const links = await row.locator('a:not(.prose a)').evaluateAll(nodes =>
+      nodes.map(el => [el.matches('.when'), el.innerText, el.getAttribute('href')]));
+    const expected = [[true, date, href]];
+    if (note.title) expected.push([false, note.title, href]);
+    assert.deepEqual(links, expected, view + ' ' + href);
+  }
   if (home) {
     assert.equal(await row.locator('p').innerText(), note.title || note.body || '');
   } else {
@@ -184,6 +205,7 @@ async function verifyNote(page, row, note, view) {
   }
   const images = note.images ?? [];
   const shots = row.locator('[data-zoom]');
+  assert.ok(await shots.evaluateAll(nodes => nodes.every(el => !el.closest('a'))), view + ' ' + href);
   assert.deepEqual(await shots.evaluateAll(nodes => nodes.map(el => el.dataset.full)), home ? images.slice(0, 3) : images);
   if (images.length) {
     await shots.first().waitFor();
@@ -195,6 +217,7 @@ async function verifyNote(page, row, note, view) {
     })));
   }
   if (note.id === 'album') {
+    const url = page.url();
     await shots.last().click();
     const dialog = page.getByRole('dialog', { name: '图片查看' });
     await dialog.waitFor();
@@ -206,10 +229,14 @@ async function verifyNote(page, row, note, view) {
     assert.equal(path, a);
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
+    assert.equal(page.url(), url);
+    assert.ok(await shots.last().evaluate(el => el === document.activeElement));
   }
 }
 
 async function verifyPages(browser, origin, group) {
+  verifyAnchorPairs('index.html');
+  verifyAnchorPairs('notes/index.html');
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   page.setDefaultTimeout(8000);
   const errors = [], pending = [], received = {};
@@ -261,6 +288,22 @@ async function verifyPages(browser, origin, group) {
   assert.equal(await page.locator('.pmeta').innerText(), '2028.03.01');
   await verifyMetadata(page, posts[0], true);
 
+  // 最后一批的长标题已进入首页前三。连验列表、详情与固定顶栏下的返回入口。
+  if (top.some(note => note.id === 'named-text')) {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await go('/');
+    const path = '/notes/named-text/';
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+    assert.ok(await fits());
+    await navigate(page, () => page.locator(`.note > p > a[href="${path}"]`).click(), path);
+    assert.ok(await fits());
+    const back = await page.locator('.backto').boundingBox();
+    const nav = await page.locator('#nav').boundingBox();
+    assert.ok(back.height >= 44 && back.y >= nav.y + nav.height);
+    await navigate(page, () => page.locator('.backto').click(), '/notes/');
+    assert.ok(await fits());
+    await navigate(page, () => page.locator('.note .when').first().press('Enter'), `/notes/${top[0].id}/`);
+  }
   const rss = await verifyFeed(page, group);
   await Promise.all(pending);
   assert.deepEqual(errors, []);
