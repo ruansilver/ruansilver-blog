@@ -1,6 +1,7 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
+import { formatContentDate } from '../../lib/content-date';
 import { cssUrl } from '../../lib/css-url';
 import { getWikiIndex } from '../../lib/wikilinks';
 import { getSeriesIndex } from '../../lib/series';
@@ -25,7 +26,6 @@ const { prev, next } = sx.prevNext(entry.id);
 const railItems = inSeries && root ? sx.readingOrder(root.id) : []; // 整棵树的顺读序，作侧边导航
 const isRoot = inSeries && depth === 0; // 系列根（顶层封面入口）
 
-const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 // 面包屑（JSON-LD + 可见）：首页 / 博客 / 根…自身。独立文章退化为 首页/博客/自身（与改造前一致）。
@@ -81,7 +81,7 @@ const childCards = children.map((c) => {
       )}
       <span class="ptag mono">{entry.data.category}{entry.data.tags.length ? ` · ${entry.data.tags.join(' / ')}` : ''}</span>
       <h1>{entry.data.title}</h1>
-      <span class="pmeta">{fmt(entry.data.date)}{entry.data.updated ? ` · 更新 ${fmt(entry.data.updated)}` : ''}{inSeries && root && !isRoot ? ` · 系列「${root.title}」` : ''}</span>
+      <span class="pmeta">{formatContentDate(entry.data.date, 'YYYY.MM.DD')}{entry.data.updated ? ` · 更新 ${formatContentDate(entry.data.updated, 'YYYY.MM.DD')}` : ''}{inSeries && root && !isRoot ? ` · 系列「${root.title}」` : ''}</span>
     </header>
 
     <div class="prose-col">
@@ -99,7 +99,7 @@ const childCards = children.map((c) => {
                 <div class="cardbody">
                   <span class="ctag">{isFolder ? `目录 · ${sub} 篇` : '文章'}</span>
                   <h3>{c.title}</h3>
-                  <span class="cmeta">{fmt(c.date)}</span>
+                  <span class="cmeta">{formatContentDate(c.date, 'YYYY.MM.DD')}</span>
                 </div>
               </a>
             ))}

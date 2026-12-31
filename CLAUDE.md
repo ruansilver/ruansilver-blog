@@ -136,6 +136,7 @@ docs/                 活需求文档、后台指南、设计原型与历史归�
 - **主页和沉浸页动效只走 CSS transform / opacity 合成层**：不要恢复 canvas 逐帧重绘；图片背景下必须关闭全站光球动效。
 - **Clock / Focus 隐藏时停止非必要工作**：计时以时间戳校准，不能用 `setInterval` 累加；`visibilitychange` 要清理刷新、idle timer 和动画，恢复时按真实时间校正。
 - **访客偏好只使用既定 4 键**：`rs-bg-clock`、`rs-bg-focus`、`rs-focus-prefs`、`rs-focus-log`。Clock / Focus 在 `rs-focus-prefs` 内分域，只持久化实际修改过的字段；不要增加平行键或把管理员默认整包固化到访客存储。
+- **内容日期与随心摘要**：文章和随心的 YYYY-MM-DD 通过 `formatContentDate` 按 UTC 日历值展示，真实时刻和 Focus 本地日界另算。随心集合把空串标题视为未填，各入口保留原回退。`npm run verify:content-display` 使用独立副本和系统 Chrome，分三批在 UTC、新加坡、洛杉矶构建，核页面、图组、元数据、分享卡像素与 RSS。结果写入 `output/playwright/content-display.json`。
 - **双链不靠组件路由**：解析表经 `<Content wikiResolve={idx.map}>` 传入。`markdoc.config.mjs` 与索引共用 `src/lib/wikilinks-markdoc.ts` 的 text / link / wikilink 转换。按文章、随心顺序解析标题或 slug，关系与星图节点按公开路径区分。普通 .md 正文保留 Astro 渲染语义。
 - **双链验证**：`npm run verify:wikilinks` 复制源码与依赖到临时目录，四次空输出构建，使用隔离系统 Chrome。正常和减少动态效果场景需能访问 jsDelivr 的 d3-force@3，降级场景只阻断该模块。结果写入 `output/playwright/wikilinks.json`。
 - **层级系列由扁平 frontmatter 重建**：`parent` / `order` 是唯一结构来源，URL 保持扁平 `/blog/<id>/`。`getSeriesIndex` 仅生产 memo、dev 实时重建；任一节点都可同时有正文和子节点。

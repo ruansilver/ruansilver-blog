@@ -1,6 +1,7 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection } from 'astro:content';
+import { formatContentDate } from '../../lib/content-date';
 import { cssUrl } from '../../lib/css-url';
 import { getSeriesIndex } from '../../lib/series';
 
@@ -9,7 +10,6 @@ const posts = await getCollection('posts', ({ data }) => !data.draft);
 const dataById = new Map(posts.map((p) => [p.id, p.data]));
 const sx = await getSeriesIndex();
 const tops = sx.topLevelEntries(); // 已按日期倒序
-const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 ---
 <Base title="博客" path="/blog/" description="展示分析 —— 深度长文与系统记录" breadcrumbs={[{ name: '首页', url: '/' }, { name: '博客', url: '/blog/' }]}>
   <main class="section">
@@ -29,7 +29,7 @@ const fmt = (d: Date) => `${d.getFullYear()}.${String(d.getMonth() + 1).padStart
             <div class="cardbody">
               <span class="ctag">{isSeries ? '系列 · SERIES' : (d?.category ?? '展示分析')}</span>
               <h3>{p.title}</h3>
-              <span class="cmeta">{fmt(p.date)}{isSeries ? ` · ${chapters} 章 ${pieces} 篇` : (d?.tags?.length ? ` · ${d.tags.join(' / ')}` : '')}</span>
+              <span class="cmeta">{formatContentDate(p.date, 'YYYY.MM.DD')}{isSeries ? ` · ${chapters} 章 ${pieces} 篇` : (d?.tags?.length ? ` · ${d.tags.join(' / ')}` : '')}</span>
             </div>
           </a>
         );

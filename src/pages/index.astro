@@ -2,6 +2,7 @@
 import { TOOL_PAGES } from '../config/tools.mjs';
 import Base from '../layouts/Base.astro';
 import { getCollection } from 'astro:content';
+import { formatContentDate } from '../lib/content-date';
 import { cssUrl } from '../lib/css-url';
 import home from '../data/home.json';
 
@@ -14,7 +15,6 @@ const topNotes = notes.slice(0, 3);
 
 const letters = [...home.username];
 const tealFrom = (home as any).usernameSplit ?? Math.ceil(letters.length / 2);
-const fmt = (d: Date) => `${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
 const kk = home.kicker.split('·');
 const signatureHighlight = home.signatureHighlight || '';
 const signatureHighlightAt = signatureHighlight ? home.signature.indexOf(signatureHighlight) : -1;
@@ -74,7 +74,7 @@ const snippet = (s: string) => s.replace(/[#>*`_\-\[\]!()]/g, '').trim().slice(0
           <a class="entry" href={`/blog/${p.id}/`}>
             <span class="num">№ {String(i + 1).padStart(2, '0')}</span>
             <h4>{p.data.title}</h4>
-            <span class="meta">{p.data.category} <span class="dot">·</span> {fmt(p.data.date)}</span>
+            <span class="meta">{p.data.category} <span class="dot">·</span> {formatContentDate(p.data.date, 'MM / DD')}</span>
           </a>
         ))}
         {topPosts.length === 0 && <p class="meta">还没有文章——在后台发一篇吧。</p>}
@@ -85,7 +85,7 @@ const snippet = (s: string) => s.replace(/[#>*`_\-\[\]!()]/g, '').trim().slice(0
         <div class="col-head"><span class="ix mono">02</span><h3>最新随心</h3></div>
         {topNotes.map((n) => (
           <div class="note">
-            <span class="when">{fmt(n.data.date)}</span>
+            <span class="when">{formatContentDate(n.data.date, 'MM / DD')}</span>
             <p>{n.data.title ?? snippet(n.body ?? '')}</p>
             {n.data.images.length > 0 && (
               <div class={n.data.images.length === 1 ? 'shots one' : 'shots'}>

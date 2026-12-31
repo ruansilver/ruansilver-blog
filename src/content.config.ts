@@ -42,7 +42,8 @@ const notes = defineCollection({
   // Sveltia 会把纯 ISO 日期 slug 写成无引号 YAML，解析后是 Date；Astro loader 的 entry id 必须是字符串。
   loader: glob({ pattern: '**/*.{md,mdoc}', base: './src/content/notes', generateId: noteEntryId }),
   schema: z.object({
-    title: z.string().optional().nullable(),
+    // 空字符串也表示未填，首页、详情和 RSS 各自沿用无标题时的回退。
+    title: z.string().optional().nullable().transform((title) => title === '' ? undefined : title),
     images: z.array(z.string()).default([]),
     tags: z.array(z.string()).default([]),
     date: z.coerce.date(),

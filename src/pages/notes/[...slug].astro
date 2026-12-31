@@ -1,6 +1,7 @@
 ---
 import Base from '../../layouts/Base.astro';
 import { getCollection, render } from 'astro:content';
+import { formatContentDate } from '../../lib/content-date';
 import { cssUrl } from '../../lib/css-url';
 import { getWikiIndex } from '../../lib/wikilinks';
 
@@ -12,7 +13,6 @@ const { entry } = Astro.props;
 const { Content } = await render(entry);
 const idx = await getWikiIndex();
 const backlinks = idx.backlinks(`/notes/${entry.id}/`);
-const fmt = (d: Date) => `${d.getFullYear()} / ${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
 const noteSnippet = (entry.body ?? '').replace(/[#>*`_\-\[\]!()]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
 const noteTitle = entry.data.title ?? '随心';
 const noteDesc = entry.data.title ?? (noteSnippet || '随心记录');
@@ -35,7 +35,7 @@ const noteDesc = entry.data.title ?? (noteSnippet || '随心记录');
 >
   <main class="section" style="max-width:680px" data-pagefind-body data-pagefind-meta="type:随心">
     <a class="backto" href="/notes/" style="margin-bottom:1.4rem" data-pagefind-ignore><span class="ar" aria-hidden="true">←</span> 返回随心 · 时间线</a>
-    <div><span class="when mono">{fmt(entry.data.date)}</span></div>
+    <div><span class="when mono">{formatContentDate(entry.data.date, 'YYYY / MM / DD')}</span></div>
     {entry.data.title && <h1 style="font-family:var(--disp);font-size:2rem;margin:.4rem 0 1rem">{entry.data.title}</h1>}
     <div class="prose"><Content wikiResolve={idx.map} /></div>
     {entry.data.images.length > 0 && (
