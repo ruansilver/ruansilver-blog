@@ -588,6 +588,11 @@ body.rs-posts-native-list #nc-root > .sui.app-shell > .outer > .main > .page-roo
   .tree-toast { right: calc(12px + var(--rs-safe-right)); bottom: calc(12px + var(--rs-safe-bottom)); }
 }
 
+@media (pointer: coarse) {
+  .rs-admin-brand { min-width: 44px; min-height: 44px; }
+  .rs-admin-link, .rs-admin-frontdoor { justify-content: center; min-width: 44px; min-height: 44px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }

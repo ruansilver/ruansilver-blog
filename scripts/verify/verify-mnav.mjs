@@ -302,6 +302,154 @@ try {
   assert.ok(requestedPaths.has(spacedCoverPath), '浏览器必须请求含空格封面的完整路径');
   assert.ok(successfulResponsePaths.has(spacedCoverPath), '含空格封面请求必须返回成功响应');
   pass(stage, { ...background, requested: requestedPaths.has(spacedCoverPath), successfulResponse: successfulResponsePaths.has(spacedCoverPath) });
+
+  stage = 'fine desktop header preservation and keyboard focus';
+  await dpage.goto(`${URLBASE}/about/`, { waitUntil: 'networkidle' });
+  const fineHeader = await dpage.evaluate(() => {
+    const rect = (el) => { const r = el.getBoundingClientRect(); return { width: Number(r.width.toFixed(2)), height: Number(r.height.toFixed(2)) }; };
+    return {
+      fine: matchMedia('(pointer:fine)').matches,
+      coarse: matchMedia('(pointer:coarse)').matches,
+      mark: rect(document.querySelector('#nav .mark')),
+      links: [...document.querySelectorAll('#nav .navlinks a')].map(rect),
+      tools: [...document.querySelectorAll('#nav .tools .icon-btn')].filter((el) => getComputedStyle(el).display !== 'none').map(rect),
+    };
+  });
+  assert.equal(fineHeader.fine, true, '桌面对照必须为细指针');
+  assert.equal(fineHeader.coarse, false, '桌面对照不得触发粗指针');
+  assert.deepEqual(fineHeader.mark, { width: 34, height: 34 }, '细指针头像容器须保持 34x34');
+  assert.equal(fineHeader.links.length, 4, '桌面端须展示 4 个主导航链接');
+  assert.ok(fineHeader.links.every((b) => b.height < 44), '细指针主导航高度不应被粗指针规则放大');
+  assert.equal(fineHeader.tools.length, 4, '桌面端须展示 4 个顶栏工具按钮');
+  assert.ok(fineHeader.tools.every((b) => b.width === 36 && b.height === 36), '细指针顶栏按钮须保持 36x36');
+  await dpage.locator('#nav .mark').focus();
+  await dpage.keyboard.press('Tab');
+  const firstNavFocus = await dpage.locator('#nav .navlinks a').first().evaluate((el) => ({
+    focused: document.activeElement === el,
+    outlineWidth: parseFloat(getComputedStyle(el).outlineWidth),
+  }));
+  assert.equal(firstNavFocus.focused, true, '桌面顶栏须支持键盘 Tab 导航');
+  assert.ok(firstNavFocus.outlineWidth >= 2, '桌面顶栏焦点轮廓不得弱于 2px');
+  pass(stage, { ...fineHeader, firstNavFocus });
+
+  stage = 'coarse shared header 44px targets and avoidance';
+  const coarseCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  await coarseCtx.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === URLBASE) return route.continue();
+    if (url.hostname === 'fonts.googleapis.com') return route.fulfill({ status: 200, contentType: 'text/css', body: '' });
+    if (url.pathname.startsWith('/api/transfer/')) return route.fulfill({ status: 200, contentType: 'application/json', body: '{"revision":0,"available":false}' });
+    return route.abort();
+  });
+  const coarsePage = await coarseCtx.newPage();
+  const coarseSummary = [];
+  try {
+    const coarseMatrix = [
+      [320, 844], [390, 844], [844, 844], [860, 844], [861, 844], [1024, 844], [1280, 844], [844, 390],
+    ];
+    for (const path of ['/', '/about/', '/notes/', '/transfer/']) {
+      for (const [width, height] of coarseMatrix) {
+        await coarsePage.setViewportSize({ width, height });
+        await coarsePage.goto(`${URLBASE}${path}`, { waitUntil: 'domcontentloaded' });
+        if (path === '/transfer/') {
+          await coarsePage.waitForFunction(() => document.getElementById('transfer-app')?.dataset.controllerReady === 'true');
+        }
+        await coarsePage.evaluate(async () => {
+          const loader = document.getElementById('loader');
+          if (loader) {
+            await new Promise((done) => {
+              const check = () => {
+                const s = getComputedStyle(loader);
+                if (s.display === 'none' || s.visibility === 'hidden' || loader.getBoundingClientRect().bottom <= 0) done();
+                else setTimeout(check, 40);
+              };
+              check();
+            });
+          }
+          await document.activeViewTransition?.finished?.catch(() => {});
+          await document.fonts.ready;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        });
+        const sample = await coarsePage.evaluate(() => {
+          const nodes = [...document.querySelectorAll('#nav .mark, #nav .navlinks a, #nav .tools .icon-btn')].filter((el) => {
+            const s = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+          });
+          const hit = (el, x, y) => {
+            const node = document.elementFromPoint(x, y);
+            return Boolean(node && (node === el || el.contains(node)));
+          };
+          const items = nodes.map((el) => {
+            const r = el.getBoundingClientRect();
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            return {
+              id: el.id || (el.classList.contains('mark') ? 'mark' : el.textContent?.trim()),
+              width: Number(r.width.toFixed(2)), height: Number(r.height.toFixed(2)),
+              left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+              probes: [hit(el, cx, cy), hit(el, cx, cy - 20), hit(el, cx, cy + 20), hit(el, cx - 20, cy), hit(el, cx + 20, cy)],
+            };
+          });
+          const overlaps = [];
+          for (let i = 0; i < items.length; i++) {
+            for (let j = i + 1; j < items.length; j++) {
+              const a = items[i], b = items[j];
+              if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) {
+                overlaps.push([a.id, b.id]);
+              }
+            }
+          }
+          const navBottom = document.getElementById('nav').getBoundingClientRect().bottom;
+          const headTop = document.querySelector('main.section .section-head')?.getBoundingClientRect().top ?? null;
+          return {
+            coarse: matchMedia('(pointer:coarse)').matches,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            markAv: document.querySelector('#nav .mark-av').getBoundingClientRect().height,
+            navBottom, headTop, items, overlaps,
+          };
+        });
+        assert.equal(sample.coarse, true, `${path}@${width}x${height} 必须为粗指针`);
+        assert.equal(sample.scrollWidth <= width, true, `${path}@${width}x${height} 不得横向溢出`);
+        assert.equal(sample.markAv, 34, `${path}@${width}x${height} 头像视觉圆须保持 34px`);
+        assert.equal(sample.items.length, width <= 860 ? 5 : 9, `${path}@${width}x${height} 顶栏可见入口数量须保持不变`);
+        assert.deepEqual(sample.overlaps, [], `${path}@${width}x${height} 顶栏入口不得重叠`);
+        for (const item of sample.items) {
+          assert.ok(item.width >= 44 && item.height >= 44, `${path}@${width}x${height} ${item.id} 须达到 44x44: ${JSON.stringify(item)}`);
+          assert.ok(item.probes.every(Boolean), `${path}@${width}x${height} ${item.id} 中心与四向 20px 探针须命中: ${JSON.stringify(item)}`);
+        }
+        if (sample.headTop !== null) {
+          assert.ok(sample.headTop >= sample.navBottom - 0.5, `${path}@${width}x${height} 主区标题须避让固定顶栏: head=${sample.headTop}, nav=${sample.navBottom}`);
+        }
+        coarseSummary.push({ path, width, height, count: sample.items.length });
+      }
+    }
+    // 确认未污染搜索弹层的 .rs-search-x.icon-btn，且触屏开关与焦点回位正常。
+    await coarsePage.setViewportSize({ width: 390, height: 844 });
+    await coarsePage.goto(`${URLBASE}/`, { waitUntil: 'domcontentloaded' });
+    await coarsePage.waitForFunction(() => {
+      const loader = document.getElementById('loader');
+      return !loader || getComputedStyle(loader).display === 'none' || loader.getBoundingClientRect().bottom <= 0;
+    });
+    await coarsePage.locator('#searchBtn').tap();
+    await coarsePage.locator('#rs-search').waitFor({ state: 'visible' });
+    const searchClose = await coarsePage.locator('.rs-search-x.icon-btn').evaluate((el) => ({
+      height: el.getBoundingClientRect().height,
+      minHeight: getComputedStyle(el).minHeight,
+    }));
+    assert.ok(Math.abs(searchClose.height - 28) < 0.5 && searchClose.minHeight !== '44px', `搜索弹层关闭钮不得被顶栏粗指针规则改大: ${JSON.stringify(searchClose)}`);
+    await coarsePage.keyboard.press('Escape');
+    await coarsePage.locator('#rs-search').waitFor({ state: 'hidden' });
+    assert.equal(await coarsePage.evaluate(() => document.activeElement?.id), 'searchBtn', '关闭搜索弹层后焦点须回到 #searchBtn');
+    await coarsePage.locator('#menuBtn').tap();
+    assert.equal(await coarsePage.locator('#menuBtn').getAttribute('aria-expanded'), 'true', '触屏点按 #menuBtn 须打开目录');
+    await coarsePage.locator('#menuBtn').tap();
+    assert.equal(await coarsePage.locator('#menuBtn').getAttribute('aria-expanded'), 'false', '再次触屏点按 #menuBtn 须关闭目录');
+  } finally {
+    await coarseCtx.close();
+  }
+  pass(stage, { samples: coarseSummary.length });
   report.status = 'passed';
 } catch (error) {
   report.status = 'failed';

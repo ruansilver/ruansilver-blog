@@ -300,7 +300,11 @@ try {
       await page.evaluate(() => window.__designCleanup());
       assert.equal(await page.locator('#transfer-app').getAttribute('style'), '');
       assert.equal(await page.locator('.orb').evaluateAll((elements) => elements.filter((element) => element.checkVisibility()).length), 10);
-      assert.equal(await page.locator('.nav .mark').evaluate((element) => element.getBoundingClientRect().height), 34);
+      assert.equal(await page.locator('.nav .mark').evaluate((element) => element.getBoundingClientRect().height), viewport.width <= 844 ? 44 : 34);
+      assert.equal(await page.locator('.nav .mark-av').evaluate((element) => element.getBoundingClientRect().height), 34);
+      if (viewport.width <= 844) {
+        assert.notEqual(await page.locator('.nav .tools').evaluate((element) => getComputedStyle(element).gap), '4px');
+      }
       await context.close();
     }
   }

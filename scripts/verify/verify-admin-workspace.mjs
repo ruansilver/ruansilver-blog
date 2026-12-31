@@ -20,6 +20,7 @@ assert.match(index, /safe-area-inset-top/);
 assert.match(index, /safe-area-inset-bottom/);
 assert.match(index, /\.rs-admin-nav \{ z-index: 40/);
 assert.match(index, /\.rs-admin-tree \{ z-index: 35/);
+assert.match(index, /@media \(pointer: coarse\) \{[^}]*\.rs-admin-brand \{[^}]*min-height:\s*44px[^}]*\}[^}]*\.rs-admin-link, \.rs-admin-frontdoor \{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/s);
 const navScriptAt = index.indexOf('<script src="/admin/admin-nav.js"></script>');
 const bodyAt = index.indexOf('<body class="rs-admin-workspace">');
 const mountAt = index.indexOf('window.RSAdminNavigation.mountWorkbench()');
@@ -123,6 +124,7 @@ assert.match(styles, /safe-area-inset-bottom/);
 assert.match(styles, /max-height:\s*40vh/);
 assert.match(styles, /\.rs-admin-nav \{ z-index: 40/);
 assert.match(styles, /\.rs-admin-tree \{ z-index: 35/);
+assert.match(styles, /@media \(pointer: coarse\) \{[^}]*\.rs-admin-brand \{[^}]*min-height:\s*44px[^}]*\}[^}]*\.rs-admin-link, \.rs-admin-frontdoor \{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/s);
 assert.match(config, /^theme:\s*light\s*$/m);
 assert.match(headers, /\/admin\/\*\s*\n\s*Cache-Control:\s*no-store/);
 

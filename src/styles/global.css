@@ -100,6 +100,13 @@ html:not(.js) #loader{display:none}
 .icon-btn{width:36px;height:36px;border:1px solid var(--rule);background:transparent;color:inherit;border-radius:999px;
   cursor:pointer;font-size:.9rem;display:grid;place-items:center;transition:border-color .25s,color .25s,transform .25s;text-decoration:none}
 .icon-btn:hover{border-color:var(--teal);color:var(--teal);transform:translateY(-1px)}
+@media (pointer:coarse){
+  .nav .mark{min-width:44px;min-height:44px;justify-content:center}
+  .nav .navlinks a{display:flex;align-items:center;justify-content:center;min-width:44px;min-height:44px}
+  .nav .navlinks a::after{bottom:4px}
+  .nav .icon-btn{min-width:44px;min-height:44px}
+  main.section{padding-top:clamp(5rem,8vw,7rem)}
+}
 
 /* ====== 移动端目录（杂志目录页）====== */
 html.rs-lock{overflow:hidden}

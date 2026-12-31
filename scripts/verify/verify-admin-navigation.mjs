@@ -113,6 +113,16 @@ async function verify(root, mobile) {
       assert.deepEqual(await page.evaluate(snapshot), expected, '编辑器就绪 ' + path);
       assert.equal(await page.locator('.rs-admin-nav .is-active').count(), 2);
       assert.equal(await page.locator('.tree-new').getAttribute('href'), '#/collections/posts/new');
+      if (!mobile && path === '') {
+        const fineMetrics = await page.evaluate(() => ({
+          fine: matchMedia('(pointer:fine)').matches,
+          brandHeight: document.querySelector('.rs-admin-brand').getBoundingClientRect().height,
+          linkHeights: [...document.querySelectorAll('.rs-admin-links .rs-admin-link, .rs-admin-links .rs-admin-frontdoor')].map(el => el.getBoundingClientRect().height),
+        }));
+        assert.equal(fineMetrics.fine, true);
+        assert.ok(Math.abs(fineMetrics.brandHeight - 25) < 0.5);
+        assert.ok(fineMetrics.linkHeights.length === 8 && fineMetrics.linkHeights.every(h => Math.abs(h - 36) < 0.5));
+      }
       report.visits.push({ root, mobile, field, ...expected });
     }
     // 直开成功不代表单例之间切换后仍有表单。核对实际编辑区与浏览器历史。
@@ -176,8 +186,157 @@ async function verify(root, mobile) {
   }
 }
 
+async function verifyCoarseWorkbenchHeader(root) {
+  const repo = await createRepository();
+  const suffix = root === 'public' ? '.html' : '';
+  const workbench = '/admin/' + (suffix ? 'index.html' : '');
+  const context = await browser.newContext({
+    timezoneId: 'Asia/Singapore', serviceWorkers: 'block',
+    viewport: { width: 1024, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true,
+  });
+  context.setDefaultTimeout(10000);
+  await context.addInitScript(({ origin }) => {
+    if (location.origin !== origin || window !== window.top) return;
+    localStorage.setItem('sveltia-cms.user', JSON.stringify({
+      backendName: 'github', token: 'offline-only', id: 27, name: 'Fixture', login: 'fixture',
+      email: 'fixture@example.test', avatarURL: '', profileURL: '', bot: false,
+    }));
+  }, { origin: ORIGIN });
+  const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.yml': 'text/yaml; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg' };
+  await context.route('**/*', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin === ORIGIN) {
+      const p = url.pathname.endsWith('/') ? url.pathname + 'index.html' : url.pathname;
+      const body = await readFile(root + p).catch(() => null);
+      if (!body) return route.fulfill({ status: 404, body: '' });
+      const ext = p.slice(p.lastIndexOf('.'));
+      return route.fulfill({ body, contentType: mime[ext] || 'application/octet-stream' });
+    }
+    const response = await repo.respond(url, req.method(), req.postDataJSON());
+    return route.fulfill(response);
+  });
+  const page = await context.newPage();
+  const results = [];
+  const measure = () => page.evaluate(() => {
+    const nodes = [...document.querySelectorAll('.rs-admin-brand, .rs-admin-links .rs-admin-link, .rs-admin-links .rs-admin-frontdoor, #tree-mobile-open, .rs-admin-mobile-menu summary')]
+      .filter(el => {
+        const s = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+      });
+    const hit = (el, x, y) => {
+      const node = document.elementFromPoint(x, y);
+      return Boolean(node && (node === el || el.contains(node)));
+    };
+    const items = nodes.map(el => {
+      const r = el.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      return {
+        label: el.dataset.navRoute || el.id || el.tagName,
+        width: Number(r.width.toFixed(2)), height: Number(r.height.toFixed(2)),
+        left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+        probes: [hit(el, cx, cy), hit(el, cx, cy - 20), hit(el, cx, cy + 20), hit(el, cx - 20, cy), hit(el, cx + 20, cy)],
+      };
+    });
+    const overlaps = [];
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i], b = items[j];
+        if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) {
+          overlaps.push([a.label, b.label]);
+        }
+      }
+    }
+    const nav = document.querySelector('.rs-admin-nav').getBoundingClientRect();
+    const content = document.querySelector('#nc-root').getBoundingClientRect();
+    return {
+      coarse: matchMedia('(pointer:coarse)').matches,
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      navBottom: nav.bottom, contentTop: content.top, items, overlaps,
+    };
+  });
+  try {
+    await page.goto(ORIGIN + workbench + '#/collections/posts', { waitUntil: 'domcontentloaded' });
+    await page.locator('#rs-posts-guide').waitFor({ state: 'visible', timeout: 15000 });
+    await page.evaluate(async () => {
+      await document.activeViewTransition?.finished?.catch(() => {});
+      await document.fonts.ready;
+    });
+    const matrix = [
+      [320, 844], [390, 844], [844, 844], [980, 844], [981, 844], [1024, 844], [1120, 844], [1121, 844], [1280, 844],
+      [844, 390], [1024, 500],
+    ];
+    for (const [width, height] of matrix) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const full = await measure();
+      // 首屏关键样式（content-tree.css 尚未就绪）亦须维持 44px 与避让。
+      const critical = await page.evaluate(() => {
+        const sheet = [...document.styleSheets].find(item => item.href?.includes('/admin/content-tree.css'));
+        sheet.disabled = true;
+        try {
+          const nodes = [...document.querySelectorAll('.rs-admin-brand, .rs-admin-links .rs-admin-link, .rs-admin-links .rs-admin-frontdoor, #tree-mobile-open, .rs-admin-mobile-menu summary')]
+            .filter(el => {
+              const s = getComputedStyle(el);
+              const r = el.getBoundingClientRect();
+              return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+            });
+          return {
+            navBottom: document.querySelector('.rs-admin-nav').getBoundingClientRect().bottom,
+            contentTop: document.querySelector('#nc-root').getBoundingClientRect().top,
+            items: nodes.map(el => {
+              const r = el.getBoundingClientRect();
+              return { label: el.dataset.navRoute || el.id || el.tagName, width: Number(r.width.toFixed(2)), height: Number(r.height.toFixed(2)) };
+            }),
+          };
+        } finally { sheet.disabled = false; }
+      });
+      const expectedCount = width <= 980 ? 3 : 9;
+      assert.equal(full.coarse, true, `${root} ${width}x${height} coarse`);
+      assert.ok(full.scrollWidth <= width, `${root} ${width}x${height} overflow`);
+      assert.ok(full.contentTop >= full.navBottom - 0.5, `${root} ${width}x${height} content below nav`);
+      assert.ok(critical.contentTop >= critical.navBottom - 0.5, `${root} ${width}x${height} critical content below nav`);
+      assert.equal(full.items.length, expectedCount, `${root} ${width}x${height} count`);
+      assert.equal(critical.items.length, expectedCount, `${root} ${width}x${height} critical count`);
+      assert.deepEqual(full.overlaps, [], `${root} ${width}x${height} overlaps`);
+      for (const item of full.items) {
+        assert.ok(item.width >= 44 && item.height >= 44, `${root} ${width}x${height} ${item.label} < 44: ${JSON.stringify(item)}`);
+        assert.ok(item.probes.every(Boolean), `${root} ${width}x${height} ${item.label} probe miss: ${JSON.stringify(item)}`);
+      }
+      for (const item of critical.items) {
+        assert.ok(item.width >= 44 && item.height >= 44, `${root} ${width}x${height} critical ${item.label} < 44: ${JSON.stringify(item)}`);
+      }
+      results.push({ width, height, count: full.items.length });
+    }
+    // 触屏点按：980px 开合移动菜单；1024px 宽触屏直接点按切换随心并回到博客引导卡。
+    await page.setViewportSize({ width: 980, height: 844 });
+    await page.locator('.rs-admin-mobile-menu summary').tap();
+    assert.equal(await page.locator('.rs-admin-mobile-menu').getAttribute('open'), '');
+    await page.locator('.rs-admin-mobile-menu summary').tap();
+    assert.equal(await page.locator('.rs-admin-mobile-menu').getAttribute('open'), null);
+    await page.setViewportSize({ width: 1024, height: 844 });
+    await page.evaluate(async () => { await document.activeViewTransition?.finished?.catch(() => {}); });
+    await page.locator('.rs-admin-links [data-nav-route="notes"]').tap();
+    await page.locator('#nc-root [role=toolbar] h2').filter({ hasText: '随心记录' }).first().waitFor({ state: 'visible' });
+    await page.evaluate(async () => { await document.activeViewTransition?.finished?.catch(() => {}); });
+    await page.locator('.rs-admin-links [data-nav-route="posts"]').tap();
+    await page.locator('#rs-posts-guide').waitFor({ state: 'visible' });
+    assert.equal(repo.attempts, 0);
+    report.coarseHeader ??= {};
+    report.coarseHeader[root] = results;
+    console.log('PASS', root, 'coarse workbench header 44px matrix (' + results.length + ' viewports)');
+  } finally {
+    await context.close();
+  }
+}
+
 try {
-  for (const root of ['public', 'dist']) for (const mobile of [false, true]) await verify(root, mobile);
+  for (const root of ['public', 'dist']) {
+    for (const mobile of [false, true]) await verify(root, mobile);
+    await verifyCoarseWorkbenchHeader(root);
+  }
 } finally {
   await browser.close();
   await mkdir('output/playwright', { recursive: true });

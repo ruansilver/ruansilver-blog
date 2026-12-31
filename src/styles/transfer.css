@@ -428,9 +428,7 @@ body:has(#transfer-app[data-controller-ready="true"] :is(.transfer-message-text,
 @media(pointer:coarse){
   body:has(#transfer-app #transfer-room-code[inputmode="numeric"]:focus)>.corner.br{display:none}
   body:has(#transfer-app[data-controller-ready="true"]) .nav{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right));padding-top:max(.95rem,env(safe-area-inset-top))}
-  body:has(#transfer-app[data-controller-ready="true"]) .nav :is(.icon-btn,.mark){min-width:44px;min-height:44px}
   body:has(#transfer-app[data-controller-ready="true"]) .nav .tools{gap:4px}
-  body:has(#transfer-app[data-controller-ready="true"]) .navlinks a{display:flex;align-items:center;justify-content:center;min-width:44px;min-height:44px}
   body:has(#transfer-app[data-controller-ready="true"]) #bg .layer:not(:first-child),
   body:has(#transfer-app[data-controller-ready="true"]) #bg .layer:first-child .orb:nth-child(n+3){display:none}
   body:has(#transfer-app[data-controller-ready="true"]) #bg .orb{max-width:min(60vw,280px);max-height:min(60vw,280px)}
