@@ -210,47 +210,26 @@ singletons:
             name: coords
             widget: string
 
-  - name: immersive_pages
-    label: 沉浸页设置
-    file: src/data/immersive-pages.json
-    format: json
-    fields:
-      - label: Clock 默认背景
-        name: clockDefaultBackground
-        widget: image
-        required: false
-        default: ''
-        media_folder: /src/assets/bg
-        public_folder: /src/assets/bg
-        media_library:
-          config:
-            max_file_size: 819200
-            transformations:
-              raster_image:
-                format: webp
-                quality: 85
-                width: 2560
-      - label: Focus 默认背景
-        name: focusDefaultBackground
-        widget: image
-        required: false
-        default: ''
-        media_folder: /src/assets/bg
-        public_folder: /src/assets/bg
-        media_library:
-          config:
-            max_file_size: 819200
-            transformations:
-              raster_image:
-                format: webp
-                quality: 85
-                width: 2560
-
   - name: focus_defaults
     label: Focus 默认设置
     file: src/data/focus-defaults.json
     format: json
     fields:
+      - label: Focus 默认背景
+        name: defaultBackground
+        widget: image
+        required: false
+        default: ''
+        media_folder: /src/assets/bg
+        public_folder: /src/assets/bg
+        media_library:
+          config:
+            max_file_size: 819200
+            transformations:
+              raster_image:
+                format: webp
+                quality: 85
+                width: 2560
       - label: 当前专注时长（分钟）
         name: durationMinutes
         widget: number
@@ -335,6 +314,21 @@ singletons:
     file: src/data/clock-defaults.json
     format: json
     fields:
+      - label: Clock 默认背景
+        name: defaultBackground
+        widget: image
+        required: false
+        default: ''
+        media_folder: /src/assets/bg
+        public_folder: /src/assets/bg
+        media_library:
+          config:
+            max_file_size: 819200
+            transformations:
+              raster_image:
+                format: webp
+                quality: 85
+                width: 2560
       - label: 显示数字秒
         name: showSeconds
         widget: boolean

@@ -1,4 +1,5 @@
 {
+  "defaultBackground": "/src/assets/bg/Bookmarks _ X.webp",
   "showSeconds": false,
   "textTone": "auto",
   "overlayMode": "auto",

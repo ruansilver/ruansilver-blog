@@ -22,7 +22,7 @@ export async function createRepository() {
     [NOTE, '---\nslug: simple-note\ntitle: Simple Note\ndate: 2026-11-19\nimages:\n  - /img/avatar.jpg\ntags: []\ndraft: false\n---\n随心正文。\n'],
     ['src/content/posts/long.mdoc', '---\ntitle: Long Post\ncategory: Test\ncover: /img/avatar.jpg\ndate: 2026-01-31\ndraft: false\n---\n' + '一段较长的正文。\n\n'.repeat(500)],
   ]);
-  for (const name of ['home', 'immersive-pages', 'focus-defaults', 'clock-defaults']) {
+  for (const name of ['home', 'focus-defaults', 'clock-defaults']) {
     const path = 'src/data/' + name + '.json';
     files.set(path, await readFile(path, 'utf8'));
   }

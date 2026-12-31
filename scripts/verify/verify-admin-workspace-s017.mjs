@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join, relative, resolve } from 'node:path';
 import { chromium } from 'playwright';
+import { readBackgroundPaths } from '../lib/validate-tools.mjs';
 
 const PUBLIC = resolve('public');
 const OUTPUT = resolve(process.env.S017_OUTPUT_DIR || 'output/s017/admin-workspace');
@@ -13,9 +14,6 @@ const files = new Map([
   ['src/content/posts/fixture-post.mdoc', ['---', 'title: Fixture Post', 'description: Fixture body', 'category: Test', 'tags: []', 'cover: /img/covers/fixture.webp', 'date: 2026-11-19', 'updated: ""', 'parent: ""', 'order: 0', 'draft: false', '---', 'Fixture body content.'].join('\n')],
   ['src/content/notes/fixture-note.mdoc', ['---', 'slug: fixture-note', 'title: Fixture Note', 'date: 2026-11-19', 'tags: []', 'draft: false', '---', 'Fixture note.'].join('\n')],
   ['src/data/home.json', JSON.stringify({ kicker: 'Fixture', avatar: '/img/avatar.webp', username: 'ruansilver', usernameSplit: 4, signature: 'Fixture signature', socials: [], meta: { vol: '01', year: '2026', coords: '0,0' } })],
-  ['src/data/immersive-pages.json', JSON.stringify({ clockDefaultBackground: '', focusDefaultBackground: '' })],
-  ['src/data/focus-defaults.json', JSON.stringify({ durationMinutes: 25, presetMinutes: [25, 50], sound: 'glass', soundEnabled: true, volume: 0.5, showSeconds: false, autoHideControls: false, breathingEnabled: false, textTone: 'auto', overlayMode: 'auto', overlayPercent: 0, solidBackground: false })],
-  ['src/data/clock-defaults.json', JSON.stringify({ showSeconds: false, textTone: 'auto', overlayMode: 'auto', overlayPercent: 0, solidBackground: false })],
 ]);
 const report = { startedAt: new Date().toISOString(), checks: [], requests: [], externalRequests: [], writes: [], pageErrors: [], consoleErrors: [], screenshots: [], resources: { browserClosed: false, serverClosed: false } };
 let browser;
@@ -224,7 +222,15 @@ async function measureS085(page, width, height) {
 
 try {
   await mkdir(OUTPUT, { recursive: true });
-  for (const path of ['src/data/home.json', 'src/data/immersive-pages.json', 'src/data/focus-defaults.json', 'src/data/clock-defaults.json']) files.set(path, await readFile(path, 'utf8'));
+  files.set('src/data/home.json', await readFile('src/data/home.json', 'utf8'));
+  for (const path of ['src/data/focus-defaults.json', 'src/data/clock-defaults.json']) {
+    const defaults = JSON.parse(await readFile(path, 'utf8'));
+    // 站长留空时，仅为内存仓补一张图库图，以便仍能回归移除图片。
+    if (defaults.defaultBackground === '') {
+      defaults.defaultBackground = [...readBackgroundPaths()].find(item => item.endsWith('.webp'));
+    }
+    files.set(path, JSON.stringify(defaults));
+  }
   server = createServer(servePublic);
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
@@ -255,22 +261,26 @@ try {
   await page.waitForTimeout(3000);
   report.initialCmsText = await page.locator('#nc-root').innerText();
   await screenshot(page, 'workbench-desktop');
-  assert.equal(await page.locator('[data-nav-route]').count(), 12);
+  assert.equal(await page.locator('[data-nav-route]').count(), 10);
   assert.deepEqual(await page.locator('.rs-admin-nav > .rs-admin-links a[data-nav-route]').evaluateAll((links) => links.map((link) => [link.dataset.navRoute, link.textContent, link.getAttribute('href'), link.target])), [
     ['posts', '博客', '/admin/index.html#/collections/posts', '_self'],
     ['notes', '随心记录', '/admin/index.html#/collections/notes', '_self'],
     ['home', '首页设置', '/admin/index.html#/collections/_singletons/entries/home', '_self'],
-    ['immersive', '沉浸页', '/admin/index.html#/collections/_singletons/entries/immersive_pages', '_self'],
     ['focus', 'Focus', '/admin/index.html#/collections/_singletons/entries/focus_defaults', '_self'],
     ['clock', 'Clock', '/admin/index.html#/collections/_singletons/entries/clock_defaults', '_self'],
   ]);
   pass('The actual Sveltia vendor mounts after the synchronous shared navigation');
 
   report.routeViews = {};
-  for (const route of ['posts', 'notes', 'home', 'immersive', 'focus', 'clock']) {
+  for (const route of ['posts', 'notes', 'home', 'focus', 'clock']) {
     await page.locator('[data-nav-route="' + route + '"]').first().click();
     await page.waitForFunction((expected) => location.hash.includes(expected), route);
-    await page.waitForTimeout(500);
+    if (route === 'focus' || route === 'clock') {
+      const label = route === 'focus' ? 'Focus 默认背景' : 'Clock 默认背景';
+      await page.locator('#nc-root .field[data-key-path="defaultBackground"]').getByText(label, { exact: true }).waitFor();
+    } else {
+      await page.waitForTimeout(500);
+    }
     assert.equal(await page.locator('[data-nav-route="' + route + '"]').first().getAttribute('aria-current'), 'page');
     report.routeViews[route] = { text: (await page.locator('#nc-root').innerText()).slice(0, 5000), inputs: await page.locator('#nc-root input').evaluateAll((inputs) => inputs.map((input) => ({ type: input.type, value: input.value, label: input.getAttribute('aria-labelledby') }))) };
     if (route === 'home') {
@@ -284,54 +294,66 @@ try {
     }
   }
   await page.goBack();
+  await page.locator('.rs-admin-links [data-nav-route="focus"][aria-current="page"]').waitFor();
   await page.goForward();
+  await page.locator('.rs-admin-links [data-nav-route="clock"][aria-current="page"]').waitFor();
   assert.match(await page.locator('.rs-admin-context').textContent(), /Clock/);
-  const directPage = await context.newPage();
-  await directPage.goto(baseUrl + '/admin/index.html#/collections/_singletons/entries/focus_defaults', { waitUntil: 'domcontentloaded' });
-  await directPage.waitForTimeout(2500);
-  report.focusFreshPageText = await directPage.locator('#nc-root').innerText();
-  report.focusFreshPageInputs = await directPage.locator('#nc-root input').evaluateAll((inputs) => inputs.map((input) => ({ type: input.type, value: input.value, label: input.getAttribute('aria-labelledby') })));
-  await directPage.locator('#nc-root input[aria-labelledby]').nth(0).fill('30');
-  const focusSave = directPage.waitForResponse((response) => response.url() === API_ORIGIN + '/graphql' && response.request().postData()?.includes('mutation('));
-  await directPage.getByRole('button', { name: 'Save', exact: true }).click();
-  await focusSave;
-  assert.equal(JSON.parse(files.get('src/data/focus-defaults.json')).durationMinutes, 30);
-  pass('Focus settings load, edit and save into the in-memory repository fixture');
-  await directPage.close();
   report.singletonForms = {};
-  for (const [route, field] of [['immersive', 'Clock 默认背景'], ['clock', '显示数字秒']]) {
+  for (const [route, label, key, target] of [
+    ['focus', 'Focus', 'durationMinutes', 30],
+    ['clock', 'Clock', 'overlayPercent', 10],
+  ]) {
+    const path = 'src/data/' + route + '-defaults.json';
+    const other = route === 'clock' ? 'src/data/focus-defaults.json' : 'src/data/clock-defaults.json';
+    const untouched = files.get(other);
+    const original = JSON.parse(files.get(path));
+    const value = original[key] === target ? target + 1 : target;
     const settingsPage = await context.newPage();
-    await settingsPage.goto(baseUrl + '/admin/index.html#/collections/_singletons/entries/' + (route === 'immersive' ? 'immersive_pages' : 'clock_defaults'), { waitUntil: 'domcontentloaded' });
-    await settingsPage.getByText(field, { exact: true }).first().waitFor({ state: 'visible', timeout: 12000 });
-    report.singletonForms[route] = { text: (await settingsPage.locator('#nc-root').innerText()).slice(0, 2500), inputs: await settingsPage.locator('#nc-root input').evaluateAll((inputs) => inputs.map((input) => ({ type: input.type, value: input.value, label: input.getAttribute('aria-labelledby') }))) };
-    if (route === 'immersive') {
-      await settingsPage.locator('#nc-root .field-wrapper').nth(0).locator('button[aria-label="remove_image"]').click();
-      const save = settingsPage.waitForResponse((response) => response.url() === API_ORIGIN + '/graphql' && response.request().postData()?.includes('mutation('));
+    settingsPage.on('pageerror', error => report.pageErrors.push({ message: error.message, stack: error.stack }));
+    const url = baseUrl + '/admin/index.html#/collections/_singletons/entries/' + route + '_defaults';
+    await settingsPage.goto(url, { waitUntil: 'domcontentloaded' });
+    const image = settingsPage.locator('#nc-root .field[data-key-path="defaultBackground"]');
+    const filename = image.getByRole('textbox', { name: label + ' 默认背景', exact: true });
+    const number = settingsPage.locator('#nc-root .field[data-key-path="' + key + '"]').getByRole('spinbutton');
+    const saveSettings = async expected => {
+      const saved = settingsPage.waitForResponse(response => response.url() === API_ORIGIN + '/graphql' && response.request().postData()?.includes('mutation('));
       await settingsPage.getByRole('button', { name: 'Save', exact: true }).click();
-      await save;
-      assert.equal(JSON.parse(files.get('src/data/immersive-pages.json')).clockDefaultBackground, '');
-      pass('Immersive background setting loads, edits and saves into the in-memory repository fixture');
-    } else {
-      await settingsPage.locator('#nc-root input[aria-labelledby]').nth(0).fill('10');
-      const save = settingsPage.waitForResponse((response) => response.url() === API_ORIGIN + '/graphql' && response.request().postData()?.includes('mutation('));
-      await settingsPage.getByRole('button', { name: 'Save', exact: true }).click();
-      await save;
-      assert.equal(JSON.parse(files.get('src/data/clock-defaults.json')).overlayPercent, 10);
-      pass('Clock settings load, edit and save into the in-memory repository fixture');
-    }
+      await saved;
+      const write = report.writes.at(-1);
+      assert.deepEqual(write.additions.map(item => item.path), [path]);
+      assert.equal(write.deletions.length, 0);
+      assert.deepEqual(JSON.parse(files.get(path)), expected);
+      assert.equal(files.get(other), untouched);
+    };
+    assert.equal(await filename.innerText(), original.defaultBackground);
+    await settingsPage.getByText('显示数字秒', { exact: true }).first().waitFor({ state: 'visible' });
+    assert.equal(Number(await number.inputValue()), original[key]);
+    report.singletonForms[route] = { background: original.defaultBackground, key, value };
     await screenshot(settingsPage, route + '-settings');
+    await number.fill(String(value));
+    await saveSettings({ ...original, [key]: value });
+    pass(label + ' saves ' + key + ' without changing the default image or the other singleton');
+
+    await settingsPage.reload({ waitUntil: 'domcontentloaded' });
+    assert.equal(Number(await number.inputValue()), value);
+    assert.equal(await filename.innerText(), original.defaultBackground);
+    await image.getByRole('button', { name: 'remove_image', exact: true }).click();
+    await saveSettings({ ...original, [key]: value, defaultBackground: '' });
+    pass(label + ' clears just its own default image and retains the saved settings');
     await settingsPage.close();
   }
   await page.goto(baseUrl + '/admin/index.html#/collections/_singletons/entries/focus_defaults', { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(2500);
-  for (const route of ['home', 'immersive', 'focus', 'clock']) {
+  await page.locator('#nc-root .field[data-key-path="durationMinutes"]').waitFor({ state: 'visible' });
+  for (const route of ['home', 'focus', 'clock']) {
     assert.match(report.routeViews[route].text, /Save/);
     assert.match(report.routeViews[route].text, /editing/);
   }
-  pass('Six content/settings routes, current context and browser history remain synchronized');
+  pass('Five content/settings routes, current context and browser history remain synchronized');
 
   await page.locator('.rs-admin-links [data-nav-route="posts"]').click();
-  await page.getByText('Fixture Post', { exact: true }).waitFor({ state: 'visible' });
+  // 左树先于列表出现。等 CMS 完成切页再改变视口，避免中止正在进行的视图过渡。
+  await page.locator('#nc-root').getByText('Fixture Post', { exact: true }).waitFor({ state: 'visible' });
+  await page.evaluate(async () => { await document.activeViewTransition?.finished; });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('summary[aria-label="打开后台导航"]').focus();
   await page.keyboard.press('Enter');
@@ -440,11 +462,14 @@ try {
   const saveResponse = page.waitForResponse((response) => response.url() === API_ORIGIN + '/graphql' && response.request().postData()?.includes('mutation('));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await saveResponse;
-  assert.equal(report.writes.length, 5);
+  assert.equal(report.writes.length, 6);
   assert.match(files.get('src/content/posts/fixture-post.mdoc'), /title: Fixture Post Edited/);
   pass('Sveltia edits and saves a content entry only into the in-memory repository fixture');
 
-  assert.equal(report.writes.length, 5);
+  assert.deepEqual(report.writes.map(write => write.additions.map(item => item.path)), [
+    ['src/data/home.json'], ['src/data/focus-defaults.json'], ['src/data/focus-defaults.json'],
+    ['src/data/clock-defaults.json'], ['src/data/clock-defaults.json'], ['src/content/posts/fixture-post.mdoc'],
+  ]);
   assert.ok(report.externalRequests.every((item) => item.intercepted && item.method === 'GET'));
   assert.ok(report.requests.every((item) => item.method === 'GET' || item.path === '/graphql'));
   assert.equal(report.pageErrors.length, 0);

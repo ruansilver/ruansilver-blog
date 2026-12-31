@@ -63,6 +63,10 @@ npx wrangler pages dev dist
 
 [admin-nav.js](public/admin/admin-nav.js) 同步加载。工作台首屏和内容树都使用同一个 hash 解析器。菜单短名用 `label`，需要区别的标题用 `title`。已有集合和单例以 [CMS 配置](public/admin/config.yml) 为准，独立页的 `page` 对应文件名和 `data-admin-page`。直开源文件用 .html，Pages 用目录或无扩展名地址。保持原 OAuth、自托管 CMS 与 GitHub 登录边界。
 
+后台顶栏的 **Clock** 和 **Focus** 分别管理各自的默认背景与参数。两页共用 `src/assets/bg/`，图片按最大宽度 2560px、单张上限 800 KiB 转存为 WebP。3.2 上线前请先发布或清理浏览器中的旧本地草稿，`config.yml` 变更会更新 Sveltia 配置摘要，旧备份可能失效。
+
+Sveltia 0.182.0 在两个单例间直接切换时可能只更新标题，编辑区为空。`admin-nav.js` 在工作台内先通过单例集合路由退出旧表单，再让原导航打开目标，不增加历史记录。升级 CMS 时复测首页设置、Focus、Clock 连续切换及前进后退，确认上游修复后可移除这段兼容处理。
+
 构建后运行 `npm run verify:admin-workspace` 与 `node "scripts/verify/verify-admin-navigation.mjs"`。后者在隔离的内存仓核对两种地址、首屏与实际编辑目标、移动菜单及独立页返回，报告在 `output/playwright/admin-navigation.json`。涉及写作和内容树的回归另跑 `verify:admin-writing`、`verify:content-tree` 与 `verify:content-sync`，保存测试只用模拟数据。
 
 ## 目录索引
@@ -71,8 +75,7 @@ npx wrangler pages dev dist
 - `src/content/notes/`：随心记录 / 图文动态
 - `src/assets/bg/`：Clock 与 Focus 共用的 WebP 背景源图
 - `src/data/home.json`：首页设置
-- `src/data/immersive-pages.json`：两页管理员默认背景
-- `src/data/clock-defaults.json`、`focus-defaults.json`：管理员默认设置
+- `src/data/clock-defaults.json`、`src/data/focus-defaults.json`：各页管理员默认设置，含 `defaultBackground`
 - `public/admin/`：自托管 Sveltia CMS 与配置
 - `scripts/check-content.mjs`：构建第一步的内容与配置守卫
 - `scripts/verify/`：浏览器和静态契约回归

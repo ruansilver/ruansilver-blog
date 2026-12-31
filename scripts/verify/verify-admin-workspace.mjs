@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { load } from '../../public/admin/js-yaml.js';
 import { readAdminNavigation, validateAdminNavigation } from '../lib/validate-admin-navigation.mjs';
+import { CLOCK_DEFAULT_FIELDS } from '../lib/validate-clock-defaults.mjs';
+import { FOCUS_DEFAULT_FIELDS } from '../lib/validate-focus-defaults.mjs';
 
 const index = fs.readFileSync('public/admin/index.html', 'utf8');
 const navigation = fs.readFileSync('public/admin/admin-nav.js', 'utf8');
@@ -36,7 +39,7 @@ assert.match(index, /prefs\.theme = 'light'/);
 assert.match(navigation, /label: '博客'/);
 assert.match(navigation, /label: '随心记录'/);
 assert.match(navigation, /label: '首页设置'/);
-assert.match(navigation, /label: '沉浸页'/);
+assert.doesNotMatch(navigation, /label: '沉浸页'/);
 assert.match(navigation, /label: 'Focus'/);
 assert.match(navigation, /label: 'Clock'/);
 assert.match(navigation, /label: '翻译设置'/);
@@ -62,6 +65,23 @@ assert.match(tree, /function syncCurrentSelection/);
 assert.match(tree, /syncWorkbench\(\)/);
 assert.match(tree, /readWorkbenchRoute\(\)/);
 validateAdminNavigation();
+assert.deepEqual(Array.from(readAdminNavigation('/admin/').items, item => item.id),
+  ['posts', 'notes', 'home', 'focus', 'clock', 'translation', 'turn']);
+const { singletons } = load(config);
+assert.deepEqual(singletons.map(item => item.name), ['home', 'focus_defaults', 'clock_defaults']);
+for (const [id, label, fields] of [['focus', 'Focus', FOCUS_DEFAULT_FIELDS], ['clock', 'Clock', CLOCK_DEFAULT_FIELDS]]) {
+  const settings = singletons.find(item => item.name === id + '_defaults');
+  assert.equal(settings.file, 'src/data/' + id + '-defaults.json');
+  assert.equal(settings.format, 'json');
+  assert.deepEqual(settings.fields.map(field => field.name).sort(), [...fields].sort());
+  assert.deepEqual(settings.fields.find(field => field.name === 'defaultBackground'), {
+    label: label + ' 默认背景', name: 'defaultBackground', widget: 'image', required: false, default: '',
+    media_folder: '/src/assets/bg', public_folder: '/src/assets/bg',
+    media_library: { config: {
+      max_file_size: 819200, transformations: { raster_image: { format: 'webp', quality: 85, width: 2560 } },
+    } },
+  });
+}
 for (const [from, to] of [
   ["id: 'focus'", "id: 'clock'"],
   ['entries/home', 'entries/home_extra'],

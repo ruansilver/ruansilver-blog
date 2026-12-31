@@ -4,7 +4,6 @@ import Base from '../layouts/Base.astro';
 import ImmersiveSettings from '../components/immersive/ImmersiveSettings.astro';
 import ImmersiveCursor from '../components/immersive/ImmersiveCursor.astro';
 import ImmersiveBackgroundGallery from '../components/immersive/ImmersiveBackgroundGallery.astro';
-import immersiveDefaults from '../data/immersive-pages.json';
 import clockDefaults from '../data/clock-defaults.json';
 import { getAstroBackgroundManifest } from '../lib/immersive-backgrounds/astro-manifest';
 import { clockTimeSnapshot } from '../lib/immersive-pages/clock-time';
@@ -13,7 +12,7 @@ import '../styles/immersive.css';
 import '../styles/immersive-gallery.css';
 
 const manifest = await getAstroBackgroundManifest();
-const defaultBackground = manifest.backgrounds.find(({ id }) => id === immersiveDefaults.clockDefaultBackground);
+const defaultBackground = manifest.backgrounds.find(({ id }) => id === clockDefaults.defaultBackground);
 const initialTime = clockTimeSnapshot();
 const readability = decideImmersiveReadability(defaultBackground?.readability.center, defaultBackground?.readability.lowerThird);
 const automaticOverlayPercent = Math.round(Math.max(readability.time.overlayOpacity, readability.microcopy.overlayOpacity) * 100);

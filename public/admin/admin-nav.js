@@ -16,7 +16,6 @@
         label: '设置',
         items: [
           { id: 'home', label: '首页设置', hash: '#/collections/_singletons/entries/home' },
-          { id: 'immersive', label: '沉浸页', title: '沉浸页设置', hash: '#/collections/_singletons/entries/immersive_pages' },
           { id: 'focus', label: 'Focus', title: 'Focus 默认设置', hash: '#/collections/_singletons/entries/focus_defaults' },
           { id: 'clock', label: 'Clock', title: 'Clock 默认设置', hash: '#/collections/_singletons/entries/clock_defaults' },
           { id: 'translation', label: '翻译设置', page: 'translation' },
@@ -232,6 +231,25 @@
     return header;
   }
 
+  // Sveltia 0.182.0 在单例间直接切换会清空编辑面板。先让它退出旧表单，
+  // 再交回原生 hashchange 挂载目标。两次 replaceState 不增加历史项。
+  function leavePreviousSingleton(event) {
+    if (!event.isTrusted || event.newURL !== window.location.href) return;
+    const from = readWorkbenchRoute(new URL(event.oldURL).hash).item;
+    const to = readWorkbenchRoute().item;
+    const parent = '#/collections/_singletons';
+    if (from === to || !from?.hash?.startsWith(parent + '/') || !to?.hash?.startsWith(parent + '/')) return;
+    if (!document.querySelector('#nc-root .content-editor')) return;
+
+    const state = history.state;
+    history.replaceState(state, '', parent);
+    try {
+      window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: event.oldURL, newURL: window.location.href }));
+    } finally {
+      history.replaceState(state, '', event.newURL);
+    }
+  }
+
   function mountWorkbench() {
     if (!document.body || document.querySelector('.rs-admin-nav')) return;
     if (!window.location.hash || ['#/', '#/collections'].includes(window.location.hash)) {
@@ -239,6 +257,7 @@
     }
     document.body.insertBefore(makeHeader('workbench', '内容工作台', true), document.body.firstChild);
     syncWorkbench();
+    window.addEventListener('hashchange', leavePreviousSingleton);
   }
 
   function mountStandalone(slot) {

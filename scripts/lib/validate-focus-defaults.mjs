@@ -1,7 +1,9 @@
+import { validateDefaultBackground } from './validate-immersive-backgrounds.mjs';
 import { FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX, FOCUS_PRESET_COUNT_MAX, FOCUS_SOUND_NAMES } from '../../src/lib/immersive-pages/focus-rules.ts';
 export { FOCUS_DURATION_MINUTES_MIN, FOCUS_DURATION_MINUTES_MAX, FOCUS_PRESET_COUNT_MAX, FOCUS_SOUND_NAMES } from '../../src/lib/immersive-pages/focus-rules.ts';
 
 export const FOCUS_DEFAULT_FIELDS = Object.freeze([
+  'defaultBackground',
   'durationMinutes',
   'presetMinutes',
   'sound',
@@ -37,7 +39,7 @@ function validateDuration(value, field, label) {
 /**
  * 校验 Focus 管理员默认值。函数不读取文件系统，供构建守卫与临时夹具共用。
  */
-export function validateFocusDefaults(config) {
+export function validateFocusDefaults(config, availableBackgroundPaths) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     return [issue('invalid-config', 'Focus 默认设置必须是 JSON 对象。')];
   }
@@ -55,6 +57,9 @@ export function validateFocusDefaults(config) {
     }
   }
 
+  if (Object.hasOwn(config, 'defaultBackground')) {
+    issues.push(...validateDefaultBackground(config.defaultBackground, availableBackgroundPaths));
+  }
   if (Object.hasOwn(config, 'durationMinutes')) {
     const durationIssue = validateDuration(config.durationMinutes, 'durationMinutes', '当前时长');
     if (durationIssue) issues.push(durationIssue);

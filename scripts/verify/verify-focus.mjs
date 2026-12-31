@@ -20,6 +20,7 @@ import {
 } from '../../src/lib/immersive-pages/focus-timer.ts';
 import { ScreenWakeLockController } from '../../src/lib/immersive-pages/screen-wake-lock.ts';
 import { validateFocusDefaults } from '../lib/validate-focus-defaults.mjs';
+import { readBackgroundPaths } from '../lib/validate-tools.mjs';
 
 const PROJECT_ROOT = process.cwd();
 const DIST = join(PROJECT_ROOT, 'dist');
@@ -53,6 +54,7 @@ function transition(state, action) {
 
 function verifyDefaultGuard() {
   const valid = {
+    defaultBackground: '',
     durationMinutes: 25,
     presetMinutes: [15, 25, 45, 60],
     sound: 'glass',
@@ -267,7 +269,6 @@ async function verifySourceContracts() {
 
   const [
     defaultsSource,
-    immersiveSource,
     configSource,
     packageSource,
     focusSource,
@@ -279,7 +280,6 @@ async function verifySourceContracts() {
     homeHtml,
   ] = await Promise.all([
     readFile(join(PROJECT_ROOT, 'src/data/focus-defaults.json'), 'utf8'),
-    readFile(join(PROJECT_ROOT, 'src/data/immersive-pages.json'), 'utf8'),
     readFile(join(PROJECT_ROOT, 'public/admin/config.yml'), 'utf8'),
     readFile(join(PROJECT_ROOT, 'package.json'), 'utf8'),
     readFile(join(PROJECT_ROOT, 'src/pages/focus.astro'), 'utf8'),
@@ -290,13 +290,9 @@ async function verifySourceContracts() {
     readFile(join(DIST, 'focus', 'index.html'), 'utf8'),
     readFile(join(DIST, 'index.html'), 'utf8'),
   ]);
-  assert.deepEqual(validateFocusDefaults(JSON.parse(defaultsSource)), []);
-  assert.deepEqual(Object.keys(JSON.parse(immersiveSource)).sort(), [
-    'clockDefaultBackground',
-    'focusDefaultBackground',
-  ]);
+  assert.deepEqual(validateFocusDefaults(JSON.parse(defaultsSource), readBackgroundPaths()), []);
   assert.match(configSource, /label: Focus 默认设置/);
-  for (const field of ['textTone', 'overlayMode', 'overlayPercent', 'solidBackground']) {
+  for (const field of ['defaultBackground', 'textTone', 'overlayMode', 'overlayPercent', 'solidBackground']) {
     assert.match(configSource, new RegExp(`name: ${field}`), `Sveltia Focus 默认设置必须暴露 ${field}`);
   }
   assert.ok(JSON.parse(packageSource).scripts.build.startsWith('node scripts/check-content.mjs &&'));

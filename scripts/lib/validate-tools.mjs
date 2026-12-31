@@ -4,10 +4,18 @@ import { parse } from '@astrojs/compiler';
 import { build } from 'esbuild';
 import { validateClockDefaults } from './validate-clock-defaults.mjs';
 import { validateFocusDefaults } from './validate-focus-defaults.mjs';
+import { IMMERSIVE_BACKGROUND_SOURCE_PREFIX } from './validate-immersive-backgrounds.mjs';
 
 const REGISTRY = 'src/config/tools.mjs';
 const PAGES = 'src/pages';
+const BACKGROUND_DIRECTORY = 'src/assets/bg';
 const DEFAULTS = new Map([['clock', validateClockDefaults], ['focus', validateFocusDefaults]]);
+
+export function readBackgroundPaths(directory = BACKGROUND_DIRECTORY) {
+  return new Set(readdirSync(directory, { withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => IMMERSIVE_BACKGROUND_SOURCE_PREFIX + entry.name));
+}
 
 export function validateToolPages(tools, routes) {
   const issues = [];
@@ -91,15 +99,23 @@ export async function checkTools(tools) {
     }
   }
   issues.push(...validateToolPages(tools, routes));
+  // 即使两页均留空，图库本身也必须存在。
+  let backgroundPaths;
+  try {
+    backgroundPaths = readBackgroundPaths();
+  } catch (error) {
+    issues.push({ file: BACKGROUND_DIRECTORY, rule: 'immersive-background', code: 'missing-library',
+      message: '背景图库目录不存在或无法读取：' + error.message });
+  }
   for (const [id, validate] of DEFAULTS) {
     const file = 'src/data/' + id + '-defaults.json';
     const rule = id + '-defaults';
     try {
-      for (const { message } of validate(JSON.parse(readFileSync(file, 'utf8')))) {
-        issues.push({ file, rule, message });
+      for (const issue of validate(JSON.parse(readFileSync(file, 'utf8')), backgroundPaths)) {
+        issues.push({ file, rule: issue.field === 'defaultBackground' ? 'immersive-background' : rule, ...issue });
       }
     } catch (error) {
-      issues.push({ file, rule, message: '无法读取或解析默认设置：' + error.message });
+      issues.push({ file, rule, code: 'invalid-json', message: '无法读取或解析默认设置：' + error.message });
     }
   }
   return { issues, clients };

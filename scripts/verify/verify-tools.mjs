@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { TOOL_PAGES, getToolPage } from '../../src/config/tools.mjs';
-import { checkTools, toolClientInputs, validateToolPages } from '../lib/validate-tools.mjs';
+import { checkTools, readBackgroundPaths, toolClientInputs, validateToolPages } from '../lib/validate-tools.mjs';
 import { validateClockDefaults } from '../lib/validate-clock-defaults.mjs';
 import { validateFocusDefaults } from '../lib/validate-focus-defaults.mjs';
 
@@ -25,13 +25,14 @@ for (const [problem, tools] of [
 }
 assert.throws(() => getToolPage('missing'), /未登记/);
 
+const backgroundPaths = readBackgroundPaths();
 for (const [id, validate, invalid, code] of [
   ['clock', validateClockDefaults, { overlayPercent: 61 }, 'invalid-overlay-percent'],
   ['focus', validateFocusDefaults, { durationMinutes: 0 }, 'invalid-duration'],
 ]) {
   const defaults = JSON.parse(await readFile('src/data/' + id + '-defaults.json', 'utf8'));
-  assert.deepEqual(validate(defaults), []);
-  assert.ok(validate({ ...defaults, ...invalid }).some(issue => issue.code === code));
+  assert.deepEqual(validate(defaults, backgroundPaths), []);
+  assert.deepEqual(validate({ ...defaults, ...invalid }, backgroundPaths).map(issue => issue.code), [code]);
 }
 
 for (const [source, failure] of [

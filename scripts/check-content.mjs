@@ -1,9 +1,5 @@
-import { readdirSync, statSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join, extname } from 'node:path';
-import {
-  IMMERSIVE_BACKGROUND_SOURCE_PREFIX,
-  validateImmersiveBackgrounds,
-} from './lib/validate-immersive-backgrounds.mjs';
 import { TOOL_PAGES } from '../src/config/tools.mjs';
 import { validateAdminNavigation } from './lib/validate-admin-navigation.mjs';
 import { validateContent } from './lib/validate-content.mjs';
@@ -14,8 +10,6 @@ import { checkTools } from './lib/validate-tools.mjs';
 // 只扫 src/content 的 Markdown 与 Markdoc。头部按集合取字段，正文跳过代码围栏。
 const ROOT = 'src/content';
 const EXTS = new Set(['.md', '.mdoc']);
-const IMMERSIVE_BACKGROUND_CONFIG = 'src/data/immersive-pages.json';
-const IMMERSIVE_BACKGROUND_DIRECTORY = 'src/assets/bg';
 
 function walk(dir) {
   const out = [];
@@ -58,45 +52,8 @@ const RULES = [
   },
 ];
 
-function immersiveBackgroundIssues() {
-  let config;
-  try {
-    config = JSON.parse(readFileSync(IMMERSIVE_BACKGROUND_CONFIG, 'utf8'));
-  } catch (error) {
-    return [{
-      code: 'invalid-json',
-      message: `无法读取或解析 ${IMMERSIVE_BACKGROUND_CONFIG}：${error.message}`,
-    }];
-  }
-
-  if (!existsSync(IMMERSIVE_BACKGROUND_DIRECTORY)
-      || !statSync(IMMERSIVE_BACKGROUND_DIRECTORY).isDirectory()) {
-    return [{
-      code: 'missing-library',
-      message: `背景图库目录不存在：${IMMERSIVE_BACKGROUND_DIRECTORY}`,
-    }];
-  }
-
-  const availableBackgroundPaths = new Set(
-    readdirSync(IMMERSIVE_BACKGROUND_DIRECTORY, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => `${IMMERSIVE_BACKGROUND_SOURCE_PREFIX}${entry.name}`),
-  );
-  return validateImmersiveBackgrounds(config, availableBackgroundPaths);
-}
-
 const files = walk(ROOT);
 const hits = validateContent(files);
-
-// 默认背景配置与图库源文件必须保持一致；空值合法，非空失效引用会阻断构建。
-for (const backgroundIssue of immersiveBackgroundIssues()) {
-  hits.push({
-    file: IMMERSIVE_BACKGROUND_CONFIG,
-    line: 1,
-    rule: 'immersive-background',
-    text: backgroundIssue.message,
-  });
-}
 
 try {
   validateAdminNavigation();

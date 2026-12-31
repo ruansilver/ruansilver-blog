@@ -1,105 +1,52 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import {
-  IMMERSIVE_BACKGROUND_SOURCE_PREFIX,
-  validateImmersiveBackgrounds,
-} from '../lib/validate-immersive-backgrounds.mjs';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { validateClockDefaults } from '../lib/validate-clock-defaults.mjs';
+import { validateFocusDefaults } from '../lib/validate-focus-defaults.mjs';
+import { readBackgroundPaths } from '../lib/validate-tools.mjs';
 
-const temporaryRoot = await mkdtemp(join(tmpdir(), 'ruansilver-immersive-backgrounds-'));
-const backgroundDirectory = join(temporaryRoot, 'src', 'assets', 'bg');
+const directory = await mkdtemp(join(tmpdir(), 'ruansilver-immersive-backgrounds-'));
+after(() => rm(directory, { recursive: true, force: true }));
+for (const id of ['clock', 'focus']) await writeFile(join(directory, id + ' valid.webp'), 'fixture');
+await mkdir(join(directory, 'missing.webp'));
+const paths = readBackgroundPaths(directory);
 
-const baseConfig = {
-  clockDefaultBackground: '',
-  focusDefaultBackground: '',
-};
-
-const getAvailableBackgroundPaths = async () => new Set(
-  (await readdir(backgroundDirectory, { withFileTypes: true }))
-    .filter((entry) => entry.isFile())
-    .map((entry) => `${IMMERSIVE_BACKGROUND_SOURCE_PREFIX}${entry.name}`),
-);
-
-let failures = 0;
-
-try {
-  await mkdir(backgroundDirectory, { recursive: true });
-  await writeFile(join(backgroundDirectory, 'clock-valid.webp'), 'fixture');
-  await writeFile(join(backgroundDirectory, 'focus-valid.webp'), 'fixture');
-  const availableBackgroundPaths = await getAvailableBackgroundPaths();
-
-  const cases = [
-    {
-      name: '两个默认背景均允许为空',
-      config: baseConfig,
-      expectedCodes: [],
-    },
-    {
-      name: '两个字段可分别引用图库内的 WebP',
-      config: {
-        clockDefaultBackground: '/src/assets/bg/clock-valid.webp',
-        focusDefaultBackground: '/src/assets/bg/focus-valid.webp',
-      },
-      expectedCodes: [],
-    },
-    {
-      name: '拒绝越界目录',
-      config: { ...baseConfig, clockDefaultBackground: '/public/img/outside.webp' },
-      expectedCodes: ['outside-library'],
-    },
-    {
-      name: '拒绝图库子目录',
-      config: { ...baseConfig, clockDefaultBackground: '/src/assets/bg/nested/image.webp' },
-      expectedCodes: ['outside-library'],
-    },
-    {
-      name: '拒绝非 WebP 扩展名',
-      config: { ...baseConfig, focusDefaultBackground: '/src/assets/bg/image.jpg' },
-      expectedCodes: ['invalid-extension'],
-    },
-    {
-      name: '拒绝不存在的源文件',
-      config: { ...baseConfig, focusDefaultBackground: '/src/assets/bg/missing.webp' },
-      expectedCodes: ['missing-file'],
-    },
-    {
-      name: '拒绝缺少固定字段',
-      config: { clockDefaultBackground: '' },
-      expectedCodes: ['missing-field'],
-    },
-    {
-      name: '拒绝额外配置字段',
-      config: { ...baseConfig, backgroundList: [] },
-      expectedCodes: ['unknown-field'],
-    },
-    {
-      name: '拒绝 null 等非字符串空值',
-      config: { ...baseConfig, clockDefaultBackground: null },
-      expectedCodes: ['invalid-value'],
-    },
-  ];
-
-  for (const testCase of cases) {
-    const actualIssues = validateImmersiveBackgrounds(testCase.config, availableBackgroundPaths);
-    const actualCodes = actualIssues.map(({ code }) => code);
-    try {
-      assert.deepEqual(actualCodes, testCase.expectedCodes);
-      console.log(`PASS — ${testCase.name}`);
-    } catch {
-      failures += 1;
-      console.error(`FAIL — ${testCase.name}`);
-      console.error(`  预期：${JSON.stringify(testCase.expectedCodes)}`);
-      console.error(`  实际：${JSON.stringify(actualIssues)}`);
-    }
+for (const [id, validate] of [['clock', validateClockDefaults], ['focus', validateFocusDefaults]]) {
+  const defaults = JSON.parse(await readFile('src/data/' + id + '-defaults.json', 'utf8'));
+  const valid = '/src/assets/bg/' + id + ' valid.webp';
+  const codes = issues => issues.map(({ code, field }) => [code, field]);
+  for (const [value, error] of [
+    ['', null],
+    [valid, null],
+    ['/public/img/outside.webp', 'outside-library'],
+    ['/src/assets/bg/nested/image.webp', 'outside-library'],
+    ['/src/assets/bg/../image.webp', 'outside-library'],
+    ['/src/assets/bg/nested\\image.webp', 'outside-library'],
+    ['/src/assets/bg/image.jpg', 'invalid-extension'],
+    ['/src/assets/bg/image.png', 'invalid-extension'],
+    ['/src/assets/bg/missing.webp', 'missing-file'],
+    [null, 'invalid-value'],
+    [42, 'invalid-value'],
+  ]) {
+    test(id + ' 默认背景 ' + JSON.stringify(value), () => {
+      const issues = validate({ ...defaults, defaultBackground: value }, paths);
+      assert.deepEqual(codes(issues), error ? [[error, 'defaultBackground']] : []);
+    });
   }
-} finally {
-  await rm(temporaryRoot, { recursive: true, force: true });
+  test(id + ' 缺少字段、额外字段与非法配置', () => {
+    const missing = { ...defaults };
+    delete missing.defaultBackground;
+    assert.deepEqual(codes(validate(missing, paths)), [['missing-field', 'defaultBackground']]);
+    assert.deepEqual(codes(validate({ ...missing, defaultBackground: '', backgroundList: [] }, paths)),
+      [['unknown-field', 'backgroundList']]);
+    assert.deepEqual(codes(validate(null, paths)), [['invalid-config', undefined]]);
+  });
+  test(id + ' 未提供文件集合与源图删除均不能放行', async () => {
+    const config = { ...defaults, defaultBackground: valid };
+    assert.deepEqual(codes(validate(config)), [['missing-file', 'defaultBackground']]);
+    await rm(join(directory, id + ' valid.webp'));
+    assert.deepEqual(codes(validate(config, readBackgroundPaths(directory))), [['missing-file', 'defaultBackground']]);
+  });
 }
-
-if (failures) {
-  console.error(`\n✗ 沉浸页默认背景守卫：${failures} 个用例失败。`);
-  process.exit(1);
-}
-
-console.log('\n✓ 沉浸页默认背景守卫：全部正负例通过，临时夹具已清理。');

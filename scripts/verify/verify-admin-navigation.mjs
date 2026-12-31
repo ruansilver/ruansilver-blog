@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { createRepository, openWorkspace, ORIGIN, sha256 } from './admin-writing-fixture.mjs';
 
 const browser = await chromium.launch({ channel: 'chrome', args: ['--no-proxy-server'] });
-const report = { browser: browser.version(), visits: [], assets: {} };
+const report = { browser: browser.version(), visits: [], switches: [], assets: {} };
 const routes = [
   ['', 'posts', '博客内容工作台'],
   ['posts/new', 'posts', '博客内容工作台', 'category'],
@@ -13,7 +13,6 @@ const routes = [
   ['notes/new', 'notes', '随心记录', 'slug'],
   ['notes/entries/simple-note', 'notes', '随心记录', 'slug'],
   ['_singletons/entries/home', 'home', '首页设置', 'kicker'],
-  ['_singletons/entries/immersive_pages', 'immersive', '沉浸页设置', 'clockDefaultBackground'],
   ['_singletons/entries/focus_defaults', 'focus', 'Focus 默认设置', 'durationMinutes'],
   ['_singletons/entries/clock_defaults', 'clock', 'Clock 默认设置', 'showSeconds'],
 ];
@@ -27,6 +26,12 @@ function snapshot() {
     unified: document.body.classList.contains('rs-unified-content'),
     hash: location.hash,
   };
+}
+
+async function verifyNavigationLinks(page) {
+  const labels = ['博客', '随心记录', '首页设置', 'Focus', 'Clock', '翻译设置', 'TURN 流量'];
+  assert.deepEqual(await page.locator('.rs-admin-links .rs-admin-link').allTextContents(), labels);
+  assert.deepEqual(await page.locator('.rs-admin-mobile-menu-panel .rs-admin-menu-link').allTextContents(), labels);
 }
 
 async function verify(root, mobile) {
@@ -70,9 +75,14 @@ async function verify(root, mobile) {
       const expected = { title: 'ruansilver · ' + title, context: title, current: [href, href],
         posts: id === 'posts', unified: true, hash };
       assert.deepEqual(first, expected, '首屏 ' + path);
+      await verifyNavigationLinks(page);
       assert.equal(page.url(), ORIGIN + workbench + '?test=1' + hash);
       if (field) {
         await page.locator('#nc-root .field[data-key-path="' + field + '"]').first().waitFor({ state: 'attached' });
+        if (id === 'focus' || id === 'clock') {
+          const image = page.locator('#nc-root .field[data-key-path="defaultBackground"][data-field-type="image"]');
+          await image.getByText(title.replace('默认设置', '默认背景'), { exact: true }).waitFor({ state: 'attached' });
+        }
         if (id === 'posts' || id === 'notes') {
           const input = page.locator('#nc-root .field[data-key-path=title] input').first();
           assert.equal(await input.inputValue(), path.endsWith('/new') ? '' : id === 'posts' ? 'Simple Post' : 'Simple Note');
@@ -86,12 +96,37 @@ async function verify(root, mobile) {
       assert.equal(await page.locator('.tree-new').getAttribute('href'), '#/collections/posts/new');
       report.visits.push({ root, mobile, field, ...expected });
     }
+    // 直开成功不代表单例之间切换后仍有表单。核对实际编辑区与浏览器历史。
+    const initial = await page.evaluate(() => ({ timeOrigin: performance.timeOrigin, length: history.length }));
+    for (const [id, action, added] of [
+      ['focus', 'click', 1], ['clock', 'click', 2], ['focus', 'back', 2],
+      ['clock', 'forward', 2], ['home', 'click', 3], ['focus', 'click', 4],
+    ]) {
+      const [path, , title, field] = routes.find(route => route[1] === id);
+      const hash = '#/collections/' + path;
+      const href = workbench + hash;
+      if (action === 'back') await page.goBack();
+      else if (action === 'forward') await page.goForward();
+      else await click(page, href);
+      await page.waitForURL(ORIGIN + workbench + '?test=1' + hash);
+      if (id !== 'home') {
+        await page.locator('#nc-root .field[data-key-path="defaultBackground"]')
+          .getByText(title.replace('默认设置', '默认背景'), { exact: true }).waitFor();
+      }
+      await page.locator('#nc-root .field[data-key-path="' + field + '"]').waitFor();
+      assert.deepEqual(await page.evaluate(snapshot), { title: 'ruansilver · ' + title, context: title,
+        current: [href, href], posts: false, unified: true, hash });
+      assert.deepEqual(await page.evaluate(() => [performance.timeOrigin, history.length]),
+        [initial.timeOrigin, initial.length + added]);
+      report.switches.push({ root, mobile, action, id, field });
+    }
     for (const [id, title] of [['translation', '翻译设置'], ['turn', 'TURN 流量']]) {
       const href = '/admin/' + id + suffix;
       // Sveltia opens non-CMS links in a new tab. Follow the real link back from there.
       const [standalone] = await Promise.all([context.waitForEvent('page'), click(page, href)]);
       await standalone.waitForURL(ORIGIN + href);
       assert.equal(await standalone.locator('h1').innerText(), title);
+      await verifyNavigationLinks(standalone);
       assert.equal(await standalone.locator('.rs-admin-brand').getAttribute('href'), workbench + '#/collections/posts');
       assert.deepEqual(await standalone.evaluate(snapshot), { title: 'ruansilver · ' + title, context: title,
         current: [href, href], posts: false, unified: false, hash: '' });

@@ -5,7 +5,6 @@ import ImmersiveSettings from '../components/immersive/ImmersiveSettings.astro';
 import ImmersiveCursor from '../components/immersive/ImmersiveCursor.astro';
 import ImmersiveBackgroundGallery from '../components/immersive/ImmersiveBackgroundGallery.astro';
 import focusDefaults from '../data/focus-defaults.json';
-import immersiveDefaults from '../data/immersive-pages.json';
 import { getAstroBackgroundManifest } from '../lib/immersive-backgrounds/astro-manifest';
 import { FOCUS_SOUND_OPTIONS } from '../lib/immersive-pages/focus-audio';
 import { formatFocusRemaining } from '../lib/immersive-pages/focus-timer';
@@ -16,7 +15,7 @@ import '../styles/immersive-gallery.css';
 
 const manifest = await getAstroBackgroundManifest();
 const defaultBackground = manifest.backgrounds.find(
-  ({ id }) => id === immersiveDefaults.focusDefaultBackground,
+  ({ id }) => id === focusDefaults.defaultBackground,
 );
 const readability = decideImmersiveReadability(
   defaultBackground?.readability.center,

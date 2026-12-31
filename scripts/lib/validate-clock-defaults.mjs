@@ -1,4 +1,7 @@
+import { validateDefaultBackground } from './validate-immersive-backgrounds.mjs';
+
 export const CLOCK_DEFAULT_FIELDS = Object.freeze([
+  'defaultBackground',
   'showSeconds',
   'textTone',
   'overlayMode',
@@ -11,7 +14,7 @@ const OVERLAY_MODES = new Set(['auto', 'manual']);
 
 const issue = (code, message, field) => ({ code, message, ...(field ? { field } : {}) });
 
-export function validateClockDefaults(config) {
+export function validateClockDefaults(config, availableBackgroundPaths) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     return [issue('invalid-config', 'Clock 默认设置必须是 JSON 对象。')];
   }
@@ -22,6 +25,9 @@ export function validateClockDefaults(config) {
   }
   for (const field of CLOCK_DEFAULT_FIELDS) {
     if (!Object.hasOwn(config, field)) issues.push(issue('missing-field', `Clock 默认设置缺少固定字段“${field}”。`, field));
+  }
+  if (Object.hasOwn(config, 'defaultBackground')) {
+    issues.push(...validateDefaultBackground(config.defaultBackground, availableBackgroundPaths));
   }
   for (const field of ['showSeconds', 'solidBackground']) {
     if (Object.hasOwn(config, field) && typeof config[field] !== 'boolean') {
