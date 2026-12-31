@@ -159,33 +159,37 @@ const initialStyle = [
         </div>
 
         <div class="focus-duration-controls">
-          <label class="focus-duration-slider" for="focus-duration-range">
-            <span>专注时长</span>
-            <input
-              id="focus-duration-range"
-              type="range"
-              min="1"
-              max="720"
-              step="1"
-              value={focusDefaults.durationMinutes}
-              data-focus-duration-range
-            />
-          </label>
-          <label class="focus-duration-input" for="focus-duration-input">
-            <span class="focus-visually-hidden">专注时长（分钟）</span>
-            <input
-              id="focus-duration-input"
-              type="number"
-              inputmode="numeric"
-              min="1"
-              max="720"
-              step="1"
-              value={focusDefaults.durationMinutes}
-              aria-describedby="focus-duration-message"
-              data-focus-duration-input
-            />
-            <span aria-hidden="true">分钟</span>
-          </label>
+          <div class="focus-duration-stepper" role="group" aria-label="微调专注时长">
+            <button
+              class="focus-stepper-button"
+              type="button"
+              data-focus-step="-1"
+              aria-label="减少 1 分钟"
+              disabled={focusDefaults.durationMinutes <= 1}
+            >−</button>
+            <label class="focus-duration-input" for="focus-duration-input">
+              <span class="focus-visually-hidden">专注时长（分钟）</span>
+              <input
+                id="focus-duration-input"
+                type="number"
+                inputmode="numeric"
+                min="1"
+                max="720"
+                step="1"
+                value={focusDefaults.durationMinutes}
+                aria-describedby="focus-duration-message"
+                data-focus-duration-input
+              />
+              <span class="focus-duration-unit" aria-hidden="true">分钟</span>
+            </label>
+            <button
+              class="focus-stepper-button"
+              type="button"
+              data-focus-step="1"
+              aria-label="增加 1 分钟"
+              disabled={focusDefaults.durationMinutes >= 720}
+            >+</button>
+          </div>
         </div>
         <output id="focus-duration-message" class="focus-inline-message" data-focus-duration-message aria-live="polite"></output>
       </div>
@@ -204,7 +208,6 @@ const initialStyle = [
     <nav class="immersive-controls" aria-label="Focus 工具">
       <a id="focus-back" class="immersive-icon-button" href="/" aria-label="返回首页" data-astro-prefetch="false">←</a>
       <div class="immersive-controls__actions">
-        <button class="immersive-icon-button" type="button" data-focus-theme aria-label="切换明暗主题">◐</button>
         <button
           id="focus-background-button"
           class="immersive-icon-button"
@@ -229,7 +232,11 @@ const initialStyle = [
       </div>
     </nav>
 
-    <ImmersiveSettings mode="focus" automaticOverlayPercent={automaticOverlayPercent}>
+    <ImmersiveSettings
+      mode="focus"
+      automaticOverlayPercent={automaticOverlayPercent}
+      overlayDisabled={!defaultBackground || focusDefaults.solidBackground}
+    >
       <Fragment slot="focus">
         <fieldset class="immersive-settings__group">
           <legend>专注</legend>
@@ -266,31 +273,39 @@ const initialStyle = [
             <span>提示音</span>
             <input id="focus-sound-enabled" type="checkbox" checked={focusDefaults.soundEnabled} data-focus-sound-enabled />
           </label>
-          <label class="immersive-setting-stack" for="focus-sound">
-            <span>轻音色</span>
-            <select id="focus-sound" data-focus-sound>
-              {FOCUS_SOUND_OPTIONS.map(({ value, label }) => (
-                <option value={value} selected={value === focusDefaults.sound}>{label}</option>
-              ))}
-            </select>
-          </label>
-          <label class="immersive-setting-stack" for="focus-volume">
-            <span>
-              音量
-              <output data-focus-volume-output>{Math.round(focusDefaults.volume * 100)}%</output>
-            </span>
-            <input
-              id="focus-volume"
-              type="range"
-              min="0"
-              max="100"
-              step="1"
-              value={Math.round(focusDefaults.volume * 100)}
-              data-focus-volume
-            />
-          </label>
-          <button class="immersive-text-button" type="button" data-focus-preview-sound>试听当前音色</button>
-          <output class="immersive-setting-status" data-focus-audio-status aria-live="polite"></output>
+          <div class="immersive-settings__subcontrols" data-focus-sound-controls hidden={!focusDefaults.soundEnabled}>
+            <label class="immersive-setting-stack" for="focus-sound">
+              <span>轻音色</span>
+              <select id="focus-sound" disabled={!focusDefaults.soundEnabled} data-focus-sound>
+                {FOCUS_SOUND_OPTIONS.map(({ value, label }) => (
+                  <option value={value} selected={value === focusDefaults.sound}>{label}</option>
+                ))}
+              </select>
+            </label>
+            <label class="immersive-setting-stack" for="focus-volume">
+              <span>
+                音量
+                <output data-focus-volume-output>{Math.round(focusDefaults.volume * 100)}%</output>
+              </span>
+              <input
+                id="focus-volume"
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value={Math.round(focusDefaults.volume * 100)}
+                disabled={!focusDefaults.soundEnabled}
+                data-focus-volume
+              />
+            </label>
+            <button
+              class="immersive-text-button"
+              type="button"
+              disabled={!focusDefaults.soundEnabled}
+              data-focus-preview-sound
+            >试听当前音色</button>
+          </div>
+          <output class="immersive-setting-status" data-focus-audio-status aria-live="polite">{focusDefaults.soundEnabled ? '' : '提示音已关闭，专注结束时保留屏幕光晕提醒；开启后可调整音色与音量。'}</output>
         </fieldset>
       </Fragment>
     </ImmersiveSettings>

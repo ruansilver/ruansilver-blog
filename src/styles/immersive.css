@@ -326,15 +326,11 @@ html[data-theme='light'] .clock-app {
   cursor: default;
 }
 
-.immersive-settings__header,
-.immersive-settings__footer {
+.immersive-settings__header {
   display: flex;
   align-items: center;
-  padding: 1rem 1.15rem;
-}
-
-.immersive-settings__header {
   justify-content: space-between;
+  padding: 0.85rem 1.15rem;
   border-bottom: 1px solid rgb(255 255 255 / 8%);
 }
 
@@ -345,15 +341,24 @@ html[data-theme='light'] .clock-app {
 }
 
 .immersive-settings__header .immersive-icon-button {
-  width: 2.2rem;
-  height: 2.2rem;
+  width: 3rem;
+  height: 3rem;
   background: transparent;
 }
 
 .immersive-settings__body {
   display: grid;
   gap: 1rem;
-  padding: 1.15rem;
+  padding: 1.15rem 1.15rem 1.3rem;
+}
+
+.immersive-settings__subcontrols[hidden] {
+  display: none;
+}
+
+.immersive-settings__subcontrols {
+  display: grid;
+  gap: 0.9rem;
 }
 
 .immersive-settings__group {
@@ -425,10 +430,24 @@ html[data-theme='light'] .clock-app {
   accent-color: var(--immersive-teal);
 }
 
+.immersive-setting-stack.is-disabled {
+  opacity: 0.52;
+}
+
+.immersive-settings select:disabled,
+.immersive-settings input[type='range']:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .immersive-setting-status {
   min-height: 1.25rem;
-  color: rgb(234 243 239 / 62%);
-  font: 400 0.72rem/1.4 'IBM Plex Mono', ui-monospace, monospace;
+  color: rgb(234 243 239 / 66%);
+  font: 400 0.72rem/1.45 'Noto Sans SC', system-ui, sans-serif;
+}
+
+.immersive-setting-status--note:empty {
+  display: none;
 }
 
 .immersive-text-button {
@@ -446,17 +465,6 @@ html[data-theme='light'] .clock-app {
 .immersive-text-button:disabled {
   opacity: 0.42;
   cursor: default;
-}
-
-.immersive-text-button--primary {
-  width: 100%;
-  border-color: rgb(26 227 201 / 45%);
-  color: #07100f;
-  background: var(--immersive-teal);
-}
-
-.immersive-settings__footer {
-  border-top: 1px solid rgb(255 255 255 / 8%);
 }
 
 html.rs-lock .clock-time-shell,

@@ -2,9 +2,10 @@
 interface Props {
   mode: 'clock' | 'focus';
   automaticOverlayPercent: number;
+  overlayDisabled?: boolean;
 }
 
-const { mode, automaticOverlayPercent } = Astro.props;
+const { mode, automaticOverlayPercent, overlayDisabled = false } = Astro.props;
 const title = mode === 'clock' ? 'Clock 设置' : 'Focus 设置';
 ---
 
@@ -38,14 +39,6 @@ const title = mode === 'clock' ? 'Clock 设置' : 'Focus 设置';
         </fieldset>
       )}
 
-      <fieldset class="immersive-settings__group">
-        <legend>背景</legend>
-        <label class="immersive-setting-row" for={`${mode}-solid-background`}>
-          <span>纯色背景</span>
-          <input id={`${mode}-solid-background`} type="checkbox" data-immersive-solid-background />
-        </label>
-      </fieldset>
-
       <fieldset class="immersive-settings__group immersive-settings__cursor-group">
         <legend>界面</legend>
         <label class="immersive-setting-row" for={`${mode}-custom-cursor`}>
@@ -64,7 +57,11 @@ const title = mode === 'clock' ? 'Clock 设置' : 'Focus 设置';
             <option value="dark">深色</option>
           </select>
         </label>
-        <label class="immersive-setting-stack" for="immersive-overlay-strength">
+        <label
+          class:list={['immersive-setting-stack', { 'is-disabled': overlayDisabled }]}
+          for="immersive-overlay-strength"
+          data-immersive-overlay-control
+        >
           <span>
             局部蒙层
             <output data-immersive-overlay-output>{automaticOverlayPercent}%</output>
@@ -76,10 +73,23 @@ const title = mode === 'clock' ? 'Clock 设置' : 'Focus 设置';
             max="60"
             step="1"
             value={automaticOverlayPercent}
+            disabled={overlayDisabled}
+            aria-describedby="immersive-overlay-status"
             data-immersive-overlay
           />
         </label>
-        <button class="immersive-text-button" type="button" data-immersive-overlay-auto>恢复自动蒙层</button>
+        <button
+          class="immersive-text-button"
+          type="button"
+          disabled={overlayDisabled}
+          data-immersive-overlay-auto
+        >恢复自动蒙层</button>
+        <output
+          id="immersive-overlay-status"
+          class="immersive-setting-status immersive-setting-status--note"
+          data-immersive-overlay-status
+          aria-live="polite"
+        >{overlayDisabled ? '纯色背景不启用局部蒙层，切回图片背景后可继续调节。' : ''}</output>
       </fieldset>
 
       <fieldset class="immersive-settings__group">
@@ -93,9 +103,5 @@ const title = mode === 'clock' ? 'Clock 设置' : 'Focus 设置';
 
       <slot name="focus" />
     </div>
-
-    <footer class="immersive-settings__footer">
-      <button class="immersive-text-button immersive-text-button--primary" type="button" data-close-immersive-settings>完成</button>
-    </footer>
   </section>
 </div>

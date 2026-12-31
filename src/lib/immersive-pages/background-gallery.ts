@@ -15,11 +15,24 @@ import {
 
 export const BACKGROUND_GALLERY_PAGE_SIZE = 16;
 
+export type BackgroundAction = 'select' | 'default' | 'saved';
+
+export interface ApplyBackgroundOptions {
+  immediate: boolean;
+  action: BackgroundAction;
+}
+
 export interface BackgroundGalleryOptions {
   mode: 'clock' | 'focus';
   defaultId?: string;
   defaultSrc?: string;
-  applyBackground: (entry: BackgroundManifestEntry | null, immediate: boolean) => Promise<boolean>;
+  defaultSolid?: boolean;
+  isSolidMode: () => boolean;
+  isSolidSurface: () => boolean;
+  currentTheme: () => 'dark' | 'light';
+  selectSolid: (theme: 'dark' | 'light') => void;
+  restoreDefaultSolid: () => void;
+  applyBackground: (entry: BackgroundManifestEntry | null, options: ApplyBackgroundOptions) => Promise<boolean>;
   cancelBackground: () => void;
   storage?: PreferenceStorage | null;
   fetchImpl?: typeof fetch;
@@ -124,10 +137,13 @@ export class BackgroundGalleryController {
     const opener = target?.closest<HTMLElement>('[data-open-immersive-gallery]');
     if (opener && this.dialog?.dataset.mode === this.options.mode) {
       event.preventDefault();
-      if (this.dialog) openImmersiveDialog(this.dialog, opener, {
-        openEvent: 'immersive-gallery:open',
-        closeEvent: 'immersive-gallery:close',
-      });
+      if (this.dialog) {
+        this.markSelected();
+        openImmersiveDialog(this.dialog, opener, {
+          openEvent: 'immersive-gallery:open',
+          closeEvent: 'immersive-gallery:close',
+        });
+      }
       return;
     }
     if (target?.closest('[data-close-immersive-gallery]') && this.dialog) {
@@ -136,6 +152,12 @@ export class BackgroundGalleryController {
         openEvent: 'immersive-gallery:open',
         closeEvent: 'immersive-gallery:close',
       });
+      return;
+    }
+    const solidCard = target?.closest<HTMLButtonElement>('[data-gallery-solid]');
+    if (solidCard && this.dialog?.contains(solidCard)) {
+      event.preventDefault();
+      this.selectSolid(solidCard.dataset.gallerySolid === 'light' ? 'light' : 'dark');
       return;
     }
     const card = target?.closest<HTMLButtonElement>('[data-gallery-id]');
@@ -160,8 +182,22 @@ export class BackgroundGalleryController {
     return ++this.selection;
   }
 
+  private selectSolid(theme: 'dark' | 'light'): void {
+    this.beginSelection();
+    this.options.selectSolid(theme);
+    this.markSelected();
+    this.setStatus(theme === 'light' ? '已切换至纯色 · 浅色' : '已切换至纯色 · 深色');
+  }
+
   private readonly restoreDefault = async (): Promise<void> => {
     const selection = this.beginSelection();
+    if (this.options.defaultSolid) {
+      this.options.restoreDefaultSolid();
+      clearBackgroundPreference(this.key, this.options.storage);
+      this.markSelected();
+      this.setStatus('已恢复默认纯色背景');
+      return;
+    }
     const loaded = await this.ensureManifest();
     if (this.destroyed || selection !== this.selection) return;
     if (!this.defaultEntry && (this.options.defaultId || this.options.defaultSrc)) {
@@ -205,7 +241,9 @@ export class BackgroundGalleryController {
       this.count && (this.count.textContent = `${this.orderedEntries.length} 张背景`);
       this.setStatus(this.orderedEntries.length ? '' : '当前图库为空，请稍后再试。');
       this.appendNextPage();
-      if (savedEntry && savedEntry.id !== this.currentId) void this.apply(savedEntry, 'saved', this.selection);
+      if (savedEntry && savedEntry.id !== this.currentId && !this.options.isSolidMode()) {
+        void this.apply(savedEntry, 'saved', this.selection);
+      }
       return true;
     } catch {
       this.manifestLoad = undefined;
@@ -248,7 +286,7 @@ export class BackgroundGalleryController {
     const entry = this.entries.get(id);
     if (!entry) return;
     const selection = this.beginSelection();
-    if (id === this.currentId) {
+    if (!this.options.isSolidSurface() && id === this.currentId) {
       this.setStatus('');
       return;
     }
@@ -257,13 +295,13 @@ export class BackgroundGalleryController {
 
   private async apply(
     entry: BackgroundManifestEntry | null,
-    action: 'select' | 'default' | 'saved',
+    action: BackgroundAction,
     selection: number,
   ): Promise<void> {
     this.setStatus('正在预加载背景…');
     let applied: boolean;
     try {
-      applied = await this.options.applyBackground(entry, action !== 'select');
+      applied = await this.options.applyBackground(entry, { immediate: action !== 'select', action });
     } catch {
       if (selection === this.selection) this.setStatus('背景预加载失败，当前背景未改变，可重试。');
       return;
@@ -287,8 +325,15 @@ export class BackgroundGalleryController {
   }
 
   private markSelected(): void {
+    const solidSurface = this.options.isSolidSurface();
+    const activeTheme = this.options.currentTheme();
+    this.dialog?.querySelectorAll<HTMLButtonElement>('[data-gallery-solid]').forEach((card) => {
+      const selected = solidSurface && card.dataset.gallerySolid === activeTheme;
+      card.setAttribute('aria-pressed', String(selected));
+      card.classList.toggle('is-selected', selected);
+    });
     this.grid?.querySelectorAll<HTMLButtonElement>('[data-gallery-id]').forEach((card) => {
-      const selected = card.dataset.galleryId === this.currentId;
+      const selected = !solidSurface && card.dataset.galleryId === this.currentId;
       card.setAttribute('aria-pressed', String(selected));
       card.classList.toggle('is-selected', selected);
     });

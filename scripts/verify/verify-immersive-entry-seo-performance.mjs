@@ -741,9 +741,9 @@ async function verifyIdlePerformance() {
       const controls = document.querySelector('.immersive-controls');
       return controls && Number(getComputedStyle(controls).opacity) > 0.99;
     });
-    await page.getByRole('button', { name: '打开 Clock 设置' }).click();
-    await page.getByRole('checkbox', { name: '纯色背景' }).check();
-    await page.getByRole('button', { name: '完成' }).click();
+    await page.getByRole('button', { name: '切换 Clock 背景' }).click();
+    await page.locator('[data-gallery-solid="dark"]').click();
+    await page.locator('.immersive-gallery__header [data-close-immersive-gallery]').click();
     await page.waitForTimeout(3_000);
     const solid = await measureTaskWindow(page, session, 'idle-solid', 10_000);
     assertTaskWindow(solid, 'Clock 纯色背景静置');

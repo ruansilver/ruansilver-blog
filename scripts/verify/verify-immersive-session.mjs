@@ -187,11 +187,11 @@ async function choose(page, tool, id) {
   const toggle = page.locator('#' + tool + '-show-seconds');
   await toggle.check();
   if (tool === 'focus') await toggle.uncheck();
-  await page.getByRole('button', { name: '完成' }).click();
+  await page.locator('.immersive-settings__header [data-close-immersive-settings]').click();
   await page.locator('#' + tool + '-background-button').click();
   await page.locator('[data-gallery-id="' + id + '"]').click();
   await page.waitForFunction(() => document.querySelector('[data-gallery-status]').textContent.includes('已切换至'));
-  await page.getByRole('button', { name: '完成' }).click();
+  await page.locator('.immersive-gallery__header [data-close-immersive-gallery]').click();
 }
 
 async function checkChoice(page, tool, id, index) {
@@ -227,7 +227,7 @@ async function roundTrip(context, mode, gallery) {
     const other = await openPage(context, 'clock');
     await other.locator('#clock-settings-button').click();
     await other.getByRole('checkbox', { name: '十字光标' }).uncheck();
-    await other.getByRole('button', { name: '完成' }).click();
+    await other.locator('.immersive-settings__header [data-close-immersive-settings]').click();
     await page.evaluate(() => { window.sessionTest.mode = 'normal'; });
     await page.locator('#focus-duration-input').fill('2');
     await page.locator('#focus-duration-input').press('Tab');

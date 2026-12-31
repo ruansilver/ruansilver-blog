@@ -7,7 +7,7 @@ import {
 } from './readability';
 import { ScreenWakeLockController } from './screen-wake-lock';
 import { mountImmersiveCursor } from './immersive-cursor';
-import { mountBackgroundGallery } from './background-gallery';
+import { mountBackgroundGallery, type ApplyBackgroundOptions } from './background-gallery';
 import { BackgroundTransition } from './background-layer-transition';
 import type { ClockPreferences } from './immersive-preferences';
 import { cleanupImmersiveDialogs, mountImmersiveSettings } from './immersive-dialog';
@@ -24,17 +24,18 @@ export function mountImmersiveControls(
 ) {
   const query = <T extends Element>(selector: string) => app.querySelector<T>(selector);
   const fullscreenButton = query<HTMLButtonElement>(`[data-${mode}-fullscreen]`);
-  const themeButton = query<HTMLButtonElement>(`[data-${mode}-theme]`);
-  const solidBackgroundToggle = query<HTMLInputElement>('[data-immersive-solid-background]');
   const customCursorToggle = query<HTMLInputElement>('[data-immersive-custom-cursor]');
   const cursor = query<HTMLElement>('[data-immersive-cursor]');
   const toneSelect = query<HTMLSelectElement>('[data-immersive-text-tone]');
+  const overlayControl = query<HTMLElement>('[data-immersive-overlay-control]');
   const overlayRange = query<HTMLInputElement>('[data-immersive-overlay]');
   const overlayOutput = query<HTMLOutputElement>('[data-immersive-overlay-output]');
   const overlayAutoButton = query<HTMLButtonElement>('[data-immersive-overlay-auto]');
+  const overlayStatus = query<HTMLOutputElement>('[data-immersive-overlay-status]');
   const wakeToggle = query<HTMLInputElement>('[data-immersive-wake-lock]');
   const wakeStatus = query<HTMLOutputElement>('[data-immersive-wake-status]');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const defaultSolidBackground = app.dataset.defaultSolidBackground === 'true';
   let solidBackground = preferences.solidBackground;
   let selectedTone = preferences.textTone;
   let manualOverlay = preferences.overlayPercent === null ? null : preferences.overlayPercent / 100;
@@ -43,6 +44,14 @@ export function mountImmersiveControls(
   const wakeLock = new ScreenWakeLockController(wakeToggle, wakeStatus);
   const immersiveCursor = mountImmersiveCursor(app, cursor, preferences.customCursor, signal);
   mountImmersiveSettings(app, signal);
+
+  function isImageBackgroundActive(): boolean {
+    return app.classList.contains('has-background-image') && !solidBackground;
+  }
+
+  function currentTheme(): 'dark' | 'light' {
+    return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  }
 
   function automaticDecision(prefix: 'time' | 'micro'): {
     tone: ReadabilityTone;
@@ -60,8 +69,8 @@ export function mountImmersiveControls(
   }
 
   function applyReadability(): void {
-    const imageBackground = app.classList.contains('has-background-image') && !solidBackground;
-    const themeTone: ReadabilityTone = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    const imageBackground = isImageBackgroundActive();
+    const themeTone: ReadabilityTone = currentTheme() === 'light' ? 'dark' : 'light';
     for (const prefix of ['time', 'micro'] as const) {
       const automatic = automaticDecision(prefix);
       const tone = selectedTone === 'auto'
@@ -84,25 +93,39 @@ export function mountImmersiveControls(
   }
 
   function syncOverlayControl(): void {
+    const imageBackground = isImageBackgroundActive();
     const percent = manualOverlay === null ? automaticOverlayPercent() : Math.round(manualOverlay * 100);
-    if (overlayRange) overlayRange.value = String(percent);
+    if (overlayRange) {
+      overlayRange.value = String(percent);
+      overlayRange.disabled = !imageBackground;
+    }
     if (overlayOutput) overlayOutput.value = `${percent}%`;
-    if (overlayAutoButton) overlayAutoButton.disabled = manualOverlay === null;
+    if (overlayAutoButton) overlayAutoButton.disabled = !imageBackground || manualOverlay === null;
+    overlayControl?.classList.toggle('is-disabled', !imageBackground);
+    if (overlayStatus) {
+      if (imageBackground) {
+        overlayStatus.value = '';
+      } else if (solidBackground) {
+        overlayStatus.value = manualOverlay !== null
+          ? `纯色背景不启用局部蒙层，已保留 ${percent}% 设置，切回图片背景后自动恢复。`
+          : '纯色背景不启用局部蒙层，切回图片背景后可继续调节。';
+      } else {
+        overlayStatus.value = manualOverlay !== null
+          ? `当前无图片背景，已保留 ${percent}% 设置，选择图片背景后自动恢复。`
+          : '当前无图片背景，选择图片背景后可调节局部蒙层。';
+      }
+    }
   }
 
-  function updateThemeButton(): void {
-    const lightTheme = document.documentElement.dataset.theme === 'light';
-    if (!themeButton) return;
-    themeButton.textContent = lightTheme ? '◑' : '◐';
-    themeButton.setAttribute('aria-label', lightTheme ? '切换为深色主题' : '切换为浅色主题');
-  }
-
-  function toggleTheme(): void {
-    const root = document.documentElement;
-    const next = root.dataset.theme === 'light' ? 'dark' : 'light';
-    root.dataset.theme = next;
-    try { localStorage.setItem('rs-theme', next); } catch {}
-    updateThemeButton();
+  function setSolidBackground(nextSolid: boolean, nextTheme?: 'dark' | 'light'): void {
+    solidBackground = nextSolid;
+    app.classList.toggle('is-solid', solidBackground);
+    if (nextTheme) {
+      document.documentElement.dataset.theme = nextTheme;
+      try { localStorage.setItem('rs-theme', nextTheme); } catch {}
+    }
+    persist({ solidBackground });
+    syncOverlayControl();
     applyReadability();
   }
 
@@ -146,12 +169,21 @@ export function mountImmersiveControls(
     app.querySelector('[data-background-layer-container]')?.classList.remove('is-crossfading');
   }
 
-  async function applyBackground(entry: BackgroundManifestEntry | null, immediate: boolean): Promise<boolean> {
+  async function applyBackground(
+    entry: BackgroundManifestEntry | null,
+    { immediate, action }: ApplyBackgroundOptions,
+  ): Promise<boolean> {
     const change = new BackgroundTransition();
     transition = change;
     if (!entry) {
       app.querySelector<HTMLElement>('[data-background-layer-container]')?.remove();
       app.classList.remove('has-background-image');
+      if (action === 'default') {
+        solidBackground = defaultSolidBackground;
+        app.classList.toggle('is-solid', solidBackground);
+        persist({ solidBackground });
+      }
+      syncOverlayControl();
       applyReadability();
       return true;
     }
@@ -174,12 +206,17 @@ export function mountImmersiveControls(
       picture.append(back);
     }
     const changed = await change.apply(picture, entry, {
-      immediate: immediate || !front.currentSrc,
+      immediate: immediate || solidBackground || !front.currentSrc,
       reducedMotion: reducedMotion.matches,
     });
     if (!changed || signal.aborted || change !== transition) return false;
     if (!picture.isConnected) app.prepend(picture);
     app.classList.add('has-background-image');
+    if ((action === 'select' || action === 'default') && solidBackground) {
+      solidBackground = false;
+      app.classList.remove('is-solid');
+      persist({ solidBackground: false });
+    }
     setAutomaticData(entry);
     syncOverlayControl();
     applyReadability();
@@ -187,7 +224,16 @@ export function mountImmersiveControls(
   }
 
   const destroyGallery = mountBackgroundGallery({
-    mode, defaultSrc: app.dataset.defaultBackgroundSrc, applyBackground, cancelBackground,
+    mode,
+    defaultSrc: app.dataset.defaultBackgroundSrc,
+    defaultSolid: defaultSolidBackground,
+    isSolidMode: () => solidBackground,
+    isSolidSurface: () => !isImageBackgroundActive(),
+    currentTheme,
+    selectSolid: (theme) => setSolidBackground(true, theme),
+    restoreDefaultSolid: () => setSolidBackground(true),
+    applyBackground,
+    cancelBackground,
   });
 
   document.addEventListener('fullscreenchange', syncFullscreen, { signal });
@@ -199,13 +245,6 @@ export function mountImmersiveControls(
   window.addEventListener('pointerdown', () => wakeLock.activateAfterUserGesture(), { passive: true, signal });
   document.addEventListener('keydown', () => wakeLock.activateAfterUserGesture(), { signal });
   fullscreenButton?.addEventListener('click', () => void toggleFullscreen(), { signal });
-  themeButton?.addEventListener('click', toggleTheme, { signal });
-  solidBackgroundToggle?.addEventListener('change', () => {
-    solidBackground = solidBackgroundToggle.checked;
-    app.classList.toggle('is-solid', solidBackground);
-    persist({ solidBackground });
-    applyReadability();
-  }, { signal });
   customCursorToggle?.addEventListener('change', () => {
     const customCursor = customCursorToggle.checked;
     immersiveCursor.setEnabled(customCursor);
@@ -219,12 +258,14 @@ export function mountImmersiveControls(
     applyReadability();
   }, { signal });
   overlayRange?.addEventListener('input', () => {
+    if (!isImageBackgroundActive()) return;
     manualOverlay = Math.min(MAX_LOCAL_OVERLAY, Math.max(0, Number(overlayRange.value) / 100));
     persist({ overlayPercent: Math.round(manualOverlay * 100) });
     syncOverlayControl();
     applyReadability();
   }, { signal });
   overlayAutoButton?.addEventListener('click', () => {
+    if (!isImageBackgroundActive()) return;
     manualOverlay = null;
     persist({ overlayPercent: null });
     syncOverlayControl();
@@ -235,10 +276,8 @@ export function mountImmersiveControls(
     persist({ wakeLock: wakeToggle.checked });
   }, { signal });
 
-  if (solidBackgroundToggle) solidBackgroundToggle.checked = solidBackground;
   if (customCursorToggle) customCursorToggle.checked = preferences.customCursor;
   if (toneSelect) toneSelect.value = selectedTone;
-  updateThemeButton();
   app.classList.toggle('is-solid', solidBackground);
   syncOverlayControl();
   applyReadability();

@@ -88,8 +88,10 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
   const progressElement = query<HTMLElement>('[data-focus-progress]');
   const completionLight = query<HTMLElement>('[data-focus-completion-light]');
   const todayOutput = query<HTMLOutputElement>('[data-focus-today]');
+  const configElement = query<HTMLElement>('[data-focus-config]');
   const presetContainer = query<HTMLElement>('[data-focus-presets]');
-  const durationRange = query<HTMLInputElement>('[data-focus-duration-range]');
+  const stepDownButton = query<HTMLButtonElement>('[data-focus-step="-1"]');
+  const stepUpButton = query<HTMLButtonElement>('[data-focus-step="1"]');
   const durationInput = query<HTMLInputElement>('[data-focus-duration-input]');
   const durationMessage = query<HTMLOutputElement>('[data-focus-duration-message]');
   const toggleButton = query<HTMLButtonElement>('[data-focus-toggle]');
@@ -100,6 +102,7 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
   const autoHideToggle = query<HTMLInputElement>('[data-focus-auto-hide]');
   const breathingToggle = query<HTMLInputElement>('[data-focus-breathing]');
   const soundEnabledToggle = query<HTMLInputElement>('[data-focus-sound-enabled]');
+  const soundControls = query<HTMLElement>('[data-focus-sound-controls]');
   const soundSelect = query<HTMLSelectElement>('[data-focus-sound]');
   const volumeRange = query<HTMLInputElement>('[data-focus-volume]');
   const volumeOutput = query<HTMLOutputElement>('[data-focus-volume-output]');
@@ -161,15 +164,35 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
     'focus', app, signal, preferences, persistFocus,
   );
 
+  function syncStepButtons(durationMinutes: number, lockedDuration: boolean): void {
+    if (stepDownButton) {
+      stepDownButton.disabled = lockedDuration || durationMinutes <= FOCUS_DURATION_MINUTES_MIN;
+    }
+    if (stepUpButton) {
+      stepUpButton.disabled = lockedDuration || durationMinutes >= FOCUS_DURATION_MINUTES_MAX;
+    }
+  }
+
   function updateDurationControls(durationMinutes: number): void {
-    if (durationRange) durationRange.value = String(durationMinutes);
     if (durationInput) durationInput.value = String(durationMinutes);
     if (durationMessage) durationMessage.value = '';
+    const lockedDuration = timerState.phase === 'running' || timerState.phase === 'paused';
+    syncStepButtons(durationMinutes, lockedDuration);
     presetContainer?.querySelectorAll<HTMLButtonElement>('[data-focus-preset]').forEach((button) => {
       const selected = Number(button.dataset.focusPreset) === durationMinutes;
       button.classList.toggle('is-selected', selected);
       button.setAttribute('aria-pressed', String(selected));
     });
+  }
+
+  function stepDuration(delta: number): void {
+    if (timerState.phase === 'running' || timerState.phase === 'paused') return;
+    const current = timerState.durationMs / 60_000;
+    const next = Math.min(
+      FOCUS_DURATION_MINUTES_MAX,
+      Math.max(FOCUS_DURATION_MINUTES_MIN, current + delta),
+    );
+    setDuration(next);
   }
 
   function rebuildPresetButtons(): void {
@@ -250,8 +273,14 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
     updateBreathingState();
 
     const lockedDuration = snapshot.phase === 'running' || snapshot.phase === 'paused';
-    if (durationRange) durationRange.disabled = lockedDuration;
+    const currentMinutes = timerState.durationMs / 60_000;
+    if (configElement) {
+      const hadFocusInsideConfig = lockedDuration && configElement.contains(document.activeElement);
+      configElement.hidden = lockedDuration;
+      if (hadFocusInsideConfig) toggleButton?.focus();
+    }
     if (durationInput) durationInput.disabled = lockedDuration;
+    syncStepButtons(currentMinutes, lockedDuration);
     presetContainer?.querySelectorAll<HTMLButtonElement>('[data-focus-preset]').forEach((button) => {
       button.disabled = lockedDuration;
     });
@@ -403,6 +432,20 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
     rebuildPresetButtons();
   }
 
+  function syncSoundControls(clearStatus = false): void {
+    if (soundControls) soundControls.hidden = !soundEnabled;
+    if (soundSelect) soundSelect.disabled = !soundEnabled;
+    if (volumeRange) volumeRange.disabled = !soundEnabled;
+    if (previewSoundButton) previewSoundButton.disabled = !soundEnabled;
+    if (audioStatus) {
+      if (!soundEnabled) {
+        audioStatus.value = '提示音已关闭，专注结束时保留屏幕光晕提醒；开启后可调整音色与音量。';
+      } else if (clearStatus) {
+        audioStatus.value = '';
+      }
+    }
+  }
+
   function updateVolume(shouldPersist = true): void {
     volume = clampFocusVolume(Number(volumeRange?.value ?? 35) / 100);
     if (volumeOutput) volumeOutput.value = `${Math.round(volume * 100)}%`;
@@ -542,11 +585,22 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
 
   toggleButton?.addEventListener('click', toggleTimer, { signal });
   resetButton?.addEventListener('click', resetTimerState, { signal });
-  durationRange?.addEventListener('input', () => setDuration(durationRange.value), { signal });
+  stepDownButton?.addEventListener('click', () => stepDuration(-1), { signal });
+  stepUpButton?.addEventListener('click', () => stepDuration(1), { signal });
   durationInput?.addEventListener('input', () => {
+    if (durationInput.validity.badInput) {
+      if (durationMessage) durationMessage.value = '请输入 1–720 的整数分钟。';
+      return;
+    }
     if (durationInput.value !== '') setDuration(durationInput.value, false);
   }, { signal });
   durationInput?.addEventListener('change', () => setDuration(durationInput.value), { signal });
+  durationInput?.addEventListener('blur', () => {
+    const current = String(timerState.durationMs / 60_000);
+    if (durationInput.validity.badInput || durationInput.value !== current) {
+      setDuration(durationInput.value, true);
+    }
+  }, { signal });
   presetContainer?.addEventListener('click', (event) => {
     const button = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-focus-preset]');
     if (button) setDuration(button.dataset.focusPreset);
@@ -570,7 +624,7 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
   soundEnabledToggle?.addEventListener('change', () => {
     soundEnabled = soundEnabledToggle.checked;
     persistFocus({ soundEnabled });
-    if (audioStatus) audioStatus.value = soundEnabled ? '' : '提示音已关闭';
+    syncSoundControls(true);
   }, { signal });
   soundSelect?.addEventListener('change', () => {
     if (isFocusSoundName(soundSelect.value)) {
@@ -580,9 +634,12 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
   }, { signal });
   volumeRange?.addEventListener('input', () => updateVolume(), { signal });
   previewSoundButton?.addEventListener('click', async () => {
+    if (!soundEnabled) return;
     if (audioStatus) audioStatus.value = '正在试听…';
     const played = await audio.play(sound, volume);
-    if (!signal.aborted && audioStatus) audioStatus.value = played ? '已播放' : '当前浏览器未能播放，页面功能不受影响';
+    if (!signal.aborted && audioStatus && soundEnabled) {
+      audioStatus.value = played ? '已播放' : '当前浏览器未能播放，页面功能不受影响';
+    }
   }, { signal });
 
   app.classList.toggle('reduce-motion', reducedMotion.matches);
@@ -595,6 +652,7 @@ export function mountFocusPage(app: HTMLElement, signal: AbortSignal): () => voi
   if (presetEditor) presetEditor.value = presetMinutes.join(', ');
   if (volumeRange) volumeRange.value = String(Math.round(volume * 100));
   updateVolume(false);
+  syncSoundControls();
   rebuildPresetButtons();
   updateDurationControls(preferences.durationMinutes);
   render(Date.now());

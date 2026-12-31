@@ -276,6 +276,7 @@ async function verifySourceContracts() {
     audioSource,
     focusCss,
     settingsSource,
+    gallerySource,
     focusHtml,
     homeHtml,
   ] = await Promise.all([
@@ -287,6 +288,7 @@ async function verifySourceContracts() {
     readFile(join(PROJECT_ROOT, 'src/lib/immersive-pages/focus-audio.ts'), 'utf8'),
     readFile(join(PROJECT_ROOT, 'src/styles/focus.css'), 'utf8'),
     readFile(join(PROJECT_ROOT, 'src/components/immersive/ImmersiveSettings.astro'), 'utf8'),
+    readFile(join(PROJECT_ROOT, 'src/components/immersive/ImmersiveBackgroundGallery.astro'), 'utf8'),
     readFile(join(DIST, 'focus', 'index.html'), 'utf8'),
     readFile(join(DIST, 'index.html'), 'utf8'),
   ]);
@@ -299,10 +301,14 @@ async function verifySourceContracts() {
   assert.doesNotMatch(`${focusSource}\n${controllerSource}\n${audioSource}\n${focusCss}`, /backdrop-filter|Notification/);
   assert.doesNotMatch(`${focusSource}\n${controllerSource}`, /\bsetInterval\s*\(/);
   assert.doesNotMatch(`${focusSource}\n${controllerSource}`, /(?:localStorage|sessionStorage)\.(?:getItem|setItem)\(['"]rs-(?:focus|bg-focus)/);
-  assert.match(focusSource, /<ImmersiveSettings mode="focus"/);
-  assert.match(settingsSource, /data-immersive-solid-background/);
+  assert.match(focusSource, /<ImmersiveSettings[\s\S]*mode="focus"/);
+  assert.doesNotMatch(focusSource, /data-focus-theme|focus-duration-range|data-focus-duration-range/);
+  assert.doesNotMatch(settingsSource, /data-immersive-solid-background|immersive-settings__footer/);
   assert.match(settingsSource, /data-immersive-custom-cursor/);
   assert.match(settingsSource, /<slot name="focus"/);
+  assert.match(gallerySource, /data-gallery-solid="dark"/);
+  assert.match(gallerySource, /data-gallery-solid="light"/);
+  assert.doesNotMatch(gallerySource, /immersive-gallery__footer/);
   assert.match(focusCss, /\.focus-app\.is-solid \.focus-background/);
   assert.match(focusHtml, /data-immersive="true"/);
   assert.match(focusHtml, /data-immersive-cursor/);
@@ -559,12 +565,26 @@ async function verifyDesktopBrowser(browser) {
   assert.equal(await page.locator('#focus-app').evaluate((element) => getComputedStyle(element).cursor), 'none');
   assert.equal(await page.getByRole('button', { name: '打开 Focus 设置' }).evaluate((element) => getComputedStyle(element).cursor), 'none');
 
+  assert.equal(await page.locator('[data-focus-theme]').count(), 0, 'Focus 顶栏不应保留独立 ◐ 按钮');
+  assert.equal(await page.locator('#focus-duration-range').count(), 0, '准备态不应保留 1–720 滑块');
   await page.getByRole('button', { name: '45 分钟' }).click();
   assert.equal((await focusState(page)).duration, '45');
-  await page.locator('#focus-duration-range').fill('30');
-  assert.equal((await focusState(page)).duration, '30');
+  await page.getByRole('button', { name: '增加 1 分钟' }).click();
+  assert.equal((await focusState(page)).duration, '46');
+  await page.getByRole('button', { name: '减少 1 分钟' }).click();
+  assert.equal((await focusState(page)).duration, '45');
+  await page.locator('#focus-duration-input').fill('1');
+  assert.equal(await page.getByRole('button', { name: '减少 1 分钟' }).isDisabled(), true, '1 分钟下界应禁用减号');
+  assert.equal(await page.getByRole('button', { name: '增加 1 分钟' }).isDisabled(), false);
+  await page.locator('#focus-duration-input').fill('720');
+  assert.equal(await page.getByRole('button', { name: '增加 1 分钟' }).isDisabled(), true, '720 分钟上界应禁用加号');
+  assert.equal(await page.getByRole('button', { name: '减少 1 分钟' }).isDisabled(), false);
   await page.locator('#focus-duration-input').fill('31');
   assert.equal((await focusState(page)).duration, '31');
+  await page.locator('#focus-duration-input').fill('12.5');
+  await page.locator('#focus-duration-input').blur();
+  assert.equal((await focusState(page)).duration, '31');
+  assert.match(await page.locator('[data-focus-duration-message]').textContent(), /1–720/);
   await page.locator('#focus-duration-input').fill('0');
   await page.locator('#focus-duration-input').blur();
   assert.equal((await focusState(page)).duration, '31');
@@ -575,14 +595,19 @@ async function verifyDesktopBrowser(browser) {
   assert.equal(state.modalHidden, false);
   assert.equal(state.locked, true);
   assert.equal(state.progressTransition, '0s');
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '关闭设置');
-  assert.equal(await page.getByRole('dialog', { name: 'Focus 设置' }).getByRole('button', { name: '关闭设置' }).evaluate((element) => getComputedStyle(element).cursor), 'pointer');
-  const doneButton = page.getByRole('button', { name: '完成' });
-  await doneButton.focus();
+  assert.equal(await page.locator('#immersive-settings [data-immersive-solid-background]').count(), 0);
+  assert.equal(await page.getByRole('button', { name: '完成' }).count(), 0);
+  const settingsCloseButton = page.locator('.immersive-settings__header [data-close-immersive-settings]');
+  const settingsCloseBox = await settingsCloseButton.boundingBox();
+  assert.ok(settingsCloseBox && settingsCloseBox.width >= 48 && settingsCloseBox.height >= 48, 'Focus 设置关闭钮应 ≥48×48px');
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('.immersive-settings__header [data-close-immersive-settings]')), true);
+  assert.equal(await settingsCloseButton.evaluate((element) => getComputedStyle(element).cursor), 'pointer');
+  const previewButton = page.getByRole('button', { name: '试听当前音色' });
+  await previewButton.focus();
   await page.keyboard.press('Tab');
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '关闭设置');
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('.immersive-settings__header [data-close-immersive-settings]')), true);
   await page.keyboard.press('Shift+Tab');
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), '完成');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), '试听当前音色');
 
   const presetEditor = page.getByRole('textbox', { name: '常用时长预设' });
   await presetEditor.fill('10, 20, 20');
@@ -602,39 +627,73 @@ async function verifyDesktopBrowser(browser) {
   assert.equal(await page.locator('#focus-app').evaluate((element) => getComputedStyle(element).cursor), 'default');
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}').focus?.customCursor), false);
   await cursorToggle.check();
-  await page.getByRole('checkbox', { name: '纯色背景' }).check();
-  assert.equal(await page.locator('#focus-app').evaluate((element) => element.classList.contains('is-solid')), true);
-  assert.equal(await page.locator('.focus-background').evaluate((element) => getComputedStyle(element).display), 'none');
   await page.getByRole('combobox', { name: '文字明暗' }).selectOption('dark');
   await page.getByRole('slider', { name: '局部蒙层' }).fill('30');
-  const storedReadability = await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}').focus);
-  assert.equal(storedReadability.solidBackground, true);
-  assert.equal(storedReadability.textTone, 'dark');
-  assert.equal(storedReadability.overlayPercent, 30);
   await page.getByRole('combobox', { name: '轻音色' }).selectOption('droplet');
   await page.getByRole('slider', { name: '音量' }).fill('40');
-  await page.getByRole('button', { name: '试听当前音色' }).click();
+  await previewButton.click();
   assert.equal(await page.locator('[data-focus-audio-status]').textContent(), '已播放');
   const previewStarts = await page.evaluate(() => window.__focusApi.audioStarts);
   assert.equal(previewStarts, 2);
+
+  // 关闭提示音应收起并禁用音色/音量/试听，保留已存音色与音量。
+  const soundEnabledToggle = page.getByRole('checkbox', { name: '提示音' });
+  await soundEnabledToggle.uncheck();
+  assert.equal(await page.locator('[data-focus-sound-controls]').isHidden(), true);
+  assert.equal(await page.locator('[data-focus-sound]').isDisabled(), true);
+  assert.equal(await page.locator('[data-focus-volume]').isDisabled(), true);
+  assert.equal(await page.locator('[data-focus-preview-sound]').isDisabled(), true);
+  assert.match(await page.locator('[data-focus-audio-status]').textContent(), /提示音已关闭/);
+  await settingsCloseButton.focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'focus-sound-enabled');
+  await soundEnabledToggle.check();
+  assert.equal(await page.locator('[data-focus-sound-controls]').isHidden(), false);
+  assert.equal(await page.locator('[data-focus-sound]').inputValue(), 'droplet');
+  assert.equal(await page.locator('[data-focus-volume]').inputValue(), '40');
+
   const wakeToggle = page.getByRole('checkbox', { name: '防息屏' });
   await wakeToggle.check();
   await page.waitForTimeout(20);
   assert.equal(await page.locator('[data-immersive-wake-status]').textContent(), '已开启');
-  await doneButton.click();
+  await settingsCloseButton.click();
   assert.equal((await focusState(page)).locked, false);
   assert.equal(await page.locator('[data-immersive-cursor]').evaluate((element) => getComputedStyle(element).opacity), '0');
 
+  // 通过背景面板切换纯色，校验设置中局部蒙层禁用且无损保留原 30% 设置。
+  await page.getByRole('button', { name: '切换 Focus 背景' }).click();
+  assert.equal(await page.getByRole('button', { name: '完成' }).count(), 0);
+  await page.locator('[data-gallery-solid="dark"]').click();
+  assert.equal(await page.locator('#focus-app').evaluate((element) => element.classList.contains('is-solid')), true);
+  assert.equal(await page.locator('.focus-background').evaluate((element) => getComputedStyle(element).display), 'none');
+  const storedReadability = await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}').focus);
+  assert.equal(storedReadability.solidBackground, true);
+  assert.equal(storedReadability.textTone, 'dark');
+  assert.equal(storedReadability.overlayPercent, 30);
+  await page.locator('.immersive-gallery__header [data-close-immersive-gallery]').click();
+  await page.getByRole('button', { name: '打开 Focus 设置' }).click();
+  assert.equal(await page.locator('[data-immersive-overlay]').isDisabled(), true);
+  assert.equal(await page.locator('[data-immersive-overlay-auto]').isDisabled(), true);
+  assert.match(await page.locator('[data-immersive-overlay-status]').textContent(), /纯色背景.*30%/);
+  await settingsCloseButton.click();
+
   await page.locator('#focus-duration-input').fill('25');
-  await page.getByRole('button', { name: '开始专注倒计时' }).click();
+  // 焦点位于配置区内启动专注时，配置区隐藏并安全将焦点移至主操作按钮。
+  await page.locator('[data-focus-step="1"]').focus();
+  await page.evaluate(() => {
+    document.querySelector('[data-focus-toggle]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
   assert.equal(await page.evaluate(() => window.__focusApi.audioResumes), 1);
   state = await focusState(page);
   assert.equal(state.phase, 'running');
+  assert.equal(await page.locator('[data-focus-config]').isHidden(), true, '专注中配置区应完全隐藏不占位');
+  assert.equal(await page.locator('[data-focus-config]').boundingBox(), null);
   assert.equal(state.breathingAnimation, 'focus-breathing');
   assert.match(state.title, /^25:00 · Focus$/);
   assert.equal(
     await page.evaluate(() => document.activeElement?.hasAttribute('data-focus-toggle')),
     true,
+    '隐藏配置区时应将焦点安全移至主操作按钮',
   );
   await page.waitForTimeout(2_600);
   state = await focusState(page);
@@ -664,6 +723,7 @@ async function verifyDesktopBrowser(browser) {
 
   await page.getByRole('button', { name: '暂停专注倒计时' }).click();
   assert.equal((await focusState(page)).title, '已暂停 · Focus');
+  assert.equal(await page.locator('[data-focus-config]').isHidden(), true, '暂停态配置区仍应隐藏');
   await page.evaluate(() => window.__advanceFocusTime(10 * 60_000));
   await page.waitForTimeout(300);
   assert.equal((await focusState(page)).title, '已暂停 · Focus');
@@ -672,6 +732,7 @@ async function verifyDesktopBrowser(browser) {
   await page.waitForTimeout(300);
   state = await focusState(page);
   assert.equal(state.phase, 'completed');
+  assert.equal(await page.locator('[data-focus-config]').isHidden(), false, '自然完成后应恢复配置区');
   assert.equal(state.title, '专注完成 · Focus');
   assert.equal(state.today, '25 分钟');
   assert.equal(await page.evaluate(() => window.__focusApi.audioStarts), previewStarts + 2);
@@ -679,6 +740,7 @@ async function verifyDesktopBrowser(browser) {
   assert.equal(await page.evaluate(() => window.__focusApi.audioStarts), previewStarts + 2);
 
   await page.getByRole('button', { name: '重置' }).click();
+  assert.equal(await page.locator('[data-focus-config]').isHidden(), false, '重置回 idle 应恢复配置区');
   await page.locator('#focus-duration-input').fill('5');
   await page.getByRole('button', { name: '开始专注倒计时' }).click();
   await page.evaluate(() => window.__advanceFocusTime(30_000));
@@ -700,7 +762,7 @@ async function verifyDesktopBrowser(browser) {
   assert.deepEqual(errors, []);
   await page.screenshot({ path: join(OUTPUT, 'focus-step07-desktop.png') });
   await context.close();
-  pass('桌面 Focus：三种设定、设置焦点 / 冻结、音频、时间跳跃、统计与完成竞态');
+  pass('桌面 Focus：预设 / 步进 / 输入、配置区阶段显隐与焦点迁移、声音收束、纯色蒙层与完成竞态');
 }
 
 async function dispatchTouchSwipe(page, { startX, startY, endX, endY, pointerId = 1 }) {
@@ -751,9 +813,11 @@ async function verifyMobileBrowser(browser) {
   await assertMinimumTouchTargets(
     page.locator('.immersive-controls .immersive-icon-button:visible'),
     '顶部工具按钮',
+    48,
   );
-  await assertMinimumTouchTargets(page.locator('.focus-preset:visible'), '时长预设按钮');
-  await assertMinimumTouchTargets(page.locator('.focus-action:visible'), '计时操作按钮');
+  await assertMinimumTouchTargets(page.locator('.focus-preset:visible'), '时长预设按钮', 48);
+  await assertMinimumTouchTargets(page.locator('.focus-stepper-button:visible'), '时长步进按钮', 48);
+  await assertMinimumTouchTargets(page.locator('.focus-action:visible'), '计时操作按钮', 48);
   const box = await page.locator('[data-focus-gesture-zone]').boundingBox();
   assert.ok(box);
   const centerX = box.x + box.width / 2;
@@ -857,10 +921,18 @@ async function verifyMobileBrowser(browser) {
     '375×667 小屏竖屏',
   );
   await page.screenshot({ path: join(OUTPUT, 'focus-step07-mobile-375.png') });
-  await page.getByRole('button', { name: '切换为浅色主题' }).tap();
+  await page.getByRole('button', { name: '切换 Focus 背景' }).tap();
+  await page.locator('[data-gallery-solid="light"]').tap();
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+  assert.equal(await page.locator('#focus-app').evaluate((el) => el.classList.contains('is-solid')), true);
+  await page.locator('.immersive-gallery__header [data-close-immersive-gallery]').tap();
   await page.screenshot({ path: join(OUTPUT, 'focus-step07-mobile-light.png') });
-  await page.getByRole('button', { name: '切换为深色主题' }).tap();
+  await page.getByRole('button', { name: '切换 Focus 背景' }).tap();
+  await page.locator('[data-gallery-solid="dark"]').tap();
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  await page.getByRole('button', { name: '恢复默认' }).tap();
+  await page.waitForFunction(() => !document.getElementById('focus-app')?.classList.contains('is-solid'));
+  await page.locator('.immersive-gallery__header [data-close-immersive-gallery]').tap();
 
   await page.setViewportSize({ width: 844, height: 390 });
   state = await focusState(page);
@@ -868,7 +940,7 @@ async function verifyMobileBrowser(browser) {
   await assertElementsWithinViewport(
     page,
     ['.immersive-controls', '.focus-time', '.focus-config', '.focus-actions'],
-    '844×390 小屏横屏',
+    '844×390 小屏横屏准备态',
   );
   const toolbarActionsBox = await page.locator('.immersive-controls__actions').boundingBox();
   const configBox = await page.locator('.focus-config').boundingBox();
@@ -878,6 +950,24 @@ async function verifyMobileBrowser(browser) {
     '小屏横屏的工具按钮与时长配置至少间隔 8px',
   );
   await page.screenshot({ path: join(OUTPUT, 'focus-step07-mobile-landscape.png') });
+
+  // 短横屏专注/暂停态应释放原右列占位并居中展示倒计时与操作区。
+  await page.getByRole('button', { name: '开始专注倒计时' }).tap();
+  assert.equal(await page.locator('[data-focus-config]').isHidden(), true);
+  await assertElementsWithinViewport(
+    page,
+    ['.immersive-controls', '.focus-time', '.focus-actions'],
+    '844×390 小屏横屏专注态',
+  );
+  const runningTimeBox = await page.locator('.focus-time').boundingBox();
+  assert.ok(runningTimeBox);
+  const runningCenterX = runningTimeBox.x + runningTimeBox.width / 2;
+  assert.ok(
+    Math.abs(runningCenterX - 422) <= 24,
+    `短横屏专注态倒计时应居中显示，实际中心 X=${runningCenterX.toFixed(1)}`,
+  );
+  await page.getByRole('button', { name: '重置' }).tap();
+  assert.equal(await page.locator('[data-focus-config]').isHidden(), false);
 
   await page.setViewportSize({ width: 390, height: 844 });
   const restoredBox = await page.locator('[data-focus-gesture-zone]').boundingBox();
@@ -908,7 +998,7 @@ async function verifyReducedMotionAndFallback(browser) {
   await reducedPage.goto(`${BASE_URL}/focus/`, { waitUntil: 'domcontentloaded' });
   await reducedPage.getByRole('button', { name: '打开 Focus 设置' }).click();
   await reducedPage.getByRole('checkbox', { name: '呼吸节律' }).check();
-  await reducedPage.getByRole('button', { name: '完成' }).click();
+  await reducedPage.locator('.immersive-settings__header [data-close-immersive-settings]').click();
   await reducedPage.getByRole('button', { name: '开始专注倒计时' }).click();
   await reducedPage.waitForTimeout(2_600);
   let state = await focusState(reducedPage);
@@ -936,7 +1026,7 @@ async function verifyReducedMotionAndFallback(browser) {
   assert.match(await fallbackPage.locator('[data-immersive-wake-status]').textContent(), /不支持/);
   await fallbackPage.getByRole('button', { name: '试听当前音色' }).click();
   assert.match(await fallbackPage.locator('[data-focus-audio-status]').textContent(), /未能播放/);
-  await fallbackPage.getByRole('button', { name: '完成' }).click();
+  await fallbackPage.locator('.immersive-settings__header [data-close-immersive-settings]').click();
   await fallbackPage.locator('#focus-duration-input').fill('1');
   await fallbackPage.getByRole('button', { name: '开始专注倒计时' }).click();
   await fallbackPage.evaluate(() => window.__advanceFocusTime(61_000));

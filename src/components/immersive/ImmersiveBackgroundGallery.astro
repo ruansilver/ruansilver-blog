@@ -4,7 +4,7 @@ interface Props {
 }
 
 const { mode } = Astro.props;
-const title = mode === 'clock' ? 'Clock 背景图库' : 'Focus 背景图库';
+const title = mode === 'clock' ? 'Clock 背景' : 'Focus 背景';
 ---
 
 <div
@@ -14,11 +14,11 @@ const title = mode === 'clock' ? 'Clock 背景图库' : 'Focus 背景图库';
   data-immersive-dialog
   hidden
 >
-  <button class="immersive-gallery__backdrop" type="button" data-close-immersive-gallery aria-label="关闭背景图库" tabindex="-1"></button>
+  <button class="immersive-gallery__backdrop" type="button" data-close-immersive-gallery aria-label="关闭背景" tabindex="-1"></button>
   <section class="immersive-gallery__panel" role="dialog" aria-modal="true" aria-labelledby="immersive-gallery-title">
     <header class="immersive-gallery__header">
       <h2 id="immersive-gallery-title">{title}</h2>
-      <button class="immersive-icon-button" type="button" data-close-immersive-gallery aria-label="关闭背景图库">✕</button>
+      <button class="immersive-icon-button" type="button" data-close-immersive-gallery aria-label="关闭背景">✕</button>
     </header>
     <div class="immersive-gallery__body">
       <div class="immersive-gallery__toolbar">
@@ -26,11 +26,28 @@ const title = mode === 'clock' ? 'Clock 背景图库' : 'Focus 背景图库';
         <span class="immersive-gallery__count" data-gallery-count aria-live="polite"></span>
       </div>
       <div class="immersive-gallery__status" data-gallery-status aria-live="polite">正在加载背景…</div>
-      <div class="immersive-gallery__grid" data-gallery-grid aria-label="可选背景"></div>
+      <div class="immersive-gallery__solids" role="group" aria-label="纯色背景">
+        <button
+          class="immersive-gallery__card immersive-gallery__card--solid"
+          type="button"
+          data-gallery-solid="dark"
+          aria-pressed="false"
+        >
+          <span class="immersive-gallery__swatch immersive-gallery__swatch--dark" aria-hidden="true"></span>
+          <span class="immersive-gallery__label">纯色 · 深色</span>
+        </button>
+        <button
+          class="immersive-gallery__card immersive-gallery__card--solid"
+          type="button"
+          data-gallery-solid="light"
+          aria-pressed="false"
+        >
+          <span class="immersive-gallery__swatch immersive-gallery__swatch--light" aria-hidden="true"></span>
+          <span class="immersive-gallery__label">纯色 · 浅色</span>
+        </button>
+      </div>
+      <div class="immersive-gallery__grid" data-gallery-grid aria-label="可选背景图片"></div>
       <div class="immersive-gallery__sentinel" data-gallery-sentinel aria-hidden="true"></div>
     </div>
-    <footer class="immersive-gallery__footer">
-      <button class="immersive-text-button immersive-text-button--primary" type="button" data-close-immersive-gallery>完成</button>
-    </footer>
   </section>
 </div>

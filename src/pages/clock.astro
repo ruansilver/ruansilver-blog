@@ -95,14 +95,17 @@ const initialStyle = [
     <nav class="immersive-controls" aria-label="Clock 工具">
       <a id="clock-back" class="immersive-icon-button" href="/" aria-label="返回首页" data-astro-prefetch="false">←</a>
       <div class="immersive-controls__actions">
-        <button class="immersive-icon-button" type="button" data-clock-theme aria-label="切换明暗主题">◐</button>
         <button id="clock-background-button" class="immersive-icon-button" type="button" data-open-immersive-gallery aria-label="切换 Clock 背景">▧</button>
         <button id="clock-settings-button" class="immersive-icon-button" type="button" data-open-immersive-settings aria-label="打开 Clock 设置">⚙</button>
         <button class="immersive-icon-button" type="button" data-clock-fullscreen aria-label="进入全屏" aria-pressed="false">⛶</button>
       </div>
     </nav>
 
-    <ImmersiveSettings mode="clock" automaticOverlayPercent={automaticOverlayPercent} />
+    <ImmersiveSettings
+      mode="clock"
+      automaticOverlayPercent={automaticOverlayPercent}
+      overlayDisabled={!defaultBackground || clockDefaults.solidBackground}
+    />
     <ImmersiveBackgroundGallery mode="clock" />
   </main>
 

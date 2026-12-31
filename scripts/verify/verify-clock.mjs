@@ -192,6 +192,8 @@ async function verifySourceContracts() {
   assert.match(clockHtml, /data-immersive="true"/);
   assert.match(clockHtml, /data-immersive-cursor/);
   assert.match(settingsSource, /data-immersive-custom-cursor/);
+  assert.doesNotMatch(clockSource, /data-clock-theme/);
+  assert.doesNotMatch(settingsSource, /data-immersive-solid-background|immersive-settings__footer/);
   assert.doesNotMatch(clockHtml, /id="(?:nav|bg|rs-search|rs-zoom)"/);
   assert.doesNotMatch(clockHtml, /class="(?:crop|foot)/);
   assert.doesNotMatch(clockHtml, /\/src\/assets\/bg\//);
@@ -344,6 +346,7 @@ async function verifyDesktop(browser) {
   assert.equal(state.idle, false);
   assert.ok(state.controlsOpacity >= 0.99);
 
+  assert.equal(await page.locator('[data-clock-theme]').count(), 0, 'Clock 顶栏不应保留独立 ◐ 按钮');
   await page.getByRole('button', { name: '打开 Clock 设置' }).click();
   await page.waitForTimeout(60);
   state = await clockState(page);
@@ -351,15 +354,21 @@ async function verifyDesktop(browser) {
   assert.equal(state.locked, true);
   assert.equal(state.progressPlayState, 'paused');
   assert.equal(state.shellPlayState, 'paused');
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '关闭设置');
-  assert.equal(await page.getByRole('dialog', { name: 'Clock 设置' }).getByRole('button', { name: '关闭设置' }).evaluate((element) => getComputedStyle(element).cursor), 'pointer');
+  assert.equal(await page.locator('#immersive-settings [data-immersive-solid-background]').count(), 0, '设置弹层不应保留重复纯色开关');
+  assert.equal(await page.locator('#immersive-settings .immersive-settings__footer, #immersive-background-gallery .immersive-gallery__footer').count(), 0, '两弹层不应保留底部完成条');
+  assert.equal(await page.getByRole('button', { name: '完成' }).count(), 0);
+  const settingsCloseButton = page.locator('.immersive-settings__header [data-close-immersive-settings]');
+  const settingsCloseBox = await settingsCloseButton.boundingBox();
+  assert.ok(settingsCloseBox && settingsCloseBox.width >= 48 && settingsCloseBox.height >= 48, '设置右上角关闭钮应不小于 48×48px');
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('.immersive-settings__header [data-close-immersive-settings]')), true);
+  assert.equal(await settingsCloseButton.evaluate((element) => getComputedStyle(element).cursor), 'pointer');
 
-  const doneButton = page.getByRole('button', { name: '完成' });
-  await doneButton.focus();
+  const lastFocusable = page.getByRole('checkbox', { name: '防息屏' });
+  await lastFocusable.focus();
   await page.keyboard.press('Tab');
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '关闭设置');
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('.immersive-settings__header [data-close-immersive-settings]')), true);
   await page.keyboard.press('Shift+Tab');
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), '完成');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'immersive-wake-lock');
 
   await page.getByRole('checkbox', { name: '数字秒' }).check();
   const cursorToggle = page.getByRole('checkbox', { name: '十字光标' });
@@ -371,7 +380,7 @@ async function verifyDesktop(browser) {
   await page.getByRole('combobox', { name: '文字明暗' }).selectOption('dark');
   await page.getByRole('slider', { name: '局部蒙层' }).fill('60');
   assert.equal(await page.locator('[data-immersive-overlay-output]').textContent(), '60%');
-  await doneButton.click();
+  await settingsCloseButton.click();
   await page.waitForTimeout(80);
   state = await clockState(page);
   assert.equal(state.modalHidden, true);
@@ -486,18 +495,44 @@ async function verifyOverlayRestoration(browser) {
         await openSettings(page);
         await verifyOverlay(page, null, '自动刷新');
         await page.getByRole('slider', { name: '局部蒙层' }).fill('30');
-        await page.getByRole('checkbox', { name: '纯色背景' }).check();
-        assert.deepEqual(await page.locator('#clock-app').evaluate((app) => ['time', 'micro'].map((prefix) => Number(getComputedStyle(app).getPropertyValue(`--clock-${prefix}-overlay`)))), [0, 0]);
-        await page.getByRole('checkbox', { name: '纯色背景' }).uncheck();
-        await verifyOverlay(page, 30, '从纯色返回图片');
-        await page.getByRole('button', { name: '完成', exact: true }).click();
+        await page.locator('.immersive-settings__header [data-close-immersive-settings]').click();
         const defaultBackgroundSrc = await page.locator('[data-background-layer="front"]').evaluate((image) => image.currentSrc);
         await page.getByRole('button', { name: '切换 Clock 背景' }).click();
         await page.waitForFunction(() => document.querySelectorAll('[data-gallery-id]').length > 0);
-        await page.locator('[data-gallery-id][aria-pressed="false"]').first().click();
+        const defaultCardId = await page.locator('[data-gallery-id][aria-pressed="true"]').first().getAttribute('data-gallery-id');
+        assert.ok(defaultCardId, '默认图应处于选中态');
+        await page.locator('[data-gallery-solid="light"]').click();
+        assert.equal(await page.locator('#clock-app').evaluate((el) => el.classList.contains('is-solid')), true);
+        assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+        assert.equal(await page.evaluate(() => localStorage.getItem('rs-theme')), 'light');
+        assert.equal(await page.locator('[data-gallery-solid="light"]').getAttribute('aria-pressed'), 'true');
+        assert.equal(await page.locator('[data-gallery-id][aria-pressed="true"]').count(), 0);
+        assert.deepEqual(await page.locator('#clock-app').evaluate((app) => ['time', 'micro'].map((prefix) => Number(getComputedStyle(app).getPropertyValue(`--clock-${prefix}-overlay`)))), [0, 0]);
+        assert.equal((await storedPreferences(page)).clock.overlayPercent, 30, '切纯色不得清零手工蒙层');
+        await page.keyboard.press('Escape');
+        await openSettings(page);
+        assert.equal(await page.locator('[data-immersive-overlay]').isDisabled(), true, '纯色态局部蒙层滑块应禁用');
+        assert.equal(await page.locator('[data-immersive-overlay-auto]').isDisabled(), true, '纯色态恢复自动按钮应禁用');
+        assert.match(await page.locator('[data-immersive-overlay-status]').textContent(), /纯色背景.*30%.*图片背景/);
+        await page.locator('.immersive-settings__header [data-close-immersive-settings]').click();
+        await page.getByRole('button', { name: '切换 Clock 背景' }).click();
+        await page.locator(`[data-gallery-id="${defaultCardId}"]`).click();
+        await page.waitForFunction(() => !document.getElementById('clock-app')?.classList.contains('is-solid'));
+        assert.equal((await storedPreferences(page)).clock.solidBackground, false, '纯色态重选原图也须自动退出纯色');
+        await page.keyboard.press('Escape');
+        await openSettings(page);
+        await verifyOverlay(page, 30, '纯色重选原图恢复手工蒙层');
+        await page.locator('.immersive-settings__header [data-close-immersive-settings]').click();
+        await page.getByRole('button', { name: '切换 Clock 背景' }).click();
+        await page.locator('[data-gallery-solid="dark"]').click();
+        assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+        assert.equal(await page.evaluate(() => localStorage.getItem('rs-theme')), 'dark');
+        const alternateCard = page.locator(`[data-gallery-id]:not([data-gallery-id="${defaultCardId}"])`).first();
+        await alternateCard.click();
         await page.waitForFunction((previousSrc) => {
+          const app = document.getElementById('clock-app');
           const image = document.querySelector('[data-background-layer="front"]');
-          return image?.complete && image.naturalWidth > 0 && image.currentSrc !== previousSrc;
+          return app && !app.classList.contains('is-solid') && image?.complete && image.naturalWidth > 0 && image.currentSrc !== previousSrc;
         }, defaultBackgroundSrc);
         assert.notEqual(await page.evaluate(() => localStorage.getItem('rs-bg-clock')), null, '切换后必须先保存非默认背景');
         await page.getByRole('button', { name: '恢复默认', exact: true }).click();
@@ -509,7 +544,7 @@ async function verifyOverlayRestoration(browser) {
         await page.keyboard.press('Escape');
         await openSettings(page);
         await verifyOverlay(page, 30, '恢复默认背景保留手工蒙层');
-        await page.getByRole('button', { name: '完成', exact: true }).click();
+        await page.locator('.immersive-settings__header [data-close-immersive-settings]').click();
         await page.evaluate(() => { window.__clockOverlayOldApp = document.getElementById('clock-app'); });
         await page.getByRole('link', { name: '返回首页', exact: true }).click();
         await page.waitForURL(`${BASE_URL}/`);
@@ -580,7 +615,18 @@ async function verifyMobile(browser) {
   assert.equal(await page.locator('.immersive-settings__cursor-group').isHidden(), true);
   const panelBox = await page.locator('.immersive-settings__panel').boundingBox();
   assert.ok(panelBox && panelBox.x >= 0 && panelBox.x + panelBox.width <= 390);
-  await page.getByRole('button', { name: '完成' }).tap();
+  const closeBox = await page.locator('.immersive-settings__header [data-close-immersive-settings]').boundingBox();
+  assert.ok(closeBox && closeBox.width >= 48 && closeBox.height >= 48, '移动端设置关闭钮应 ≥48×48px');
+  await page.locator('.immersive-settings__header [data-close-immersive-settings]').tap();
+  assert.equal((await clockState(page)).modalHidden, true);
+  await page.getByRole('button', { name: '切换 Clock 背景' }).tap();
+  assert.equal(await page.locator('#immersive-background-gallery').isHidden(), false);
+  for (const solid of ['dark', 'light']) {
+    const solidBox = await page.locator(`[data-gallery-solid="${solid}"]`).boundingBox();
+    assert.ok(solidBox && solidBox.width >= 48 && solidBox.height >= 48, `移动端纯色卡 ${solid} 应 ≥48×48px`);
+  }
+  await page.locator('.immersive-gallery__header [data-close-immersive-gallery]').tap();
+  assert.equal(await page.locator('#immersive-background-gallery').isHidden(), true);
   await page.screenshot({ path: join(OUTPUT, 'clock-step06-mobile.png') });
   assert.deepEqual(errors, []);
   await context.close();
@@ -692,7 +738,7 @@ async function verifyBrowserApis(browser) {
     }
   }
   await page.getByRole('button', { name: '切换 Clock 背景' }).click();
-  await page.getByRole('dialog', { name: 'Clock 背景图库' }).waitFor();
+  await page.getByRole('dialog', { name: 'Clock 背景' }).waitFor();
   await verifyFullscreenKey(page, 'f');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '打开 Clock 设置' }).focus();

@@ -325,11 +325,11 @@ async function verifyBrowser() {
     assert.match(await page.locator('[data-gallery-status]').textContent(), /已切换至/, `图库请求：${galleryImageRequests.join(', ')}`);
     assert.match(await page.evaluate(() => localStorage.getItem('rs-bg-clock') ?? ''), /gallery-01\.webp/);
     assert.equal(await secondCard.getAttribute('aria-pressed'), 'true');
-    await page.getByRole('button', { name: '完成' }).click();
+    await page.locator('.immersive-gallery__header [data-close-immersive-gallery]').click();
     await page.getByRole('button', { name: '打开 Clock 设置' }).click();
     await page.getByRole('checkbox', { name: '数字秒' }).check();
     await page.getByRole('checkbox', { name: '十字光标' }).uncheck();
-    await page.getByRole('button', { name: '完成' }).click();
+    await page.locator('.immersive-settings__header [data-close-immersive-settings]').click();
     assert.match(await page.evaluate(() => localStorage.getItem('rs-focus-prefs') ?? ''), /\"showSeconds\":true/);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => document.getElementById('clock-app')?.dataset.controllerReady === 'true');
@@ -355,10 +355,13 @@ async function verifyBrowser() {
     await page.getByRole('button', { name: '打开 Focus 设置' }).click();
     assert.equal(await page.getByRole('checkbox', { name: '十字光标' }).isChecked(), true, 'Clock 光标偏好不得覆盖 Focus 子域');
     await page.getByRole('checkbox', { name: '十字光标' }).uncheck();
-    await page.getByRole('checkbox', { name: '纯色背景' }).check();
     await page.getByRole('combobox', { name: '文字明暗' }).selectOption('dark');
     await page.getByRole('slider', { name: '局部蒙层' }).fill('28');
-    await page.getByRole('button', { name: '完成' }).click();
+    await page.locator('.immersive-settings__header [data-close-immersive-settings]').click();
+    await page.getByRole('button', { name: '切换 Focus 背景' }).click();
+    await page.locator('[data-gallery-solid="dark"]').click();
+    assert.equal(await page.locator('[data-gallery-solid="dark"]').getAttribute('aria-pressed'), 'true');
+    await page.locator('.immersive-gallery__header [data-close-immersive-gallery]').click();
     const storedPreferences = await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}'));
     assert.equal(storedPreferences.clock.showSeconds, true, 'Focus 修改不得覆盖 Clock 子域');
     assert.equal(storedPreferences.clock.customCursor, false);
@@ -374,14 +377,24 @@ async function verifyBrowser() {
     await page.getByRole('button', { name: '打开 Focus 设置' }).click();
     assert.equal(await page.getByRole('combobox', { name: '文字明暗' }).inputValue(), 'dark');
     assert.equal(await page.getByRole('slider', { name: '局部蒙层' }).inputValue(), '28');
-    await page.getByRole('button', { name: '完成' }).click();
+    assert.equal(await page.getByRole('slider', { name: '局部蒙层' }).isDisabled(), true);
+    await page.locator('.immersive-settings__header [data-close-immersive-settings]').click();
     await page.getByRole('button', { name: '切换 Focus 背景' }).click();
     await page.waitForFunction(() => document.querySelectorAll('[data-gallery-id]').length === 16);
-    await page.locator('[data-gallery-id="/src/assets/bg/gallery-01.webp"]').click();
-    await page.waitForFunction(() => !document.querySelector('[data-gallery-status]')?.textContent?.includes('正在预加载'));
+    // 纯色下选坏图必须保持原纯色不变。
+    await page.locator('[data-gallery-id="/src/assets/bg/gallery-02.webp"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-gallery-status]')?.textContent?.includes('预加载失败'));
     assert.equal(await page.locator('#focus-app').evaluate((element) => element.classList.contains('is-solid')), true);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}').focus?.solidBackground), true);
-    await page.getByRole('button', { name: '完成' }).click();
+    // 纯色下选有效图解码成功后自动退出纯色，并无损恢复 28% 局部蒙层。
+    await page.locator('[data-gallery-id="/src/assets/bg/gallery-01.webp"]').click();
+    await page.waitForFunction(() => !document.querySelector('[data-gallery-status]')?.textContent?.includes('正在预加载'));
+    assert.equal(await page.locator('#focus-app').evaluate((element) => element.classList.contains('is-solid')), false);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rs-focus-prefs') ?? '{}').focus?.solidBackground), false);
+    assert.equal(await page.locator('#focus-app').evaluate((el) => Number(getComputedStyle(el).getPropertyValue('--focus-time-overlay'))), 0.28);
+    assert.equal(await page.locator('[data-gallery-solid="dark"]').getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.locator('[data-gallery-id="/src/assets/bg/gallery-01.webp"]').getAttribute('aria-pressed'), 'true');
+    await page.locator('.immersive-gallery__header [data-close-immersive-gallery]').click();
     assert.deepEqual(errors, []);
     assert.deepEqual(sourceRequests, []);
 
