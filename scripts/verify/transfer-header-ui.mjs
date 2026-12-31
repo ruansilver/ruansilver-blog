@@ -49,15 +49,21 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
     return group;
   }
   async function selectLanguage(value) {
+    const mobile = await page.locator('.transfer-chat-bar [data-action="language"]').isVisible();
     const group = await languageGroup();
     await group.getByRole('button', { name: { original: '原文', en: 'EN', zh: '中' }[value], exact: true }).click();
-    assert.equal(await group.locator(`[data-language="${value}"]`).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator(`.transfer-chat-bar [data-language="${value}"]`).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    if (mobile) {
+      await page.waitForFunction(() => history.state.__rsTransferPanel?.panel === false);
+      assert.equal(await page.locator('[data-action="language"]:focus').count(), 1);
+      assert.equal(await page.locator('[data-language-label]').textContent(), { original: '原文', en: 'EN', zh: '中' }[value]);
+    }
     const selected = await page.locator('[data-language][aria-pressed="true"]').evaluateAll(buttons => buttons.map(button => button.dataset.language));
     assert.ok(selected.length > 0 && selected.every(language => language === value), JSON.stringify(selected));
     const descriptions = await page.locator('[data-action="language"]').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-description')));
     assert.ok(descriptions.every(description => description === `当前显示${{ original: '原文', en: 'EN', zh: '中' }[value]}`));
     report.header.language.push({ width: page.viewportSize().width, value, synchronizedControls: selected.length });
-    if (await page.getByRole('dialog').count()) await page.keyboard.press('Escape');
   }
 
   try {
@@ -367,8 +373,7 @@ export async function verifyTransferHeader({ browser, baseUrl, fixture, chatFixt
     await page.setViewportSize({ width: 320, height: 844 });
     group = await languageGroup();
     assert.equal(await group.locator('[data-language="en"]').getAttribute('aria-pressed'), 'true');
-    await group.getByRole('button', { name: '中', exact: true }).click();
-    await page.keyboard.press('Escape');
+    await selectLanguage('zh');
     await page.waitForFunction(() => document.querySelector('[data-message-id="header-language"] > .transfer-message-text')?.textContent === '中文结果');
     const replies = [...heldResponses];
     for (const held of replies) held.release();

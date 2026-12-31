@@ -318,7 +318,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       await first.waitForSelector('#transfer-app[data-connection="connected"]');
       await first.getByLabel('输入消息').press('Enter');
       await second.getByText('local draft', { exact: true }).waitFor();
-      assert.match(await first.locator('[data-compose-notice]').textContent(), /附件已提交/);
+      assert.equal(await first.locator('[data-compose-notice]').textContent(), '');
       assert.equal(await first.getByLabel('输入消息').inputValue(), '');
       assert.equal(await first.locator('[data-pending-files] li').count(), 0);
       assert.equal(await first.locator('.transfer-message-text').count(), 1);
@@ -342,6 +342,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       assert.equal(await input.inputValue(), '触屏第一行\n触屏第二行');
       await send.click();
       await second.locator('.transfer-message-text').filter({ hasText: '触屏第一行' }).waitFor();
+      assert.equal(await first.locator('[data-compose-notice]').textContent(), '');
       assert.equal(await input.inputValue(), '');
       assert.equal(await send.isDisabled(), true);
       assert.equal(await input.evaluate(element => element.getBoundingClientRect().height), 44);
@@ -411,7 +412,7 @@ export async function verifyRoomBrowser({ base, signed, out }) {
       }
       assert.equal(await second.locator('.transfer-message-text').count(), countBefore);
       assert.equal(await first.locator('[data-pending-files] li').count(), 0);
-      assert.match(await first.locator('[data-compose-notice]').textContent(), /附件已提交/);
+      assert.equal(await first.locator('[data-compose-notice]').textContent(), '');
       await first.getByLabel('输入消息', { exact: true }).fill('');
       report.messageMembership = { initialBaseline: true, realJoins: 3, duplicateServiceSnapshots: 3,
         nicknameAndConnectionStable: true, timestampAndBodyStable: true, emptyTextFiltered: true, attachmentIndependent: true,

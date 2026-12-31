@@ -8,7 +8,8 @@ import { createHash } from 'node:crypto';
 import { chromium } from 'playwright';
 import { buildObservedFileProduct, observeFileProductReads, observeNativeProductDownloads, snapshotFileProduct } from './transfer-file-product-observer.mjs';
 import { observeProduct, launchProductDownloadChrome, hashFile } from './transfer-file-product-download-browser.mjs';
-import { createReadOnlyProductEvaluator, observeProductInputsAndText, observeProductFiles, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
+import { openProductFileChooser, createReadOnlyProductEvaluator,
+  observeProductInputsAndText, observeProductFiles, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { finishProductFile, assertProductTextReceipt, assertProductTextRecipients } from './transfer-file-product-receipts.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 import { startTestDisplay } from './x11-test-display.mjs';
@@ -179,8 +180,8 @@ export async function verifyCrossDeviceProduct({ base, signed, out }) {
         }
         result.files.push(...files.map(f => ({ ...f, from })));
         report.stage = mode + ': submit ' + from; await save();
-        await pages[from].bringToFront(); await pages[from].getByRole('button', { name: '添加附件', exact: true }).click();
-        const choosing = pages[from].waitForEvent('filechooser'); await pages[from].getByRole('button', { name: '文件', exact: true }).click(); await choosing;
+        await pages[from].bringToFront();
+        await openProductFileChooser(pages[from]);
         const session = await pages[from].context().newCDPSession(pages[from]);
         const { root: document } = await session.send('DOM.getDocument');
         const { nodeId } = await session.send('DOM.querySelector', { nodeId: document.nodeId, selector: '[data-file-input=file]' });

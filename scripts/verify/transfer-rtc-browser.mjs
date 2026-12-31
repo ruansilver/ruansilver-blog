@@ -119,10 +119,12 @@ export async function verifyRtcBrowser({ base, signed, out }) {
       assert.equal(await a.locator('.transfer-message-text img').count(), 0);
       assert.equal(await a.evaluate(() => window.__injected), undefined);
       await a.waitForFunction(() => document.querySelector('[data-message-delivery] [data-receipt-ack]')?.dataset.receiptAck === 'confirmed');
-      assert.match(await a.locator('[data-compose-notice]').textContent(), /附件已提交/);
+      assert.equal(await a.locator('[data-compose-notice]').textContent(), '');
+      assert.equal(await a.locator('[data-direction=send] details').count(), 0);
+      assert.equal(await a.locator('[data-direction=send] [data-file-peer]').isVisible(), true);
       assert.equal(await a.locator('[data-pending-files] li').count(), 0);
       assert.equal(await a.locator('[data-direction=send]').count(), 1);
-      await b.locator('[data-direction=receive][data-file-phase=offered]').waitFor();
+      await b.locator('[data-direction=receive][data-file-phase=available]').waitFor();
       const shot = path.join(out, 'native-two-way-text.png'); await a.screenshot({ path: shot }); report.screenshots.push(shot);
     });
     await check('actual browser paste and repeated product sends preserve source order', async () => {

@@ -303,9 +303,10 @@ export async function verifyFileV4ProductBrowser({ base, signed, out }) {
           // A remote Playwright upload batch flattens basenames. Separate
           // chooser actions retain two distinct same-name physical files.
           for (const file of fixtures) {
-            await page.getByRole('button', { name: '添加附件', exact: true }).click();
             const choosing = page.waitForEvent('filechooser');
-            await page.getByRole('button', { name: '文件', exact: true }).click();
+            await page.getByRole('button', { name: '添加附件', exact: true }).click();
+            // Only the pinned v4 peer still opens the source panel on a desktop click.
+            if (index === 1) await page.getByRole('button', { name: '文件', exact: true }).click();
             await (await choosing).setFiles(file);
           }
           const selected = await snapshot(page); assert.equal(selected.product.drafts.length, 2);

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readdir } from 'node:fs/promises';
 import { snapshotFileProduct } from './transfer-file-product-observer.mjs';
-import { captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
+import { openProductFileChooser, captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextRecipients, receiveProductFile, finishProductFile } from './transfer-file-product-receipts.mjs';
 
 // Both controls operate on the real platform boundary. Observation and release
@@ -73,9 +73,9 @@ export async function verifyMultiRecipientIsolation({ pages, reads, downloadRead
     result.inputs.push({ index: i, path: file, name: path.basename(file), sizeBytes: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex') });
   }
-  await pages[0].bringToFront(); await pages[0].getByRole('button', { name: '添加附件', exact: true }).click();
-  const choosing = pages[0].waitForEvent('filechooser'); await pages[0].getByRole('button', { name: '文件', exact: true }).click();
-  const chooser = await choosing; assert.equal(chooser.isMultiple(), true); await chooser.setFiles(result.inputs.map(f => f.path));
+  await pages[0].bringToFront();
+  const chooser = await openProductFileChooser(pages[0]);
+  await chooser.setFiles(result.inputs.map(f => f.path));
   result.selected = await reads[0](() => ({ events: window.__batchFiles.events,
     draft: window.__catalogOwner().fileDraft.entries().map(({ sourceId, file }) => ({ sourceId, ...window.__batchFiles.describe(file) })) }));
   assert.equal(result.selected.events.length, 1); assert.equal(result.selected.events[0].trusted, true);

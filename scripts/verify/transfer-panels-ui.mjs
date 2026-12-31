@@ -30,8 +30,12 @@ export async function verifyTransferPanels({ browser, baseUrl, fixture, chatFixt
       await page.setViewportSize({ width: 390, height: viewport.height });
       await page.getByRole('button', { name: '翻译显示语言', exact: true }).click();
       await page.setViewportSize(viewport);
+    } else if (kind === 'attach') {
+      // Chrome can suppress the next tap after a CDP swipe (pointerup, no click).
+      // Use coarse-pointer keyboard activation here. Composer and history cover taps.
+      await page.locator('.transfer-composer [data-action="attach"]').press('Enter');
     } else {
-      await page.locator(`.transfer-chat-bar [data-action="${kind}"]${kind === 'attach' ? ', .transfer-composer [data-action="attach"]' : ''}`).click();
+      await page.locator(`.transfer-chat-bar [data-action="${kind}"]`).click();
     }
     await page.getByRole('dialog').waitFor({ state: 'visible' });
     await settle();

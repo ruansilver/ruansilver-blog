@@ -422,13 +422,22 @@ export async function verifyFileChannelHintsBrowser({ base, signed, out, active 
           await source.waitForFunction(() => window.__downloadProbe.beforeUnload.size === 0);
           assert.equal(await row.getAttribute('data-file-phase'), active ? 'failed' : waiting ? 'cancelled' : 'unavailable');
           assert.ok((await row.locator('[data-file-hint]').textContent()).includes(hint));
-          await outgoing.locator('summary').click();
-          const targets = await outgoing.locator('.transfer-receiver').evaluateAll(items => items.map(item => ({
-            status: item.querySelector('.transfer-meta').textContent, hint: item.querySelector('[data-receiver-hint]')?.textContent,
-          })));
-          report.checks.push({ kind, targets });
-          assert.ok(targets.some(target => target.hint?.includes('文件连接已关闭')));
-          if (good) assert.ok(targets.some(target => target.status === '已交给对方浏览器' && target.hint === ''));
+          if (good) {
+            await outgoing.locator('summary').click();
+            const targets = await outgoing.locator('.transfer-receiver').evaluateAll(items => items.map(item => ({
+              status: item.querySelector('.transfer-meta').textContent, hint: item.querySelector('[data-receiver-hint]')?.textContent,
+            })));
+            report.checks.push({ kind, targets });
+            assert.equal(targets.length, 2);
+            assert.ok(targets.some(target => target.hint?.includes('文件连接已关闭')));
+            assert.ok(targets.some(target => target.status === '已交给对方浏览器' && target.hint === ''));
+          } else {
+            assert.equal(await outgoing.locator('details').count(), 0);
+            assert.equal(await outgoing.locator('[data-file-peer]').isVisible(), true);
+            const senderHint = await outgoing.locator('[data-file-hint]').innerText();
+            assert.equal(senderHint, '文件连接已关闭，请双方退出房间后重新加入');
+            report.checks.push({ kind, senderHint });
+          }
           const old = await messageRow(source, previous);
           assert.equal(await old.getAttribute('data-file-phase'), 'delivered');
           for (const state of stopped.slice(1)) assert.equal(state.bindings[0].state, 'delivered');

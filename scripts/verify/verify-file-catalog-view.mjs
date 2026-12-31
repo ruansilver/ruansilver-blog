@@ -144,12 +144,13 @@ try {
           target({ notification: 'cancelled', closure: 'cancelled' }), target({ notification: 'unavailable', closure: 'unavailable' }),
           target({ closure: 'unavailable' })];
         return inputs.map(t => { const file = outgoing([t]); show([file]); return { status: file.status, phase: file.phase,
-          bytes: row().querySelector('[data-file-bytes]').hidden, meter: row().querySelector('[data-receiver-id] progress').hidden,
+          bytes: row().querySelector('[data-file-bytes]').hidden, meter: row().querySelector('.transfer-file-meter').hidden,
+          flat: !row().querySelector('details') && row().querySelector('[data-file-peer]').innerText === file.receivers[0].name,
           actions: file.receivers[0].actions.map(item => item.action), text: row().textContent }; });
       });
       assert.deepEqual(observed.map(item => item.status), ['等待通知对方', '正在通知对方', '等待对方确认通知', '已通知，等待对方选择',
         '正在撤回通知', '正在撤回通知', '等待对方确认撤回', '通知已撤回', '通知已取消', '未能通知对方', '文件连接不可用']);
-      assert.ok(observed.every(item => item.bytes && item.meter && !/NaN|Infinity|保持前台|已保存|已完成/.test(item.text)));
+      assert.ok(observed.every(item => item.flat && item.bytes && item.meter && !/NaN|Infinity|保持前台|已保存|已完成/.test(item.text)));
       assert.ok(observed.slice(0, 4).every(item => item.actions.includes('cancel-file') && !item.actions.includes('retry-file')));
       assert.ok(observed.slice(4).every(item => !item.actions.includes('cancel-file') && item.actions.includes('retry-file')));
     });
@@ -277,6 +278,28 @@ try {
         else assert.ok(item.actions.some(action => action.action === (item.state === 'delivered' ? 'redownload-file' : 'retry-file') && !action.disabled));
         if (item.state === 'delivered') assert.equal(item.status, '已交给浏览器');
       }
+    });
+    await check('single-sender-uses-inline-cause-and-main-actions', async () => {
+      const cases = await page.evaluate(() => {
+        show([outgoing()]);
+        const saved = row();
+        const sample = () => ({
+          flat: row() === saved && !saved.querySelector('details'), peer: saved.querySelector('[data-file-peer]').innerText,
+          actions: visibleActions(saved).map(item => item.action), hint: saved.querySelector('[data-file-hint]').innerText,
+        });
+        const cases = [sample()];
+        for (const cleanup of ['complete', 'failed']) {
+          update(outgoing([target({ content: 'failed', cleanup, errorStage: 'source-read' })],
+            cleanup === 'failed' ? { blocked: '传输资源清理失败，请退出房间后重试' } : {}));
+          cases.push(sample());
+        }
+        return cases;
+      });
+      assert.ok(cases.every(item => item.flat && item.peer === '同名 · er-a'));
+      assert.deepEqual(cases.map(item => item.actions), [['cancel-file', 'close-file'], ['retry-file', 'close-file'], ['close-file']]);
+      assert.equal(cases[1].hint, '本机源文件读取失败，请重试；若仍失败，请重新选择文件发送');
+      assert.equal(cases[2].hint, '传输资源清理失败，请退出房间后重试；' + cases[1].hint);
+      report.hintObservations.push({ id: 'single-target', cases });
     });
     await check('sender-cleanup-keeps-distinct-errors-for-each-target', async () => {
       const observed = await page.evaluate(() => {

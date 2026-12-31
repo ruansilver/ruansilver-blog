@@ -106,6 +106,7 @@ const controllerBundle = baseline ? null : await build({ stdin: { contents:
           // Trusted Playwright pointer movement also reaches the controller's
           // text-read boundary. This file-only fixture has no received text.
           return { files, textReads: { capture() {} }, members() {}, receive() {}, signalFailed() {},
+            sendText: () => window.__progressRtc.textResult,
             signalingRestored() {}, dispose: () => Promise.resolve() };
         }` };
       const source = JSON.stringify(resolve(`src/lib/transfer/${path}.ts`));
@@ -184,7 +185,9 @@ try {
   });
   await check('stable-rows-on-progress-and-text', async () => {
     assert.equal(await page.evaluate(() => {
-      reset([fileMessage()]);
+      const message = fileMessage();
+      message.file.receivers.push({ id: 'other', name: 'C', progress: 5, complete: false });
+      reset([message]);
       const row = root.querySelector('[data-message-id]');
       const refs = [row, row.querySelector('[data-file-content]'), row.querySelector('details'), row.querySelector('summary'), row.querySelector('[data-action="cancel-file"]'), row.querySelector('progress')];
       refs[2].open = true; refs[4].focus();
@@ -382,13 +385,18 @@ try {
       assert.equal(await page.evaluate(() => {
         reset([fileMessage('one'), fileMessage('two')]);
         const one = root.querySelector('[data-message-id="one"]'), two = root.querySelector('[data-message-id="two"]');
-        const details = one.querySelector('details'), summary = details.querySelector('summary'); details.open = true;
+        if (one.querySelector('details') || one.querySelector('[data-file-peer]').textContent !== 'B') return false;
         chat.messages[0].file.receivers.push({ id: 'other', name: 'B', progress: 1, complete: false }); api.updateFileMessage(root, chat.messages[0]);
+        const details = one.querySelector('details'), summary = details.querySelector('summary'); details.open = true;
         const receiver = details.querySelector('[data-receiver-id="peer"]');
         chat.messages[0].file.receivers.reverse(); api.updateFileMessage(root, chat.messages[0]);
         if (receiver !== details.querySelector('[data-receiver-id="peer"]') || details.querySelector('summary') !== summary) return false;
         chat.messages.splice(1, 1); api.renderMessages(root, chat);
-        return one.isConnected && !two.isConnected && details.open && root.querySelectorAll('[data-message-id]').length === 1;
+        if (!one.isConnected || two.isConnected || !details.open || root.querySelectorAll('[data-message-id]').length !== 1) return false;
+        summary.focus();
+        chat.messages[0].file.receivers.pop(); api.updateFileMessage(root, chat.messages[0]);
+        return !details.isConnected && !one.querySelector('details') && one.querySelector('[data-file-peer]').checkVisibility()
+          && document.activeElement === one.querySelector('.transfer-file-actions button:not([hidden])');
       }), true);
     });
     await check('focus-moves-when-current-action-expires', async () => {
@@ -574,6 +582,58 @@ try {
       assert.equal(observation.retained.draftVisible && observation.retained.draftSame, true, JSON.stringify(observation.retained));
       assert.equal(observation.retained.firstSame && observation.retained.adjacentSame, true, JSON.stringify(observation.retained));
       report.screenshots.push({ path, theme, width }); report.fileActions.push({ theme, width, ...observation });
+    });
+    await check('single-recipient-notices-and-retained-name', async () => {
+      const observed = await page.evaluate(async () => {
+        cleanup();
+        const api = await import('/progress-controller.js');
+        window.cleanup = api.mountTransferPage(root);
+        try {
+          root.querySelector('[data-action="create"]').click();
+          const self = { memberId: 'self', displayName: '我' };
+          const peer = { memberId: 'peer', displayName: '小林' };
+          window.__progressRoom.joined({ roomCode: '000001', memberId: 'self', members: [self, peer] });
+          const rtc = window.__progressRtc;
+          const connection = state => rtc.callbacks.states(new Map([['peer', state]]));
+          connection('connected');
+          rtc.callbacks.fileCapability({ memberId: 'peer', ready: true });
+          const panel = root.querySelector('[data-notice-panel]');
+          const text = root.querySelector('textarea');
+          const send = () => root.querySelector('[data-action="send"]').click();
+          const height = () => root.querySelector('.transfer-composer').offsetHeight;
+          const before = height();
+          text.value = '第一条'; text.dispatchEvent(new Event('input', { bubbles: true }));
+          const failures = [];
+          for (const error of ['too-long', 'busy', 'unavailable']) {
+            if (error === 'unavailable') connection('failed');
+            rtc.textResult = { error }; send();
+            failures.push(panel.innerText);
+          }
+          connection('connected');
+          rtc.textResult = { message: { id: 'one', sequence: 1, recipients: [{ memberId: 'peer', status: 'confirmed' }] } };
+          send();
+          const textSent = panel.hidden && !text.value && Boolean(root.querySelector('[role="log"] [data-receipt-ack]'));
+          const afterText = height();
+          const data = new DataTransfer(); data.items.add(new File(['one'], '资料.pdf'));
+          const input = root.querySelector('[data-file-input="file"]'); input.files = data.files;
+          input.dispatchEvent(new Event('change', { bubbles: true })); send();
+          const row = root.querySelector('[data-direction="send"]');
+          const fileSent = panel.hidden && !root.querySelector('[data-pending-files] li') && !row.querySelector('details');
+          const afterFile = height();
+          rtc.acknowledge('peer');
+          window.__progressRoom.members([self, { ...peer, displayName: '小林的电脑' }]);
+          window.__progressRoom.members([self]);
+          return { failures, textSent, fileSent, before, afterText, afterFile, name: row.querySelector('[data-file-peer]').innerText,
+            retained: row.isConnected && !row.querySelector('details') };
+        } finally { window.cleanup(); }
+      });
+      assert.match(observed.failures[0], /8 KiB/);
+      assert.match(observed.failures[1], /消息较多/);
+      assert.match(observed.failures[2], /连接已失效/);
+      assert.ok(observed.textSent && observed.fileSent && observed.retained, JSON.stringify(observed));
+      assert.equal(observed.name, '小林的电脑');
+      assert.equal(observed.afterText, observed.before); assert.equal(observed.afterFile, observed.before);
+      report.singleRecipient = observed;
     });
     await check('controller-confirms-per-target-bytes-and-refreshes-path-without-sampling', async () => {
       const observation = await page.evaluate(async () => {

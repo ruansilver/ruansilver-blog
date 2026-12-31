@@ -6,7 +6,8 @@ import { startTestDisplay } from './x11-test-display.mjs';
 import { readTransferRoomCode, exitTransferRoom } from './transfer-room-controls.mjs';
 import { buildObservedFileProduct, observeFileProductReads, snapshotFileProduct } from './transfer-file-product-observer.mjs';
 import { observeProduct, launchProductDownloadChrome, bounded } from './transfer-file-product-download-browser.mjs';
-import { createReadOnlyProductEvaluator, captureProductViewport, waitForProductObservation as until, observeProductInputsAndText, observeProductFiles, dispatchProductFileInput } from './transfer-file-product-inputs.mjs';
+import { openProductFileChooser, assertNoSubmitNotice, createReadOnlyProductEvaluator, captureProductViewport, waitForProductObservation as until,
+  observeProductInputsAndText, observeProductFiles, dispatchProductFileInput } from './transfer-file-product-inputs.mjs';
 
 import { assertProductTextReceipt, receiveProductFile } from './transfer-file-product-receipts.mjs';
 
@@ -182,11 +183,9 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
           }
           await pages[0].bringToFront();
           if (entry === 'file') {
-            await pages[0].getByRole('button', { name: '添加附件', exact: true }).click();
-            const choosing = pages[0].waitForEvent('filechooser');
-            await pages[0].getByRole('button', { name: '文件', exact: true }).click();
-            const chooser = await choosing; assert.equal(chooser.isMultiple(), true); await chooser.setFiles(files);
-            result.inputBoundary = { method: 'trusted attachment buttons and filechooser.setFiles with physical paths; not physical OS picker' };
+            const chooser = await openProductFileChooser(pages[0]);
+            await chooser.setFiles(files);
+            result.inputBoundary = { method: 'trusted desktop attachment click and filechooser.setFiles with physical paths; not physical OS picker' };
             assert.equal(await pages[0].locator('[data-file-input="file"]').inputValue(), '');
           } else {
             result.inputBoundary = await dispatchProductFileInput({ context: owned[0].context, page: pages[0], files, entry,
@@ -266,6 +265,13 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
             assert.equal(await pages[i].locator('[data-message-id][data-direction]').count(), total);
           }
           assert.equal(batch.after[0].draft.length, 0); assert.equal(batch.after[1].received.length, total);
+          await assertNoSubmitNotice(reads[0]);
+          const rows = await reads[0](() => Array.from(document.querySelectorAll('[data-direction=send]'), element => ({
+            details: Boolean(element.querySelector('details')),
+            peer: element.querySelector('[data-file-peer]')?.textContent,
+            visible: element.querySelector('[data-file-peer]')?.checkVisibility(),
+          })));
+          assert.deepEqual(rows, batch.after[0].rows.map(({ file }) => ({ details: false, peer: file.receivers[0].name, visible: true })));
           assert.deepEqual(await items(), beforeItems); assert.deepEqual(await readdir(result.browsers[1].directory), beforeDisk);
           for (const id of selected.draft.map(d => d.sourceId)) {
             assert.equal(await row(1, id).isVisible(), true);
@@ -332,6 +338,7 @@ export async function verifyFileBatchProduct({ base, signed, out, inputEntries =
             assert.equal(gestures[0].valueLength, text.length);
             assert.ok(gestures.slice(1).every(e => e.valueLength === 0));
           }
+          await assertNoSubmitNotice(reads[from]);
           result.textReceipts.push({ ...receipt, gestures });
           if (appendBatches) await emptyRepeat(from, prefix + '-text-' + from + '-after-read');
         }

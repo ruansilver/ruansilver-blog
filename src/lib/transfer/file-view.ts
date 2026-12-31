@@ -97,7 +97,8 @@ export function senderFileView(snapshot: FileSenderSnapshot, metadata: Pick<File
     cleanup: snapshot.targets.some(target => target.cleanup === 'failed') ? 'failed'
       : snapshot.targets.some(target => target.cleanup === 'pending') ? 'pending' : undefined,
     requestHint: context.blocked,
-    saveWarning: receivers.some(receiver => receiver.hint) ? '有接收方未完成，请展开接收详情查看提示' : undefined };
+    saveWarning: receivers.length === 1 ? receivers[0].hint
+      : receivers.some(receiver => receiver.hint) ? '有接收方未完成，请展开接收详情查看提示' : undefined };
 }
 
 function receiverHint(snapshot: FileReceiverSnapshot): string | undefined {

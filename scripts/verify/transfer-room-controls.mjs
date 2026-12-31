@@ -6,7 +6,7 @@ export async function setTranslationLanguage(page, language) {
   const option = page.locator(`[data-language="${language}"]`).filter({ visible: true });
   if (!await option.count()) await page.getByRole('button', { name: '翻译显示语言', exact: true }).click();
   await page.locator(`[data-language="${language}"]`).filter({ visible: true }).click();
-  if (await page.getByRole('dialog', { name: '翻译显示语言', exact: true }).isVisible()) await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('dialog', { name: '翻译显示语言', exact: true }).count(), 0);
 }
 
 export async function getTranslationLanguage(page) {

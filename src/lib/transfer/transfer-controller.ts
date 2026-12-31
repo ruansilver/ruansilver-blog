@@ -283,7 +283,17 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     if (signal.aborted || composerFrame !== null) return;
     composerFrame = requestAnimationFrame(() => { composerFrame = null; fitComposer(); });
   }
+  function syncAttachmentTrigger(pointerType?: string): boolean {
+    // On hybrid devices prefer the activating pointer. Keyboard activation
+    // and browsers without pointer information follow the primary pointer.
+    const useDialog = pointerType === 'touch' || (pointerType !== 'mouse' && coarsePointer.matches);
+    const trigger = root.querySelector<HTMLButtonElement>('[data-action="attach"]');
+    if (useDialog) trigger?.setAttribute('aria-haspopup', 'dialog');
+    else trigger?.removeAttribute('aria-haspopup');
+    return useDialog;
+  }
   function observeComposer(): void {
+    syncAttachmentTrigger();
     composerObserver.disconnect();
     timelineObserver.disconnect();
     const stream = root.querySelector<HTMLElement>('[data-message-stream]');
@@ -332,6 +342,7 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
   coarsePointer.addEventListener('change', scheduleViewportFit, { signal });
   coarsePointer.addEventListener('change', scheduleComposerFit, { signal });
   coarsePointer.addEventListener('change', syncRoomKeyboard, { signal });
+  coarsePointer.addEventListener('change', () => syncAttachmentTrigger(), { signal });
   shortEntryViewport.addEventListener('change', syncRoomKeyboard, { signal });
   mobileLayout.addEventListener('change', scheduleComposerFit, { signal });
   shortLandscape.addEventListener('change', scheduleComposerFit, { signal });
@@ -478,21 +489,17 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     const menu = document.createElement('dialog');
     menu.className = 'transfer-dialog transfer-menu transfer-message-menu';
     menu.setAttribute('aria-labelledby', 'transfer-message-menu-title');
-    menu.innerHTML = `<header><h2 id="transfer-message-menu-title">消息操作</h2><button type="button" class="transfer-icon-button" aria-label="关闭消息操作" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="copy-original" ${prepared ? '' : 'disabled'}>复制原文</button><button class="transfer-text-button" type="button" data-action="translate-message" aria-expanded="false" aria-controls="transfer-message-targets">翻译此条</button><div id="transfer-message-targets" class="transfer-language-segments" role="group" aria-label="此条翻译目标" hidden>${[
+    menu.innerHTML = `<header><h2 id="transfer-message-menu-title">消息操作</h2><button type="button" class="transfer-icon-button" aria-label="关闭消息操作" data-action="close-dialog">×</button></header><button class="transfer-text-button" type="button" data-action="copy-original" ${prepared ? '' : 'disabled'}>复制原文</button>
+      <div class="transfer-message-translation"><span id="transfer-message-translation-label">翻译此条</span>
+      <div id="transfer-message-targets" class="transfer-language-segments" role="group" aria-labelledby="transfer-message-translation-label">${[
       ['en', 'EN'], ['zh', '中'],
-    ].map(([language, label]) => `<button class="transfer-text-button" type="button" data-message-language="${language}" aria-pressed="${message.translationTarget === language}">${label}</button>`).join('')}</div>`;
+    ].map(([language, label]) => `<button class="transfer-text-button" type="button" data-message-language="${language}" aria-pressed="${message.translationTarget === language}">${label}</button>`).join('')}</div></div>`;
     openDialog(menu, trigger);
     menu.querySelector('[data-action="copy-original"]')!.addEventListener('click', () => {
       if (dialog !== menu) return;
       // close() removes modal inert synchronously; Back runs in a later microtask.
       closeDialog();
       void prepared?.copy();
-    }, { signal: dialogLifetime!.signal });
-    menu.querySelector('[data-action="translate-message"]')!.addEventListener('click', (event) => {
-      if (dialog !== menu || !isCurrent()) return;
-      (event.currentTarget as HTMLButtonElement).setAttribute('aria-expanded', 'true');
-      menu.querySelector<HTMLElement>('#transfer-message-targets')!.hidden = false;
-      menu.querySelector<HTMLButtonElement>('[data-message-language]')!.focus();
     }, { signal: dialogLifetime!.signal });
     for (const button of menu.querySelectorAll<HTMLButtonElement>('[data-message-language]')) {
       button.addEventListener('click', () => {
@@ -693,10 +700,10 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     };
     try { void work().then(undefined, report); } catch (error) { report(error); }
   }
-  function fileMemberLabel(memberId: string): string {
+  function fileMemberLabel(memberId: string, previousName?: string): string {
     if (view.screen !== 'chat') return `ID ${memberId.slice(-8)}`;
     const member = view.members.find(({ id }) => id === memberId);
-    return member ? memberLabel(member, view.members) : `ID ${memberId.slice(-8)}`;
+    return member ? memberLabel(member, view.members) : previousName ?? `ID ${memberId.slice(-8)}`;
   }
   function filePath(memberId: string): ConnectionPath {
     return view.screen === 'chat' && view.members.some(({ id }) => id === memberId) && peerStates.get(memberId) === 'connected'
@@ -707,12 +714,14 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     for (const source of fileSources.values()) if (source.snapshot) updateSource(source.snapshot);
     for (const { snapshot } of incomingSources.values()) updateIncomingSource(snapshot);
   }
-  function sourceView(snapshot: FileSenderSnapshot): FileView | undefined {
+  function sourceView(snapshot: FileSenderSnapshot, previous?: FileView): FileView | undefined {
     const source = fileSources.get(snapshot.sourceId);
     if (!source) return;
+    const peer = previous?.receivers?.length === 1 ? previous.receivers[0] : undefined;
     return senderFileView(snapshot, { name: source.name, size: source.size, mediaType: source.mediaType }, {
       blocked: fileCleanupFailed ? '传输资源清理失败，请退出房间后重试' : undefined,
-      peer: memberId => ({ name: fileMemberLabel(memberId), ready: Boolean(rtcSession?.files.ready(memberId)),
+      peer: memberId => ({ name: fileMemberLabel(memberId, peer?.id === memberId ? peer.name : undefined),
+        ready: Boolean(rtcSession?.files.ready(memberId)),
         path: filePath(memberId), speedBytesPerSecond: source.samples.get(memberId)?.speedBytesPerSecond }),
     });
   }
@@ -730,7 +739,7 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     let message = view.messages.find(message => message.id === id);
     const isNew = !message;
     message ??= { id, senderId: view.selfId, senderName: '我', displayedAtMs: Date.now() };
-    message.file = sourceView(snapshot);
+    message.file = sourceView(snapshot, message.file);
     if (isNew) { view.messages.push(message); renderMessages(root, view); }
     else updateFileMessage(root, message);
   }
@@ -1053,7 +1062,6 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
         renderMessages(root, view);
         input.value = '';
         fitComposer();
-        notices.set('text-submit', '查看消息下方回执，了解收到与已读状态');
       } else notices.set('text-submit', result?.error === 'too-long' ? '文字超过 8 KiB，请分段发送' : result?.error === 'busy'
         ? '等待中的消息较多，请稍后重试' : view.connection === 'failed'
           ? '连接已失效，请退出房间后重新加入再发送' : '暂时无法发送，请稍后重试', 'error');
@@ -1079,7 +1087,6 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
         fileSubmitFeedback = 'pending';
         refreshFileSubmitNotice();
       }
-      else notices.set('file-submit', '附件已提交，逐端结果见文件行');
     }
     updateSendButton();
   }
@@ -1481,7 +1488,10 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     if (action === 'copy-message-code' || action === 'copy-message') void messageCopy.copy(target);
     if (action === 'message-more') openMessageMenu(target);
     const language = target.dataset.language;
-    if (language === 'original' || language === 'en' || language === 'zh') setLanguage(language);
+    if (language === 'original' || language === 'en' || language === 'zh') {
+      setLanguage(language);
+      if (dialog?.matches('.transfer-language-dialog[open]') && dialog.contains(target)) closeDialog();
+    }
     if (target.dataset.roomDigit !== undefined || action === 'room-delete' || action === 'room-clear') editRoomCode(target);
     if (action === 'room-keyboard') {
       const input = root.querySelector<HTMLInputElement>('#transfer-room-code');
@@ -1509,6 +1519,10 @@ export function mountTransferController(root: HTMLElement, signal: AbortSignal, 
     }
     if (action === 'exit') requestExit();
     if (action === 'attach' && view.screen === 'chat') {
+      if (!syncAttachmentTrigger(event instanceof PointerEvent ? event.pointerType : undefined)) {
+        root.querySelector<HTMLInputElement>('[data-file-input="file"]')?.click();
+        return;
+      }
       const menu = document.createElement('dialog');
       menu.className = 'transfer-dialog transfer-menu transfer-attachment-dialog';
       menu.setAttribute('aria-labelledby', 'transfer-attachment-title');

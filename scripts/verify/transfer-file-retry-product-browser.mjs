@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readdir } from 'node:fs/promises';
 import { snapshotFileProduct } from './transfer-file-product-observer.mjs';
-import { captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
+import { openProductFileChooser, captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextRecipients, receiveProductFile } from './transfer-file-product-receipts.mjs';
 import { hashFile } from './transfer-file-product-download-browser.mjs';
 
@@ -71,9 +71,9 @@ export async function verifyRetryRecipientIsolation({ pages, reads, downloadRead
         sha256: createHash('sha256').update(bytes).digest('hex') });
     }
     const before = await snapshots();
-    await pages[0].bringToFront(); await pages[0].getByRole('button', { name: '添加附件', exact: true }).click();
-    const choosing = pages[0].waitForEvent('filechooser'); await pages[0].getByRole('button', { name: '文件', exact: true }).click();
-    const chooser = await choosing; assert.equal(chooser.isMultiple(), true); await chooser.setFiles(files);
+    await pages[0].bringToFront();
+    const chooser = await openProductFileChooser(pages[0]);
+    await chooser.setFiles(files);
     const selected = await reads[0](() => ({ event: window.__batchFiles.events.at(-1),
       draft: window.__catalogOwner().fileDraft.entries().map(({ sourceId, file }) => ({ sourceId, ...window.__batchFiles.describe(file) })) }));
     assert.ok(selected.event.trusted); assert.equal(selected.event.type, 'change');

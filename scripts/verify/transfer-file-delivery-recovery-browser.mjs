@@ -288,7 +288,8 @@ export async function verifyFileDeliveryRecovery({ source, receiver, current, so
   assert.equal(stoppedTarget.content, 'failed'); assert.equal(stoppedTarget.cleanup, 'complete');
   assert.equal(stoppedTarget.transferId, oldOffer.transferId); assert.equal(stoppedTarget.channelReason, 'channel-closed');
   assert.equal(stoppedTarget.errorName, 'NetworkError'); assert.equal(stoppedTarget.errorStage, undefined);
-  assert.deepEqual(stopped.rows[1].receiverHints, ['文件连接已关闭，请双方退出房间后重新加入']);
+  assert.equal(stopped.rows[1].hint, '文件连接已关闭，请双方退出房间后重新加入');
+  assert.deepEqual(stopped.rows[1].receiverHints, []);
   assert.match(stopped.rows[0].hint, /文件源已失效/); assert.deepEqual(stopped.rows[0].actions, ['close-file']);
   assert.doesNotMatch([stopped.rows[1].hint, ...stopped.rows[1].receiverHints].join(' '), /确认未完成|校验失败|写入失败|交付未完成/);
   for (const [index, page] of pages.entries()) await page.waitForFunction(id => window.__downloadProbe.channels[id].readyState === 'closed',

@@ -127,7 +127,8 @@ export async function verifyTransferReading({ browser, baseUrl, fixture, chatFix
       await page.evaluate(() => {
         const state = window.__fixtureState;
         state.messages[0].translation = { state: 'translated', text: '已翻译' };
-        state.messages.at(-1).file.receivers = [{ id: 'receiver', name: '接收端', progress: 30, complete: false }];
+        state.messages.at(-1).file.receivers = [{ id: 'receiver', name: '接收端', progress: 30, complete: false },
+          { id: 'other', name: '另一端', progress: 60, complete: false }];
         window.__transferView.renderMessages(document.getElementById('transfer-app'), state);
       });
       for (const selector of ['[data-translation-original] summary', '.transfer-receivers summary']) {

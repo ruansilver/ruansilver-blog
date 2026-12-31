@@ -340,7 +340,6 @@ export async function verifyCopy({ evaluate, call, touch, snapshot, nativeScreen
       await touch(bodySelector(rows.original) + ' > p');
       await touch(messageMore);
       result.translationMenu = await settleDialog();
-      await touch('dialog[open] [data-action=translate-message]');
       await touch('dialog[open] [data-message-language=en]');
       await wait(query(bodySelector(rows.original)) + '.textContent.includes("CrossFirst")', 10000);
     } finally {

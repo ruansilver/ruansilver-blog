@@ -92,13 +92,48 @@ export async function verifyTransferComposer({ browser, baseUrl, fixture, chatFi
 
     await input.fill('附件取消时保留文字');
     const source = { name: 'same-image.png', mimeType: 'image/png', buffer: Buffer.from('reference-only') };
+    const attach = page.getByRole('button', { name: '添加附件', exact: true });
+    const historySnapshot = () => page.evaluate(() => ({ length: history.length, state: history.state, key: navigation.currentEntry.key }));
+    const before = await historySnapshot();
+    assert.equal(await attach.getAttribute('aria-haspopup'), null);
+    for (const key of [null, 'Enter', 'Space']) {
+      const choosing = page.waitForEvent('filechooser');
+      if (key) await attach.press(key);
+      else await attach.click();
+      const chooser = await choosing;
+      assert.equal(await chooser.element().getAttribute('data-file-input'), 'file');
+      assert.equal(chooser.isMultiple(), true);
+      assert.equal(await page.locator('dialog, html.rs-lock').count(), 0);
+      assert.deepEqual(await historySnapshot(), before);
+      await chooser.setFiles(key ? [] : [source, source]);
+      assert.equal(await page.locator('[data-pending-files] li').count(), 2);
+    }
+    for (const remaining of [1, 0]) {
+      await page.locator('[data-remove-file]').first().click();
+      assert.equal(await page.locator('[data-pending-files] li').count(), remaining);
+    }
+    assert.equal(await input.inputValue(), '附件取消时保留文字');
+    pass('桌面鼠标、Enter 与空格直达多选，取消和逐项移除保留草稿，未开弹层或改写历史');
+
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await page.locator('[data-action="attach"][aria-haspopup="dialog"]').waitFor();
+    // A physical mouse can still be used on a touch-first machine.
+    const direct = page.waitForEvent('filechooser');
+    await attach.click();
+    await (await direct).setFiles([]);
+    assert.equal(await attach.getAttribute('aria-haspopup'), null);
+    assert.deepEqual(await historySnapshot(), before);
     for (const entry of [
       { name: '文件', kind: 'file', multiple: true, accept: null, capture: null },
       { name: '相册', kind: 'album', multiple: true, accept: 'image/*', capture: null },
       { name: '拍照', kind: 'camera', multiple: false, accept: 'image/*', capture: 'environment' },
     ]) {
       for (let attempt = 0; attempt < 2; attempt++) {
-        await page.getByRole('button', { name: '添加附件', exact: true }).click();
+        const { x, y, width, height } = await attach.boundingBox();
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + width / 2, y: y + height / 2 }] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await page.locator('dialog.transfer-attachment-dialog').waitFor();
+        assert.equal(await attach.getAttribute('aria-haspopup'), 'dialog');
         const dialog = page.getByRole('dialog', { name: '添加附件', exact: true });
         assert.equal(await dialog.isVisible(), true);
         assert.equal(await page.evaluate(() => document.documentElement.classList.contains('rs-lock')), true);
@@ -116,7 +151,7 @@ export async function verifyTransferComposer({ browser, baseUrl, fixture, chatFi
         assert.equal(await chooser.element().inputValue(), '');
       }
       const count = await page.locator('[data-pending-files] li').count();
-      await page.getByRole('button', { name: '添加附件', exact: true }).click();
+      await attach.press('Enter');
       const chooserPromise = page.waitForEvent('filechooser');
       await page.getByRole('dialog', { name: '添加附件', exact: true }).getByRole('button', { name: entry.name, exact: true }).click();
       await (await chooserPromise).setFiles([]);
@@ -130,7 +165,7 @@ export async function verifyTransferComposer({ browser, baseUrl, fixture, chatFi
     assert.equal(await page.locator('[data-pending-files] li').count(), 6);
     assert.equal(await input.inputValue(), '```\n\n```');
     assert.match(await page.locator('[data-compose-notice]').textContent(), /正在确认文件传输能力/);
-    await page.getByRole('button', { name: '添加附件', exact: true }).click();
+    await attach.press('Enter');
     const dialog = page.getByRole('dialog', { name: '添加附件', exact: true });
     await dialog.getByRole('button', { name: '拍照', exact: true }).focus();
     await page.keyboard.press('Tab');
@@ -166,7 +201,7 @@ export async function verifyTransferComposer({ browser, baseUrl, fixture, chatFi
           timeline: document.querySelector('.transfer-timeline').clientHeight }));
         assert.ok(available.context > 0 && available.timeline >= 48, JSON.stringify(available));
       }
-      await page.getByRole('button', { name: '添加附件', exact: true }).click();
+      await attach.press('Enter');
       await dialog.evaluate(async element => { await Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {}))); });
       const bounds = await dialog.evaluate(element => element.getBoundingClientRect().toJSON());
       assert.ok(bounds.top >= 0 && bounds.bottom <= height + 1 && bounds.left >= 0 && bounds.right <= width + 1, JSON.stringify(bounds));
@@ -187,7 +222,7 @@ export async function verifyTransferComposer({ browser, baseUrl, fixture, chatFi
     await input.evaluate(element => { element.style.maxWidth = '160px'; });
     await page.waitForFunction(wide => document.querySelector('textarea').getBoundingClientRect().height > wide, wide);
     assert.equal(await page.evaluate(() => window.__composerObservers.size), 1);
-    await page.getByRole('button', { name: '添加附件', exact: true }).click();
+    await attach.press('Enter');
     await page.evaluate(() => {
       window.__staleInput = document.querySelector('textarea');
       window.__staleFile = document.querySelector('[data-file-input="album"]');

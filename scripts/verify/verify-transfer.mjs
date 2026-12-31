@@ -431,7 +431,8 @@ try {
     { id: 'layout-url', senderId: 'peer-02', senderName: '访客-02', text: 'https://example.test/' + 'unbroken-path'.repeat(60) },
     { id: 'layout-code', senderId: 'self-01', senderName: '访客-01', text: 'const result = "' + 'unbrokenCode'.repeat(60) + '";\n  // 保留缩进与换行' },
     { id: 'layout-progress', senderId: 'self-01', senderName: '访客-01', file: { name: longName, size: 20_000_000_000, progress: NaN, phase: 'transferring', direction: 'send',
-      receivers: [{ id: 'peer-02', name: '很长的接收者昵称'.repeat(20), progress: 45, complete: false, phase: 'waiting-delivered', cleanup: 'pending' }] } },
+      receivers: [{ id: 'peer-02', name: '很长的接收者昵称'.repeat(20), progress: 45, complete: false, phase: 'waiting-delivered', cleanup: 'pending' },
+        { id: 'peer-03', name: '访客-03', progress: 100, complete: true, phase: 'delivered' }] } },
     { id: 'layout-failed', senderId: 'self-01', senderName: '访客-01', file: { name: longName, size: 1024, progress: 0, phase: 'failed', direction: 'send', retryable: true } },
     { id: 'layout-saved', senderId: 'peer-02', senderName: '访客-02', file: { name: longName, size: 1024, progress: 100, phase: 'delivered', direction: 'receive' } },
   ];

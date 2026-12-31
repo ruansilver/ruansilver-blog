@@ -245,7 +245,7 @@ export async function verifyTranslationBrowser({ base, signed, out }) {
     await element.scrollIntoViewIfNeeded(); await element.hover();
     await element.getByRole('button', { name: '更多消息操作', exact: true }).click();
     const menu = endpoint.page.getByRole('dialog', { name: '消息操作', exact: true });
-    await menu.getByRole('button', { name: '翻译此条', exact: true }).click();
+    assert.deepEqual(await menu.locator('[data-message-language]:visible').allTextContents(), ['EN', '中']);
     await menu.locator(`[data-message-language="${targetLanguage}"]`).click();
   }
 

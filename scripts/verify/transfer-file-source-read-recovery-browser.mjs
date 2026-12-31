@@ -154,8 +154,10 @@ export async function verifyFileSourceReadRecovery({ source, receiver, current, 
   await clean(); const writer = await writerState(true);
   const rows = await Promise.all([rowState(outgoing, 'sender'), rowState(incoming, 'failed')]);
   for (const state of rows) assert.equal(state.row && state.time && state.phase === 'failed', true);
-  assert.equal(rows[0].hint, '有接收方未完成，请展开接收详情查看提示');
-  assert.deepEqual(rows[0].receiverHints, ['本机源文件读取失败，请重试；若仍失败，请重新选择文件发送']);
+  assert.equal(rows[0].hint, '本机源文件读取失败，请重试；若仍失败，请重新选择文件发送');
+  assert.deepEqual(rows[0].receiverHints, []);
+  assert.equal(await outgoing.locator('details').count(), 0);
+  assert.equal(await outgoing.locator('[data-file-hint]').isVisible(), true);
   assert.doesNotMatch(rows[1].hint, /源文件读取|不可读/);
   assert.ok(rows.every(state => state.actions.includes('retry-file')));
   const event = await until(() => report.downloadEvents?.find(event => event.url.includes(failed.register.token)));
@@ -221,7 +223,7 @@ export async function verifyFileSourceReadRecovery({ source, receiver, current, 
   assert.equal(requests.filter(url => !url.endsWith('/worker.js')).length, requestCount + 1);
   const senderRow = await rowState(outgoing, 'sender');
   assert.equal(senderRow.row && senderRow.time, true); assert.doesNotMatch(senderRow.hint, /源文件读取失败/);
-  assert.ok(senderRow.receiverHints.every(hint => !hint.includes('读取失败')));
+  assert.deepEqual(senderRow.receiverHints, []);
   evidence.renotified = { identity, newRecord, newId, available, catalogFrames, close, add, acks, oldRow, senderRow, senderClick, otherHistory: await otherHistory() };
   await receiver.screenshot({ path: path.join(out, 'product-source-read-renotified.png') });
   check('product-sender-retry-close-ack-new-add-ack-new-row-and-zero-automatic-content');

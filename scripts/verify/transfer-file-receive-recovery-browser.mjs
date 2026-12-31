@@ -221,7 +221,8 @@ export async function verifyFileReceiveRecovery({ source, receiver, current, sou
     const rows = await Promise.all([rowState(incoming, kind), rowState(outgoing, kind)]);
     for (const row of rows) assert.equal(row.row && row.time && row.phase === 'failed', true);
     assert.equal(rows[0].hint, hint);
-    assert.deepEqual(rows[1].receiverHints, ['对方接收未完成，请对方查看此文件的提示后重试']);
+    assert.equal(rows[1].hint, '对方接收未完成，请对方查看此文件的提示后重试');
+    assert.deepEqual(rows[1].receiverHints, []);
     assert.doesNotMatch(rows[1].hint, /校验失败|交付未完成|写入失败|源文件读取失败/);
     assert.equal(await incoming.getByRole('button', { name: '重试接收文件', exact: true }).isEnabled(), true);
     // Content-Length can complete Chrome's download before the application rejects

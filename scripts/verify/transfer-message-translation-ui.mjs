@@ -14,11 +14,13 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
     page.on('pageerror', error => errors.push(error.message));
     const row = id => page.locator(`[data-message-id="${id}"]`);
     const menu = () => page.getByRole('dialog', { name: '消息操作', exact: true });
-    async function open(id, expand = true) {
+    async function open(id) {
       await row(id).scrollIntoViewIfNeeded();
       if (width < 1000) await row(id).locator(':scope > .transfer-message-text').click(); else await row(id).hover();
       await row(id).getByRole('button', { name: '更多消息操作', exact: true }).click();
-      if (expand) await menu().getByRole('button', { name: '翻译此条', exact: true }).click();
+      const targets = menu().getByRole('group', { name: '翻译此条', exact: true });
+      assert.deepEqual(await targets.getByRole('button').allTextContents(), ['EN', '中']);
+      assert.equal(await menu().getByRole('button', { name: '复制原文', exact: true }).isVisible(), true);
     }
     async function select(id, language) {
       await open(id); await menu().locator(`[data-message-language="${language}"]`).click();
@@ -78,11 +80,10 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
         await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
         await mount();
         assert.equal(await page.locator('[data-message-id="single-file"] .transfer-message-actions,[data-system-id="single-system"] .transfer-message-actions').count(), 0);
-        await open('single-own', false);
-        const translate = menu().getByRole('button', { name: '翻译此条', exact: true });
-        assert.equal(await translate.getAttribute('aria-expanded'), 'false');
-        await translate.focus(); await page.keyboard.press('Enter');
-        assert.equal(await translate.getAttribute('aria-expanded'), 'true');
+        await open('single-own');
+        assert.equal(await menu().locator('[data-message-language][aria-pressed="false"]').count(), 2);
+        await menu().getByRole('button', { name: '复制原文', exact: true }).focus();
+        await page.keyboard.press('Tab');
         assert.equal(await menu().locator('[data-message-language="en"]').evaluate(button => document.activeElement === button), true);
         const shot = join(output, `single-translation-menu-${width}-${theme}.png`);
         await page.screenshot({ path: shot, animations: 'disabled' }); report.screenshots.push({ path: shot, kind: 'single-translation-menu', width, theme });
@@ -91,6 +92,10 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
           const box = button.getBoundingClientRect(); return box.width >= 44 && box.height >= 44;
         })), true);
         await page.keyboard.press('Enter'); await state('single-own', 'translated', 'en');
+        assert.equal(await menu().count(), 0);
+        await open('single-own');
+        assert.equal(await menu().locator('[data-message-language][aria-pressed="true"]').textContent(), 'EN');
+        await page.keyboard.press('Escape');
         assert.equal(await getTranslationLanguage(page), 'original');
         assert.equal(await row('single-peer').locator('[data-translation-original]').count(), 0);
         await row('single-own').locator('summary').click();
@@ -143,7 +148,7 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
         else await select('single-peer', 'en');
         await page.waitForFunction(() => window.__single.pending.length === 1);
         await state('single-peer', 'pending', 'en');
-        await open('single-peer', false);
+        await open('single-peer');
         const copyOriginal = await menu().getByRole('button', { name: '复制原文', exact: true }).elementHandle();
         await release(0, mode === 'failed' ? 502 : 200);
         await state('single-peer', mode === 'failed' ? 'failed' : 'translated', 'en');
@@ -174,7 +179,7 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
         await select('single-mixed', 'en');
         if (available) {
           await page.waitForFunction(() => window.__single.pending.length === 2);
-          await open('single-mixed', false);
+          await open('single-mixed');
         } else await state('single-mixed', 'failed', 'en');
         await release(0, available ? 409 : 200);
         await state('single-own', 'failed', 'en');
@@ -262,7 +267,7 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
       assert.equal(await page.evaluate(html => { const holder = document.createElement('div'); holder.innerHTML = html; return holder.querySelector('pre').style.backgroundColor; }, values['text/html']), 'rgb(246, 248, 250)');
       assert.doesNotMatch(values['text/html'], /<script|<img|data-action=/);
       results.clipboard.push('translated-current-dual-MIME');
-      await open('single-own', false); await menu().getByRole('button', { name: '复制原文', exact: true }).click();
+      await open('single-own'); await menu().getByRole('button', { name: '复制原文', exact: true }).click();
       await page.waitForFunction(() => document.querySelector('[data-message-id="single-own"] [data-copy-result]'));
       values = await readClipboard(); assert.equal(values['text/plain'], ownText); results.clipboard.push('exact-original-dual-MIME');
       await row('single-own').locator(':scope > .transfer-message-text .transfer-code-copy').first().click();
@@ -305,7 +310,6 @@ export async function verifyTransferMessageTranslation({ browser, baseUrl, fixtu
         window.__single.allHeld = true;
         for (const row of document.querySelectorAll('[data-message-id]')) {
           row.querySelector('[data-action="message-more"]').click();
-          document.querySelector('[data-action="translate-message"]').click();
           document.querySelector('[data-message-language="en"]').click();
         }
       });

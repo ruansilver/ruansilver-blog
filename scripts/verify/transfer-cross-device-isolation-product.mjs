@@ -4,7 +4,7 @@ import { mkdir, writeFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { snapshotFileProduct } from './transfer-file-product-observer.mjs';
 import { hashFile } from './transfer-file-product-download-browser.mjs';
-import { waitForProductObservation as until, captureProductViewport } from './transfer-file-product-inputs.mjs';
+import { openProductFileChooser, waitForProductObservation as until, captureProductViewport } from './transfer-file-product-inputs.mjs';
 import { finishProductFile, assertProductTextRecipients } from './transfer-file-product-receipts.mjs';
 import { holdProductCatalogAck, holdProductWriteSettlement } from './transfer-file-multi-product-browser.mjs';
 import { failNextWrite } from './transfer-file-retry-product-browser.mjs';
@@ -69,9 +69,9 @@ export async function verifyCrossDeviceIsolation({ pages, reads, downloadReads, 
     const bytes = Buffer.alloc(131075 + index, 101 + index); await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, bytes);
     evidence.sourceFiles.push({ path: file, name: path.basename(file), sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
   }
-  await pages[0].bringToFront(); await pages[0].getByRole('button', { name: '添加附件', exact: true }).click();
-  const choosing = pages[0].waitForEvent('filechooser'); await pages[0].getByRole('button', { name: '文件', exact: true }).click();
-  const chooser = await choosing; assert.equal(chooser.isMultiple(), true); await chooser.setFiles(evidence.sourceFiles.map(file => file.path));
+  await pages[0].bringToFront();
+  const chooser = await openProductFileChooser(pages[0]);
+  await chooser.setFiles(evidence.sourceFiles.map(file => file.path));
   evidence.selected = await reads[0](() => window.__catalogOwner().fileDraft.entries().map(({ sourceId, file }) => ({ sourceId, ...window.__batchFiles.describe(file) })));
   assert.equal(evidence.selected.length, 4); assert.equal(new Set(evidence.selected.map(file => file.identity)).size, 4);
   const ids = evidence.selected.map(file => file.sourceId);

@@ -54,7 +54,20 @@ export async function verifyRoomPanelHistory(page) {
   await page.getByLabel('输入消息', { exact: true }).fill('history draft');
   const input = page.getByLabel('输入消息', { exact: true });
   for (const kind of ['members', 'attach']) {
-    await page.locator(`[data-action="${kind}"]`).filter({ visible: true }).first().click();
+    const trigger = page.locator(`[data-action="${kind}"]`).filter({ visible: true }).first();
+    if (kind === 'attach') {
+      // Only this history case needs a coarse pointer. Keep Enter-to-send
+      // on the desktop RTC watcher for the rest of the native mesh checks.
+      const cdp = await page.context().newCDPSession(page);
+      try {
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+        await page.locator('[data-action="attach"][aria-haspopup="dialog"]').waitFor();
+        await trigger.press('Enter');
+      } finally {
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+        await cdp.detach();
+      }
+    } else await trigger.click();
     await page.getByRole('dialog').waitFor({ state: 'visible' });
     await traverse(page, -1);
     await page.getByRole('dialog').waitFor({ state: 'detached' });
@@ -149,7 +162,9 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
       const state = { ...history.state }; delete state.__rsTransferPanel;
       window.__historyProbe.beforePanelState = state;
     });
-    await page.locator(`[data-action="${kind}"]`).filter({ visible: true }).first().click();
+    const trigger = page.locator(`[data-action="${kind}"]`).filter({ visible: true }).first();
+    if (kind === 'attach') await trigger.tap();
+    else await trigger.click();
     await page.getByRole('dialog').waitFor({ state: 'visible' });
   }
   async function closed() {
@@ -262,8 +277,9 @@ export async function verifyTransferHistory({ browser, baseUrl, fixture, chatFix
       state.messages = Array.from({ length: 60 }, (_, i) => ({ id: 'reading-' + i, senderId: 'self-01', senderName: '访客-01', text: '保留阅读位置 ' + i }));
       await fixture(page, state);
       await open('language');
-      await page.getByRole('dialog').locator('[data-language="en"]').click();
-      await page.getByRole('dialog').locator('[data-action="close-dialog"]').click();
+      await page.getByRole('dialog').locator('[data-language="en"]').tap();
+      assert.equal(await page.locator('dialog, html.rs-lock').count(), 0);
+      assert.equal(await page.locator('[data-action="language"]:focus').count(), 1);
       await page.waitForFunction(() => history.state.__rsTransferPanel?.panel === false);
       await page.evaluate(() => { document.querySelector('[data-message-stream]').scrollTop = 200; });
       await observe(page);

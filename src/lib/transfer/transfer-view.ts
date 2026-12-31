@@ -148,7 +148,7 @@ function createFileContent(): HTMLElement {
   const content = document.createElement('div');
   content.className = 'transfer-file-content';
   content.dataset.fileContent = '';
-  content.innerHTML = `<div class="transfer-file-line"><span class="transfer-file-type" data-file-icon data-file-type aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5"/><path data-file-type-detail/></svg></span><div class="transfer-file-identity"><strong data-file-name><span data-file-name-start></span><span data-file-name-end><span></span></span></strong><div class="transfer-file-facts"><span class="transfer-meta" data-file-size></span><span data-file-bytes></span><span data-file-path></span><span data-file-speed></span><span class="transfer-file-phase" data-file-status></span></div></div>
+  content.innerHTML = `<div class="transfer-file-line"><span class="transfer-file-type" data-file-icon data-file-type aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5"/><path data-file-type-detail/></svg></span><div class="transfer-file-identity"><strong data-file-name><span data-file-name-start></span><span data-file-name-end><span></span></span></strong><div class="transfer-file-facts"><span class="transfer-meta" data-file-size></span><span data-file-bytes></span><span data-file-path></span><span data-file-speed></span><span data-file-recipient>发给 <bdi data-file-peer></bdi></span><span class="transfer-file-phase" data-file-status></span></div></div>
     <div class="transfer-file-meter"><progress max="100"></progress><span class="transfer-meta" data-file-percent></span></div>
     <div class="transfer-file-actions"></div></div>
     <p class="transfer-file-hint" data-file-hint></p>`;
@@ -225,6 +225,10 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   progress.setAttribute('aria-label', `${file.name}传输进度`);
   setText(content.querySelector('[data-file-percent]')!, fileProgressLabel(file.progress));
   content.querySelector<HTMLElement>('.transfer-file-meter')!.hidden = file.phase !== 'transferring';
+  const receivers = file.receivers ?? [];
+  const single = file.direction !== 'receive' && receivers.length === 1 ? receivers[0] : undefined;
+  content.querySelector<HTMLElement>('[data-file-recipient]')!.hidden = !single;
+  setText(content.querySelector('[data-file-peer]')!, single?.name ?? '');
   const status = content.querySelector<HTMLElement>('[data-file-status]')!;
   status.hidden = file.status === undefined && (file.phase === 'transferring' || file.phase === 'delivered');
   setText(status, file.status ?? { waiting: '等待原发送者响应', offered: file.direction === 'send' ? '等待对方接收' : '等待接收', opening: '正在准备下载',
@@ -248,18 +252,21 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   const waiting = file.phase === 'queued' || file.phase === 'ready';
   const activityHint = waiting ? (file.requestHint ? '' : '等待下载期间请保持此页面打开。')
     : active && !receiveOffer ? '传输中请保持此页面打开并保持前台，锁屏或休眠可能中断传输。' : '';
+  const cleanup = file.cleanup ?? single?.cleanup;
   const notes = [...new Set([activityHint,
-    file.cleanup === 'pending' ? '正在清理传输资源' : file.cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '', file.saveWarning ?? '', file.requestHint ?? ''].filter(Boolean))];
+    cleanup === 'pending' ? '正在清理传输资源' : cleanup === 'failed' ? '传输资源清理失败，请退出房间后重试' : '',
+    file.saveWarning ?? single?.hint ?? '', file.requestHint ?? ''].filter(Boolean))];
   hint.hidden = !notes.length;
   setText(hint, notes.join('；'));
   let details = content.querySelector<HTMLDetailsElement>('details');
-  if (file.receivers?.length && !details) {
+  if (receivers.length < 2) {
+    details?.remove();
+    details = null;
+  } else if (!details) {
     details = document.createElement('details'); details.className = 'transfer-receivers';
     details.append(document.createElement('summary')); content.insertBefore(details, hint);
   }
   if (details) {
-    details.hidden = !file.receivers?.length;
-    const receivers = file.receivers ?? [];
     setText(details.querySelector('summary')!, '接收详情');
     const existing = new Map(Array.from(details.querySelectorAll<HTMLElement>('[data-receiver-id]'), (item) => [item.dataset.receiverId, item]));
     for (const [index, receiver] of receivers.entries()) {
@@ -309,7 +316,7 @@ function updateFileRow(row: HTMLElement, file: FileView): void {
   // Reordering a retained action button can blur it even while it stays usable.
   if (focused instanceof HTMLElement && focused.isConnected && !focused.closest('[hidden]')
     && !focused.matches(':disabled') && document.activeElement !== focused) focused.focus({ preventScroll: true });
-  if (focused instanceof HTMLButtonElement && (!focused.isConnected || focused.hidden || focused.disabled)) {
+  if (focused && (!focused.isConnected || (focused instanceof HTMLButtonElement && (focused.hidden || focused.disabled)))) {
     const usable = (button: HTMLButtonElement) => !button.hidden && !button.disabled && !button.closest('[hidden]');
     const target = Array.from(content.querySelectorAll<HTMLElement>('[data-receiver-id]')).find(item => item.dataset.receiverId === focusedTarget);
     const next = (target && Array.from(target.querySelectorAll<HTMLButtonElement>('[data-action]')).find(usable))
@@ -555,7 +562,7 @@ export function renderTransferView(root: HTMLElement, view: TransferView): void 
       <p class="transfer-action-feedback" data-action-feedback role="status" aria-live="polite" hidden></p>
     </header>
     <div class="transfer-timeline"><div class="transfer-message-stream" data-message-stream role="log" aria-label="消息" aria-live="polite" tabindex="0"></div><button class="transfer-button transfer-latest" type="button" data-action="latest" hidden>回到最新 ↓</button><span class="transfer-copy-status" data-code-copy-status role="status" aria-live="polite" aria-atomic="true"></span></div>
-    <footer class="transfer-composer"><div class="transfer-compose-context"><ul class="transfer-pending" data-pending-files aria-label="待发送文件"></ul><div class="transfer-notice-panel" data-notice-panel hidden><div id="transfer-notice-lines" class="transfer-notice-lines" data-notice-lines><p class="transfer-notice" data-turn-protection role="status" aria-live="polite" hidden></p><div data-compose-notice></div></div><button class="transfer-text-button" type="button" data-action="toggle-notices" aria-controls="transfer-notice-lines" aria-expanded="false" hidden>展开提示</button></div></div><div class="transfer-input-row"><div class="transfer-compose-field"><button class="transfer-icon-button transfer-attach" type="button" aria-label="添加附件" aria-haspopup="dialog" data-action="attach">＋</button><input class="transfer-file-input" data-file-input="file" type="file" multiple tabindex="-1" aria-label="选择文件" /><input class="transfer-file-input" data-file-input="album" type="file" accept="image/*" multiple tabindex="-1" aria-label="选择相册照片" /><input class="transfer-file-input" data-file-input="camera" type="file" accept="image/*" capture="environment" tabindex="-1" aria-label="拍照附件" /><textarea aria-label="输入消息" placeholder="输入消息…" rows="1"></textarea><button class="transfer-icon-button transfer-send" type="button" aria-label="发送" data-action="send" disabled><span aria-hidden="true">↑</span></button></div></div></footer>
+    <footer class="transfer-composer"><div class="transfer-compose-context"><ul class="transfer-pending" data-pending-files aria-label="待发送文件"></ul><div class="transfer-notice-panel" data-notice-panel hidden><div id="transfer-notice-lines" class="transfer-notice-lines" data-notice-lines><p class="transfer-notice" data-turn-protection role="status" aria-live="polite" hidden></p><div data-compose-notice></div></div><button class="transfer-text-button" type="button" data-action="toggle-notices" aria-controls="transfer-notice-lines" aria-expanded="false" hidden>展开提示</button></div></div><div class="transfer-input-row"><div class="transfer-compose-field"><button class="transfer-icon-button transfer-attach" type="button" aria-label="添加附件" data-action="attach">＋</button><input class="transfer-file-input" data-file-input="file" type="file" multiple tabindex="-1" aria-label="选择文件" /><input class="transfer-file-input" data-file-input="album" type="file" accept="image/*" multiple tabindex="-1" aria-label="选择相册照片" /><input class="transfer-file-input" data-file-input="camera" type="file" accept="image/*" capture="environment" tabindex="-1" aria-label="拍照附件" /><textarea aria-label="输入消息" placeholder="输入消息…" rows="1"></textarea><button class="transfer-icon-button transfer-send" type="button" aria-label="发送" data-action="send" disabled><span aria-hidden="true">↑</span></button></div></div></footer>
   </section>`;
   root.querySelector('[data-room-code-value]')!.textContent = view.roomCode;
   root.querySelector('[data-action="copy-code"]')!.setAttribute('aria-label', `复制房间号 ${view.roomCode}`);

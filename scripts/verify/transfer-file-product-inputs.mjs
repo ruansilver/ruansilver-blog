@@ -3,6 +3,28 @@ import path from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+export async function openProductFileChooser(page) {
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: '添加附件', exact: true }).click(),
+  ]);
+  assert.equal(chooser.isMultiple(), true);
+  assert.equal(await chooser.element().getAttribute('data-file-input'), 'file');
+  assert.equal(await page.locator('.transfer-attachment-dialog').count(), 0);
+  return chooser;
+}
+
+// A local unconfigured TURN service can still require a warning after a successful send.
+export async function assertNoSubmitNotice(read) {
+  const state = await read(() => ({
+    notice: document.querySelector('[data-compose-notice]').textContent,
+    hidden: document.querySelector('[data-notice-panel]').hidden,
+    turnHidden: document.querySelector('[data-turn-protection]').hidden,
+  }));
+  assert.equal(state.notice, '');
+  assert.equal(state.hidden, state.turnHidden);
+}
+
 // Read-only page sampling must not grant transient user activation.
 export async function createReadOnlyProductEvaluator(context, page) {
   const session = await context.newCDPSession(page);

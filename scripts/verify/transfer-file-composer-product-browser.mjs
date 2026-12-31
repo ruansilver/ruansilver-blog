@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readdir } from 'node:fs/promises';
 import { snapshotFileProduct } from './transfer-file-product-observer.mjs';
-import { captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
+import { openProductFileChooser, assertNoSubmitNotice, captureProductViewport, waitForProductObservation as until } from './transfer-file-product-inputs.mjs';
 import { assertProductTextReceipt, receiveProductFile } from './transfer-file-product-receipts.mjs';
 
 // Uses the batch launcher's real room, native Chrome delegate and teardown.
@@ -29,10 +29,8 @@ export async function verifyComposerSubmissions({ pages, reads, downloadReads, r
       batch.inputs.push(input); result.inputs.push(input);
     }
     await pages[from].bringToFront(); await pages[from].getByLabel('输入消息').fill(text);
-    await pages[from].getByRole('button', { name: '添加附件', exact: true }).click();
-    const choosing = pages[from].waitForEvent('filechooser');
-    await pages[from].getByRole('button', { name: '文件', exact: true }).click();
-    const chooser = await choosing; assert.equal(chooser.isMultiple(), true); await chooser.setFiles(batch.inputs.map(f => f.path));
+    const chooser = await openProductFileChooser(pages[from]);
+    await chooser.setFiles(batch.inputs.map(f => f.path));
     batch.selected = await reads[from](() => ({ text: document.querySelector('#transfer-app textarea').value,
       changes: window.__batchFiles.changes,
       draft: window.__catalogOwner().fileDraft.entries().map(({ sourceId, file }) => ({ sourceId, ...window.__batchFiles.describe(file) })) }));
@@ -57,6 +55,7 @@ export async function verifyComposerSubmissions({ pages, reads, downloadReads, r
     const submission = batch.submissions[0];
     assert.equal(submission.text, text); assert.deepEqual(submission.entries, draft);
     assert.deepEqual(submission.result, { admitted: ids, retained: [] });
+    await assertNoSubmitNotice(reads[from]);
     assert.deepEqual(submission.memberIds, [result.members[to]]); assert.deepEqual(submission.gesture, submitGestures[0]);
     assert.ok(submission.at >= submitGestures[0].at);
     assert.equal(await pages[from].getByLabel('输入消息').inputValue(), '');
