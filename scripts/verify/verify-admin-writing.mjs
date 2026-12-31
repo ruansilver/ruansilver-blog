@@ -585,6 +585,37 @@ async function articleRoutes(mixed) {
   });
 }
 
+async function verifyPostsSignOut(page) {
+  await page.locator('#nc-root .toolbar-wrapper button[aria-label="Show Account Menu"]').click();
+  const login = page.getByRole('button', { name: /Sign In with/i });
+  async function signOut() {
+    await page.getByRole('menuitem', { name: /Sign Out/i }).click();
+    await login.waitFor({ state: 'visible' });
+    assert.equal(await postsGuide(page).isVisible(), false);
+    assert.equal(await page.locator('#rs-posts-native-bar').isVisible(), false);
+  }
+
+  // Sample the first login layout frame independently of the immediate DOM assertions.
+  const [frame] = await Promise.all([
+    page.waitForFunction(() => {
+      const button = document.querySelector('#nc-root button[data-label^="Sign In with"]');
+      if (!button?.getClientRects().length) return false;
+      const layers = [...document.querySelectorAll('#rs-posts-guide, #rs-posts-native-bar')];
+      return layers.filter(el => el.getClientRects().length || el.contains(document.activeElement)).map(el => el.id);
+    }),
+    signOut(),
+  ]);
+  assert.deepEqual(await frame.jsonValue(), [], 'posts controls must leave the first login frame');
+
+  // A native view transition may temporarily own pointer hit testing.
+  await page.evaluate(() => document.activeViewTransition?.finished);
+  assert.ok(await login.evaluate(button => {
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  }), 'login button receives pointer events');
+  await login.click({ trial: true });
+}
+
 async function navigation() {
   await check('Rapid return, explicit creation and keyboard', { mixed: true }, async (page, repo, result) => {
     await list(page, 'posts');
@@ -714,12 +745,19 @@ async function navigation() {
     }
     // 4. Signing out from signed-in posts root must hide guide card and expose login screen.
     await list(page, 'posts');
-    await page.locator('#nc-root .toolbar-wrapper button[aria-label="Show Account Menu"]').click();
-    await page.getByRole('menuitem', { name: /Sign Out/i }).click();
-    await page.getByRole('button', { name: /Sign In with/i }).waitFor({ state: 'visible' });
-    assert.equal(await postsGuide(page).isVisible(), false);
+    await verifyPostsSignOut(page);
+    assert.equal(repo.attempts, 0);
     result.boundariesChecked = ['signed-out', 'local-unconnected', 'expired-401', 'sign-out'];
   });
+  for (const [motion, native] of [['reduce', true], ['no-transition', false], ['no-transition', true]]) {
+    await check('Posts sign-out: ' + motion + (native ? ', native list' : ', guide'), {}, async (page, repo) => {
+      if (motion === 'reduce') await page.emulateMedia({ reducedMotion: 'reduce' });
+      else await page.addInitScript(() => { delete Document.prototype.startViewTransition; });
+      await list(page, 'posts', { native });
+      await verifyPostsSignOut(page);
+      assert.equal(repo.attempts, 0);
+    });
+  }
 }
 
 try {
