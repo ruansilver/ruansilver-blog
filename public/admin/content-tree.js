@@ -3,9 +3,11 @@ import { readCmsUser as storedUser, readGitHubToken as tokenOf } from './github-
 import { readGitHub, readLocal, prepareChanges, commitGitHub, saveLocal, matchesSnapshot } from './content-tree-storage.js';
 
 const REQUEST_TIMEOUT_MS = 15000;
+const POSTS_COLLECTION_HEADING = '展示分析（博客长文）';
 
 const elements = {
   panel: document.querySelector('#rs-admin-tree'),
+  ncRoot: document.querySelector('#nc-root'),
   navLinks: [...document.querySelectorAll('[data-nav-route]')],
   mobileOpen: document.querySelector('#tree-mobile-open'),
   mobileClose: document.querySelector('#tree-mobile-close'),
@@ -21,6 +23,16 @@ const elements = {
   confirmText: document.querySelector('#tree-confirm-text'),
   confirmButton: document.querySelector('#tree-confirm-button'),
   toast: document.querySelector('#tree-toast'),
+  guide: document.querySelector('#rs-posts-guide'),
+  guideTotal: document.querySelector('#posts-guide-total'),
+  guidePublished: document.querySelector('#posts-guide-published'),
+  guideDrafts: document.querySelector('#posts-guide-drafts'),
+  guideNote: document.querySelector('#posts-guide-note'),
+  guideOpenTree: document.querySelector('#posts-guide-open-tree'),
+  guideNew: document.querySelector('#posts-guide-new'),
+  guideNative: document.querySelector('#posts-guide-native'),
+  nativeBar: document.querySelector('#rs-posts-native-bar'),
+  guideReturn: document.querySelector('#posts-guide-return'),
   inspectorEmpty: document.querySelector('#tree-inspector-empty'),
   inspectorContent: document.querySelector('#tree-inspector-content'),
   inspectorType: document.querySelector('#inspector-type'),
@@ -35,6 +47,8 @@ const elements = {
 const state = {
   entries: [],
   tree: null,
+  treeStatus: 'idle',
+  treeError: '',
   session: null,
   head: null,
   task: null,
@@ -46,6 +60,11 @@ const state = {
   activeFilter: 'all',
   draggedId: null,
   pendingMove: null,
+  showNativeList: false,
+  mobileTreeOpener: null,
+  lastHash: '',
+  toolbarWakeTimer: 0,
+  guideSyncTimer: 0,
   toastTimer: 0,
 };
 
@@ -72,13 +91,128 @@ function setEmpty(message, connect = false) {
   elements.empty.hidden = false;
 }
 
-function setMobileTreeOpen(open) {
+function setMobileTreeOpen(open, { opener = null, focusDrawer = false, restoreFocus = false } = {}) {
   if (!elements.panel || !elements.mobileOpen) return;
+  if (open && opener) state.mobileTreeOpener = opener;
   elements.panel.classList.toggle('is-open', open);
   elements.mobileOpen.setAttribute('aria-expanded', String(open));
+  elements.guideOpenTree?.setAttribute('aria-expanded', String(open));
+  if (open && focusDrawer) {
+    elements.mobileClose?.focus();
+  } else if (!open) {
+    const target = restoreFocus ? state.mobileTreeOpener : null;
+    state.mobileTreeOpener = null;
+    if (target?.isConnected && target.getClientRects().length > 0) target.focus();
+  }
 }
 
 const { readWorkbenchRoute, syncWorkbench, postEditorHash } = window.RSAdminNavigation;
+
+function isPostsRootRoute(route = readWorkbenchRoute()) {
+  return route.item?.id === 'posts' && !route.entryId && !route.isNew;
+}
+
+function hasConnectedSession(session = readSession()) {
+  return (session.mode === 'github' && Boolean(session.token))
+    || (session.mode === 'local' && Boolean(state.localRoot));
+}
+
+function isSveltiaPostsListMounted() {
+  const pageRoot = document.querySelector('#nc-root > .sui.app-shell > .outer > .main > .page-root');
+  if (!pageRoot || pageRoot.querySelector('.content-editor')) return false;
+  const pageContainer = pageRoot.querySelector('#page-container');
+  if (!pageContainer || pageContainer.getAttribute('aria-label') !== 'Content Library') return false;
+  const heading = pageContainer.querySelector('[role="toolbar"] h2')?.textContent?.trim();
+  return heading === POSTS_COLLECTION_HEADING;
+}
+
+function syncSveltiaChromeOffsets() {
+  const main = document.querySelector('#nc-root > .sui.app-shell > .outer > .main');
+  if (!main) return;
+  const toolbar = main.querySelector(':scope > .toolbar-wrapper');
+  const bottomNav = main.querySelector(':scope > .bottom-navigation');
+  const topHeight = toolbar ? Math.round(toolbar.getBoundingClientRect().height) : 0;
+  const bottomHeight = bottomNav ? Math.round(bottomNav.getBoundingClientRect().height) : 0;
+  document.documentElement.style.setProperty('--rs-sveltia-top', `${topHeight}px`);
+  document.documentElement.style.setProperty('--rs-sveltia-bottom', `${bottomHeight}px`);
+}
+
+function renderPostsGuideStats() {
+  if (!elements.guideTotal || !elements.guidePublished || !elements.guideDrafts || !elements.guideNote) return;
+  if (state.treeStatus === 'ready') {
+    const total = state.entries.length;
+    const drafts = state.entries.filter((entry) => entry.draft).length;
+    const published = total - drafts;
+    elements.guideTotal.textContent = String(total);
+    elements.guidePublished.textContent = String(published);
+    elements.guideDrafts.textContent = String(drafts);
+    if (state.tree?.errors.length) {
+      elements.guideNote.dataset.tone = 'error';
+      elements.guideNote.textContent = `内容树存在 ${state.tree.errors.length} 项层级或标识问题，请先在内容树中检查修复。`;
+      elements.guideNote.hidden = false;
+    } else if (total === 0) {
+      delete elements.guideNote.dataset.tone;
+      elements.guideNote.textContent = '当前内容库还没有博客文章，可直接新建第一篇长文。';
+      elements.guideNote.hidden = false;
+    } else {
+      delete elements.guideNote.dataset.tone;
+      elements.guideNote.textContent = '';
+      elements.guideNote.hidden = true;
+    }
+    return;
+  }
+  elements.guideTotal.textContent = '—';
+  elements.guidePublished.textContent = '—';
+  elements.guideDrafts.textContent = '—';
+  elements.guideNote.hidden = false;
+  if (state.treeStatus === 'error') {
+    elements.guideNote.dataset.tone = 'error';
+    elements.guideNote.textContent = `${state.treeError ? `${state.treeError} ` : ''}暂无法统计博客数量，可在内容树点击“同步”重试，或临时查看原生列表。`;
+  } else {
+    delete elements.guideNote.dataset.tone;
+    elements.guideNote.textContent = '正在同步博客内容树，加载完成后显示准确统计。';
+  }
+}
+
+function syncPostsGuide(route) {
+  if (!elements.guide || !elements.nativeBar) return false;
+  if (!route) {
+    if (window.location.hash !== state.lastHash) {
+      route = syncWorkbench();
+      state.lastHash = window.location.hash;
+      if (route.item?.id !== 'posts' || route.entryId || route.isNew) setMobileTreeOpen(false);
+    } else {
+      route = readWorkbenchRoute();
+    }
+  }
+  const routeOk = isPostsRootRoute(route);
+  const sessionOk = routeOk && hasConnectedSession();
+  const sveltiaReady = sessionOk && isSveltiaPostsListMounted();
+  if (sveltiaReady) syncSveltiaChromeOffsets();
+  const guideActive = sveltiaReady && !state.showNativeList;
+  const nativeActive = sveltiaReady && state.showNativeList;
+  document.body.classList.toggle('rs-posts-guide-active', guideActive);
+  document.body.classList.toggle('rs-posts-native-list', nativeActive);
+  elements.guide.hidden = !guideActive;
+  elements.nativeBar.hidden = !nativeActive;
+  if (guideActive) renderPostsGuideStats();
+  return sveltiaReady;
+}
+
+function schedulePostsViewSync() {
+  window.clearTimeout(state.guideSyncTimer);
+  let attempts = 0;
+  const tick = () => {
+    const route = readWorkbenchRoute();
+    const ready = syncPostsGuide(route);
+    if (!isPostsRootRoute(route) || !hasConnectedSession()) return;
+    if (ready && attempts >= 6) return;
+    if (attempts >= 50) return;
+    attempts += 1;
+    state.guideSyncTimer = window.setTimeout(tick, 60);
+  };
+  tick();
+}
 
 function navigateAdmin(event) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -141,10 +275,13 @@ function syncCurrentSelection({ scroll = false, route = readWorkbenchRoute() } =
 }
 
 function syncSveltiaLayout() {
+  state.lastHash = window.location.hash;
   const route = syncWorkbench();
   if (route.item?.id !== 'posts' || route.entryId || route.isNew) setMobileTreeOpen(false);
   scheduleGlobalToolbarWake();
   syncCurrentSelection({ scroll: true, route });
+  syncPostsGuide(route);
+  schedulePostsViewSync();
 }
 
 function clearEmpty() {
@@ -340,11 +477,14 @@ function rowElement(entry, depth) {
 
 function renderTree() {
   state.tree = buildTree(state.entries);
+  state.treeStatus = 'ready';
+  state.treeError = '';
   clearEmpty();
   elements.list.replaceChildren();
   if (!state.tree.roots.length) {
     setEmpty('没有可展示的博客节点。', false);
     setStateMessage('0 个节点', 'ready');
+    syncPostsGuide();
     return;
   }
   for (const entry of state.tree.roots) {
@@ -359,6 +499,7 @@ function renderTree() {
   appendBranch(null, 0);
   if (state.tree.errors.length) showToast(`层级有 ${state.tree.errors.length} 项需要检查，请先修正父级关系。`, 'error');
   syncCurrentSelection({ scroll: true });
+  syncPostsGuide();
 }
 
 function readSession() {
@@ -476,8 +617,11 @@ async function persistMove(move) {
       detail = localProgress(task, changes) + detail;
     }
     clearTree(detail + '。请同步重读全部文章，核对后再移动。', !!local);
+    state.treeStatus = 'error';
+    state.treeError = status + '。';
     setStateMessage(status + ' · 请同步', 'error');
     showToast(status + '。' + detail, 'error');
+    syncPostsGuide();
   } finally {
     finish(task);
   }
@@ -503,28 +647,39 @@ async function load({ pick = false } = {}) {
     state.unconfirmed = null;
     state.openIds.clear();
     state.collapsedIds.clear();
+    state.showNativeList = false;
   } else if (state.task?.kind === 'save') return;
   state.session = session;
   const task = begin('read');
   const local = session.mode === 'local';
   try {
     if (local && !state.localRoot && !pick) {
+      state.treeStatus = 'idle';
+      state.treeError = '';
       clearTree('请点击下方按钮选择项目根目录。', true);
       setStateMessage('等待连接本地仓库');
+      syncPostsGuide();
       return;
     }
     if (!local && !session.token) {
+      state.treeStatus = 'idle';
+      state.treeError = '';
       clearTree('请先在 Sveltia 内容库完成 GitHub 登录。');
       setStateMessage('未连接 GitHub 内容仓库', 'error');
+      syncPostsGuide();
       return;
     }
+    state.treeStatus = 'loading';
+    state.treeError = '';
     clearTree('正在读取全部文章…');
     setStateMessage(local ? '正在读取本地文章…' : '正在读取 GitHub 内容仓库…');
+    syncPostsGuide();
     if (pick && local) {
       if (!window.showDirectoryPicker) throw new Error('请使用支持本地目录的浏览器');
       const directory = await window.showDirectoryPicker({ mode: 'readwrite' });
       if (!current(task)) return;
       state.localRoot = directory;
+      schedulePostsViewSync();
     }
     const { entries, head } = await timed(task, () => local ? readLocal(task, state.localRoot) : readGitHub(task));
     if (!current(task)) return;
@@ -532,14 +687,18 @@ async function load({ pick = false } = {}) {
     state.head = head;
     finish(task);
     renderTree();
+    schedulePostsViewSync();
     verifyReceipt(entries, head);
     if (pick) showToast('本地仓库已连接，移动会直接写入工作区。');
   } catch (error) {
     if (!current(task)) return;
     const timeout = error.message === '操作超时';
     const message = error.name === 'AbortError' ? '已取消选择。' : error.message;
+    state.treeStatus = 'error';
+    state.treeError = timeout ? '读取超时。' : `${message}`;
     clearTree(message + ' 请点击“同步”重新读取。', local);
     setStateMessage((timeout ? '读取超时' : '读取失败') + (state.unconfirmed ? ' · 上次提交待核实' : ''), 'error');
+    syncPostsGuide();
   } finally {
     finish(task);
   }
@@ -550,6 +709,7 @@ function checkSession() {
     void load();
     return true;
   }
+  syncPostsGuide();
   return false;
 }
 
@@ -562,10 +722,40 @@ function scheduleContentTreeLoad() {
 elements.connect?.addEventListener('click', () => load({ pick: true }));
 elements.refresh?.addEventListener('click', () => load());
 elements.navLinks.forEach((link) => link.addEventListener('click', navigateAdmin));
-elements.mobileOpen?.addEventListener('click', () => setMobileTreeOpen(true));
-elements.mobileClose?.addEventListener('click', () => setMobileTreeOpen(false));
+elements.mobileOpen?.addEventListener('click', () => setMobileTreeOpen(true, { opener: elements.mobileOpen, focusDrawer: true }));
+elements.guideOpenTree?.addEventListener('click', () => setMobileTreeOpen(true, { opener: elements.guideOpenTree, focusDrawer: true }));
+elements.mobileClose?.addEventListener('click', () => setMobileTreeOpen(false, { restoreFocus: true }));
+elements.guideNative?.addEventListener('click', () => {
+  state.showNativeList = true;
+  syncPostsGuide();
+  elements.guideReturn?.focus();
+});
+elements.guideReturn?.addEventListener('click', () => {
+  state.showNativeList = false;
+  syncPostsGuide();
+  elements.guideNative?.focus();
+});
+elements.guideNew?.addEventListener('click', (event) => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (!isPostsRootRoute() || document.activeViewTransition) {
+    event.preventDefault();
+    window.dispatchEvent(new Event('rs-collection-changing'));
+  }
+});
+elements.ncRoot?.addEventListener('click', () => {
+  schedulePostsViewSync();
+});
+elements.ncRoot?.addEventListener('input', () => {
+  schedulePostsViewSync();
+});
+elements.ncRoot?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' || event.key === ' ') schedulePostsViewSync();
+});
+window.addEventListener('resize', () => {
+  schedulePostsViewSync();
+});
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && elements.panel?.classList.contains('is-open')) setMobileTreeOpen(false);
+  if (event.key === 'Escape' && elements.panel?.classList.contains('is-open')) setMobileTreeOpen(false, { restoreFocus: true });
 });
 window.addEventListener('rs-collection-changing', () => showToast('栏目正在切换，请在目标列表出现后再点新建。'));
 window.addEventListener('hashchange', syncSveltiaLayout);
@@ -611,12 +801,14 @@ document.addEventListener('visibilitychange', watchSession);
 window.addEventListener('pagehide', () => {
   window.clearInterval(sessionTimer);
   window.clearTimeout(state.toolbarWakeTimer);
+  window.clearTimeout(state.guideSyncTimer);
   window.clearTimeout(state.toastTimer);
   state.task?.controller.abort();
   state.task = null;
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) void load();
+  syncSveltiaLayout();
   watchSession();
 });
 watchSession();

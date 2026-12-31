@@ -1,4 +1,23 @@
-import { readGitHubToken } from './github-auth.js';
+import { readCmsUser, readGitHubToken } from './github-auth.js';
+
+function readAuthIdentity() {
+  const user = readCmsUser();
+  const token = readGitHubToken();
+  return {
+    token,
+    id: user?.id ?? null,
+    login: typeof user?.login === 'string' ? user.login : null,
+    backendName: typeof user?.backendName === 'string' ? user.backendName : null,
+  };
+}
+
+function sameAuthIdentity(a, b) {
+  return a?.token === b?.token && a?.id === b?.id && a?.login === b?.login && a?.backendName === b?.backendName;
+}
+
+function workbenchLoginHref() {
+  return window.RSAdminNavigation?.workbenchPath || (window.location.pathname.endsWith('.html') ? '/admin/index.html' : '/admin/');
+}
 
 const STATUS_PATH = '/api/transfer/admin/turn';
 const REQUEST_TIMEOUT_MS = 30000;
@@ -75,6 +94,9 @@ function mountTurnSettings() {
   const stop = document.querySelector('#turn-stop');
   const ttl = document.querySelector('#turn-ttl');
   const status = document.querySelector('#turn-status');
+  const loginLink = document.querySelector('#turn-login-link');
+  const dirtyHint = document.querySelector('#turn-dirty-hint');
+  const reloadConfirm = document.querySelector('#turn-reload-confirm');
   const reloadButton = document.querySelector('#turn-reload');
   const refreshButton = document.querySelector('#turn-refresh');
   const saveButton = document.querySelector('#turn-save');
@@ -85,18 +107,37 @@ function mountTurnSettings() {
   let actionError = '';
   let readFailed = false;
   let dirty = false;
+  let authIdentity = readAuthIdentity();
+  let lastAuthStatus = null;
   let pollTimer;
 
+  if (loginLink) loginLink.href = workbenchLoginHref();
+
   const setText = (id, value) => { document.querySelector(`#turn-${id}`).textContent = value; };
-  function showStatus(message, error = false) {
+  function syncDirtyHint() {
+    if (dirtyHint) dirtyHint.hidden = !(dirty && !reloadMessage);
+  }
+  function closeReloadConfirm() {
+    if (reloadConfirm?.open) reloadConfirm.close('programmatic');
+  }
+  function hasSettingsChanges() {
+    if (!data?.settings) return false;
+    return enabled.checked !== data.settings.enabled
+      || warning.value !== String(data.settings.warningPercent)
+      || stop.value !== String(data.settings.stopPercent)
+      || ttl.value !== String(data.settings.credentialTtlSeconds);
+  }
+  function showStatus(message, error = false, { showLogin = false } = {}) {
     status.textContent = message;
     status.dataset.error = String(error);
+    if (loginLink) loginLink.hidden = !showLogin;
   }
   function updateControls() {
     fields.disabled = Boolean(pending) || !data || Boolean(reloadMessage);
     saveButton.disabled = fields.disabled;
     reloadButton.disabled = Boolean(pending);
     refreshButton.disabled = Boolean(pending) || !data;
+    syncDirtyHint();
     form.setAttribute('aria-busy', String(Boolean(pending)));
   }
   function displaySettings(settings) {
@@ -107,6 +148,7 @@ function mountTurnSettings() {
     stop.min = String(settings.warningPercent + 1);
     dirty = false;
     reloadMessage = '';
+    syncDirtyHint();
   }
   function display(value, replaceSettings = false) {
     data = value;
@@ -192,7 +234,9 @@ function mountTurnSettings() {
   async function request(kind, settings) {
     if (pending || lifecycle.signal.aborted) return;
     const operation = { controller: new AbortController(), timedOut: false };
-    const token = readGitHubToken();
+    const requestIdentity = readAuthIdentity();
+    authIdentity = requestIdentity;
+    const token = requestIdentity.token;
     pending = operation;
     updateControls();
     if (kind !== 'poll') showStatus(kind === 'save' ? '正在保存保护设置…' : kind === 'refresh' ? '正在同步 Cloudflare 官方用量…' : '正在加载用量…');
@@ -211,9 +255,13 @@ function mountTurnSettings() {
       }
       const result = readStatus(await response.json());
       if (lifecycle.signal.aborted || pending !== operation) return;
-      if (readGitHubToken() !== token) throw Object.assign(new Error('github-login-changed'), { status: 401 });
+      if (!sameAuthIdentity(readAuthIdentity(), requestIdentity)) throw Object.assign(new Error('github-login-changed'), { status: 401 });
+      lastAuthStatus = null;
       const changedWhileEditing = dirty && data && result.settings.revision !== data.settings.revision;
-      if (changedWhileEditing) reloadMessage ||= FAILURE_MESSAGES[409];
+      if (changedWhileEditing) {
+        reloadMessage ||= FAILURE_MESSAGES[409];
+        closeReloadConfirm();
+      }
       display(result, kind === 'save' || kind === 'load' || !data || (!dirty && !reloadMessage));
       // A successful GET resolves a read failure, not a failed action or an uncertain save.
       if (kind !== 'poll') {
@@ -226,22 +274,33 @@ function mountTurnSettings() {
       readFailed = false;
     } catch (error) {
       if (lifecycle.signal.aborted || pending !== operation) return;
-      if (error.status === 401 || error.status === 403) clearDisplay();
-      else if (!data) {
+      if (error.status === 401 || error.status === 403) {
+        lastAuthStatus = error.status;
+        closeReloadConfirm();
+        clearDisplay();
+        dirty = false;
+        reloadMessage = '';
+      } else if (!data) {
         setText('state', '状态未获取');
         setText('reason', '当前保护状态待核实，请检查监控连接后重新加载。');
       } else {
         setText('state', `上次状态 · ${STATES[data.protection.state]}`);
         setText('reason', '当前显示上次成功读取的用量与保护状态，请重新加载确认。');
       }
-      if (error.status === 409) reloadMessage ||= FAILURE_MESSAGES[409];
-      if (kind === 'save' && !error.status) reloadMessage = '保存结果尚未确认。请重新加载最新设置后再保存。';
+      if (error.status === 409) {
+        reloadMessage ||= FAILURE_MESSAGES[409];
+        closeReloadConfirm();
+      }
+      if (kind === 'save' && !error.status) {
+        reloadMessage = '保存结果尚未确认。请重新加载最新设置后再保存。';
+        closeReloadConfirm();
+      }
       const message = operation.timedOut ? '请求超时，请重新加载后重试。'
         : error.message === 'invalid-response' || error instanceof SyntaxError ? '服务返回格式异常，请重新加载后重试。'
         : FAILURE_MESSAGES[error.status] || '请求未完成，请检查网络和 GitHub 登录后重新加载。';
       readFailed = kind === 'load' || kind === 'poll';
       if (!readFailed) actionError = message;
-      showStatus(reloadMessage && !readFailed ? reloadMessage : message, true);
+      showStatus(reloadMessage && !readFailed ? reloadMessage : message, true, { showLogin: error.status === 401 });
     } finally {
       clearTimeout(timer);
       if (pending === operation) {
@@ -251,9 +310,10 @@ function mountTurnSettings() {
     }
   }
   form.addEventListener('input', () => {
-    dirty = true;
+    dirty = hasSettingsChanges();
     stop.min = String(Number(warning.value) + 1);
     stop.setCustomValidity('');
+    syncDirtyHint();
   }, { signal: lifecycle.signal });
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -262,7 +322,23 @@ function mountTurnSettings() {
     if (!form.reportValidity()) return;
     void request('save', { revision: data.settings.revision, enabled: enabled.checked, warningPercent: Number(warning.value), stopPercent: Number(stop.value), credentialTtlSeconds: Number(ttl.value) });
   }, { signal: lifecycle.signal });
-  reloadButton.addEventListener('click', () => { void request('load'); }, { signal: lifecycle.signal });
+  reloadButton.addEventListener('click', () => {
+    if (pending) return;
+    if (dirty && !reloadMessage) {
+      if (reloadConfirm?.showModal) {
+        reloadConfirm.returnValue = 'cancel';
+        reloadConfirm.showModal();
+      } else if (window.confirm('下方额度保护表单有未保存的修改。确定重新加载并放弃这些修改吗？')) {
+        void request('load');
+      }
+      return;
+    }
+    void request('load');
+  }, { signal: lifecycle.signal });
+  reloadConfirm?.addEventListener('close', () => {
+    if (reloadConfirm.returnValue === 'confirm') void request('load');
+    else if (reloadConfirm.returnValue !== 'programmatic') reloadButton.focus();
+  }, { signal: lifecycle.signal });
   refreshButton.addEventListener('click', () => { void request('refresh'); }, { signal: lifecycle.signal });
   document.addEventListener('visibilitychange', () => {
     clearTimeout(pollTimer);
@@ -270,15 +346,23 @@ function mountTurnSettings() {
   }, { signal: lifecycle.signal });
   window.addEventListener('storage', (event) => {
     if (event.key !== 'sveltia-cms.user' && event.key !== null) return;
+    const nextIdentity = readAuthIdentity();
+    const identityChanged = !sameAuthIdentity(authIdentity, nextIdentity);
+    const recoveringFromAuthError = (lastAuthStatus === 401 || lastAuthStatus === 403) && Boolean(nextIdentity.token);
+    if (!identityChanged && !recoveringFromAuthError) return;
+    authIdentity = nextIdentity;
+    closeReloadConfirm();
     pending?.controller.abort();
     pending = undefined;
     clearDisplay();
     dirty = false;
     reloadMessage = '';
     actionError = '';
+    syncDirtyHint();
     void request('load');
   }, { signal: lifecycle.signal });
   window.addEventListener('pagehide', () => {
+    closeReloadConfirm();
     lifecycle.abort();
     clearTimeout(pollTimer);
     pending?.controller.abort();

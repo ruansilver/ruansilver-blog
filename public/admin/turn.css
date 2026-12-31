@@ -1,7 +1,12 @@
 .rs-turn-page .turn-main { max-width: 1180px; }
 .rs-turn-page .turn-heading { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 12px; }
+.rs-turn-page .turn-action-help { margin-top: 8px; max-width: 64ch; color: var(--rs-nav-muted); font-size: 12px; line-height: 1.7; }
 .rs-turn-page .turn-heading-actions { display: flex; flex-wrap: wrap; gap: 9px; }
-.rs-turn-page .turn-request-status { min-height: 22px; margin: 0 0 18px; }
+.rs-turn-page .turn-request-status-bar { min-height: 22px; margin: 0 0 18px; }
+.rs-turn-page .turn-request-status { min-height: 22px; margin: 0; }
+.rs-turn-page .turn-revision-group { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.rs-turn-page .turn-dirty-hint { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 6px; background: var(--rs-warning-tint); color: var(--rs-warning-ink); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.rs-turn-page .turn-dirty-hint[hidden] { display: none; }
 .rs-turn-page .turn-section-heading { margin-bottom: 22px; }
 .rs-turn-page .turn-state { flex-shrink: 0; }
 .rs-turn-page .turn-state[data-state='active'] { background: var(--rs-teal-tint); color: var(--rs-teal-strong); }

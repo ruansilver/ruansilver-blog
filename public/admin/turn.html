@@ -17,14 +17,21 @@
 
     <main class="rs-page-main turn-main">
       <header class="rs-page-heading turn-heading">
-        <div><h1>TURN 流量</h1><p>Cloudflare 官方用量与中继额度保护。</p></div>
+        <div>
+          <h1>TURN 流量</h1>
+          <p>Cloudflare 官方用量与中继额度保护。</p>
+          <p class="turn-action-help" id="turn-action-help">“同步官方用量”仅刷新统计并保留未保存修改；“重新加载”会重新读取服务端配置并重置下方保护设置表单。</p>
+        </div>
         <div class="turn-heading-actions">
-          <button class="rs-button" id="turn-reload" type="button">重新加载</button>
-          <button class="rs-button rs-button-primary" id="turn-refresh" type="button" disabled>同步官方用量</button>
+          <button class="rs-button" id="turn-reload" type="button" aria-describedby="turn-action-help">重新加载</button>
+          <button class="rs-button rs-button-primary" id="turn-refresh" type="button" aria-describedby="turn-action-help" disabled>同步官方用量</button>
         </div>
       </header>
 
-      <p class="rs-status turn-request-status" id="turn-status" role="status" aria-live="polite" aria-atomic="true">正在加载用量…</p>
+      <div class="rs-status-bar turn-request-status-bar">
+        <p class="rs-status turn-request-status" id="turn-status" role="status" aria-live="polite" aria-atomic="true">正在加载用量…</p>
+        <a class="rs-status-link" id="turn-login-link" href="/admin/" hidden>前往内容工作台登录</a>
+      </div>
 
       <section class="rs-card turn-budget" aria-labelledby="turn-budget-title">
         <div class="rs-card-heading turn-section-heading">
@@ -53,7 +60,13 @@
 
       <div class="turn-lower-grid">
         <form class="rs-card" id="turn-form" autocomplete="off">
-          <div class="rs-card-heading turn-section-heading"><h2>额度保护</h2><span class="rs-badge rs-badge-revision" id="turn-revision">尚未加载</span></div>
+          <div class="rs-card-heading turn-section-heading">
+            <h2>额度保护</h2>
+            <div class="turn-revision-group">
+              <span class="turn-dirty-hint" id="turn-dirty-hint" hidden>有未保存修改</span>
+              <span class="rs-badge rs-badge-revision" id="turn-revision">尚未加载</span>
+            </div>
+          </div>
           <fieldset id="turn-fields" disabled>
             <legend class="rs-visually-hidden">TURN 凭据签发与预警设置</legend>
             <label class="turn-toggle" for="turn-enabled"><input id="turn-enabled" type="checkbox" /><span>启用 TURN 凭据签发</span></label>
@@ -95,6 +108,16 @@
           <p class="turn-empty" id="turn-history-empty">等待获取每日流量。</p>
         </section>
       </div>
+      <dialog class="rs-confirm-dialog" id="turn-reload-confirm" aria-labelledby="turn-reload-confirm-title">
+        <form method="dialog">
+          <h2 id="turn-reload-confirm-title">放弃未保存的保护设置？</h2>
+          <p>下方额度保护表单仍有尚未保存的修改。重新加载会使用服务端当前配置覆盖这些输入；若只想更新用量数据，请点击“同步官方用量”。</p>
+          <div class="rs-confirm-actions">
+            <button class="rs-button" id="turn-reload-cancel" value="cancel" type="submit">继续编辑</button>
+            <button class="rs-button rs-button-danger" id="turn-reload-proceed" value="confirm" type="submit">放弃修改并重载</button>
+          </div>
+        </form>
+      </dialog>
       <noscript><p class="rs-noscript">请启用 JavaScript 后查看 TURN 用量和保护设置。</p></noscript>
     </main>
     <script type="module" src="/admin/turn.js"></script>

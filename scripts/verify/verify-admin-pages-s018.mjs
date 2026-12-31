@@ -82,7 +82,7 @@ async function measure(page, kind) {
     const rect = (selector) => { const node = document.querySelector(selector); const b = node.getBoundingClientRect(); return { top: b.top + scrollY, bottom: b.bottom + scrollY, left: b.left, right: b.right, width: b.width, height: b.height }; };
     const columns = (selector) => { const node = document.querySelector(selector); return node ? getComputedStyle(node).gridTemplateColumns.split(' ').length : null; };
     const visible = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
-    const controls = [...document.querySelectorAll('main button, main input:not([type=checkbox]), main select, .turn-toggle, .rs-admin-nav a, .rs-admin-mobile-menu summary')].filter(visible).map((node) => ({ id: node.id || node.tagName, isInput: ['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName), ...rectFor(node), fontSize: parseFloat(getComputedStyle(node).fontSize) }));
+    const controls = [...document.querySelectorAll('main button, main input:not([type=checkbox]), main select, .rs-status-link, .turn-toggle, .rs-admin-nav a, .rs-admin-mobile-menu summary')].filter(visible).map((node) => ({ id: node.id || node.tagName, isInput: ['INPUT', 'SELECT', 'TEXTAREA'].includes(node.tagName), ...rectFor(node), fontSize: parseFloat(getComputedStyle(node).fontSize) }));
     function rectFor(node) { const r = node.getBoundingClientRect(); return { width: r.width, height: r.height }; }
     const result = { kind, viewport: { width: innerWidth, height: innerHeight }, scrollWidth: document.documentElement.scrollWidth, controls, mainPaddingBottom: parseFloat(getComputedStyle(document.querySelector('main')).paddingBottom), bodyCanvas: getComputedStyle(document.body).backgroundColor, main: rect('main'), nav: rect('.rs-admin-nav'), reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches, runningAnimations: document.getAnimations().filter((a) => a.playState === 'running').length };
     if (kind === 'translation') result.order = { form: rect('#translation-form'), summary: rect('.translation-summary'), auth: rect('.translation-auth-note'), asideColumns: columns('.translation-aside') };
@@ -188,6 +188,10 @@ try {
     const signedOut = await openFixture(kind, false, { width: 390, height: 844 });
     await screenshot(signedOut.page, kind + '-signed-out');
     assert.equal(signedOut.requests.length, 0);
+    if (!BASELINE) {
+      const loginBox = await signedOut.page.locator(kind === 'translation' ? '#translation-login-link' : '#turn-login-link').boundingBox();
+      assert.ok(loginBox && loginBox.width >= 44 && loginBox.height >= 44, `${kind} signed-out login link is at least 44px`);
+    }
     await signedOut.context.close(); contexts.delete(signedOut.context);
     pass(kind + ': signed-out state sends no management request');
   }

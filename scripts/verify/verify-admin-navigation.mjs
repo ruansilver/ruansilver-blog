@@ -87,9 +87,28 @@ async function verify(root, mobile) {
           const input = page.locator('#nc-root .field[data-key-path=title] input').first();
           assert.equal(await input.inputValue(), path.endsWith('/new') ? '' : id === 'posts' ? 'Simple Post' : 'Simple Note');
         }
+      } else if (id === 'posts') {
+        await page.locator('#rs-posts-guide').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#nc-root #page-container').isVisible(), false, 'posts root hides duplicate Sveltia flat list');
+        const hiddenTabbables = await page.evaluate(() => {
+          const pc = document.querySelector('#nc-root #page-container');
+          if (!pc) return 0;
+          return [...pc.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+            .filter(el => el.getClientRects().length > 0).length;
+        });
+        assert.equal(hiddenTabbables, 0, 'hidden native list exposes zero tabbable controls');
+        assert.equal(await page.locator('#posts-guide-new').getAttribute('href'), '#/collections/posts/new');
+        await page.locator('#posts-guide-native').click();
+        await page.locator('#rs-posts-native-bar').waitFor({ state: 'visible' });
+        const toolbar = page.locator('#nc-root [role=toolbar] h2');
+        await toolbar.filter({ hasText: '展示分析' }).first().waitFor({ state: 'visible' });
+        await page.locator('#posts-guide-return').click();
+        await page.locator('#rs-posts-guide').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#rs-posts-native-bar').isVisible(), false);
       } else {
         const toolbar = page.locator('#nc-root [role=toolbar] h2');
-        await toolbar.filter({ hasText: id === 'posts' ? '展示分析' : '随心记录' }).first().waitFor();
+        await toolbar.filter({ hasText: '随心记录' }).first().waitFor();
+        assert.equal(await page.locator('#rs-posts-guide').isVisible(), false);
       }
       assert.deepEqual(await page.evaluate(snapshot), expected, '编辑器就绪 ' + path);
       assert.equal(await page.locator('.rs-admin-nav .is-active').count(), 2);
@@ -128,6 +147,10 @@ async function verify(root, mobile) {
       assert.equal(await standalone.locator('h1').innerText(), title);
       await verifyNavigationLinks(standalone);
       assert.equal(await standalone.locator('.rs-admin-brand').getAttribute('href'), workbench + '#/collections/posts');
+      const loginLink = standalone.locator(id === 'translation' ? '#translation-login-link' : '#turn-login-link');
+      await loginLink.waitFor({ state: 'visible' });
+      assert.equal(await loginLink.textContent(), '前往内容工作台登录');
+      assert.equal(await loginLink.getAttribute('href'), workbench);
       assert.deepEqual(await standalone.evaluate(snapshot), { title: 'ruansilver · ' + title, context: title,
         current: [href, href], posts: false, unified: false, hash: '' });
       await click(standalone, workbench + '#/collections/notes');

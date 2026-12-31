@@ -59,18 +59,25 @@
             </div>
 
             <div class="translation-model-section">
-              <div class="translation-model-heading">
-                <label for="translation-model-list">已保存连接的模型</label>
-                <button class="rs-button translation-button-small" id="translation-load-models" type="button" disabled>获取模型</button>
-              </div>
-              <select class="rs-field-control" id="translation-model-list" aria-describedby="translation-model-help" disabled>
-                <option value="">获取模型后选择，或在下方手填</option>
-              </select>
-              <p class="rs-field-help translation-help" id="translation-model-help">连接或 Key 有改动时，请先保存。选择模型后仍需保存配置。</p>
-              <div class="rs-field translation-field">
+              <div class="rs-field translation-field translation-model-primary">
                 <label for="translation-model">当前模型 ID</label>
-                <input class="rs-field-control" id="translation-model" name="model" type="text" maxlength="256" spellcheck="false" autocomplete="off" aria-describedby="translation-model-id-help" />
-                <p class="rs-field-help translation-help" id="translation-model-id-help">可填写服务商提供的模型 ID。留空时接收端保留原文。</p>
+                <div class="translation-model-row">
+                  <input class="rs-field-control" id="translation-model" name="model" type="text" maxlength="256" spellcheck="false" autocomplete="off" aria-describedby="translation-model-id-help" />
+                  <button class="rs-button translation-button-small" id="translation-load-models" type="button" aria-describedby="translation-load-models-reason" disabled>获取模型</button>
+                </div>
+                <p class="rs-field-help translation-help" id="translation-model-id-help">可手动填写服务商提供的模型 ID，留空时接收端保留原文。</p>
+                <p class="translation-disabled-reason" id="translation-load-models-reason">正在加载配置…</p>
+              </div>
+
+              <div class="translation-model-candidates" id="translation-model-picker" hidden>
+                <div class="translation-model-heading">
+                  <label for="translation-model-list">可选模型</label>
+                  <span class="translation-model-count" id="translation-model-count"></span>
+                </div>
+                <select class="rs-field-control" id="translation-model-list" aria-describedby="translation-model-help" disabled>
+                  <option value="">选择模型填入上方输入框</option>
+                </select>
+                <p class="rs-field-help translation-help" id="translation-model-help">点选后会回填到上方“当前模型 ID”，仍可继续手改，点击“保存配置”后生效。</p>
               </div>
             </div>
 
@@ -92,7 +99,10 @@
             <button class="rs-button rs-button-primary" id="translation-save" type="submit" disabled>保存配置</button>
             <button class="rs-button" id="translation-reload" type="button">重新加载</button>
           </div>
-          <p class="rs-status translation-status" id="translation-status" role="status" aria-live="polite" aria-atomic="true">正在加载配置…</p>
+          <div class="rs-status-bar translation-status-bar">
+            <p class="rs-status translation-status" id="translation-status" role="status" aria-live="polite" aria-atomic="true">正在加载配置…</p>
+            <a class="rs-status-link" id="translation-login-link" href="/admin/" hidden>前往内容工作台登录</a>
+          </div>
         </form>
 
         <aside class="translation-auth-note" aria-labelledby="translation-auth-heading">

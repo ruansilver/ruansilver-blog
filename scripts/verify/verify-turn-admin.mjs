@@ -138,16 +138,38 @@ try {
   await waitStatus(unauthenticated.page, '请先在内容工作台');
   assert.equal(unauthenticated.requests.length, 0);
   assert.equal(await unauthenticated.page.locator('#turn-total').textContent(), '—');
+  assert.equal(await unauthenticated.page.locator('#turn-login-link').isVisible(), true);
+  assert.equal(await unauthenticated.page.locator('#turn-login-link').textContent(), '前往内容工作台登录');
+  assert.equal(await unauthenticated.page.locator('#turn-login-link').getAttribute('href'), '/admin/index.html');
   assert.equal(await unauthenticated.page.getByRole('button', { name: '保存保护设置' }).isDisabled(), true);
-  pass('Missing CMS token requires login and sends no management request');
+  // Real two-tab cross-tab login sync on TURN page.
+  const turnAuthTab = await unauthenticated.context.newPage();
+  await turnAuthTab.goto(`${base}/admin/turn.html`, { waitUntil: 'domcontentloaded' });
+  await turnAuthTab.evaluate((token) => {
+    localStorage.setItem('sveltia-cms.user', JSON.stringify({ backendName: 'github', id: 2, login: 'turn-admin', token }));
+  }, TOKEN);
+  await waitStatus(unauthenticated.page, '已加载最新用量');
+  assert.equal(await unauthenticated.page.locator('#turn-login-link').isVisible(), false);
+  // Same-account unrelated storage write must preserve dirty TURN edits.
+  await unauthenticated.page.getByLabel('预警阈值（%）').fill('72');
+  const beforeTurnNoise = unauthenticated.requests.length;
+  await turnAuthTab.evaluate((token) => {
+    localStorage.setItem('sveltia-cms.user', JSON.stringify({ backendName: 'github', id: 2, login: 'turn-admin', token, avatarURL: 'https://example.test/b.png' }));
+  }, TOKEN);
+  await unauthenticated.page.waitForTimeout(200);
+  assert.equal(unauthenticated.requests.length, beforeTurnNoise);
+  assert.equal(await unauthenticated.page.getByLabel('预警阈值（%）').inputValue(), '72');
+  await turnAuthTab.close();
+  pass('Missing CMS token shows workbench login link, recovers across tabs and protects same-account dirty edits');
 
   for (const [status, message] of [[401, '请先在内容工作台'], [403, '没有本站内容仓库'], [503, 'TURN 监控暂不可用']]) {
     const fixture = await openFixture(base, { status });
     await waitStatus(fixture.page, message);
     assert.equal(await fixture.page.locator('#turn-total').textContent(), '—');
+    assert.equal(await fixture.page.locator('#turn-login-link').isVisible(), status === 401);
     assert.equal(await fixture.page.getByRole('progressbar').count(), 0);
     assert.equal(await fixture.page.locator('body').innerText().then((text) => text.includes('fixture-secret')), false);
-    pass(`HTTP ${status} displays a usable error without zero usage or private upstream details`);
+    pass(`HTTP ${status} displays a usable error, login-link=${status === 401}, without zero usage or private upstream details`);
   }
 
   report.recovery = [];
@@ -305,6 +327,34 @@ try {
   pass('UTC+8 timestamps stay consistent when browser locale formatting forces UTC');
 
   await page.getByLabel('预警阈值（%）').fill('75');
+  assert.equal(await page.locator('#turn-dirty-hint').isVisible(), true);
+  const requestsBeforeDirtyReload = normal.requests.length;
+  await page.locator('#turn-reload').click();
+  await page.locator('#turn-reload-confirm[open]').waitFor({ state: 'visible' });
+  await page.locator('#turn-reload-cancel').click();
+  assert.equal(await page.locator('#turn-reload-confirm[open]').count(), 0);
+  assert.equal(normal.requests.length, requestsBeforeDirtyReload);
+  assert.equal(await page.getByLabel('预警阈值（%）').inputValue(), '75');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'turn-reload');
+  await page.locator('#turn-reload').click();
+  await page.locator('#turn-reload-confirm[open]').waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#turn-reload-confirm[open]').count(), 0);
+  assert.equal(normal.requests.length, requestsBeforeDirtyReload);
+  assert.equal(await page.getByLabel('预警阈值（%）').inputValue(), '75');
+  await page.locator('#turn-reload').click();
+  await page.locator('#turn-reload-confirm[open]').waitFor({ state: 'visible' });
+  const reloadResponse = page.waitForResponse((item) => new URL(item.url()).pathname === PATH);
+  await page.locator('#turn-reload-proceed').click();
+  await reloadResponse;
+  await page.locator('#turn-form[aria-busy="false"]').waitFor();
+  await waitStatus(page, '已加载最新用量');
+  assert.equal(normal.requests.length, requestsBeforeDirtyReload + 1);
+  assert.equal(await page.getByLabel('预警阈值（%）').inputValue(), '80');
+  assert.equal(await page.locator('#turn-dirty-hint').isVisible(), false);
+  pass('Dirty non-conflict reload asks confirmation, cancel/Escape sends zero requests and keeps edits, confirm reloads');
+
+  await page.getByLabel('预警阈值（%）').fill('75');
   normal.value.usage.sharedEgressBytes = 500e9;
   normal.value.usage.percent = 50;
   normal.value.usage.remainingBytes = 500e9;
@@ -411,8 +461,9 @@ try {
   await mobile.page.evaluate(() => { localStorage.removeItem('sveltia-cms.user'); dispatchEvent(new StorageEvent('storage', { key: 'sveltia-cms.user' })); });
   await waitStatus(mobile.page, '请先在内容工作台');
   assert.equal(await mobile.page.locator('#turn-total').textContent(), '—');
+  assert.equal(await mobile.page.locator('#turn-login-link').isVisible(), true);
   assert.equal(await mobile.page.getByRole('button', { name: '保存保护设置' }).isDisabled(), true);
-  pass('GitHub logout clears previous usage and disables management');
+  pass('GitHub logout clears previous usage, shows workbench login link and disables management');
 
   const lifecycle = await openFixture(base);
   await waitStatus(lifecycle.page, '已加载最新用量');

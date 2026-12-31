@@ -170,14 +170,19 @@ async function verifyConnectionEdits(baseUrl) {
     const { page, requests } = fixture;
     const input = page.locator('#translation-base-url');
     const models = page.locator('#translation-load-models');
+    const reason = page.locator('#translation-load-models-reason');
+    const picker = page.locator('#translation-model-picker');
     const list = page.locator('#translation-model-list');
     await waitForStatus(page, '已加载最新配置');
+    assert.equal(await picker.isVisible(), false);
+    assert.equal(await reason.isVisible(), false);
     let revision = 1;
     for (const suffix of ['', '/v1', '/v1/']) {
       await input.fill(prefix + suffix);
       assert.ok(await models.isEnabled());
       await models.click();
       await waitForStatus(page, '已获取 3 个模型');
+      assert.equal(await picker.isVisible(), true);
       assert.deepEqual(requests.at(-1).body, { revision });
       await list.selectOption('模型-中文');
       await page.locator('#translation-daily-limit').fill(String(320 + revision));
@@ -187,18 +192,24 @@ async function verifyConnectionEdits(baseUrl) {
       });
       assert.equal(await input.inputValue(), prefix + '/v1');
       assert.equal(await page.locator('#translation-revision').textContent(), '版本 ' + ++revision);
+      assert.equal(await picker.isVisible(), false);
       assert.equal(await list.locator('option').count(), 1);
     }
     await models.click();
     await waitForStatus(page, '已获取 3 个模型');
+    assert.equal(await picker.isVisible(), true);
     await page.locator('#translation-api-key').fill(FIXTURE_KEY);
     assert.ok(await models.isDisabled() && await list.isDisabled());
+    assert.equal(await picker.isVisible(), false);
+    assert.match(await reason.textContent(), /先点击“保存配置”/);
     await page.locator('#translation-api-key').fill('');
     const before = requests.length;
     await input.fill(prefix + '/other');
     await page.locator('#translation-save').click();
     await waitForStatus(page, '请为当前 Base URL 输入 API Key');
     assert.ok(await models.isDisabled() && await list.isDisabled());
+    assert.equal(await picker.isVisible(), false);
+    assert.match(await reason.textContent(), /先点击“保存配置”/);
     for (const address of [prefix + '?', prefix + '/v2', root + '/'.repeat(2026),
       root + '/' + 'a'.repeat(2022), root + '/' + '中'.repeat(225)]) {
       await input.fill(address);
@@ -214,7 +225,9 @@ async function verifyConnectionEdits(baseUrl) {
     fixture.modelsRevision = revision - 1;
     await models.click();
     await waitForStatus(page, '配置已被更新');
+    assert.equal(await picker.isVisible(), false);
     assert.equal(await list.locator('option').count(), 1);
+    assert.match(await reason.textContent(), /重新加载/);
     assert.ok(await input.isDisabled());
     await fixture.context.close();
   }
@@ -325,8 +338,10 @@ try {
   assert.equal(await page.getByLabel('每日调用上限', { exact: true }).inputValue(), '1000');
   assert.equal(await page.getByLabel('每分钟调用上限', { exact: true }).inputValue(), '20');
   assert.equal(await page.getByRole('button', { name: '获取模型', exact: true }).isDisabled(), true);
+  assert.equal(await page.locator('#translation-model-picker').isVisible(), false);
+  assert.match(await page.locator('#translation-load-models-reason').textContent(), /尚未保存可用连接/);
   assert.equal(await page.locator('#translation-revision').textContent(), '版本 0');
-  pass('Initial redacted configuration renders revision zero, empty password Key and default limits');
+  pass('Initial redacted configuration renders revision zero, empty password Key, hidden candidate picker and disabled reason');
 
   await page.getByLabel('Base URL', { exact: true }).fill('https://models.example.test/proxy/v1');
   await page.getByLabel('API Key', { exact: true }).fill(FIXTURE_KEY);
@@ -347,12 +362,14 @@ try {
   assert.equal(modelsRequest.method, 'POST');
   assert.equal(modelsRequest.query, '');
   assert.deepEqual(modelsRequest.body, { revision: 1 });
-  assert.deepEqual(await page.getByLabel('已保存连接的模型', { exact: true }).locator('option').allTextContents(), ['获取模型后选择，或在下方手填', ...fixture.models]);
+  assert.equal(await page.locator('#translation-model-picker').isVisible(), true);
+  assert.equal(await page.locator('#translation-model-count').textContent(), '共 3 个');
+  assert.deepEqual(await page.getByLabel('可选模型', { exact: true }).locator('option').allTextContents(), ['选择模型填入上方输入框', ...fixture.models]);
   assert.equal(await page.evaluate(() => window.__unsafeModel), undefined);
   assert.equal(await page.locator('main img').count(), 0);
-  pass('Saved models use POST with revision and render hostile model IDs as option text');
+  pass('Saved models use POST with revision and render hostile model IDs on demand as option text');
 
-  await page.getByLabel('已保存连接的模型', { exact: true }).selectOption('chat-main');
+  await page.getByLabel('可选模型', { exact: true }).selectOption('chat-main');
   assert.equal(await page.getByLabel('当前模型 ID', { exact: true }).inputValue(), 'chat-main');
   assert.equal(await page.locator('#translation-current-model').textContent(), '尚未设置模型');
   await save(page);
@@ -360,7 +377,16 @@ try {
   assert.equal(selectedSave.body.model, 'chat-main');
   assert.equal(Object.hasOwn(selectedSave.body, 'apiKey'), false);
   assert.equal(await page.locator('#translation-current-model').textContent(), 'chat-main');
-  pass('Selecting a model requires an explicit save and unchanged Key is omitted from its payload');
+  assert.equal(await page.locator('#translation-model-picker').isVisible(), false);
+  pass('Selecting a model fills the primary input, requires an explicit save and hides stale candidates after save');
+
+  const previousModels = fixture.models;
+  fixture.models = [];
+  await page.getByRole('button', { name: '获取模型', exact: true }).click();
+  await waitForStatus(page, '没有返回可选模型');
+  assert.equal(await page.locator('#translation-model-picker').isVisible(), false);
+  fixture.models = previousModels;
+  pass('An empty model response keeps the candidate picker hidden');
 
   await page.getByLabel('当前模型 ID', { exact: true }).fill('manual-model');
   await save(page);
@@ -424,7 +450,8 @@ try {
   fixture.modelsRevision = fixture.configuration.revision + 1;
   await page.getByRole('button', { name: '获取模型', exact: true }).click();
   await waitForStatus(page, '配置已被更新');
-  assert.equal(await page.getByLabel('已保存连接的模型', { exact: true }).locator('option').count(), 1);
+  assert.equal(await page.locator('#translation-model-picker').isVisible(), false);
+  assert.equal(await page.locator('#translation-model-list option').count(), 1);
   assert.equal(await page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
   fixture.modelsRevision = undefined;
   await page.getByRole('button', { name: '重新加载', exact: true }).click();
@@ -442,7 +469,8 @@ try {
   await heldModels.done.promise;
   await waitForStatus(page, '输入已修改');
   assert.equal(await page.getByLabel('当前模型 ID', { exact: true }).inputValue(), 'new-edit-generation');
-  assert.equal(await page.getByLabel('已保存连接的模型', { exact: true }).locator('option').count(), 1);
+  assert.equal(await page.locator('#translation-model-picker').isVisible(), false);
+  assert.equal(await page.locator('#translation-model-list option').count(), 1);
   pass('A late model list cannot replace input from a newer edit generation');
 
   await page.getByRole('button', { name: '重新加载', exact: true }).click();
@@ -507,9 +535,35 @@ try {
   await waitForStatus(missingLogin.page, 'GitHub 登录');
   assert.equal(missingLogin.requests.length, 0);
   assert.equal(await missingLogin.page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
+  assert.equal(await missingLogin.page.locator('#translation-login-link').isVisible(), true);
+  assert.equal(await missingLogin.page.locator('#translation-login-link').textContent(), '前往内容工作台登录');
+  assert.equal(await missingLogin.page.locator('#translation-login-link').getAttribute('href'), '/admin/index.html');
   await assertCmsTokenReads(missingLogin.page);
+  // Real two-tab cross-tab login sync: logging in on a second same-origin tab reloads the signed-out page.
+  const secondTab = await missingLogin.context.newPage();
+  await secondTab.goto(`${baseUrl}/admin/translation.html`, { waitUntil: 'domcontentloaded' });
+  await secondTab.evaluate((token) => {
+    localStorage.setItem('sveltia-cms.user', JSON.stringify({ backendName: 'github', id: 1, login: 'admin', token }));
+  }, FIXTURE_GITHUB_TOKEN);
+  await waitForStatus(missingLogin.page, '已加载最新配置');
+  assert.equal(await missingLogin.page.locator('#translation-login-link').isVisible(), false);
+  // Same-account unrelated storage update must not overwrite dirty edits.
+  await missingLogin.page.getByLabel('当前模型 ID', { exact: true }).fill('unsaved-cross-tab-draft');
+  const beforeNoise = missingLogin.requests.length;
+  await secondTab.evaluate((token) => {
+    localStorage.setItem('sveltia-cms.user', JSON.stringify({ backendName: 'github', id: 1, login: 'admin', token, avatarURL: 'https://example.test/a.png' }));
+  }, FIXTURE_GITHUB_TOKEN);
+  await missingLogin.page.waitForTimeout(200);
+  assert.equal(missingLogin.requests.length, beforeNoise);
+  assert.equal(await missingLogin.page.getByLabel('当前模型 ID', { exact: true }).inputValue(), 'unsaved-cross-tab-draft');
+  // Cross-tab logout immediately clears the page and reveals the login link.
+  await secondTab.evaluate(() => { localStorage.removeItem('sveltia-cms.user'); });
+  await waitForStatus(missingLogin.page, 'GitHub 登录');
+  assert.equal(await missingLogin.page.locator('#translation-login-link').isVisible(), true);
+  assert.equal(await missingLogin.page.getByLabel('当前模型 ID', { exact: true }).inputValue(), '');
+  await secondTab.close();
   await missingLogin.context.close();
-  pass('A missing CMS login asks for the existing GitHub sign-in before sending management requests');
+  pass('A missing CMS login shows the workbench login link and syncs login/logout/same-account edits across tabs');
 
   for (const status of [401, 403]) {
     const denied = await openFixture(baseUrl, { statuses: { load: status } });
@@ -517,12 +571,13 @@ try {
     const text = await denied.page.getByRole('status').textContent();
     assert.match(text, /GitHub/);
     assert.match(text, status === 401 ? /登录/ : /写权限/);
+    assert.equal(await denied.page.locator('#translation-login-link').isVisible(), status === 401);
     assert.equal(await denied.page.getByRole('button', { name: '保存配置', exact: true }).isDisabled(), true);
     assert.equal(await denied.page.getByLabel('API Key', { exact: true }).inputValue(), '');
     assert.doesNotMatch(await denied.page.locator('body').innerText(), new RegExp(`${PRIVATE_ERROR_MARKER}|${FIXTURE_KEY}`));
     await assertCmsTokenReads(denied.page);
     await denied.context.close();
-    pass(`Initial ${status} preserves empty Key and explains GitHub authorization without exposing the response body`);
+    pass(`Initial ${status} preserves empty Key, sets login-link visibility (${status === 401}) and explains GitHub authorization`);
   }
 
   const index = await readFile(join(PUBLIC, 'admin/index.html'), 'utf8');

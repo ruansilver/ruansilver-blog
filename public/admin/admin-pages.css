@@ -48,8 +48,45 @@
 .rs-shell .rs-button-primary { border-color: var(--rs-teal); background: var(--rs-teal); color: var(--rs-panel); }
 .rs-shell .rs-button-primary:hover:enabled { background: var(--rs-teal-strong); color: var(--rs-panel); }
 .rs-shell .rs-button:disabled { cursor: default; opacity: .5; }
+.rs-shell .rs-status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 18px; }
 .rs-shell .rs-status { min-height: 22px; margin: 18px 0 0; color: var(--rs-teal-strong); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.rs-shell .rs-status-bar .rs-status { margin: 0; }
 .rs-shell .rs-status[data-error='true'] { color: var(--rs-danger); }
+.rs-shell .rs-status-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--rs-target-size);
+  min-height: var(--rs-target-size);
+  padding: 0 14px;
+  border: 1px solid rgba(8, 127, 115, .36);
+  border-radius: var(--rs-control-radius);
+  background: var(--rs-teal-tint);
+  color: var(--rs-teal-strong);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.rs-shell .rs-status-link:hover { border-color: var(--rs-teal); background: #dff3ef; }
+.rs-shell .rs-status-link[hidden] { display: none !important; }
+
+.rs-shell .rs-confirm-dialog {
+  width: min(410px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid rgba(8, 127, 115, .25);
+  border-radius: var(--rs-card-radius);
+  background: var(--rs-panel);
+  color: var(--rs-ink);
+  box-shadow: 0 24px 70px rgba(28, 43, 64, .2);
+}
+.rs-shell .rs-confirm-dialog::backdrop { background: rgba(23, 32, 51, .28); backdrop-filter: blur(4px); }
+.rs-shell .rs-confirm-dialog form { padding: 24px; }
+.rs-shell .rs-confirm-dialog h2 { margin: 0 0 10px; color: var(--rs-ink); font-size: 18px; letter-spacing: -.02em; }
+.rs-shell .rs-confirm-dialog p { margin: 0; color: var(--rs-nav-muted); font-size: 13px; line-height: 1.75; overflow-wrap: anywhere; }
+.rs-shell .rs-confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.rs-shell .rs-button-danger { border-color: rgba(180, 35, 24, .34); background: var(--rs-danger-tint); color: var(--rs-danger); }
+.rs-shell .rs-button-danger:hover:enabled { border-color: var(--rs-danger); background: #ffe2de; color: var(--rs-danger); }
 
 .rs-shell .rs-table-scroll { max-width: 100%; overflow: auto; overscroll-behavior: contain; }
 .rs-shell .rs-table { width: 100%; border-collapse: collapse; font-size: 12px; }

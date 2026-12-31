@@ -34,6 +34,12 @@ assert.doesNotMatch(index, /id="rs-admin-tools"/);
 assert.doesNotMatch(index, /rs-admin-settings/);
 assert.match(index, /id="tree-confirm"/);
 assert.match(index, /id="tree-toast"/);
+assert.match(index, /id="rs-posts-guide"/);
+assert.match(index, /id="posts-guide-open-tree"/);
+assert.match(index, /id="posts-guide-new"/);
+assert.match(index, /id="posts-guide-native"/);
+assert.match(index, /id="rs-posts-native-bar"/);
+assert.match(index, /id="posts-guide-return"/);
 assert.match(index, /prefs\.theme = 'light'/);
 
 assert.match(navigation, /label: '博客'/);
@@ -49,6 +55,7 @@ assert.match(navigation, /link\.dataset\.adminNav = ''/);
 assert.match(navigation, /link\.target = '_self'/);
 assert.match(navigation, /function mountWorkbench\(\)/);
 assert.match(navigation, /function mountStandalone\(slot\)/);
+assert.match(navigation, /workbenchPath/);
 
 assert.match(styles, /rs-unified-content[^}]*primary-sidebar[^}]*display:\s*none\s*!important/s);
 assert.match(styles, /resizable-pane:has\(> \.primary-sidebar\)[^}]*display:\s*none\s*!important/s);
@@ -59,6 +66,8 @@ assert.match(styles, /sui\.toolbar\.primary[^}]*position:\s*absolute\s*!importan
 assert.match(styles, /toolbar-wrapper[^}]*position:\s*relative[^}]*z-index:\s*30/s);
 assert.match(styles, /toolbar-wrapper\[inert\][^}]*filter:\s*none\s*!important/s);
 assert.match(styles, /content-editor[^}]*position:\s*absolute/s);
+assert.match(styles, /rs-posts-guide-active[^}]*#page-container[^}]*display:\s*none\s*!important/s);
+assert.match(styles, /rs-posts-native-list[^}]*page-root[^}]*padding-bottom:\s*48px\s*!important/s);
 assert.match(styles, /Content Preview/);
 assert.doesNotMatch(index + tree, /#\/collections\//, '首屏和树不得再维护第二张路由表');
 assert.match(tree, /function syncCurrentSelection/);
@@ -90,7 +99,9 @@ for (const [from, to] of [
 ]) {
   assert.throws(() => validateAdminNavigation(navigation.replace(from, to)), /后台导航/);
 }
-const { readWorkbenchRoute, postEditorHash } = readAdminNavigation('/admin/');
+const { readWorkbenchRoute, postEditorHash, workbenchPath } = readAdminNavigation('/admin/');
+assert.equal(workbenchPath, '/admin/');
+assert.equal(readAdminNavigation('/admin/translation.html').workbenchPath, '/admin/index.html');
 assert.equal(postEditorHash(), '#/collections/posts/new');
 assert.equal(readWorkbenchRoute(postEditorHash()).isNew, true);
 assert.equal(readWorkbenchRoute(postEditorHash('路径/01')).entryId, '路径/01');

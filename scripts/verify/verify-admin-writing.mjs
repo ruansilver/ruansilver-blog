@@ -18,6 +18,7 @@ const newEntry = page => button(page, 'Create New Entry').first();
 const slug = page => field(page, 'slug');
 const title = page => field(page, 'title');
 const toolbar = (page, collection) => page.locator('#nc-root [role=toolbar] h2').filter({ hasText: collection === 'posts' ? /^展示分析（博客长文）$/ : /^随心记录（图文动态）$/ });
+const postsGuide = page => page.locator('#rs-posts-guide');
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-proxy-server'] });
 report.browser = browser.version();
 await mkdir(OUTPUT, { recursive: true });
@@ -51,8 +52,27 @@ async function check(name, options, run) {
   }
 }
 
-async function list(page, collection) {
+async function enterNativePostsList(page) {
+  await page.waitForFunction(() => {
+    const guide = document.querySelector('#rs-posts-guide');
+    const bar = document.querySelector('#rs-posts-native-bar');
+    return (guide && !guide.hidden) || (bar && !bar.hidden);
+  });
+  if (await postsGuide(page).isVisible()) {
+    await page.locator('#posts-guide-native').click();
+  }
+  await page.locator('#rs-posts-native-bar').waitFor({ state: 'visible' });
+  await toolbar(page, 'posts').waitFor({ state: 'visible' });
+  await newEntry(page).waitFor({ state: 'visible' });
+}
+
+async function list(page, collection, { native = false } = {}) {
   await page.goto(pathOf(collection));
+  if (collection === 'posts') {
+    if (native) await enterNativePostsList(page);
+    else await postsGuide(page).waitFor({ state: 'visible' });
+    return;
+  }
   await toolbar(page, collection).waitFor();
   await newEntry(page).waitFor();
 }
@@ -185,7 +205,8 @@ async function race(mixed) {
     result.samples = [];
     for (const method of ['stable', 'adjacent', 0, 2, 5, 10, 15, 25, 35]) {
       await page.goto('about:blank');
-      await list(page, 'posts');
+      await list(page, 'posts', { native: true });
+      await page.evaluate(() => { window.clicks = []; });
       const next = nav(page, 'notes');
       const create = newEntry(page);
       if (method === 'stable') {
@@ -269,7 +290,7 @@ async function calendar() {
       await page.clock.setFixedTime(new Date(next));
       await dates(page, expected, '');
       await button(page, 'Cancel Editing').click();
-      await toolbar(page, 'posts').waitFor();
+      await postsGuide(page).waitFor({ state: 'visible' });
       await nav(page, 'notes').click();
       await toolbar(page, 'notes').waitFor();
       await newEntry(page).press('Enter');
@@ -307,13 +328,18 @@ async function saveCase(collection, isNew, isDraft = false) {
   const name = '写作测试' + id;
   await check('Save and reopen ' + id, { mixed: true }, async (page, repo, result) => {
     if (isNew) {
-      await list(page, notes ? 'posts' : 'notes');
+      await list(page, notes ? 'posts' : 'notes', { native: notes });
       await nav(page, collection).click();
       // Deliberately invoke the old action before the CMS transition if still present.
       await page.evaluate(() => document.querySelector('button[aria-label="Create New Entry"]')?.click());
       await page.waitForFunction(collection => location.hash.endsWith('/new') ||
-        document.querySelector('#nc-root [role=toolbar] h2')?.textContent.includes(collection === 'posts' ? '展示分析' : '随心记录'), collection);
-      if (!page.url().endsWith('/new')) await newEntry(page).click();
+        (collection === 'posts'
+          ? (document.querySelector('#rs-posts-guide') && !document.querySelector('#rs-posts-guide').hidden)
+          : document.querySelector('#nc-root [role=toolbar] h2')?.textContent.includes('随心记录')), collection);
+      if (!page.url().endsWith('/new')) {
+        if (collection === 'posts') await page.locator('#posts-guide-new').click();
+        else await newEntry(page).click();
+      }
       await assertEditor(page, collection + '/new');
       const identifier = notes ? slug(page) : page.getByRole('textbox', { name: 'Slug', exact: true });
       await identifier.fill(id);
@@ -341,7 +367,8 @@ async function saveCase(collection, isNew, isDraft = false) {
     repo.gate = (_, mode) => mode === 'write' ? { waitMs: 280 } : null;
     await button(page, 'Save').dblclick();
     await page.waitForURL(pathOf(collection));
-    await toolbar(page, collection).waitFor();
+    if (collection === 'posts') await enterNativePostsList(page);
+    else await toolbar(page, collection).waitFor();
     await page.getByRole('row', { name: new RegExp(notes ? id : name) }).first().waitFor();
     const source = repo.files.get(path);
     assert.ok(source.includes('title: ' + name));
@@ -519,6 +546,11 @@ async function articleRoutes(mixed) {
           await page.goto('about:blank');
           await page.goto(pathOf(route));
         } else {
+          if (via === 'list') await enterNativePostsList(page);
+          else if (await page.locator('#rs-posts-native-bar').isVisible()) {
+            await page.locator('#posts-guide-return').click();
+            await postsGuide(page).waitFor({ state: 'visible' });
+          }
           await page.evaluate(() => { window.timing = { longTasks: [] }; });
           const link = via === 'tree' ? treeLink(page, id) : page.getByRole('gridcell', { name: label, exact: true });
           await link.click();
@@ -539,7 +571,11 @@ async function articleRoutes(mixed) {
         const timings = await page.evaluate(() => ({ ...window.timing, focusChecked: Math.round(performance.now()) }));
         const back = performance.now();
         await button(page, 'Cancel Editing').click();
-        await toolbar(page, 'posts').waitFor();
+        await page.waitForFunction(() => {
+          const guide = document.querySelector('#rs-posts-guide');
+          const bar = document.querySelector('#rs-posts-native-bar');
+          return (guide && !guide.hidden) || (bar && !bar.hidden);
+        });
         result.runs.push({ id, via, readyMs, returnMs: Math.round(performance.now() - back),
           requests: repo.requests.length - before, timings });
       }
@@ -564,7 +600,8 @@ async function navigation() {
     await page.goForward();
     await assertEditor(page, 'posts/new');
     await nav(page, 'posts').click();
-    await toolbar(page, 'posts').waitFor();
+    await postsGuide(page).waitFor({ state: 'visible' });
+    await enterNativePostsList(page);
     // The heading can appear before Chrome releases the outgoing view. Exercise
     // the list shortcut once ready. race() separately targets the transition.
     await page.waitForFunction(() => !document.activeViewTransition);
@@ -578,7 +615,9 @@ async function navigation() {
     await title(page).fill('新建随心');
     page.once('dialog', dialog => dialog.accept());
     await nav(page, 'posts').click();
-    await toolbar(page, 'posts').waitFor();
+    await enterNativePostsList(page);
+    await page.locator('#posts-guide-return').click();
+    await postsGuide(page).waitFor({ state: 'visible' });
     await treeLink(page, 'long').press('Enter');
     await assertEditor(page, 'posts/entries/long');
     await draft(page).scrollIntoViewIfNeeded();
@@ -601,6 +640,8 @@ async function navigation() {
   await check('Slow tree, failed read, retry and input', {}, async (page, repo, result) => {
     repo.gate = path => path.endsWith('/contents/src/content/posts') ? { waitMs: 1400, status: 503 } : null;
     await list(page, 'posts');
+    assert.equal(await page.locator('#posts-guide-total').textContent(), '—');
+    await enterNativePostsList(page);
     await page.getByRole('gridcell', { name: 'Simple Post' }).click();
     await assertEditor(page, 'posts/entries/simple');
     await title(page).fill('等待期间仍可编辑');
@@ -615,12 +656,12 @@ async function navigation() {
   });
   await check('Narrow touch and sidebar', { mobile: true }, async (page, repo) => {
     await list(page, 'posts');
-    await page.locator('#tree-mobile-open').tap();
+    await page.locator('#posts-guide-open-tree').tap();
     await treeLink(page, SAMPLE).tap();
     await assertEditor(page, 'posts/entries/' + SAMPLE);
     assert.equal(await page.locator('#tree-mobile-open').getAttribute('aria-expanded'), 'false');
     await button(page, 'Cancel Editing').tap();
-    await toolbar(page, 'posts').waitFor();
+    await postsGuide(page).waitFor({ state: 'visible' });
     await page.locator('.rs-admin-mobile-menu summary').tap();
     await page.locator('.rs-admin-mobile-menu-panel [data-nav-route=notes]').tap();
     await toolbar(page, 'notes').waitFor();
@@ -629,6 +670,55 @@ async function navigation() {
     await title(page).fill('窄屏写作');
     assert.equal(await title(page).inputValue(), '窄屏写作');
     assert.equal(repo.attempts, 0);
+  });
+  await check('Posts root login, sign-out and local repo boundaries', {}, async (page, repo, result, context) => {
+    // 1. Signed-out state must show Sveltia login screen unobstructed.
+    const signedOutContext = await openWorkspace(browser, repo, {});
+    await signedOutContext.addInitScript((origin) => {
+      if (location.origin !== origin || window !== window.top) return;
+      localStorage.removeItem('sveltia-cms.user');
+    }, ORIGIN);
+    try {
+      const signedOutPage = await signedOutContext.newPage();
+      await signedOutPage.goto(pathOf('posts'));
+      await signedOutPage.getByRole('button', { name: /Sign In with/i }).waitFor({ state: 'visible' });
+      assert.equal(await postsGuide(signedOutPage).isVisible(), false);
+    } finally {
+      await signedOutContext.close();
+    }
+    // 2. Local mode before picking directory must not occlude Work with Local Repository.
+    const localContext = await openWorkspace(browser, repo, {});
+    await localContext.addInitScript((origin) => {
+      if (location.origin !== origin || window !== window.top) return;
+      localStorage.setItem('sveltia-cms.user', JSON.stringify({ backendName: 'local' }));
+    }, ORIGIN);
+    try {
+      const localPage = await localContext.newPage();
+      await localPage.goto(pathOf('posts'));
+      await localPage.getByRole('button', { name: /Work with Local Repository/i }).waitFor({ state: 'visible' });
+      assert.equal(await postsGuide(localPage).isVisible(), false);
+    } finally {
+      await localContext.close();
+    }
+    // 3. Expired GitHub token (401 on /user) must fall back to login unobstructed.
+    const expiredRepo = await createRepository();
+    expiredRepo.gate = path => path === '/user' ? { status: 401 } : null;
+    const expiredContext = await openWorkspace(browser, expiredRepo, {});
+    try {
+      const expiredPage = await expiredContext.newPage();
+      await expiredPage.goto(pathOf('posts'));
+      await expiredPage.getByRole('button', { name: /Sign In with/i }).waitFor({ state: 'visible' });
+      assert.equal(await postsGuide(expiredPage).isVisible(), false);
+    } finally {
+      await expiredContext.close();
+    }
+    // 4. Signing out from signed-in posts root must hide guide card and expose login screen.
+    await list(page, 'posts');
+    await page.locator('#nc-root .toolbar-wrapper button[aria-label="Show Account Menu"]').click();
+    await page.getByRole('menuitem', { name: /Sign Out/i }).click();
+    await page.getByRole('button', { name: /Sign In with/i }).waitFor({ state: 'visible' });
+    assert.equal(await postsGuide(page).isVisible(), false);
+    result.boundariesChecked = ['signed-out', 'local-unconnected', 'expired-401', 'sign-out'];
   });
 }
 

@@ -272,7 +272,7 @@
   }
 
   window.RSAdminNavigation = Object.freeze({
-    items: Object.freeze(items), mountWorkbench, readWorkbenchRoute, syncWorkbench, postEditorHash,
+    items: Object.freeze(items), workbenchPath, mountWorkbench, readWorkbenchRoute, syncWorkbench, postEditorHash,
   });
   mountStandalone(script?.previousElementSibling);
 })();

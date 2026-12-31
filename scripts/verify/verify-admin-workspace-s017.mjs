@@ -258,9 +258,24 @@ try {
   page.on('console', (message) => { if (message.type() === 'error') report.consoleErrors.push(message.text()); });
   await page.goto(baseUrl + '/admin/index.html#/collections/posts', { waitUntil: 'domcontentloaded' });
   await page.locator('#nc-root .app-shell').waitFor({ state: 'visible', timeout: 20000 });
-  await page.waitForTimeout(3000);
+  await page.locator('#rs-posts-guide').waitFor({ state: 'visible', timeout: 20000 });
+  await page.waitForFunction(() => document.querySelector('#posts-guide-total')?.textContent === '1');
+  assert.equal(await page.locator('#posts-guide-published').textContent(), '1');
+  assert.equal(await page.locator('#posts-guide-drafts').textContent(), '0');
+  assert.equal(await page.locator('#nc-root #page-container').isVisible(), false);
   report.initialCmsText = await page.locator('#nc-root').innerText();
   await screenshot(page, 'workbench-desktop');
+  await page.locator('#posts-guide-native').click();
+  await page.locator('#rs-posts-native-bar').waitFor({ state: 'visible' });
+  await page.locator('#nc-root').getByText('Fixture Post', { exact: true }).waitFor({ state: 'visible' });
+  await page.locator('#posts-guide-return').click();
+  await page.locator('#rs-posts-guide').waitFor({ state: 'visible' });
+  await page.locator('#nc-root .toolbar-wrapper button[aria-label="Assets"]').click();
+  await page.waitForFunction(() => location.hash.startsWith('#/assets'));
+  assert.equal(await page.locator('#rs-posts-guide').isVisible(), false);
+  await page.locator('#nc-root #page-container[aria-label="Asset Library"]').waitFor({ state: 'visible' });
+  await page.locator('.rs-admin-links [data-nav-route="posts"]').click();
+  await page.locator('#rs-posts-guide').waitFor({ state: 'visible' });
   assert.equal(await page.locator('[data-nav-route]').count(), 10);
   assert.deepEqual(await page.locator('.rs-admin-nav > .rs-admin-links a[data-nav-route]').evaluateAll((links) => links.map((link) => [link.dataset.navRoute, link.textContent, link.getAttribute('href'), link.target])), [
     ['posts', '博客', '/admin/index.html#/collections/posts', '_self'],
@@ -351,10 +366,20 @@ try {
   pass('Five content/settings routes, current context and browser history remain synchronized');
 
   await page.locator('.rs-admin-links [data-nav-route="posts"]').click();
-  // 左树先于列表出现。等 CMS 完成切页再改变视口，避免中止正在进行的视图过渡。
-  await page.locator('#nc-root').getByText('Fixture Post', { exact: true }).waitFor({ state: 'visible' });
+  // 左树先于列表出现。等 CMS 完成切页并呈现引导卡再改变视口，避免中止正在进行的视图过渡。
+  await page.locator('#rs-posts-guide').waitFor({ state: 'visible' });
   await page.evaluate(async () => { await document.activeViewTransition?.finished; });
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#posts-guide-open-tree').waitFor({ state: 'visible' });
+  const guideOpenBox = await page.locator('#posts-guide-open-tree').boundingBox();
+  assert.ok(guideOpenBox.width >= 44 && guideOpenBox.height >= 44, 'mobile guide open-tree button is at least 44px');
+  await page.locator('#posts-guide-open-tree').click();
+  await page.locator('#rs-admin-tree.is-open').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#posts-guide-open-tree').getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#rs-admin-tree')?.classList.contains('is-open'));
+  assert.equal(await page.locator('#posts-guide-open-tree').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'posts-guide-open-tree');
   await page.locator('summary[aria-label="打开后台导航"]').focus();
   await page.keyboard.press('Enter');
   const desktopLinks = await page.locator('.rs-admin-nav > .rs-admin-links a').evaluateAll((links) => links.map((link) => [link.textContent.trim(), link.getAttribute('href')]));
@@ -391,6 +416,7 @@ try {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator('#tree-refresh').click();
   await page.waitForFunction(() => document.querySelectorAll('[data-tree-row]').length >= 27);
+  assert.equal(await page.locator('#posts-guide-total').textContent(), '27');
   report.s085 = { viewports: {} };
   for (const [width, height] of [[320, 844], [390, 844], [844, 390], [1440, 1000]]) {
     report.s085.viewports[width + 'x' + height] = await measureS085(page, width, height);
@@ -445,6 +471,7 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('[data-tree-row]')].filter((row) => !row.hidden).length === 2);
   await page.locator('[data-filter=published]').click();
   await page.waitForFunction(() => [...document.querySelectorAll('[data-tree-row]')].filter((row) => !row.hidden).length === 2);
+  assert.equal(await page.locator('#posts-guide-total').textContent(), '27');
   await page.locator('#tree-search-input').fill('');
   await page.locator('[data-filter=all]').click();
   await page.waitForFunction(() => [...document.querySelectorAll('[data-tree-row]')].filter((row) => !row.hidden).length >= 21);
@@ -453,8 +480,10 @@ try {
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator('.rs-admin-links [data-nav-route="posts"]').click();
-  await page.getByText('Fixture Post', { exact: true }).last().click();
+  await page.locator('#rs-posts-guide').waitFor({ state: 'visible' });
+  await page.locator('[data-tree-row][data-id="fixture-post"] a.tree-entry').click();
   await page.waitForTimeout(700);
+  assert.equal(await page.locator('#rs-posts-guide').isVisible(), false);
   const titleField = page.getByRole('textbox', { name: '标题', exact: true });
   await titleField.fill('Fixture Post Edited');
   assert.equal(await titleField.inputValue(), 'Fixture Post Edited');
