@@ -1,7 +1,7 @@
 ---
 import { SITE } from '../config/site';
 import home from '../data/home.json';
-const { path = '' } = Astro.props;
+const { path = '', issueLabel } = Astro.props;
 const isActive = (href: string) => path === href || (href !== '/' && path.startsWith(href));
 ---
 <header class="nav" id="nav">
@@ -29,7 +29,7 @@ const isActive = (href: string) => path === href || (href !== '/' && path.starts
 <!-- 移动端目录层（杂志目录页）：z 在顶栏之下，打开后主题/搜索仍可用 -->
 <div class="mnav" id="rs-menu" hidden>
   <nav class="mnav-panel" aria-label="站内目录">
-    <div class="mnav-head mono"><span>目录 / CONTENTS</span><span>VOL.01 / 2026</span></div>
+    <div class="mnav-head mono"><span>目录 / CONTENTS</span><span>{issueLabel}</span></div>
     <div class="mnav-sweeps" aria-hidden="true"><span class="ms teal"></span><span class="ms yellow"></span></div>
     <ol class="mnav-list">
       {SITE.nav.map((i, n) => (

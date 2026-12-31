@@ -213,6 +213,7 @@ node scripts/verify/verify-translation-provider.mjs --quality-only zh-en
 - `public/admin/index.html`：统一博客内容工作台；左侧内容树负责导航和拖动，右侧 Sveltia 负责编辑；每个节点仍然是可编辑文章。
 - `notes`：随心记录，frontmatter `slug` 定 URL，支持多图；标题和正文可以为空。
 - 首页单例：`src/data/home.json`。
+- `npm run verify:home-settings` 复用日期与随心样本，在独立副本依次测试三段刊眉、单段、窄屏长文与原始配置。核对加载层、角标、目录、软导航和两种分享卡。坐标仅在首页右下角展示，文章分享卡仍按发文年月。报告写入 `output/playwright/home-settings.json`。
 - 沉浸管理员默认：`immersive-pages.json` 只保存两页背景；`clock-defaults.json` 与 `focus-defaults.json` 分别保存页面默认设置。访客本地选择高于管理员默认，30 天过期或源图删除后回落。
 - 图片落点：封面 `public/img/covers/<slug>/`，随心图 `public/img/notes/<slug>/`，正文图 `public/img/content/<slug>/`，沉浸背景 `src/assets/bg/`。
 - Sveltia 正文同时提供 raw / rich text。自定义 Markdoc 视频和高级语法使用 raw 模式，不能假设存在旧后台的图形化插入块。

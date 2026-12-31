@@ -15,7 +15,8 @@ const topNotes = notes.slice(0, 3);
 
 const letters = [...home.username];
 const tealFrom = (home as any).usernameSplit ?? Math.ceil(letters.length / 2);
-const kk = home.kicker.split('·');
+// 保留原文中的间隔号，只有第一处间隔号后的那一段沿用强调色。
+const kickerParts = home.kicker.split(/(·\s*)/);
 const signatureHighlight = home.signatureHighlight || '';
 const signatureHighlightAt = signatureHighlight ? home.signature.indexOf(signatureHighlight) : -1;
 const signatureBefore = signatureHighlightAt >= 0
@@ -32,14 +33,14 @@ const snippet = (s: string) => s.replace(/[#>*`_\-\[\]!()]/g, '').trim().slice(0
     <div class="loader-inner">
       <span class="loader-mark">RUANSILVER</span>
       <span class="loader-lines"><span class="ll teal"></span><span class="ll yellow"></span></span>
-      <span class="loader-meta">VOL.<span id="cnt">00</span> — {home.meta.year} · 个人数字星球</span>
+      <span class="loader-meta">VOL.<span id="cnt" data-volume={home.meta.vol}>00</span> — {home.meta.year} · 个人数字星球</span>
     </div>
   </div>
 
   <!-- 身份门面 -->
   <section class="hero">
     <div class="identity" id="idt">
-      <p class="kicker enter">{kk[0]}· <b>{kk[1]?.trim()}</b></p>
+      <p class="kicker enter">{kickerParts.map((part, i) => i === 2 && part ? <b>{part}</b> : part)}</p>
       <figure class="avatar enter">
         <span class="ring1"></span>
         {home.avatar ? <img src={home.avatar} alt={home.username} /> : <span class="ph"></span>}

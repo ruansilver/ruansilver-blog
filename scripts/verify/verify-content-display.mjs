@@ -28,9 +28,10 @@ const notes = [
   { id: 'named-text', date: '2027-12-31', title: '原题 · 文字', body: '独立于标题的正文。' },
   { id: 'named-image', date: '2027-12-30', title: '原题 · 图片', images: [b, a, b, a] },
 ];
-const config = { kicker: '个人数字星球 · 阅读 · 记录', meta: { vol: '37', year: '2042' } };
+const homeMode = process.argv.includes('--home-settings');
+const calendarConfig = { kicker: '个人数字星球 · 阅读 · 记录', meta: { vol: '37', year: '2042' } };
 
-function addSamples(group, env) {
+function addSamples(group, env, config) {
   const hashes = {};
   function write(file, text) {
     writeFileSync(file, text, { flag: 'wx' });
@@ -41,8 +42,10 @@ function addSamples(group, env) {
     hashes['public' + file] = digest(readFileSync('public' + file));
   }
   const file = 'src/data/home.json';
-  const home = JSON.parse(readFileSync(file));
-  writeFileSync(file, JSON.stringify({ ...home, kicker: config.kicker, meta: { ...home.meta, ...config.meta } }));
+  if (config) {
+    const home = JSON.parse(readFileSync(file));
+    writeFileSync(file, JSON.stringify({ ...home, kicker: config.kicker, meta: { ...home.meta, ...config.meta } }));
+  }
   hashes[file] = digest(readFileSync(file));
   for (const { id, title, date, updated } of posts) {
     const fields = id === 'leap' ? [`updated: "${updated}"`, 'parent: year']
@@ -87,7 +90,7 @@ const read = path => readFileSync(join('dist', path));
 const noteDate = date => date.replaceAll('-', ' / ');
 const postDate = date => date.replaceAll('-', '.');
 
-async function verifyCards() {
+async function verifyCards({ kicker, meta }) {
   const hashes = {};
   async function check(file, options) {
     const png = read(file);
@@ -97,7 +100,7 @@ async function verifyCards() {
     assert.equal(await pixels(png), await pixels(await renderCard(options)), file);
     hashes[file] = digest(png);
   }
-  await check('og/default.png', { kicker: config.kicker, title: '设计 · 思考 · 记录', meta: 'VOL.37 · 2042' });
+  await check('og/default.png', { kicker, title: '设计 · 思考 · 记录', meta: `VOL.${meta.vol} · ${meta.year}` });
   for (const post of posts) {
     await check(`og/post/${post.id}.png`, {
       kicker: '个人数字星球 · 展示分析', title: post.title, meta: 'VOL.01 · ' + postDate(post.date).slice(0, 7),
@@ -268,7 +271,7 @@ async function verifyPages(browser, origin, group) {
 }
 
 const root = process.cwd();
-async function run(browser, group, zone) {
+async function run(browser, group, zone, config = calendarConfig) {
   const work = mkdtempSync(join(tmpdir(), 'ruansilver-display-'));
   const startedAt = new Date().toISOString();
   let server;
@@ -282,18 +285,24 @@ async function run(browser, group, zone) {
     }
     process.chdir(work);
     const env = { ...process.env, TZ: zone };
-    const inputs = addSamples(group, env);
+    const expected = config ?? JSON.parse(readFileSync('src/data/home.json'));
+    const inputs = addSamples(group, env, config);
     const tz = execFileSync(process.execPath, ['-p', 'Intl.DateTimeFormat().resolvedOptions().timeZone'], { env }).toString().trim();
     assert.equal(tz, zone);
     console.log('构建', tz, '首页随心', group.slice(0, 3).map(n => n.id));
     execFileSync('npm', ['run', 'build'], { env, stdio: 'inherit' });
     const fragments = verifyDraftExcluded();
-    const cards = await verifyCards();
+    const cards = await verifyCards(expected);
     // 静态服务在导入时记录当前副本的 dist。
     const { createStaticServer } = await import(`./verify-immersive-entry-seo-performance.mjs?build=${work}`);
     server = createStaticServer().listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const pages = await verifyPages(browser, 'http://127.0.0.1:' + server.address().port, group);
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const pages = await verifyPages(browser, origin, group);
+    if (homeMode) {
+      const { verifyHomeSettings } = await import('./home-settings-ui.mjs');
+      pages.settings = await verifyHomeSettings(browser, origin, expected);
+    }
     return { tz, startedAt, finishedAt: new Date().toISOString(), inputs, fragments, cards, ...pages };
   } finally {
     server?.close();
@@ -305,19 +314,32 @@ async function run(browser, group, zone) {
 const browser = await chromium.launch({ channel: 'chrome', args: ['--no-proxy-server'] });
 const report = { node: process.version, chrome: browser.version(), builds: [] };
 try {
-  // 主批含全部八种组合，再移除更新的条目，让其余样本真正进入首页前三。
-  for (const group of [notes, notes.slice(3), notes.slice(5)]) {
-    let first;
-    for (const zone of ['UTC', 'Asia/Singapore', 'America/Los_Angeles']) {
-      const result = await run(browser, group, zone);
-      first ??= result;
-      for (const key of ['inputs', 'cards', 'rss']) assert.deepEqual(result[key], first[key], zone + ' ' + key);
-      report.builds.push(result);
+  if (homeMode) {
+    // 最后一份直接使用单例原件，确保恢复时没有沿用测试值。
+    for (const config of [
+      { kicker: '设计 · 思考 · 记录', meta: { vol: '02', year: '2027', coords: 'N12°34′ · E098°56′' } },
+      { kicker: '随笔', meta: { vol: '02', year: '2027', coords: '' } },
+      { kicker: '设计·思考··' + 'NarrowScreen'.repeat(4) + '·记录', meta: { vol: '007', year: '2027', coords: '   ' } },
+      null,
+    ]) report.builds.push(await run(browser, notes, 'Asia/Singapore', config));
+    assert.equal(report.builds.at(-1).inputs['src/data/home.json'], digest(readFileSync('src/data/home.json')));
+  } else {
+    for (const group of [notes, notes.slice(3), notes.slice(5)]) {
+      // 主批含全部八种组合，再移除更新的条目，让其余样本真正进入首页前三。
+      let first;
+      for (const zone of ['UTC', 'Asia/Singapore', 'America/Los_Angeles']) {
+        const result = await run(browser, group, zone);
+        first ??= result;
+        for (const key of ['inputs', 'cards', 'rss']) assert.deepEqual(result[key], first[key], zone + ' ' + key);
+        report.builds.push(result);
+      }
     }
   }
   mkdirSync('output/playwright', { recursive: true });
-  writeFileSync('output/playwright/content-display.json', JSON.stringify(report, null, 2) + '\n');
-  console.log('✓ 三时区的内容日期、随心摘要与图组、详情元数据、文章与默认分享卡、RSS 及草稿排除通过');
+  const name = homeMode ? 'home-settings' : 'content-display';
+  writeFileSync(`output/playwright/${name}.json`, JSON.stringify(report, null, 2) + '\n');
+  console.log(homeMode ? '✓ 首页设置、页面往返、移动目录与分享卡通过'
+    : '✓ 三时区的内容日期、随心摘要与图组、详情元数据、文章与默认分享卡、RSS 及草稿排除通过');
 } finally {
   await browser.close();
 }

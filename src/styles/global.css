@@ -76,6 +76,9 @@ html:not(.js) #loader{display:none}
 .crop.br{right:18px;bottom:18px;border-right:2px solid var(--yellow);border-bottom:2px solid var(--yellow)}
 .corner{position:fixed;z-index:50;font-family:var(--mono);font-size:.68rem;letter-spacing:.2em;color:var(--soft)}
 .corner.br{right:46px;bottom:20px;text-align:right}
+.home-layout>.corner{pointer-events:none}
+.home-layout:has(.nav.menu-open)>.corner{visibility:hidden}
+.corner-coords{display:block;max-width:calc(100vw - 92px);overflow-wrap:anywhere}
 
 /* ====== 顶栏 ====== */
 .nav{position:fixed;top:0;left:0;right:0;z-index:60;display:flex;align-items:center;justify-content:space-between;
@@ -141,7 +144,7 @@ html.rs-lock .orb,html.rs-lock .avatar .ring1,html.rs-lock .scrollcue,html.rs-lo
 /* ====== 身份门面 ====== */
 .hero{position:relative;z-index:3;min-height:100svh;display:grid;place-items:center;padding:5rem var(--pad)}
 .identity{display:flex;flex-direction:column;align-items:center;text-align:center;gap:1.15rem;max-width:760px;will-change:transform}
-.kicker{font-family:var(--mono);font-size:.74rem;letter-spacing:.34em;text-transform:uppercase;color:var(--soft)}
+.kicker{font-family:var(--mono);font-size:.74rem;letter-spacing:.34em;overflow-wrap:anywhere;color:var(--soft)}
 .kicker b{color:var(--teal);font-weight:600}
 .avatar{position:relative;width:clamp(104px,13vw,168px);aspect-ratio:1/1;flex:none;margin-bottom:.3rem}
 .avatar .ring1{position:absolute;inset:-12px;border-radius:50%;border:1px dashed var(--teal);animation:spin 22s linear infinite;will-change:transform}
@@ -167,6 +170,17 @@ html.rs-lock .orb,html.rs-lock .avatar .ring1,html.rs-lock .scrollcue,html.rs-lo
 .hero-tool:hover,.hero-tool:focus-visible{border-color:var(--teal);color:var(--teal)}
 .hero-tool:hover span,.hero-tool:focus-visible span{transform:translateX(3px)}
 .scrollcue{position:absolute;left:50%;bottom:1.5rem;transform:translateX(-50%);font-family:var(--mono);font-size:.68rem;letter-spacing:.3em;color:var(--soft);animation:bob 2.4s ease-in-out infinite}
+/* 小屏首页的角标贴在门面右下角，门面高于视口时随内容下移，避开工具入口。 */
+@media(max-width:860px){
+  .home-layout{display:grid;grid-template-columns:minmax(0,1fr)}
+  .home-layout>.hero,.home-layout>.corner{grid-area:1/1}
+  .home-layout>.corner{position:static;place-self:end;margin:0 46px 20px}
+  .home-layout>.section,.home-layout>.foot{width:100%}
+}
+@media(max-width:560px){
+  .hero{padding-bottom:7rem}
+  .scrollcue{bottom:4.5rem}
+}
 @keyframes bob{0%,100%{transform:translate(-50%,0)}50%{transform:translate(-50%,8px)}}
 
 /* ====== 内容预览区 / 列表三栏 ====== */

@@ -45,6 +45,9 @@ const SITE_URL = Astro.site ?? new URL('https://ruansilver.com');
 const fullTitle = title ? `${title} · ${SITE.title}` : `${SITE.title} — 个人数字星球`;
 const origin = SITE_URL.origin;
 const canonical = new URL(Astro.url.pathname, SITE_URL).href;
+const issueLabel = `VOL.${home.meta.vol} / ${home.meta.year}`;
+const isHome = Astro.url.pathname === '/';
+const coords = isHome ? home.meta.coords?.trim() : '';
 // og:image 始终是 1200×630 品牌卡：文章→专属标题卡，其余→站点默认卡（Phase B 构建期生成）
 const ogImage = new URL(image ?? '/og/default.png', SITE_URL).href;
 const avatarAbs = new URL(home.avatar, SITE_URL).href;
@@ -208,14 +211,14 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
     })();
   </script>
 </head>
-<body class:list={{ 'immersive-layout': immersive }}>
+<body class:list={{ 'immersive-layout': immersive, 'home-layout': isHome }}>
   {!immersive && (
     <>
       <Bg />
       <Cursor />
       <span class="crop tl"></span><span class="crop tr"></span><span class="crop bl"></span><span class="crop br"></span>
-      <span class="corner br mono">VOL.01 / 2026</span>
-      <Nav path={path} />
+      <span class="corner br mono">{issueLabel}{coords && <span class="corner-coords">{coords}</span>}</span>
+      <Nav path={path} issueLabel={issueLabel} />
     </>
   )}
   <slot />
@@ -818,14 +821,20 @@ const jsonLd = JSON.stringify({ '@context': 'https://schema.org', '@graph': grap
       let introed = false;
       try { introed = sessionStorage.getItem('rs-introed') === '1'; } catch (e) {}
       if (introed || prefersReduce) { loader.style.display = 'none'; enterHero(); return; }
-      const cntEl = document.getElementById('cnt');
-      if (cntEl) { let v = 0; const iv = setInterval(() => { v++; cntEl.textContent = ('0' + Math.min(v, 1)).slice(-2); if (v >= 1) clearInterval(iv); }, 350); }
-      setTimeout(() => {
+      const counter = loader.querySelector<HTMLElement>('#cnt');
+      const showVolume = setTimeout(() => {
+        if (counter) counter.textContent = counter.dataset.volume ?? '';
+      }, 350);
+      let reveal = setTimeout(() => {
         loader.classList.add('up');
         try { sessionStorage.setItem('rs-introed', '1'); } catch (e) {}
         enterHero();
-        setTimeout(() => { loader.style.display = 'none'; }, 950);
+        reveal = setTimeout(() => { loader.style.display = 'none'; }, 950);
       }, 1700);
+      document.addEventListener('astro:before-swap', () => {
+        clearTimeout(showVolume);
+        clearTimeout(reveal);
+      }, { once: true });
     }
 
     function esc(s: string) { return s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' } as Record<string, string>)[c]); }

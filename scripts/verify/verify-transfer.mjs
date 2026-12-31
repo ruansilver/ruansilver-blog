@@ -255,6 +255,7 @@ try {
   roomRequests.length = 0; // Isolated display fixtures below must not make room requests.
   const storageBeforeChat = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
   await fixture(page, chatFixture);
+  assert.equal(await page.locator('body > .corner.br').evaluate(el => getComputedStyle(el).display), 'none');
   assert.equal(await page.locator('.transfer-connection-label').textContent(), '路径未知');
   assert.equal(await page.locator('[data-action="members"]').getAttribute('title'), '路径未知。2 位其他成员，直连 0，中继 0，路径未知 2，连接中 0，离线 0');
   await page.getByRole('button', { name: '成员，3/6', exact: true }).click();
@@ -417,6 +418,7 @@ try {
   await page.keyboard.press('Escape');
   await exitTransferRoom(page);
   assert.equal(await page.locator('#transfer-app').getAttribute('data-screen'), 'lobby');
+  assert.ok(await page.locator('body > .corner.br').isVisible());
   assert.equal(await page.locator('dialog').count(), 0);
   assert.equal(await page.locator('html').evaluate((el) => el.classList.contains('rs-lock')), false);
   pass('长昵称/同名ID与本人标记、编辑取消、复制成功/拒绝、详情展开保持、关闭文件保留原文、空房与恢复反馈');

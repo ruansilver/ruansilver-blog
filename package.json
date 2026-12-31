@@ -74,6 +74,7 @@
     "verify:content-sync": "node scripts/verify/verify-content-sync.mjs",
     "verify:zoom": "node scripts/verify/verify-zoom.mjs",
     "verify:content-display": "node scripts/verify/verify-content-display.mjs",
+    "verify:home-settings": "node scripts/verify/verify-content-display.mjs --home-settings",
     "verify:search-zoom": "node scripts/verify/verify-search-zoom.mjs",
     "verify:mnav": "node scripts/verify/verify-mnav.mjs",
     "astro": "astro",
