@@ -41,5 +41,3 @@ export function isInternalMd(href: string): boolean {
 // 双链语法。group1=目标，group2=可选显示文字。容忍 Keystatic 可能写出的 \[ 转义。
 // 以 .source 形式导出，消费侧各自 new RegExp(..., 'g')，避免共享 lastIndex 状态。
 export const WIKI_PATTERN = /\\?\[\\?\[\s*([^\]|]+?)\s*(?:\|\s*([^\]]+?)\s*)?\\?\]\\?\]/.source;
-// 内部 .md 相对链接的 href 捕获（构建期出链统计用）。
-export const MD_HREF_PATTERN = /\]\(\s*(\.{0,2}\/[^)\s]+?\.md)(?:[#?][^)]*)?\s*\)/.source;

@@ -1,27 +1,21 @@
+import { readFileSync } from 'node:fs';
+import { parseFrontmatter } from '@astrojs/markdown-remark';
+import { Markdoc } from '@astrojs/markdoc/config';
 import { getCollection } from 'astro:content';
-import {
-  normalizeWikiKey,
-  cleanTarget,
-  WIKI_PATTERN,
-  MD_HREF_PATTERN,
-  type LinkType,
-  type ResolveMap,
-} from './wikilinks-util';
-
-// 招牌簇键石模块：构建期一次性把 posts + notes 建成「解析表 + 正/反向链接图」，
-// 供 markdoc.config 的 transform（解析表作为 <Content wikiResolve> 变量传入）、
-// 文章/随心详情页（反链）、星图页（关系图）共用。全部构建期完成、零运行时函数。
+import type { SeriesIndex } from './series-util';
+import { wikiTransforms } from './wikilinks-markdoc';
+import { normalizeWikiKey, resolveFromMap, type LinkType, type ResolveMap } from './wikilinks-util';
 
 export interface WikiEntry {
-  id: string; // 内容层 id（= frontmatter.slug 或 文件名小写化），即 URL 段
-  url: string; // /blog/<id>/ 或 /notes/<id>/
-  title: string; // 展示标题；随心无标题时回退为 id
+  id: string; // 集合内的真实 slug，供作者查找
+  url: string; // 跨集合身份，/blog/<id>/ 或 /notes/<id>/
+  title: string;
   type: LinkType;
-  body: string; // 原文，用于扫描 [[...]] 与内部 ./X.md
+  filePath?: string;
 }
 
 export interface GraphNode {
-  id: string;
+  id: string; // 与端点同用公开路径
   url: string;
   title: string;
   type: LinkType;
@@ -31,23 +25,51 @@ export interface GraphNode {
 export interface GraphEdge {
   source: string;
   target: string;
+  kind?: 'series';
 }
 
 export interface WikiIndex {
   entries: WikiEntry[];
-  map: ResolveMap; // 传给 <Content wikiResolve={...}> 的解析表（key→{url,type}）
+  map: ResolveMap;
   resolve(target: string): WikiEntry | null;
-  outlinks(id: string): WikiEntry[];
-  backlinks(id: string): WikiEntry[];
-  graph(): { nodes: GraphNode[]; edges: GraphEdge[] };
+  outlinks(url: string): WikiEntry[];
+  backlinks(url: string): WikiEntry[];
+  graph(series: SeriesIndex): { nodes: GraphNode[]; edges: GraphEdge[] };
 }
 
 let cached: Promise<WikiIndex> | null = null;
 
-/** 构建期一次性建好索引并缓存（构建是单进程，memo 一次即可）。 */
 export function getWikiIndex(): Promise<WikiIndex> {
-  if (!cached) cached = build();
-  return cached;
+  if (!import.meta.env.PROD) return build();
+  return cached ??= build();
+}
+
+const tokenizer = new Markdoc.Tokenizer({ allowComments: true });
+
+function bodyLinks(entry: WikiEntry, map: ResolveMap) {
+  const urls = new Set<string>();
+  // 普通 .md 由 Astro 渲染，正文没有 Markdoc 的站内链接转换。
+  if (!entry.filePath?.endsWith('.mdoc')) return urls;
+
+  // 对齐 @astrojs/markdoc 的渲染输入。集合 body 已被 trim，可能改变首行缩进。
+  const source = readFileSync(entry.filePath, 'utf8');
+  const { content } = parseFrontmatter(source, { frontmatter: 'empty-with-lines' });
+  const tree = Markdoc.transform(Markdoc.parse(tokenizer.tokenize(content)), {
+    tags: wikiTransforms.tags,
+    nodes: { ...wikiTransforms.nodes, fence: { transform: () => [] } },
+    variables: { wikiResolve: map },
+  });
+
+  // 只取转换后保留的双链，忽略失效 span、代码与条件隐藏的分支。
+  function visit(node: unknown) {
+    if (Array.isArray(node)) return node.forEach(visit);
+    if (!Markdoc.Tag.isTag(node)) return;
+    const { href, class: className } = node.attributes;
+    if (node.name === 'a' && className === 'wikilink' && href !== entry.url) urls.add(href);
+    node.children.forEach(visit);
+  }
+  visit(tree);
+  return urls;
 }
 
 async function build(): Promise<WikiIndex> {
@@ -62,101 +84,72 @@ async function build(): Promise<WikiIndex> {
       url: `/blog/${e.id}/`,
       title: e.data.title || e.id,
       type: 'post' as const,
-      body: e.body ?? '',
+      filePath: e.filePath,
     })),
     ...rawNotes.map((e) => ({
       id: e.id,
       url: `/notes/${e.id}/`,
       title: e.data.title || e.id,
       type: 'note' as const,
-      body: e.body ?? '',
+      filePath: e.filePath,
     })),
   ];
 
-  // 解析键：id / 标题 / id 末段 → entry（resolve 用）与 {url,type}（map 用）。先到先得，不覆盖。
-  const byId = new Map<string, WikiEntry>();
-  const entryByKey = new Map<string, WikiEntry>();
-  const map: ResolveMap = {};
-  const addKey = (k: string, e: WikiEntry) => {
-    const n = normalizeWikiKey(k);
-    if (!n) return;
-    if (!entryByKey.has(n)) entryByKey.set(n, e);
-    if (!(n in map)) map[n] = { url: e.url, type: e.type };
-  };
+  // 查找词仍按文章、随心先到先得。正文与索引查询同一张解析表。
+  const byUrl = new Map(entries.map((e) => [e.url, e]));
+  const map: ResolveMap = Object.create(null);
   for (const e of entries) {
-    byId.set(e.id, e);
-    addKey(e.id, e);
-    addKey(e.title, e);
-    const base = e.id.split('/').pop();
-    if (base) addKey(base, e);
+    for (const key of [e.id, e.title, e.id.split('/').pop()]) {
+      const normalized = normalizeWikiKey(key ?? '');
+      if (normalized) map[normalized] ??= { url: e.url, type: e.type };
+    }
   }
-
-  const resolve = (target: string): WikiEntry | null => {
-    if (!target) return null;
-    const t = cleanTarget(target);
-    return entryByKey.get(normalizeWikiKey(t)) ?? entryByKey.get(normalizeWikiKey(t.split('/').pop() || t)) ?? null;
+  const resolve = (target: string) => {
+    const hit = resolveFromMap(map, target);
+    return hit ? byUrl.get(hit.url) ?? null : null;
   };
 
-  // 正向出链：id -> Set<目标 id>（同时扫 [[...]] 与内部 ./X.md）。
-  const forward = new Map<string, Set<string>>();
-  for (const e of entries) {
-    const targets = new Set<string>();
-    const wikiRe = new RegExp(WIKI_PATTERN, 'g');
-    const mdRe = new RegExp(MD_HREF_PATTERN, 'gi');
-    let m: RegExpExecArray | null;
-    while ((m = wikiRe.exec(e.body))) {
-      const hit = resolve(m[1]);
-      if (hit && hit.id !== e.id) targets.add(hit.id);
+  const forward = new Map<string, WikiEntry[]>();
+  const backward = new Map<string, WikiEntry[]>();
+  for (const entry of entries) {
+    const targets: WikiEntry[] = [];
+    for (const url of bodyLinks(entry, map)) {
+      const target = byUrl.get(url);
+      if (!target) continue;
+      targets.push(target);
+      if (!backward.has(url)) backward.set(url, []);
+      backward.get(url)!.push(entry);
     }
-    while ((m = mdRe.exec(e.body))) {
-      const hit = resolve(m[1]);
-      if (hit && hit.id !== e.id) targets.add(hit.id);
-    }
-    forward.set(e.id, targets);
+    forward.set(entry.url, targets);
   }
 
-  // 反向链入：目标 id -> Set<来源 id>
-  const backward = new Map<string, Set<string>>();
-  for (const [from, tos] of forward) {
-    for (const to of tos) {
-      let set = backward.get(to);
-      if (!set) {
-        set = new Set();
-        backward.set(to, set);
-      }
-      set.add(from);
-    }
-  }
+  const outlinks = (url: string) => forward.get(url) ?? [];
+  const backlinks = (url: string) => backward.get(url) ?? [];
 
-  const outlinks = (id: string) =>
-    [...(forward.get(id) ?? [])].map((t) => byId.get(t)).filter(Boolean) as WikiEntry[];
-  const backlinks = (id: string) =>
-    [...(backward.get(id) ?? [])].map((f) => byId.get(f)).filter(Boolean) as WikiEntry[];
-
-  const graph = () => {
+  // 星图才合并系列关系。正文先加入，双向或与系列重合的无向边只计一次。
+  const graph = (series: SeriesIndex) => {
     const seen = new Set<string>();
     const edges: GraphEdge[] = [];
-    for (const [from, tos] of forward) {
-      for (const to of tos) {
-        const key = from < to ? `${from}\0${to}` : `${to}\0${from}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        edges.push({ source: from, target: to });
-      }
+    const degree = new Map<string, number>();
+    function addEdge(edge: GraphEdge) {
+      const { source, target } = edge;
+      const key = source < target ? `${source}\0${target}` : `${target}\0${source}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      edges.push(edge);
+      for (const url of [source, target]) degree.set(url, (degree.get(url) ?? 0) + 1);
     }
-    const deg = new Map<string, number>();
-    for (const ed of edges) {
-      deg.set(ed.source, (deg.get(ed.source) ?? 0) + 1);
-      deg.set(ed.target, (deg.get(ed.target) ?? 0) + 1);
+    for (const [source, targets] of forward) {
+      for (const target of targets) addEdge({ source, target: target.url });
     }
-    const gnodes: GraphNode[] = entries.map((e) => ({
-      id: e.id,
-      url: e.url,
-      title: e.title,
-      type: e.type,
-      degree: deg.get(e.id) ?? 0,
+    for (const node of series.nodes.values()) {
+      const parent = node.parentId && series.get(node.parentId);
+      if (parent) addEdge({ source: parent.url, target: node.url, kind: 'series' });
+    }
+    const nodes = entries.map(({ url, title, type }) => ({
+      id: url, url, title, type, degree: degree.get(url) ?? 0,
     }));
-    return { nodes: gnodes, edges };
+    return { nodes, edges };
   };
 
   return { entries, map, resolve, outlinks, backlinks, graph };

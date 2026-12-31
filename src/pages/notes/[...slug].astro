@@ -11,7 +11,7 @@ export async function getStaticPaths() {
 const { entry } = Astro.props;
 const { Content } = await render(entry);
 const idx = await getWikiIndex();
-const backlinks = idx.backlinks(entry.id);
+const backlinks = idx.backlinks(`/notes/${entry.id}/`);
 const fmt = (d: Date) => `${d.getFullYear()} / ${String(d.getMonth() + 1).padStart(2, '0')} / ${String(d.getDate()).padStart(2, '0')}`;
 const noteSnippet = (entry.body ?? '').replace(/[#>*`_\-\[\]!()]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
 const noteTitle = entry.data.title ?? '随心';

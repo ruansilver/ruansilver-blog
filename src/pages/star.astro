@@ -5,24 +5,7 @@ import { getSeriesIndex } from '../lib/series';
 
 const idx = await getWikiIndex();
 const sx = await getSeriesIndex();
-const base = idx.graph();
-// 合并「系列父子结构边」：让一本书在星图里连成一簇（双链=联想边，父子=结构边）。去重 + 重算 degree。
-const pairKey = (a: string, b: string) => (a < b ? `${a}\0${b}` : `${b}\0${a}`);
-const seenPairs = new Set(base.edges.map((e) => pairKey(e.source, e.target)));
-const seriesEdges: { source: string; target: string; kind: 'series' }[] = [];
-for (const n of sx.nodes.values()) {
-  if (n.parentId && !seenPairs.has(pairKey(n.parentId, n.id))) {
-    seenPairs.add(pairKey(n.parentId, n.id));
-    seriesEdges.push({ source: n.parentId, target: n.id, kind: 'series' });
-  }
-}
-const edges = [...base.edges, ...seriesEdges];
-const degMap = new Map<string, number>();
-for (const e of edges) {
-  degMap.set(e.source, (degMap.get(e.source) ?? 0) + 1);
-  degMap.set(e.target, (degMap.get(e.target) ?? 0) + 1);
-}
-const nodes = base.nodes.map((n) => ({ ...n, degree: degMap.get(n.id) ?? 0 }));
+const { nodes, edges } = idx.graph(sx);
 const posts = nodes.filter((n) => n.type === 'post');
 const notes = nodes.filter((n) => n.type === 'note');
 const graphData = JSON.stringify({ nodes, edges });
@@ -30,7 +13,7 @@ const graphData = JSON.stringify({ nodes, edges });
 // 列表兜底用：每个节点的出链/入链（去重的相关条目）
 const related = (id: string) => {
   const seen = new Set<string>();
-  return [...idx.outlinks(id), ...idx.backlinks(id)].filter((e) => (seen.has(e.id) ? false : seen.add(e.id)));
+  return [...idx.outlinks(id), ...idx.backlinks(id)].filter((e) => (seen.has(e.url) ? false : seen.add(e.url)));
 };
 const deg = (id: string) => ({ out: idx.outlinks(id).length, back: idx.backlinks(id).length });
 ---
@@ -101,7 +84,11 @@ const deg = (id: string) => ({ out: idx.outlinks(id).length, back: idx.backlinks
       let data: any;
       try { data = JSON.parse(dataEl.textContent || '{}'); } catch (e) { return; }
       const nodes = (data.nodes || []).map((n: any) => ({ ...n }));
-      const links = (data.edges || []).map((e: any) => ({ ...e }));
+      // 两种布局都直接引用本轮节点，环形降级不依赖 forceLink 的就地转换。
+      const byId = new Map(nodes.map((n: any) => [n.id, n]));
+      const links = (data.edges || []).map((e: any) => ({
+        ...e, source: byId.get(e.source), target: byId.get(e.target),
+      }));
       if (!nodes.length) return;
       host.dataset.ready = '1';
 
@@ -139,9 +126,15 @@ const deg = (id: string) => ({ out: idx.outlinks(id).length, back: idx.backlinks
       });
 
       const paint = () => {
+        // 孤立点较多时斥力会把节点推到画框外。保持坐标系等比，连同端点一起纳入视野。
+        let scale = 1;
+        for (const n of nodes) {
+          const margin = radius(n) + 2;
+          scale = Math.max(scale, (Math.abs(n.x - W / 2) + margin) * 2 / W, (Math.abs(n.y - H / 2) + margin) * 2 / H);
+        }
+        svg.setAttribute('viewBox', `${W * (1 - scale) / 2} ${H * (1 - scale) / 2} ${W * scale} ${H * scale}`);
         links.forEach((l: any, i: number) => {
           const s = l.source, t = l.target;
-          if (s == null || t == null || typeof s !== 'object' || typeof t !== 'object') return;
           lineEls[i].setAttribute('x1', s.x); lineEls[i].setAttribute('y1', s.y);
           lineEls[i].setAttribute('x2', t.x); lineEls[i].setAttribute('y2', t.y);
         });
@@ -158,15 +151,19 @@ const deg = (id: string) => ({ out: idx.outlinks(id).length, back: idx.backlinks
       nodes.forEach((n: any) => { n.x = W / 2 + (Math.random() - 0.5) * 60; n.y = H / 2 + (Math.random() - 0.5) * 60; });
 
       const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let simulation: { stop(): void } | undefined;
+      document.addEventListener('astro:before-swap', () => simulation?.stop(), { once: true });
       (async () => {
         let d3: any;
         try { d3 = await import(/* @vite-ignore */ 'https://cdn.jsdelivr.net/npm/d3-force@3/+esm'); }
-        catch (e) { ringLayout(); paint(); return; }
+        catch (e) { if (host.isConnected) { ringLayout(); paint(); } return; }
+        if (!host.isConnected) return;
         const sim = d3.forceSimulation(nodes)
           .force('charge', d3.forceManyBody().strength(-260))
           .force('link', d3.forceLink(links).id((d: any) => d.id).distance(90))
           .force('center', d3.forceCenter(W / 2, H / 2))
           .force('collide', d3.forceCollide().radius((d: any) => radius(d) + 8));
+        simulation = sim;
         if (reduce) { sim.stop(); for (let i = 0; i < 240; i++) sim.tick(); paint(); }
         else { sim.alphaDecay(0.045); sim.on('tick', paint); }
       })();

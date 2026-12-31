@@ -69,6 +69,7 @@
     "verify:admin-workspace": "node scripts/verify/verify-admin-workspace.mjs && node scripts/patch-sveltia-writing.mjs --check",
     "verify:admin-writing": "node scripts/verify/verify-admin-writing.mjs",
     "verify:content-guard": "node --test scripts/verify/verify-content-guard.mjs",
+    "verify:wikilinks": "node scripts/verify/verify-wikilinks.mjs",
     "verify:content-tree": "node scripts/verify/verify-content-tree.mjs && node scripts/verify/verify-content-moves.mjs",
     "verify:content-sync": "node scripts/verify/verify-content-sync.mjs",
     "verify:zoom": "node scripts/verify/verify-zoom.mjs",

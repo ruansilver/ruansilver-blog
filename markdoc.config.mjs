@@ -1,6 +1,6 @@
 import { Markdoc, defineMarkdocConfig, component, nodes } from '@astrojs/markdoc/config';
 import shiki from '@astrojs/markdoc/shiki';
-import { isInternalMd, resolveFromMap, WIKI_PATTERN } from './src/lib/wikilinks-util';
+import { wikiTransforms } from './src/lib/wikilinks-markdoc';
 
 // 正文增强。@astrojs/markdoc 会自动加载本文件（esbuild 打包，故可 import 上面的纯工具）。
 //  · 视频简写： {% youtube id="..." start="90" /%}  /  {% bilibili id="BV..." page="1" /%}
@@ -15,14 +15,6 @@ import { isInternalMd, resolveFromMap, WIKI_PATTERN } from './src/lib/wikilinks-
 // 各 transform 直接查表并产出原生 <a>/<span>，不依赖组件路由。getHeadings 阶段无变量 → 显示为未解析，无碍（输出仅用于取标题文本）。
 //
 // 注意：runtime 对 nodes 做浅合并（{ ...默认, ...本文件 }），故只覆盖 fence/text/link，heading（TOC 锚点）等默认节点保留。
-
-function renderWiki(to, display, variables) {
-  const hit = resolveFromMap(variables?.wikiResolve, to);
-  if (hit) {
-    return new Markdoc.Tag('a', { class: 'wikilink', 'data-type': hit.type, href: hit.url }, display);
-  }
-  return new Markdoc.Tag('span', { class: 'wikilink broken', title: `未找到站内链接：${to}` }, display);
-}
 
 // 代码高亮：@astrojs/markdoc/shiki 是公开扩展（exports map 有 ./shiki），其 fence transform 为「异步」。
 // 我们不走 extends（避免与下面对 fence 的覆盖争合并优先级），而是懒加载它的 fence transform，
@@ -60,21 +52,7 @@ export default defineMarkdocConfig({
         page: { type: String, required: false },
       },
     },
-    // 后台「插入站内链接」写出的标签（key 必须 = 标签名，同 youtube/bilibili）。
-    // 无 render、只有 transform → 不进组件映射、不会被当未知元素；直接解析吐 <a>/<span>。
-    wikilink: {
-      attributes: {
-        to: { type: String, required: true },
-        label: { type: String, required: false },
-      },
-      transform(node, config) {
-        const to = String(node.attributes?.to ?? '');
-        const children = node.transformChildren(config);
-        const label = node.attributes?.label;
-        const display = children && children.length ? children : [label || to];
-        return renderWiki(to, display, config.variables);
-      },
-    },
+    ...wikiTransforms.tags,
   },
   nodes: {
     // mermaid 围栏 → 客户端渲染占位；其余代码块 → 委托 Shiki 高亮（异步）。
@@ -101,41 +79,6 @@ export default defineMarkdocConfig({
       },
     },
 
-    // [[目标]] / [[目标|显示]] 以纯文本进入 AST → 在 text 节点切分并解析。
-    text: {
-      attributes: nodes.text.attributes,
-      transform(node, config) {
-        const content = String(node.attributes?.content ?? '');
-        if (!content.includes('[[')) return content;
-        const re = new RegExp(WIKI_PATTERN, 'g');
-        const out = [];
-        let last = 0;
-        let m;
-        while ((m = re.exec(content))) {
-          if (m.index > last) out.push(content.slice(last, m.index));
-          const to = m[1].trim();
-          const label = (m[2] || m[1]).trim();
-          out.push(renderWiki(to, [label], config.variables));
-          last = m.index + m[0].length;
-        }
-        if (last < content.length) out.push(content.slice(last));
-        return out;
-      },
-    },
-
-    // 内部 .md 相对链接（如 [文字](./Nginx.md)）→ 双链；外链 / #锚点 / 绝对站内链走默认 <a>。
-    link: {
-      attributes: nodes.link.attributes,
-      transform(node, config) {
-        const href = String(node.attributes?.href ?? '');
-        const children = node.transformChildren(config);
-        if (isInternalMd(href)) {
-          return renderWiki(href, children, config.variables);
-        }
-        const attrs = { href };
-        if (node.attributes?.title) attrs.title = node.attributes.title;
-        return new Markdoc.Tag('a', attrs, children);
-      },
-    },
+    ...wikiTransforms.nodes,
   },
 });

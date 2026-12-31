@@ -12,7 +12,7 @@ export async function getStaticPaths() {
 const { entry } = Astro.props;
 const { Content } = await render(entry);
 const idx = await getWikiIndex();
-const backlinks = idx.backlinks(entry.id);
+const backlinks = idx.backlinks(`/blog/${entry.id}/`);
 
 // 系列上下文（数字书架）：任一节点都可能「既有正文、又有子节点」。
 const sx = await getSeriesIndex();
